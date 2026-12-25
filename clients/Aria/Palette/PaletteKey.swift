@@ -20,7 +20,7 @@ struct PaletteKey: Equatable {
     static let addWord = PaletteKey(character: "d", modifiers: .command, label: "⌘D")
     static let delete = PaletteKey(character: "\u{7F}", modifiers: .command, label: "⌘⌫")
     static let transcribeAgain = PaletteKey(character: "r", modifiers: .command, label: "⌘R")
-    static let runPrompt = PaletteKey(character: "\t", modifiers: [], label: "⇥")
+    static let tab = PaletteKey(character: "\t", modifiers: [], label: "⇥")
     static let actions = PaletteKey(character: "k", modifiers: .command, label: "⌘K")
     static let stop = PaletteKey(character: ".", modifiers: .command, label: "⌘.")
     static let retry = PaletteKey(character: "r", modifiers: .command, label: "⌘R")

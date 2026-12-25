@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use aria_kit::cancel::CancelToken;
+use aria_platform::volume::{self, Mounts};
 use rustix::fs::{Mode, OFlags};
 
 use crate::chat::ChatConfig;
@@ -33,9 +34,11 @@ pub struct Projects {
 }
 
 impl Projects {
+    /// Reads nothing on a network volume, where a hung mount would block past any cancel.
     pub fn focused_path(
         home: &Path,
         config: &ChatConfig,
+        mounts: &Mounts,
         cancel: &CancelToken,
     ) -> Result<Option<PathBuf>, ProjectsError> {
         check_cancelled(cancel)?;
@@ -44,12 +47,13 @@ impl Projects {
         let Some(saved) = saved.map_err(ProjectsError::Focus)? else {
             return Ok(None);
         };
-        let Some(path) = focused_child(&saved, &config.project_roots, cancel)? else {
+        let Some(path) = focused_child(&saved, &config.project_roots, mounts, cancel)? else {
             return Ok(None);
         };
-        let valid = is_repo(&path);
+        // Linked worktrees use a file for `.git`.
+        let git = local(mounts, &path.join(".git"));
         check_cancelled(cancel)?;
-        Ok(valid.then_some(path))
+        Ok(git?.map(|_| path))
     }
 
     pub fn load_with(home: &Path, config: &ChatConfig) -> Result<Self, ProjectsError> {
@@ -93,6 +97,9 @@ pub enum ProjectsError {
 
     #[error("the project focus file is unusable; remove ~/.aria/project")]
     Focus(#[source] io::Error),
+
+    #[error("the project folder is on a network volume")]
+    Network,
 }
 
 /// What an utterance says about projects.
@@ -128,16 +135,29 @@ fn check_cancelled(cancel: &CancelToken) -> Result<(), ProjectsError> {
     Ok(())
 }
 
+/// The canonical `path`, or `None` when it can't be read.
+fn local(mounts: &Mounts, path: &Path) -> Result<Option<PathBuf>, ProjectsError> {
+    match mounts.canonicalize(path) {
+        Ok(path) => Ok(Some(path)),
+        Err(volume::Error::Io(_)) => Ok(None),
+        Err(volume::Error::Network) => Err(ProjectsError::Network),
+    }
+}
+
 fn focused_child(
     saved: &Path,
     roots: &[PathBuf],
+    mounts: &Mounts,
     cancel: &CancelToken,
 ) -> Result<Option<PathBuf>, ProjectsError> {
     let Some(name) = saved.file_name() else {
         return Ok(None);
     };
+    let readable = local(mounts, saved);
+    check_cancelled(cancel)?;
+    readable?;
     let resolve = |child: &Path| -> Result<Option<PathBuf>, ProjectsError> {
-        let path = child.canonicalize();
+        let path = mounts.canonicalize(child);
         check_cancelled(cancel)?;
         Ok(path.ok().filter(|path| path == saved))
     };
@@ -148,12 +168,23 @@ fn focused_child(
     }
 
     // The saved path omits the symlink's name. Only direct links under a root qualify.
+    let mut skipped_root = false;
     for root in roots {
         let with_root = |source| DiscoverError::Unreadable {
             root: root.clone(),
             source,
         };
-        let entries = std::fs::read_dir(root);
+        let folder = mounts.canonicalize(root);
+        check_cancelled(cancel)?;
+        let folder = match folder {
+            Ok(folder) => folder,
+            Err(volume::Error::Io(error)) => return Err(with_root(error).into()),
+            Err(volume::Error::Network) => {
+                skipped_root = true;
+                continue;
+            }
+        };
+        let entries = std::fs::read_dir(folder);
         check_cancelled(cancel)?;
         for entry in entries.map_err(with_root)? {
             check_cancelled(cancel)?;
@@ -167,6 +198,9 @@ fn focused_child(
             }
         }
         check_cancelled(cancel)?;
+    }
+    if skipped_root {
+        return Err(ProjectsError::Network);
     }
     Ok(None)
 }
@@ -491,12 +525,55 @@ mod tests {
         Focus::on(home, project).store().unwrap();
     }
 
+    fn focused_path(
+        home: &Path,
+        config: &ChatConfig,
+        cancel: &CancelToken,
+    ) -> Result<Option<PathBuf>, ProjectsError> {
+        Projects::focused_path(home, config, &Mounts::load().unwrap(), cancel)
+    }
+
+    #[test]
+    fn a_focused_repo_is_found_without_reading_a_network_volume() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let (code, share) = (base.join("code"), base.join("share"));
+        repo(&code, "Writ");
+        repo(&code, "nested/Hevy");
+        repo(&share, "Aria");
+        let mounts = Mounts::from_network([share.clone()]);
+        let config = ChatConfig {
+            project_roots: vec![share.clone(), code.clone()],
+            ..config(&code)
+        };
+        let focused = |repo: &Path| {
+            save_focus(home.path(), repo);
+            Projects::focused_path(home.path(), &config, &mounts, &CancelToken::never())
+        };
+
+        assert_eq!(
+            focused(&code.join("Writ")).unwrap(),
+            Some(code.join("Writ"))
+        );
+        assert!(matches!(
+            focused(&share.join("Aria")),
+            Err(ProjectsError::Network)
+        ));
+        let nested = code.join("nested/Hevy");
+        assert!(
+            matches!(focused(&nested), Err(ProjectsError::Network)),
+            "only the unread root could still link to it"
+        );
+        std::os::unix::fs::symlink(&nested, code.join("alias")).unwrap();
+        assert_eq!(focused(&nested).unwrap(), Some(nested));
+    }
+
     #[test]
     fn no_focus_needs_no_project_roots_to_be_readable() {
         let home = tempfile::tempdir().unwrap();
         let config = config(&home.path().join("missing"));
         assert_eq!(
-            Projects::focused_path(home.path(), &config, &CancelToken::never()).unwrap(),
+            focused_path(home.path(), &config, &CancelToken::never()).unwrap(),
             None
         );
     }
@@ -511,7 +588,7 @@ mod tests {
         repo(&root, "Wri-t");
         save_focus(home.path(), &worktree);
         let config = config(&root);
-        let focused = || Projects::focused_path(home.path(), &config, &CancelToken::never());
+        let focused = || focused_path(home.path(), &config, &CancelToken::never());
 
         assert_eq!(focused().unwrap(), Some(worktree.canonicalize().unwrap()));
         std::fs::remove_file(worktree.join(".git")).unwrap();
@@ -533,7 +610,7 @@ mod tests {
             panic!("voice discovery missed the linked repo");
         };
         projects.focus(project).store().unwrap();
-        let focused = || Projects::focused_path(home.path(), &config, &CancelToken::never());
+        let focused = || focused_path(home.path(), &config, &CancelToken::never());
 
         assert_eq!(focused().unwrap(), Some(target.canonicalize().unwrap()));
         std::fs::remove_file(link).unwrap();
@@ -552,7 +629,7 @@ mod tests {
         std::os::unix::fs::symlink(outside, original).unwrap();
 
         assert_eq!(
-            Projects::focused_path(home.path(), &config(&root), &CancelToken::never()).unwrap(),
+            focused_path(home.path(), &config(&root), &CancelToken::never()).unwrap(),
             None
         );
     }
@@ -573,11 +650,11 @@ mod tests {
         let cancel = CancelToken::from_fn(move || checks.fetch_add(1, Ordering::Relaxed) >= 10);
 
         assert!(matches!(
-            Projects::focused_path(home.path(), &config, &cancel),
+            focused_path(home.path(), &config, &cancel),
             Err(ProjectsError::Cancelled)
         ));
         assert_eq!(
-            Projects::focused_path(home.path(), &config, &CancelToken::never()).unwrap(),
+            focused_path(home.path(), &config, &CancelToken::never()).unwrap(),
             None
         );
     }

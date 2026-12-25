@@ -41,9 +41,8 @@ impl From<&ResolveError> for RpcErrorCode {
                 Self::Internal
             }
             ResolveError::Settings(_) => Self::SettingsInvalid,
-            ResolveError::Projects(ProjectsError::Discover(_)) | ResolveError::Directory(_) => {
-                Self::InvalidRequest
-            }
+            ResolveError::Projects(ProjectsError::Discover(_) | ProjectsError::Network)
+            | ResolveError::Directory(_) => Self::InvalidRequest,
         }
     }
 }

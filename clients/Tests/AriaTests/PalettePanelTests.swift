@@ -26,14 +26,44 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertEqual(editor.selectedRange, NSRange(location: 1, length: 2))
     }
 
-    func testThePaletteTakesApplicationFocusForDictation() throws {
+    private func withPanel(
+        pressed: @escaping @MainActor (NSEvent) -> Bool = { _ in false }, _ check: (NSWindow) throws -> Void
+    ) throws {
         let existing = Set(NSApp.windows.map(\.windowNumber))
-        let palette = PalettePanel(resignedKey: {}, pressed: { _ in false }, followsPointer: { _ in })
+        let palette = PalettePanel(resignedKey: {}, pressed: pressed, followsPointer: { _ in })
         try withExtendedLifetime(palette) {
-            let window = try XCTUnwrap(
-                NSApp.windows.first { !existing.contains($0.windowNumber) && !($0 is PaletteShadow) })
+            try check(
+                XCTUnwrap(
+                    NSApp.windows.first { !existing.contains($0.windowNumber) && !($0 is PaletteShadow) }))
+        }
+    }
+
+    func testThePaletteTakesApplicationFocusForDictation() throws {
+        try withPanel { window in
             XCTAssertTrue(window.canBecomeKey)
             XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
+        }
+    }
+
+    func testAnInputMethodKeepsTabWhileItComposes() throws {
+        var presses = 0
+        let pressed: @MainActor (NSEvent) -> Bool = { _ in
+            presses += 1
+            return true
+        }
+        try withPanel(pressed: pressed) { window in
+            let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+            window.contentView?.addSubview(editor)
+            XCTAssertTrue(window.makeFirstResponder(editor))
+            let tab = Self.key("\t", [])
+            editor.setMarkedText(
+                "か", selectedRange: NSRange(location: 1, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: 0))
+            window.sendEvent(tab)
+            XCTAssertEqual(presses, 0)
+            editor.unmarkText()
+            window.sendEvent(tab)
+            XCTAssertEqual(presses, 1)
         }
     }
 

@@ -30,6 +30,8 @@ final class PaletteController: ObservableObject {
     private(set) var phonePairing: PhonePairing?
     /// Lists the devices only while the palette lists the microphones.
     let microphones = Microphones()
+    var listSkills: () async throws -> [ChatGuide] = ChatClient.listChatSkills
+    var tabMovesFocus: @MainActor () -> Bool = { NSApplication.shared.isFullKeyboardAccessEnabled }
 
     private let prompts: PromptHotkeys
     private let ask: PressController
@@ -62,6 +64,7 @@ final class PaletteController: ObservableObject {
     private var entriesChange: AnyCancellable?
     private var openedEntryChange: AnyCancellable?
     private var filterChange: AnyCancellable?
+    private var commandSearchChange: AnyCancellable?
     private var pageChange: AnyCancellable?
     private var replyChange: AnyCancellable?
     private var promptsChange: AnyCancellable?
@@ -81,6 +84,7 @@ final class PaletteController: ObservableObject {
     /// Reads the prompt Edit Prompt opens.
     private var editing: Task<Void, Never>?
     private var namingAssistants: Task<Void, Never>?
+    private var loadingSkills: Task<Void, Never>?
     @Published private var dictionaryEdit: Task<Void, Never>?
 
     init(
@@ -195,6 +199,13 @@ final class PaletteController: ObservableObject {
             .map { ($0.query, $0.section) }
             .removeDuplicates(by: ==)
             .sink { [weak self] query, section in self?.history.filter(query: query, section: section) }
+        commandSearchChange =
+            $model
+            .map(\.commandSearch.searchesCommandsOnly)
+            .removeDuplicates()
+            .sink { [weak self] isSearching in
+                if isSearching, self?.model.skillLoad == .failed { self?.loadSkills() }
+            }
     }
 
     func track(_ settings: DaemonSettings) {
@@ -231,8 +242,10 @@ final class PaletteController: ObservableObject {
         assistantChange = settings.$assistantName
             .removeDuplicates()
             .sink { [weak self] name in
-                self?.unsearchedChat = nil
-                self?.model.assistantName = name
+                guard let self else { return }
+                unsearchedChat = nil
+                model.assistantName = name
+                if panel.isVisible { loadSkills() }
             }
         modelChange = settings.$snapshot
             .compactMap { [weak settings] _ in settings?.confirmed.map(ModelCatalog.Selection.init) }
@@ -564,6 +577,8 @@ final class PaletteController: ObservableObject {
 
     var returnTitle: String? { decisions.returnTitle(typingInto: frontApp?.localizedName) }
 
+    var tabChoosesSelected: Bool { decisions.tabChoosesSelected }
+
     /// Opens the selected entry's thread. Returns whether there was one to open.
     func expandThread() -> Bool {
         guard let entry = model.threadEntry, !model.isThreadOpen(of: entry.id) else { return false }
@@ -651,6 +666,7 @@ final class PaletteController: ObservableObject {
         case .copyText(let text): history.copy(text: text)
         case .copyTranscript: history.copy(text: systemTranscription.transcript.text)
         case .runPrompt(let entry): model.attach(entry)
+        case .useInChat(let guide): model.use(guide)
         case .transcribeAgain: history.regenerate()
         case .rename(let entry): model.startRenaming(entry)
         case .renameChat(let key): model.startRenaming(key)
@@ -788,10 +804,20 @@ final class PaletteController: ObservableObject {
             toggleMenu()
             return true
         }
-        guard let action = actions.first(where: { $0.key.matches(event) }) else { return false }
-        // Swallowed, not passed on: a held ⌘⌫ would remove the next listed word once an edit lands.
-        if action.isEnabled, !event.isARepeat { perform(action) }
-        return true
+        if let action = actions.first(where: { $0.key.matches(event) }) {
+            // Swallowed, not passed on: a held ⌘⌫ would remove the next listed word once an edit lands.
+            if action.isEnabled, !event.isARepeat { perform(action) }
+            return true
+        }
+        guard PaletteKey.tab.matches(event), model.page == .commands, !model.isRenaming else { return false }
+        // Else a held Tab would go on past the chip it added and move the focus out of the field.
+        if event.isARepeat || dictation.phase.takesKeys { return true }
+        if tabChoosesSelected {
+            chooseSelected()
+            return true
+        }
+        // Passed on, Tab selects what was typed, or leaves the field when Keyboard navigation is on.
+        return model.selected == nil || !tabMovesFocus()
     }
 
     private func pressMenu(_ event: NSEvent, at index: Int) -> Bool {
@@ -996,6 +1022,7 @@ final class PaletteController: ObservableObject {
         chatDeletion = nil
         changingServer = nil
         chats.close()
+        loadingSkills?.cancel()
         panel.hide(returningTo: returningFocus ? frontApp : nil)
         history.close()
     }
@@ -1035,6 +1062,8 @@ final class PaletteController: ObservableObject {
         unsaved.spawnRefresh()
         nameAssistants()
         readDictionary()
+        // Read before `/` is typed, so a skill is usually listed by the time its name is.
+        loadSkills()
         panel.show(
             PaletteView(
                 controller: self, systemTranscription: systemTranscription, setup: setup, history: history,
@@ -1050,6 +1079,22 @@ final class PaletteController: ObservableObject {
                 let words = try? await VocabularyClient.words()
                 readAgain = model.read(dictionary: words, request: request)
             } while readAgain
+        }
+    }
+
+    private func loadSkills() {
+        loadingSkills?.cancel()
+        loadingSkills = Task {
+            model.startSkillLoad()
+            do {
+                let skills = try await listSkills()
+                guard !Task.isCancelled else { return }
+                model.replace(skills: skills)
+            } catch {
+                guard !Task.isCancelled else { return }
+                log.error("Listing the skills failed: \(String(describing: error), privacy: .private)")
+                model.failSkillLoad()
+            }
         }
     }
 

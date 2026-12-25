@@ -52,10 +52,13 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
         withoutHistory.replace(isSystemTranscriptionRunning: true)
         withHistory.replace(isSystemTranscriptionRunning: true)
 
-        for model in [withoutHistory, withHistory] {
-            XCTAssertEqual(model.items.first?.command?.action, .showLiveTranscript)
-            XCTAssertEqual(model.items[1], .unsaved(unsaved))
-            XCTAssertEqual(model.items.filter { $0.command?.action == .showLiveTranscript }.count, 1)
+        for var model in [withoutHistory, withHistory] {
+            for query in ["", "transcript"] {
+                model.query = query
+                XCTAssertEqual(model.items.first?.command?.action, .showLiveTranscript)
+                XCTAssertEqual(model.items[1], .unsaved(unsaved))
+                XCTAssertEqual(model.items.filter { $0.command?.action == .showLiveTranscript }.count, 1)
+            }
         }
     }
 

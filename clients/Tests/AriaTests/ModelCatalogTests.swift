@@ -283,6 +283,7 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertFalse(palette.escape())
         XCTAssertEqual(palette.selected?.command?.title, "sonnet")
         XCTAssertFalse(palette.escape())
+        XCTAssertEqual(palette.query, "model")
         XCTAssertEqual(palette.selected?.command?.action, .listModels)
         palette.listModels(selection: selection)
         palette.receive(fast, from: visit)

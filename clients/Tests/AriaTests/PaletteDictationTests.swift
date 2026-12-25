@@ -18,12 +18,8 @@ final class PaletteDictationTests: XCTestCase {
         stop: @escaping @MainActor (UInt64) async throws -> Void = { _ in XCTFail("Nothing asked to stop") },
         latePresses: @escaping @MainActor () async -> Void = {}
     ) -> PaletteController {
-        let app = AppDelegate()
-        return PaletteController(
-            prompts: app.promptHotkeys, ask: ask ?? app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
-            history: app.history, chats: chats ?? app.chats, unsaved: app.unsavedTranscripts, events: DaemonEvents(),
-            setup: app.setupStatus, settingsHealth: app.settingsHealth, announcements: app.announcements,
-            openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {},
+        .stub(
+            chats: chats, ask: ask,
             dictation: PaletteDictation(effects: .init(record: record, stop: stop, latePresses: latePresses)))
     }
 
@@ -110,21 +106,42 @@ final class PaletteDictationTests: XCTestCase {
         try await waitForViews { controller.inputButton == .sendFollowUp }
     }
 
-    func testAHeldReturnActsOnceButStillTypesNewLinesInAPrompt() throws {
-        func pressReturn(_ characters: String, isRepeat: Bool) throws -> NSEvent {
-            try XCTUnwrap(
-                NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
-                    characters: characters, charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: 36))
-        }
+    func testAHeldReturnActsOnceButStillTypesNewLinesInAPrompt() {
         let controller = palette(chats: openChat(), record: { _, _ in Self.heard })
         controller.model.openChat()
         for key in ["\r", "\u{3}"] {
-            XCTAssertFalse(controller.press(try pressReturn(key, isRepeat: false)), "the field takes it")
-            XCTAssertTrue(controller.press(try pressReturn(key, isRepeat: true)))
+            XCTAssertFalse(controller.press(Self.key(key, [], code: 36)), "the field takes it")
+            XCTAssertTrue(controller.press(Self.key(key, [], code: 36, isRepeat: true)))
         }
         controller.model.open(PromptDraft(instructions: "Summarize", kind: .compose), replacing: true)
-        XCTAssertFalse(controller.press(try pressReturn("\r", isRepeat: true)))
+        XCTAssertFalse(controller.press(Self.key("\r", [], code: 36, isRepeat: true)))
+    }
+
+    func testTabLeavesTheRecordingAloneOnEveryRowItPicks() async {
+        let prompt = Aria_Daemon_V1_Prompt.stub(file: "/Polish.md")
+        let entry = HistoryItem(id: 1, created: .distantPast, text: "Hello", status: .success)
+        let rows = [
+            ("prompt:\(prompt.id)", false), (PaletteCommand.chooseMicrophone.id, false),
+            (PaletteItem.entry(entry).id, true),
+        ]
+        for (row, keepsHistory) in rows {
+            let gate = Gate()
+            let controller = palette(record: recording(42, until: gate))
+            controller.tabMovesFocus = { true }
+            controller.model.reset(prompts: [prompt], isSystemTranscriptionRunning: false)
+            controller.model.keepsHistory = keepsHistory
+            controller.model.replace(history: .init(query: "", section: nil, items: [entry]))
+            controller.toggleDictation()
+            await gate.reached()
+            controller.model.select(row)
+            XCTAssertEqual(controller.model.selected?.id, row)
+            XCTAssertTrue(controller.press(Self.key("\t", [])), row)
+            XCTAssertEqual(controller.dictation.phase, .recording(42, by: .palette), row)
+            XCTAssertNil(controller.model.listing)
+            XCTAssertNil(controller.model.input)
+            controller.dictation.cancel()
+            gate.open()
+        }
     }
 
     func testAPauseStopsOfferingStopWhileAriaTranscribes() async throws {

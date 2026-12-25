@@ -27,6 +27,7 @@ use aria_platform::delivery::{
     DeliveryError, DeliveryFactory, DeliveryOutcome, OutputMode, PlatformTextDelivery,
     TargetPolicy, TextDelivery,
 };
+use aria_platform::volume::{self, Mounts};
 use aria_primitives::error_chain;
 use aria_primitives::private_fs::{PrivateDirectoryError, prepare_directory};
 use aria_provider::ProviderError;
@@ -280,10 +281,9 @@ impl ChatRuntime {
         };
         let names = cli.skill_names(
             || {
-                let config = load_chat(&settings);
-                let focused = Projects::focused_path(&self.home, &config, cancel)
-                    .map_err(ResolveError::Projects)?;
-                self.resolve_workdir(&config, focused.as_deref())
+                let mounts = Mounts::load()
+                    .map_err(|error| ResolveError::Directory(std::io::Error::other(error)))?;
+                self.skills_workdir(&load_chat(&settings), &mounts, cancel)
             },
             cancel,
         )?;
@@ -291,6 +291,30 @@ impl ChatRuntime {
             return Err(ResolveError::Cancelled);
         }
         Ok((assistant_id, names))
+    }
+
+    /// Like the folder a new chat takes, but refused unread on a network volume. A hung mount
+    /// would block the listing past any cancel.
+    fn skills_workdir(
+        &self,
+        config: &ChatConfig,
+        mounts: &Mounts,
+        cancel: &CancelToken,
+    ) -> Result<PathBuf, ResolveError> {
+        let focused = Projects::focused_path(&self.home, config, mounts, cancel)
+            .map_err(ResolveError::Projects)?;
+        let folder = focused
+            .as_deref()
+            .or(config.workdir.as_deref())
+            .map(|path| mounts.canonicalize(path))
+            .transpose()
+            .map_err(|error| {
+                ResolveError::Directory(match error {
+                    volume::Error::Io(error) => error,
+                    volume::Error::Network => std::io::Error::other(error),
+                })
+            })?;
+        self.resolve_workdir(config, folder.as_deref())
     }
 
     pub(in crate::daemon) fn model_group(
@@ -4614,6 +4638,30 @@ esac
                 (id, vec![])
             );
         }
+    }
+
+    #[test]
+    fn listing_skills_refuses_a_network_folder_that_chats_still_use() {
+        let home = tempfile::tempdir().unwrap();
+        let share = home.path().canonicalize().unwrap().join("share");
+        std::fs::create_dir(&share).unwrap();
+        std::fs::create_dir(home.path().join(".aria")).unwrap();
+        std::fs::write(
+            home.path().join(".aria/settings.toml"),
+            "[assistant]\nid = 'claude-code'\nworkdir = '~/share'\n",
+        )
+        .unwrap();
+        let (runtime, _) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let workdir = |mounts: Mounts| {
+            runtime.skills_workdir(&runtime.chat_config(), &mounts, &CancelToken::never())
+        };
+
+        assert_eq!(workdir(Mounts::load().unwrap()).unwrap(), share);
+        assert!(matches!(
+            workdir(Mounts::from_network([share.clone()])),
+            Err(ResolveError::Directory(_))
+        ));
+        assert_eq!(runtime.resolve_target().unwrap().workdir, share);
     }
 
     #[test]

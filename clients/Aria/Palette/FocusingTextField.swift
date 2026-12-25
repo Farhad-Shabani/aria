@@ -58,6 +58,8 @@ final class FocusingTextField: NSTextField {
                     .foregroundColor: hintColor, .font: font ?? .preferredFont(forTextStyle: .body),
                 ])
         }
+        // An open field editor keeps the placeholder it started with.
+        if let editor = currentEditor() { _ = cell?.setUpFieldEditorAttributes(editor) }
     }
 
     override init(frame: NSRect) {

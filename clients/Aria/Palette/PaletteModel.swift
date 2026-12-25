@@ -38,7 +38,6 @@ struct PaletteModel: Equatable {
         didSet {
             menuIndex = nil
             visit.number += 1
-            if page == .commands, !skills.isEmpty { replace(skills: []) }
         }
     }
     /// One showing of a page. Showing any page, even the same one again,
@@ -52,7 +51,6 @@ struct PaletteModel: Equatable {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
-            if !commandSearch.searchesCommandsOnly { skills = [] }
             matchWords()
             if listing == .models {
                 modelSaveFailure = nil
@@ -106,7 +104,7 @@ struct PaletteModel: Equatable {
     private struct Attachment: Equatable {
         let entry: HistoryItem
         let query: String
-        let listing: Listing?
+        let openList: OpenList?
     }
     private var attachment: Attachment?
     /// The entry a prompt runs on, shown as a chip in the search field. The
@@ -119,8 +117,14 @@ struct PaletteModel: Equatable {
         case chat(ChatGuide)
     }
 
+    private struct OpenList: Equatable {
+        let listing: Listing
+        /// Esc brings it back.
+        let replacedSearch: String
+    }
+    private var openList: OpenList?
     /// The one list the page holds in place of the commands and history.
-    private(set) var listing: Listing?
+    var listing: Listing? { openList?.listing }
     var isListingMicrophones: Bool { listing == .microphones }
     private var catalog: ModelCatalog?
     private var modelItems: [PaletteItem] = []
@@ -175,13 +179,17 @@ struct PaletteModel: Equatable {
     /// New Prompt shows while the prompts are under the daemon's limit.
     var canAddPrompt = false
     var assistantName: String? {
-        didSet { if assistantName != oldValue { skills = [] } }
+        didSet { if assistantName != oldValue { clearSkills() } }
     }
     var assistantNames: [Aria_Daemon_V1_AssistantId: String] = [:]
     /// The steps left in Finish Setting Up Aria.
     private(set) var setupSteps = 0
     var announcement: ReleaseAnnouncement?
     private var upgradeCommand: PaletteCommand?
+    enum SkillLoad {
+        case idle, loading, failed
+    }
+    private(set) var skillLoad = SkillLoad.idle
     private var prompts: [PaletteCommand] = []
     private var skills: [PaletteCommand] = []
     private var microphones: [PaletteCommand] = []
@@ -202,7 +210,7 @@ struct PaletteModel: Equatable {
         followsPointer = false
         self.isSystemTranscriptionRunning = isSystemTranscriptionRunning
         page = .commands
-        listing = nil
+        openList = nil
         clearModels()
         query = ""
         selectedIndex = 0
@@ -217,6 +225,7 @@ struct PaletteModel: Equatable {
         dictionaryNotice = nil
         dropThread()
         leaveChat()
+        clearSkills()
     }
 
     mutating func beginDictionaryRead() -> Int {
@@ -345,22 +354,25 @@ struct PaletteModel: Equatable {
         isLive(entry) && entry.title == nil && entry.text.isEmpty ? "Transcribing…" : nil
     }
 
+    private mutating func replaceSearch(with listing: Listing) {
+        openList = OpenList(listing: listing, replacedSearch: query)
+        query = ""
+    }
+
     /// Lists the microphone choices, with the chosen one selected.
     mutating func listMicrophones() {
-        listing = .microphones
-        query = ""
+        replaceSearch(with: .microphones)
         selectedIndex = microphones.firstIndex(where: \.isChosen) ?? 0
     }
 
     mutating func listModels(selection: ModelCatalog.Selection?) {
         visit.number += 1
-        listing = .models
         catalog = ModelCatalog(selection: selection)
         modelItems = []
         isLoadingModels = true
         modelDiscoveryFailure = nil
         modelSaveFailure = nil
-        query = ""
+        replaceSearch(with: .models)
         selectedIndex = 0
     }
 
@@ -409,15 +421,19 @@ struct PaletteModel: Equatable {
 
     /// Lists your dictionary's words, the first selected.
     mutating func listDictionary() {
-        listing = .dictionary
-        query = ""
+        replaceSearch(with: .dictionary)
         matchWords()
         selectedIndex = 0
     }
 
     private mutating func reselect(_ id: PaletteItem.ID?) {
-        selectedIndex = items.firstIndex { $0.id == id } ?? min(selectedIndex, max(items.count - 1, 0))
-        menuIndex = nil
+        let items = items
+        if let index = items.firstIndex(where: { $0.id == id }) {
+            selectedIndex = index
+        } else {
+            selectedIndex = min(selectedIndex, max(items.count - 1, 0))
+            menuIndex = nil
+        }
     }
 
     /// Shows `draft`, unless a draft for the same prompt is kept and `replacing` is off. Any other
@@ -484,8 +500,8 @@ struct PaletteModel: Equatable {
 
     mutating func attach(_ entry: HistoryItem) {
         guard canAttach else { return }
-        attachment = Attachment(entry: entry, query: query, listing: listing)
-        listing = nil
+        attachment = Attachment(entry: entry, query: query, openList: openList)
+        openList = nil
         dropThread()
         page = .commands
         query = ""
@@ -495,7 +511,7 @@ struct PaletteModel: Equatable {
     private mutating func detach() {
         guard let attachment else { return }
         self.attachment = nil
-        listing = attachment.listing
+        openList = attachment.openList
         query = attachment.query
         let row = Self.historyRow(attachment.entry).id
         selectedIndex = items.firstIndex { $0.id == row } ?? restingIndex
@@ -538,16 +554,29 @@ struct PaletteModel: Equatable {
     }
 
     mutating func use(_ guide: ChatGuide) {
-        listing = .chat(guide)
-        query = ""
+        replaceSearch(with: .chat(guide))
     }
 
     mutating func finishChatDraft() {
-        listing = nil
+        openList = nil
         query = ""
     }
 
+    mutating func startSkillLoad() {
+        skillLoad = .loading
+    }
+
+    mutating func failSkillLoad() {
+        skillLoad = .failed
+    }
+
+    private mutating func clearSkills() {
+        skills = []
+        skillLoad = .idle
+    }
+
     mutating func replace(skills: [ChatGuide]) {
+        skillLoad = .idle
         keepingSelection { model in model.skills = skills.map { .useGuide($0) } }
     }
 
@@ -628,9 +657,13 @@ struct PaletteModel: Equatable {
         guard !isShowingHistoryFirst else {
             return (isSystemTranscriptionRunning ? [.command(.liveTranscript)] : []) + unsaved + entries
         }
-        let commands = commands.map(PaletteItem.command)
-        let live = commands.prefix { $0.command?.action == .showLiveTranscript }
-        var rows = Array(live) + unsaved + commands.dropFirst(live.count) + entries
+        var commands = commands.map(PaletteItem.command)
+        var rows: [PaletteItem] = []
+        // The unsaved rows go under the running session's, however well other commands match.
+        if let live = commands.firstIndex(where: { $0.command?.action == .showLiveTranscript }) {
+            rows.append(commands.remove(at: live))
+        }
+        rows += unsaved + commands + entries
         if let newChat { rows.append(.command(newChat)) }
         return rows
     }
@@ -984,21 +1017,17 @@ struct PaletteModel: Equatable {
             query = ""
             return false
         }
-        if let listing {
-            self.listing = nil
-            let command: PaletteCommand
-            switch listing {
-            case .chat:
-                query = "/"
-                return false
+        if let openList {
+            self.openList = nil
+            query = openList.replacedSearch
+            switch openList.listing {
+            case .chat(let guide): selectCommand { $0.adds(guide) }
             case .models:
                 clearModels()
-                command = .chooseAssistantModel
-            case .microphones: command = .chooseMicrophone
-            case .dictionary: command = .dictionary
+                selectCommand { $0.action == .listModels }
+            case .microphones: selectCommand { $0.action == .listMicrophones }
+            case .dictionary: selectCommand { $0.action == .listDictionary }
             }
-            let row = PaletteItem.command(command).id
-            selectedIndex = items.firstIndex { $0.id == row } ?? 0
             return false
         }
         if input != nil {
@@ -1011,6 +1040,10 @@ struct PaletteModel: Equatable {
             return false
         }
         return true
+    }
+
+    private mutating func selectCommand(where isMatch: (PaletteCommand) -> Bool) {
+        selectedIndex = items.firstIndex { $0.command.map(isMatch) == true } ?? restingIndex
     }
 
     private static func commands(for prompts: [Aria_Daemon_V1_Prompt]) -> [PaletteCommand] {

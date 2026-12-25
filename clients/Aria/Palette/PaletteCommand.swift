@@ -26,6 +26,18 @@ struct PaletteCommand: Equatable, Identifiable {
         case listDictionary
         /// A word your dictionary lists. ⌘⌫ removes it.
         case listedWord(String)
+
+        /// Whether it only adds a chip to the search field and leaves the keys there. Tab runs
+        /// these, so none may send, record, save, or close the palette.
+        var addsChip: Bool {
+            switch self {
+            case .useGuide, .showHistory, .listMicrophones, .listModels, .listDictionary: true
+            case .showLiveTranscript, .startTranscription, .startDictation, .startAsk, .startChat, .runPrompt,
+                .openSettings, .openSetup, .showPhonePairing, .chooseModel, .useMicrophone, .clearHistory,
+                .newPrompt, .runOneOff, .addWord, .listedWord:
+                false
+            }
+        }
     }
 
     let id: String
@@ -84,6 +96,10 @@ struct PaletteCommand: Equatable, Identifiable {
         return PaletteCommand(
             id: id, title: guide.name, symbol: guide.symbol, number: nil, chord: nil,
             detail: detail, action: .useGuide(guide))
+    }
+    func adds(_ guide: ChatGuide) -> Bool {
+        if case .prompt(let promptID, _) = guide, action == .runPrompt(id: promptID) { return true }
+        return id == Self.useGuide(guide).id
     }
     static func history(_ section: HistorySection) -> PaletteCommand {
         PaletteCommand(

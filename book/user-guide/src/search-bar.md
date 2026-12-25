@@ -48,14 +48,17 @@ To keep questions on your computer,
 
 To send with the keyboard, select **Start New Chat** and press **Return**.
 
-To use a saved prompt or personal skill, type `/` and choose one. Then type
-or dictate your message and press **Return**.
+To use a saved prompt or personal skill:
+
+1. Type `/` and part of its name.
+2. Select it and press **⇥**.
+3. Type or dictate your message, then press **Return**.
 
 Unlike a [prompt shortcut](./prompts.md#use-a-prompt), a prompt in chat
 doesn't limit [access to project files](./privacy.md#chats).
 
-<aria-window view="home" query="/draft Thank Sam for the update"
-  label="The draft skill and the message on one line."></aria-window>
+<aria-window view="home" query="/draft"
+  label="Typing /draft selects the draft skill. Tab or Return uses it."></aria-window>
 
 ## Act on an entry
 

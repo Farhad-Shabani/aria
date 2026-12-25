@@ -7,15 +7,9 @@ struct PaletteCommandsPage: View {
     @ObservedObject var unsaved: UnsavedTranscripts
     @ObservedObject var chats: Chats
     @ObservedObject var microphones: Microphones
-    var listSkills: () async throws -> [ChatGuide] = ChatClient.listChatSkills
     var announce: @MainActor (String) -> Void = NSAccessibility.announce
     @State private var announcedID: String?
-    @State private var skillLoad = SkillLoad.idle
-
-    private enum SkillLoad {
-        case idle, loading
-        case failed(String)
-    }
+    private static let skillLoadFailure = "Couldn’t load skills. Retype / to try again."
 
     var body: some View {
         PaletteBars {
@@ -71,8 +65,11 @@ struct PaletteCommandsPage: View {
                         if !actions.isEmpty {
                             BarDivider()
                         }
-                        PaletteFooterButton(title: primaryAction, key: .return) { controller.chooseSelected() }
-                            .disabled(!controller.canChooseSelected)
+                        PaletteFooterButton(
+                            title: primaryAction, key: .return,
+                            alternateKey: controller.tabChoosesSelected ? .tab : nil
+                        ) { controller.chooseSelected() }
+                        .disabled(!controller.canChooseSelected)
                     }
                 }
             }
@@ -121,6 +118,15 @@ struct PaletteCommandsPage: View {
         .onChange(of: controller.model.modelSaveFailure) { _, failure in
             if let failure { announce(failure.message) }
         }
+        .onChange(of: controller.model.skillLoad) { _, load in
+            guard load == .failed, controller.model.commandSearch.searchesCommandsOnly else { return }
+            announce(Self.skillLoadFailure)
+        }
+        .onChange(of: controller.model.chatGuide) { _, guide in
+            // The list empties, so no selected row speaks for the chip.
+            guard let guide else { return }
+            announce("\(PaletteItem.command(.useGuide(guide)).spokenTitle). \(placeholder)")
+        }
         .onChange(of: unsaved.listFailure) { _, failure in
             if let failure { announce(failure) }
         }
@@ -135,34 +141,10 @@ struct PaletteCommandsPage: View {
         .task(id: controller.model.isListingMicrophones) {
             if controller.model.isListingMicrophones { await microphones.run() }
         }
-        .task(id: skillSearch) { await loadSkills() }
         .task(id: controller.model.catalogVisit) {
             if let visit = controller.model.catalogVisit, controller.model.isLoadingModels {
                 await controller.loadModels(from: visit)
             }
-        }
-    }
-
-    private var skillSearch: String? {
-        controller.model.commandSearch.searchesCommandsOnly ? controller.model.assistantName ?? "" : nil
-    }
-
-    private func loadSkills() async {
-        guard skillSearch != nil else {
-            skillLoad = .idle
-            return
-        }
-        skillLoad = .loading
-        do {
-            let skills = try await listSkills()
-            guard !Task.isCancelled else { return }
-            controller.model.replace(skills: skills)
-            skillLoad = .idle
-        } catch {
-            guard !Task.isCancelled else { return }
-            let message = "Couldn’t load skills. Reopen / to retry."
-            skillLoad = .failed(message)
-            announce(message)
         }
     }
 
@@ -182,13 +164,13 @@ struct PaletteCommandsPage: View {
                     .accessibilityLabel("Prompt input: \(input.name)")
             } else if controller.model.isListingMicrophones {
                 PaletteTag(title: SettingsRow.microphone.title, symbol: PaletteCommand.chooseMicrophone.symbol)
-                    .help("Esc shows everything again.")
+                    .help("Esc goes back.")
             } else if controller.model.listing == .models {
                 PaletteTag(title: "Model", symbol: PaletteCommand.chooseAssistantModel.symbol)
-                    .help("Esc shows everything again.")
+                    .help("Esc goes back.")
             } else if controller.model.listing == .dictionary {
                 PaletteTag(title: "Dictionary", symbol: PaletteCommand.dictionary.symbol)
-                    .help("Esc shows everything again.")
+                    .help("Esc goes back.")
             } else if let section = controller.model.section {
                 PaletteTag(title: section.title, symbol: nil)
                     .help("Esc shows everything again.")
@@ -238,7 +220,9 @@ struct PaletteCommandsPage: View {
                 if controller.model.items.isEmpty && (!controller.model.searchesHistory || !history.isLoading) {
                     if controller.model.chatGuide != nil {
                         ContentUnavailableView("Type a Message", systemImage: "bubble.left")
-                    } else if case .loading = skillLoad {
+                    } else if controller.model.commandSearch.searchesCommandsOnly,
+                        controller.model.skillLoad == .loading
+                    {
                         ProgressView("Loading skills…")
                     } else if controller.model.isLoadingModels {
                         ProgressView("Loading models…")
@@ -390,9 +374,9 @@ struct PaletteCommandsPage: View {
         } else if let failure = chats.lastStop?.failure {
             NoticeText(notice: failure)
         } else if controller.model.commandSearch.searchesCommandsOnly {
-            switch skillLoad {
-            case .failed(let message):
-                NoticeText(notice: message)
+            switch controller.model.skillLoad {
+            case .failed:
+                NoticeText(notice: Self.skillLoadFailure)
             case .loading where !controller.model.items.isEmpty:
                 PaletteFooterProgress("Loading skills…")
             case .loading, .idle:
