@@ -329,10 +329,12 @@ impl Phase<'_> {
         lock(&self.interrupt.router.failure).take()
     }
 
-    /// The work never started, so the line describing it is wiped.
-    pub(crate) fn erase(&mut self) {
+    /// There is one microphone. This run ended the recording already on it,
+    /// so it never listened to anything, whatever its line says.
+    pub(crate) fn stopped_another(&mut self) {
         self.disarm();
         self.activity.erase();
+        eprintln!("stopped the recording already running");
     }
 
     /// The work is over. Hands the terminal back, disarms the press and

@@ -9,15 +9,16 @@ final class FocusingTextField: NSTextField {
         didSet { if hint != oldValue { refreshHint() } }
     }
 
-    var isDictating = false {
-        didSet { refreshHint() }
+    private var isDictating = false {
+        didSet { if isDictating != oldValue { refreshHint() } }
     }
 
     private var hintColor = NSColor.placeholderTextColor {
         didSet { if hintColor != oldValue { refreshHint() } }
     }
 
-    func setHint(_ text: String, in environment: EnvironmentValues) {
+    func setHint(_ text: String, in environment: EnvironmentValues, isDictating: Bool) {
+        self.isDictating = isDictating && currentEditor() != nil
         hintColor = NSColor(PaneInk.placeholder.resolve(in: environment))
         hint = text
     }
@@ -76,9 +77,19 @@ final class FocusingTextField: NSTextField {
         super.init(coder: coder)
     }
 
+    func updateText(_ text: String) {
+        guard stringValue != text else { return }
+        stringValue = text
+        moveCaretToEnd()
+    }
+
     func restoreFocus() {
         guard currentEditor() == nil, let window else { return }
         window.makeFirstResponder(self)
+        moveCaretToEnd()
+    }
+
+    private func moveCaretToEnd() {
         currentEditor()?.selectedRange = NSRange(location: stringValue.utf16.count, length: 0)
     }
 

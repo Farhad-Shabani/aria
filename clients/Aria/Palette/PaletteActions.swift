@@ -26,6 +26,7 @@ struct PaletteActions {
     var isEditingDictionary = false
     /// One save or discard of an unsaved transcript at a time.
     var isChangingUnsaved = false
+    var dictation = PaletteDictation.Phase.idle
 
     var all: [PaletteAction] {
         guard !model.isRenaming else { return [] }
@@ -150,6 +151,8 @@ struct PaletteActions {
     }
 
     enum FollowUpReturn: Equatable {
+        /// Stops the recording into the follow-up field.
+        case dictation
         /// Sends the follow-up in the chat on screen.
         case send
         /// Starts a chat that quotes the text on screen, from history entry `entry`.
@@ -160,6 +163,7 @@ struct PaletteActions {
     /// What Return does on a page with a follow-up field. With something typed it sends or starts
     /// a chat. Otherwise it types the focused text.
     var followUpReturn: FollowUpReturn? {
+        if dictation.takesKeys { return .dictation }
         let isTyped = !model.followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         switch model.page {
         case .chat:
@@ -242,6 +246,31 @@ struct PaletteActions {
         }
     }
 
+    enum InputButton: Equatable {
+        case dictation
+        case startChat(PaletteCommand)
+        case sendFollowUp
+    }
+
+    var inputButton: InputButton? {
+        // A chat can stop taking follow-ups mid-recording, which still needs its stop button.
+        if dictation.takesKeys { return .dictation }
+        guard let button = restingInputButton else { return nil }
+        return dictation == .idle ? button : .dictation
+    }
+
+    private var restingInputButton: InputButton? {
+        switch model.page {
+        case .commands:
+            return model.canDictate ? .dictation : model.sendCommand.map(InputButton.startChat)
+        case .chat:
+            guard case .on? = askField, !model.isRenaming else { return nil }
+            return model.canDictate ? .dictation : .sendFollowUp
+        case .entry, .liveTranscript, .phonePairing, .prompt, .result, .unsaved:
+            return nil
+        }
+    }
+
     private func askField(quoting quote: Quote) -> AskField {
         quote.fits ? .on(hint: "Ask about this \(quote.source.rawValue)") : .off(hint: "Too long to ask about")
     }
@@ -249,12 +278,14 @@ struct PaletteActions {
     func returnTitle(typingInto app: String?) -> String? {
         if model.page == .chat || model.page == .entry || model.page == .result {
             return switch followUpReturn {
+            case .dictation?: dictation.title
             case .send?: "Send"
             case .start?: "Ask"
             case .type?: app.map { "Type into \($0)" }
             case nil: nil
             }
         }
+        if dictation.takesKeys { return dictation.title }
         return switch model.selected {
         case .command(let command):
             switch command.action {

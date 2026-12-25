@@ -46,16 +46,12 @@ enum ReturnAction {
 fn press_action(press: Press, dictation: Option<ActiveDictation>) -> PressAction {
     match press {
         Press::Tap => match dictation {
-            Some(dictation)
-                if dictation.stop_mode() == StopMode::Manual
-                    && dictation.is_recording()
-                    && !dictation.is_ending() =>
-            {
+            Some(dictation) if dictation.is_recording() && !dictation.is_ending() => {
                 PressAction::StopRecording(dictation)
             }
             Some(_) | None => PressAction::CancelRunOrDictate,
         },
-        // A hold during a manual recording stops it: admission's toggle.
+        // A hold during a recording stops it: admission's toggle.
         Press::HoldStarted => PressAction::DictateHeld,
         Press::HoldEnded => PressAction::EndHold(HoldEnd::Released),
         Press::HoldCancelled => PressAction::EndHold(HoldEnd::Cancelled),
@@ -369,12 +365,12 @@ mod tests {
 
     use super::*;
 
-    fn manual() -> ActiveDictationBuilder {
-        ActiveDictationBuilder::new(StopMode::Manual)
+    fn active() -> ActiveDictationBuilder {
+        ActiveDictationBuilder::default()
     }
 
     #[test]
-    fn a_tap_stops_only_a_manual_recording_it_can_still_stop() {
+    fn a_tap_stops_any_recording_it_can_still_stop() {
         let tapped = |built: Option<ActiveDictationBuilder>| {
             let built = built.map(ActiveDictationBuilder::build);
             let dictation = built.as_ref().map(|built| built.dictation.clone());
@@ -386,32 +382,25 @@ mod tests {
         };
 
         assert_eq!(
-            tapped(Some(manual().with_recording())),
+            tapped(Some(active().with_recording())),
             "stops the recording"
         );
         assert_eq!(tapped(None), "cancels a run or dictates", "nothing records");
         assert_eq!(
-            tapped(Some(manual())),
+            tapped(Some(active())),
             "cancels a run or dictates",
             "it stopped recording already"
         );
         assert_eq!(
-            tapped(Some(manual().with_recording().with_cancellation())),
+            tapped(Some(active().with_recording().with_cancellation())),
             "cancels a run or dictates",
             "it is ending"
-        );
-        assert_eq!(
-            tapped(Some(
-                ActiveDictationBuilder::new(StopMode::OnSilence).with_recording()
-            )),
-            "cancels a run or dictates",
-            "silence ends it, not a tap"
         );
     }
 
     #[test]
     fn a_hold_dictates_until_it_ends() {
-        let recording = manual().with_recording().build();
+        let recording = active().with_recording().build();
         let dictation = || Some(recording.dictation.clone());
         assert!(matches!(
             press_action(Press::HoldStarted, dictation()),
@@ -429,7 +418,7 @@ mod tests {
 
     #[test]
     fn a_combo_is_broadcast_whatever_dictates() {
-        let recording = manual().with_recording().build();
+        let recording = active().with_recording().build();
 
         assert!(matches!(
             press_action(Press::Combo(Combo::Shift), Some(recording.dictation)),
@@ -443,7 +432,7 @@ mod tests {
 
     #[test]
     fn only_a_return_where_the_text_goes_is_taken() {
-        let typing = manual()
+        let typing = active()
             .with_recording()
             .with_target_process(TYPED_PROCESS)
             .build();
@@ -464,20 +453,12 @@ mod tests {
             let dictation = built.as_ref().map(|built| built.dictation.clone());
             escape_cancelled(dictation, || false) == Some(EscapeCancelled::Dictation)
         };
-        let keyed = || manual().with_escape_cancels();
+        let keyed = || active().with_escape_cancels();
         assert!(takes(Some(keyed().with_recording())));
         assert!(takes(Some(keyed())), "it transcribes or types still");
-        assert!(
-            takes(Some(
-                ActiveDictationBuilder::new(StopMode::OnSilence)
-                    .with_escape_cancels()
-                    .with_recording()
-            )),
-            "the wake word's"
-        );
         assert!(!takes(None), "nothing dictates");
         assert!(
-            !takes(Some(manual().with_recording())),
+            !takes(Some(active().with_recording())),
             "its client owns Escape"
         );
         assert!(
@@ -497,8 +478,8 @@ mod tests {
             asked.set(true);
             true
         };
-        let keyed = manual().with_escape_cancels().with_recording().build();
-        let owned = manual().with_recording().build();
+        let keyed = active().with_escape_cancels().with_recording().build();
+        let owned = active().with_recording().build();
 
         assert_eq!(
             escape_cancelled(Some(keyed.dictation), run),
@@ -528,13 +509,13 @@ mod tests {
             asked.set(true);
             Some(TYPED_PROCESS)
         };
-        let not_typing = manual().with_recording().build();
-        let cancelled = manual()
+        let not_typing = active().with_recording().build();
+        let cancelled = active()
             .with_recording()
             .with_target_process(TYPED_PROCESS)
             .with_cancellation()
             .build();
-        let out_of_time = manual()
+        let out_of_time = active()
             .with_recording()
             .with_target_process(TYPED_PROCESS)
             .with_deadline_passed()

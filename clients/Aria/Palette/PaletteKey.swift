@@ -37,6 +37,7 @@ struct PaletteKey: Equatable {
     /// The search, title, and follow-up fields handle Return themselves. The entry and result
     /// pages match it too, so Return works wherever focus is.
     static let `return` = PaletteKey(character: "\r", modifiers: [], label: "↩")
+    private static let keypadEnter = PaletteKey(character: "\u{3}", modifiers: [], label: "⌅")
 
     /// Caps Lock is held state, not part of the chord.
     static let chordModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
@@ -44,6 +45,10 @@ struct PaletteKey: Equatable {
     let character: Character
     let modifiers: NSEvent.ModifierFlags
     let label: String
+
+    static func submits(_ event: NSEvent) -> Bool {
+        `return`.matches(event) || keypadEnter.matches(event)
+    }
 
     func matches(_ event: NSEvent) -> Bool {
         event.modifierFlags.intersection(Self.chordModifiers) == modifiers

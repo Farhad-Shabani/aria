@@ -35,11 +35,20 @@ enum WindowServerGlass {
     /// A layer that shows what is behind its window. Layers of one `group`
     /// share one capture, so none sees another. Without the private pieces
     /// it is a plain layer, which shows nothing.
-    static func makeBackdrop(group: String) -> CALayer {
+    static func makeBackdrop(group: String, scale: CGFloat = 1) -> CALayer {
         guard let pieces else { return CALayer() }
         let layer = pieces.backdrop.init()
         layer.setValue(true, forKey: "windowServerAware")
         layer.setValue(group, forKey: "groupName")
+        layer.setValue(scale, forKey: "scale")
+        return layer
+    }
+
+    /// Takes the group's capture where this layer sits and draws nothing, so
+    /// the group's later layers don't see what is drawn in between.
+    static func makeCapture(group: String, scale: CGFloat) -> CALayer {
+        let layer = makeBackdrop(group: group, scale: scale)
+        if pieces != nil { layer.setValue(true, forKey: "captureOnly") }
         return layer
     }
 
@@ -125,7 +134,10 @@ enum WindowServerGlass {
             Set(Filter.types).isSubset(of: known)
         else { return nil }
         let probe = backdrop.init()
-        let setters = ["setWindowServerAware:", "setGroupName:", "setTracksLuma:", "setMeshTransform:"]
+        let setters = [
+            "setWindowServerAware:", "setGroupName:", "setScale:", "setCaptureOnly:", "setTracksLuma:",
+            "setMeshTransform:",
+        ]
         guard setters.allSatisfy({ probe.responds(to: NSSelectorFromString($0)) }) else { return nil }
         return Pieces(backdrop: backdrop, filter: filter as AnyObject, mesh: mesh)
     }()

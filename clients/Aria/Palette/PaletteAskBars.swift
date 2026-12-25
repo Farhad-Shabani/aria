@@ -10,11 +10,16 @@ struct PaletteAskBars<Title: View, Detail: View, Content: View, Bottom: View>: V
     var body: some View {
         let field = controller.askField
         PaletteBars {
-            PaletteBackBar(back: controller.escape) {
-                if let field {
-                    PaletteFollowUpField(controller: controller, field: field)
-                } else {
-                    titleLine
+            HStack(spacing: 0) {
+                PaletteBackBar(back: controller.escape) {
+                    if let field {
+                        PaletteFollowUpField(controller: controller, field: field)
+                    } else {
+                        titleLine
+                    }
+                }
+                if let button = controller.inputButton {
+                    PaletteInputButton(controller: controller, button: button)
                 }
             }
         } subheader: {

@@ -115,6 +115,9 @@ pub(super) fn run(args: AskArgs) -> anyhow::Result<()> {
                 if let Some(error) = recording.take_failure() {
                     eprintln!("warning: the recording could not be stopped: {error:#}");
                 }
+                if matches!(heard, Ok(None)) {
+                    recording.stopped_another();
+                }
                 heard?
             };
             match heard {

@@ -37,11 +37,11 @@ phrase, plus its `melspectrogram.onnx` and `embedding_model.onnx` files.
    aria wake status
    ```
 
-You should see `listening`. Click into a text field, say your phrase, then your
-sentence, and pause. The text arrives once recording stops, as your
-[**Output**](./macos.md#output-and-delivery) setting says. On a Mac, typing
-needs [**Device Control and Data Access**](./permissions.md) (**Accessibility**
-before macOS 27).
+You should see `listening`. Click in a text field and say your phrase, then
+your sentence. Pause or tap the Aria key to stop. Aria then uses your
+[**Output**](./macos.md#output-and-delivery) setting to type or copy the text.
+On your Mac, typing needs [**Device Control and Data Access**](./permissions.md)
+(**Accessibility** before macOS 27).
 
 ## Tune it
 

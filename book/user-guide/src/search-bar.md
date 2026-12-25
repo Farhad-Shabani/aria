@@ -16,6 +16,10 @@ To open the search bar, hold the Aria key and tap **Command**. You can
 Start typing to see matching commands and history entries. Press **Esc** to go
 back a step or close the search bar.
 
+With **All** selected, click the microphone in the empty search field and speak.
+Pause or tap the Aria key to stop. Press **Esc** to cancel.
+Aria searches without sending your words to your assistant.
+
 To show one kind of history, click its button under the search field:
 
 | Button | Shows |
@@ -39,18 +43,19 @@ search bar instead.
 To keep questions on your computer,
 [use a local model](./chat.md#use-a-local-model).
 
-1. With **All** selected, type your question.
-2. Select **Start New Chat** below the matches. If nothing matches, Aria
-   selects it for you.
-3. Press **Return** to send.
+1. With **All** selected, type or dictate your question.
+2. Click the up arrow in the search field to send it.
 
-Type `/` to choose a saved prompt or personal skill. If you know its name,
-type it after `/`, add your message, and press **Return**.
+To send with the keyboard, select **Start New Chat** and press **Return**.
+
+To use a saved prompt or personal skill, type `/` and choose one. Then type
+or dictate your message and press **Return**.
 
 Unlike a [prompt shortcut](./prompts.md#use-a-prompt), a prompt in chat
 doesn't limit [access to project files](./privacy.md#chats).
 
-<aria-window view="home" query="/draft Thank Sam for the update" label="Return starts a chat with Claude Code using the draft skill."></aria-window>
+<aria-window view="home" query="/draft Thank Sam for the update"
+  label="The draft skill and the message on one line."></aria-window>
 
 ## Act on an entry
 

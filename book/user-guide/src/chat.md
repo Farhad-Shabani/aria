@@ -2,19 +2,18 @@
 
 # Chat
 
-On your Mac, ask by voice or type in the
-[search bar](./search-bar.md#start-a-chat).
+On your Mac, ask by voice or use the [search bar](./search-bar.md#start-a-chat).
 **Your assistant may send your question, project files, and skill instructions
 to cloud services.** Aria sends your assistant text, never audio.
 
 Your assistant may [save chats](./privacy.md#chats) even with **Save history**
 off. To keep requests on your computer, [use a local model](#use-a-local-model).
 
-On macOS and Linux, you can [ask in a terminal](#ask-in-a-terminal).
+On macOS and Linux, you can [use a terminal](#ask-in-a-terminal).
 
 ## Before you start
 
-Install one assistant. Check that its command runs in your terminal.
+Install one assistant and run its command in your terminal.
 
 | Assistant | Command | `assistant.id` |
 |---|---|---|
@@ -34,23 +33,21 @@ On your Mac, you can ask without a project.
 2. Ask your question.
 3. Tap the Aria key to send.
 
-The reply appears in the search bar. To cancel while you wait, tap the Aria
-key again.
+The search bar shows the reply. Tap the Aria key again to cancel while you wait.
 
 <aria-pill-run script="ask"></aria-pill-run>
 
 Claude Code, Codex, and Antigravity can use personal skills automatically.
-If you have a drafting skill, try “Draft a reply to Sam.”
 Skills don't give your assistant permission to edit files.
 
 ## Continue a chat
 
 Ask again to continue. Close the search bar to start a new chat.
-To reopen a saved chat on your Mac:
+To reopen a saved chat:
 
 1. Select it under **Chats** in the search bar and press **⌘↩**.
-2. Type or dictate your question.
-3. Press **Return**.
+2. Type your question or click the microphone and speak.
+3. Click the up arrow or press **Return**.
 
 The same assistant answers in the same folder.
 
@@ -65,7 +62,7 @@ The same assistant answers in the same folder.
 
 ## Ask about an entry {#ask-about-an-entry-or-a-result}
 
-Start a chat that quotes a dictation, transcript, or prompt result:
+To quote a dictation, transcript, or prompt result:
 
 1. Select the entry in the search bar and press **⌘↩**.
 2. Press **↑** or **↓** to choose the text to quote.
@@ -73,14 +70,14 @@ Start a chat that quotes a dictation, transcript, or prompt result:
 
 ## Use a terminal {#ask-in-a-terminal}
 
-On a Mac or Linux, open a terminal in a project you're comfortable sharing:
+Open a terminal in a project you're comfortable sharing:
 
 ```sh
 aria ask --project "$PWD" "What does this project do?"
 ```
 
-The reply appears in your terminal. Antigravity doesn't load project
-instructions automatically. Ask it to read the file by name.
+Antigravity doesn't load project instructions automatically. Ask it to read
+the file by name.
 
 Omit the question to speak instead. Silence ends the recording. Press **Esc**
 or **Ctrl-C** to cancel.
@@ -94,7 +91,7 @@ On your Mac, choose your assistant in **Settings → General → Assistant**.
 Changes apply to the next chat or prompt. Claude Code is the default. If your
 assistant is missing, click **Open Install Page**.
 
-In a terminal, choose an assistant by ID. For example:
+In a terminal, use the assistant's ID:
 
 ```sh
 aria settings set assistant.id antigravity
@@ -109,13 +106,13 @@ If Codex can't finish signing in, click **Cancel**, then **Use Device Code**
 and **Open Device Page**. Your ChatGPT account or workspace must allow device
 codes.
 
-In a terminal, check whether you need to sign in:
+To check your sign-in status in a terminal:
 
 ```sh
 aria assistant status
 ```
 
-If you're signed out, run:
+If you're signed out:
 
 ```sh
 aria assistant sign-in
@@ -132,8 +129,8 @@ After sign-in, choose a **Model** in Settings. In a terminal, run
 **Local Provider** can't read project files. It remembers chats only with
 **Save history** on.
 
-**Cloud models send your request off your computer.** Download a model that
-runs locally. For example, with [Ollama](https://ollama.com):
+**Cloud models send your request off your computer.** Download a local model
+with [Ollama](https://ollama.com), for example:
 
 ```sh
 ollama pull qwen2.5:3b

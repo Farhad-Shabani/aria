@@ -27,9 +27,14 @@ final class PalettePanelTests: XCTestCase {
     }
 
     func testThePaletteTakesApplicationFocusForDictation() throws {
-        let (_, window) = try show(TextField("Ask a follow-up", text: .constant("")))
-        XCTAssertTrue(window.canBecomeKey)
-        XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
+        let existing = Set(NSApp.windows.map(\.windowNumber))
+        let palette = PalettePanel(resignedKey: {}, pressed: { _ in false }, followsPointer: { _ in })
+        try withExtendedLifetime(palette) {
+            let window = try XCTUnwrap(
+                NSApp.windows.first { !existing.contains($0.windowNumber) && !($0 is PaletteShadow) })
+            XCTAssertTrue(window.canBecomeKey)
+            XCTAssertFalse(window.styleMask.contains(.nonactivatingPanel))
+        }
     }
 
     func testTheLookFollowsTheMacAppearance() async throws {
@@ -66,40 +71,6 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertFalse(panes.subviews.contains(where: lightPanes.contains))
     }
 
-    func testDictationLeavesTheCaretClearUntilTheLastWordsLand() throws {
-        let field = FocusingTextField()
-        field.setAccessibilityLabel("Follow-up")
-        let (palette, window) = try show(FollowUp(field: field))
-        window.contentView?.layoutSubtreeIfNeeded()
-        if !window.isKeyWindow {
-            let keyed = expectation(forNotification: NSWindow.didBecomeKeyNotification, object: window)
-            wait(for: [keyed], timeout: 2)
-        }
-        XCTAssertTrue(field.window === window)
-        XCTAssertTrue(window.isKeyWindow)
-        XCTAssertNotNil(field.currentEditor())
-        XCTAssertEqual(field.placeholderAttributedString?.string, "Ask a follow-up")
-        let start = StatusEvents.dictation(.recording) { $0.route = .deliver }
-        for end in [Aria_Daemon_V1_DictationStage.delivered, .failed, .cancelled, nil] {
-            palette.apply(start)
-            XCTAssertNil(field.placeholderAttributedString?.string)
-            XCTAssertEqual(field.accessibilityLabel(), "Follow-up")
-            field.hint = "Ask a follow-up"
-            palette.apply(StatusEvents.dictation(.segmentDelivered))
-            palette.apply(StatusEvents.dictation(.transcribing))
-            XCTAssertNil(field.placeholderAttributedString?.string)
-            palette.apply(end.map { StatusEvents.dictation($0) })
-            XCTAssertEqual(field.placeholderAttributedString?.string, "Ask a follow-up")
-        }
-        palette.apply(StatusEvents.dictation(.recording) { $0.route = .transcriptOnly })
-        XCTAssertEqual(field.placeholderAttributedString?.string, "Ask a follow-up")
-        palette.apply(start)
-        let editor = try XCTUnwrap(field.currentEditor())
-        editor.string = "And Friday?"
-        palette.apply(StatusEvents.dictation(.delivered))
-        XCTAssertEqual(editor.string, "And Friday?")
-    }
-
     func testThePlaceholderTakesTheFieldsFont() {
         let field = FocusingTextField()
         field.hint = "Dictation"
@@ -107,25 +78,6 @@ final class PalettePanelTests: XCTestCase {
         XCTAssertEqual(
             field.placeholderAttributedString?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont,
             .preferredFont(forTextStyle: .headline))
-    }
-
-    private func show(_ content: some View) throws -> (PalettePanel, NSWindow) {
-        let previous = NSWorkspace.shared.frontmostApplication
-        let existing = Set(NSApp.windows.map(\.windowNumber))
-        let palette = PalettePanel(
-            events: DaemonEvents(), resignedKey: {}, pressed: { _ in false }, followsPointer: { _ in })
-        addTeardownBlock { @MainActor in palette.hide(returningTo: previous) }
-        palette.show(content)
-        let window = try XCTUnwrap(
-            NSApp.windows.first { !existing.contains($0.windowNumber) && $0 is NSPanel && $0.isVisible })
-        return (palette, window)
-    }
-
-    private struct FollowUp: NSViewRepresentable {
-        let field: FocusingTextField
-
-        func makeNSView(context: Context) -> FocusingTextField { field }
-        func updateNSView(_ field: FocusingTextField, context: Context) { field.hint = "Ask a follow-up" }
     }
 }
 

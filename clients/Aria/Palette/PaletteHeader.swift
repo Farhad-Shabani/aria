@@ -23,17 +23,15 @@ extension PaletteHeader where Detail == EmptyView {
 }
 
 struct PaletteBackBar<Content: View>: View {
-    private static var inset: CGFloat { (PaletteBarMetrics.headerHeight - PaletteBackButton.side) / 2 }
-
     let back: () -> Void
     @ViewBuilder let content: Content
 
     var body: some View {
-        HStack(spacing: PaletteBarMetrics.textStart - Self.inset - PaletteBackButton.side) {
+        HStack(spacing: PaletteBarMetrics.textStart - PaletteBarMetrics.listInset - PaletteBarMetrics.buttonSide) {
             PaletteBackButton(action: back)
             content
         }
-        .padding(.leading, Self.inset)
+        .padding(.leading, PaletteBarMetrics.listInset)
         .padding(.trailing, PaletteBarMetrics.leading)
     }
 }

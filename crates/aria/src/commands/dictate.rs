@@ -59,11 +59,8 @@ pub(super) fn run(
     if let Some(error) = recording.take_failure() {
         eprintln!("warning: the recording could not be stopped: {error:#}");
     }
-    // There is one microphone. A second manual request ends the recording
-    // already on it, so this run never listened to anything.
     if let Ok(DictationOutcome::StopAccepted) = outcome {
-        recording.erase();
-        eprintln!("stopped the recording already running");
+        recording.stopped_another();
     }
     outcome?;
     Ok(())

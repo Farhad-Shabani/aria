@@ -851,6 +851,17 @@ final class PaletteTests: XCTestCase {
     }
 
     @MainActor
+    func testTypingContinuesAfterTextAriaPutInTheField() async throws {
+        try await withSearchField { controller, editor, host in
+            controller.model.query = "release"
+            host.layoutSubtreeIfNeeded()
+            try await waitForViews { editor.string == "release" }
+            editor.insertText(" notes", replacementRange: editor.selectedRange())
+            XCTAssertEqual(controller.model.query, "release notes")
+        }
+    }
+
+    @MainActor
     func testSlashKeepsTheFieldFocusedAndReturnRunsTheFilteredCommand() async throws {
         try await withSearchField { controller, editor, host in
             let owner: AnyObject? = editor.delegate
@@ -1055,9 +1066,11 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(
             controller.model.selected?.command?.action,
             .startChat("Reply to Sam about /release", guide: .prompt(id: prompt.id, name: "Draft")))
+        XCTAssertEqual(controller.model.sendCommand, controller.model.selected?.command)
         controller.model.moveSelection(by: 1)
         XCTAssertEqual(
             controller.model.selected?.command?.action, .startChat("Reply to Sam about /release", guide: skill))
+        XCTAssertEqual(controller.model.sendCommand, controller.model.selected?.command)
         XCTAssertEqual(controller.returnTitle, "Send to Codex")
         XCTAssertEqual(app.history.query, "")
         XCTAssertNil(controller.model.unlistedWord)
@@ -1169,10 +1182,11 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
     }
 
-    func testReturnPrefersMatchesButTheLastRowSendsTheQueryToTheAssistant() {
+    func testSendStartsAChatWhileReturnStillPrefersTheSelectedMatch() {
         var model = openModel(history: [Self.entry(1, at: 100)], query: "sett")
         model.assistantName = "Codex"
 
+        XCTAssertEqual(model.sendCommand?.action, .startChat("sett"))
         XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
         model.moveSelection(by: 1)
         XCTAssertEqual(model.selected?.entry?.id, 1)
@@ -1181,6 +1195,23 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.selected?.spokenTitle, "Start New Chat, Codex")
         XCTAssertEqual(
             PaletteActions(model: model, hasFrontApp: true).returnTitle(typingInto: "Notes"), "Send to Codex")
+    }
+
+    func testSendNeverTreatsFiltersOrPromptInstructionsAsQuestions() {
+        var model = openModel()
+        for query in [" \t\n", "/settings", "/unknown command"] {
+            model.query = query
+            XCTAssertNil(model.sendCommand, query)
+        }
+        model.show(section: .dictation)
+        XCTAssertFalse(model.canDictate)
+        model.query = "lunch"
+        XCTAssertNil(model.sendCommand)
+        model.show(section: nil)
+        model.attach(Self.entry(1, at: 100))
+        XCTAssertFalse(model.canDictate)
+        model.query = "Summarize"
+        XCTAssertNil(model.sendCommand)
     }
 
     func testAnInvalidatedSelectionDoesNotFallThroughToStartNewChat() {

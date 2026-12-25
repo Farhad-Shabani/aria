@@ -933,7 +933,7 @@ mod tests {
         use aria_voice::dictation::testing::{CallLog, Loud, settings};
         use aria_voice::dictation::{
             DictationEvent, DictationEventEmitter, DictationPipeline, DictationStage,
-            ExecutionControl, StopMode,
+            ExecutionControl,
         };
 
         let server = Fixture::with_model(
@@ -953,7 +953,7 @@ mod tests {
             WavReplayCapture::new(Duration::from_secs(5), &fixture, ReplayPace::Realtime).unwrap();
         let log = CallLog::default();
         let delivered = log.clone();
-        let control = ExecutionControl::for_test(StopMode::Manual);
+        let control = ExecutionControl::for_test();
         let running = Arc::clone(&control);
         let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::task::spawn_blocking(move || {
@@ -1035,9 +1035,7 @@ mod tests {
         use aria_platform::delivery::OutputMode;
         use aria_settings::DeliveryMode;
         use aria_voice::dictation::testing::{CallLog, Loud, settings};
-        use aria_voice::dictation::{
-            DictationEventEmitter, DictationPipeline, ExecutionControl, StopMode,
-        };
+        use aria_voice::dictation::{DictationEventEmitter, DictationPipeline, ExecutionControl};
 
         let server = Fixture::with_model(
             "parakeet",
@@ -1062,7 +1060,7 @@ mod tests {
             .execute(
                 settings(DeliveryMode::Streaming, OutputMode::Insert),
                 aria_voice::dictation::PressAudio::Captured,
-                &ExecutionControl::for_test(StopMode::Manual),
+                &ExecutionControl::for_test(),
                 &DictationEventEmitter::unsubscribed(),
                 &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
             )
@@ -1085,9 +1083,7 @@ mod tests {
         use aria_platform::delivery::OutputMode;
         use aria_settings::DeliveryMode;
         use aria_voice::dictation::testing::{CallLog, Loud, settings};
-        use aria_voice::dictation::{
-            DictationEventEmitter, DictationPipeline, ExecutionControl, StopMode,
-        };
+        use aria_voice::dictation::{DictationEventEmitter, DictationPipeline, ExecutionControl};
 
         struct DecodeGate {
             entered: tokio::sync::Notify,
@@ -1192,7 +1188,7 @@ mod tests {
                     .execute(
                         settings(delivery, OutputMode::Insert),
                         aria_voice::dictation::PressAudio::Captured,
-                        &ExecutionControl::for_test(StopMode::Manual),
+                        &ExecutionControl::for_test(),
                         &DictationEventEmitter::unsubscribed(),
                         &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
                     )
