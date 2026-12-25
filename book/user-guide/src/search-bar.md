@@ -13,8 +13,13 @@ To open the search bar, hold the Aria key and tap **Command**. You can
 
 ## Search
 
-Start typing to see matching commands and history entries. Press **Esc** to go
-back a step or close the search bar.
+Start typing to see matching commands and history entries.
+
+Press **Esc** to clear your search or go back one step. If you expanded
+prompt results, **Esc** hides them first.
+
+Press **⌘Esc** to return to an empty main search. From there, **Esc** closes
+the search bar.
 
 With **All** selected, click the microphone in the empty search field and speak.
 Pause or tap the Aria key to stop. Press **Esc** to cancel.

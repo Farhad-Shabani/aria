@@ -45,7 +45,7 @@ final class PalettePanelTests: XCTestCase {
         }
     }
 
-    func testAnInputMethodKeepsTabWhileItComposes() throws {
+    func testAnInputMethodKeepsTabAndCommandEscapeWhileItComposes() throws {
         var presses = 0
         let pressed: @MainActor (NSEvent) -> Bool = { _ in
             presses += 1
@@ -55,15 +55,17 @@ final class PalettePanelTests: XCTestCase {
             let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
             window.contentView?.addSubview(editor)
             XCTAssertTrue(window.makeFirstResponder(editor))
-            let tab = Self.key("\t", [])
-            editor.setMarkedText(
-                "か", selectedRange: NSRange(location: 1, length: 0),
-                replacementRange: NSRange(location: NSNotFound, length: 0))
-            window.sendEvent(tab)
-            XCTAssertEqual(presses, 0)
-            editor.unmarkText()
-            window.sendEvent(tab)
-            XCTAssertEqual(presses, 1)
+            for event in [Self.key("\t", []), Self.key("\u{1B}", .command, code: 53)] {
+                presses = 0
+                editor.setMarkedText(
+                    "か", selectedRange: NSRange(location: 1, length: 0),
+                    replacementRange: NSRange(location: NSNotFound, length: 0))
+                window.sendEvent(event)
+                XCTAssertEqual(presses, 0)
+                editor.unmarkText()
+                window.sendEvent(event)
+                XCTAssertEqual(presses, 1)
+            }
         }
     }
 

@@ -272,15 +272,7 @@ final class PaletteSettingsTests: XCTestCase {
         controller.chooseSelected()
         XCTAssertEqual(controller.model.listing, .models)
         XCTAssertNil(controller.model.section)
-        let visit = try XCTUnwrap(controller.model.catalogVisit)
-        controller.model.receive(
-            try ModelCatalog.Group(
-                .with {
-                    $0.assistant.id = .codex
-                    $0.assistant.name = "Codex"
-                    $0.assistant.status = .ready
-                    $0.sources = [.init()]
-                }), from: visit)
+        try controller.model.receiveCodex()
         XCTAssertTrue(controller.model.cycleSection(by: 1))
         XCTAssertEqual(controller.model.selected?.command?.isChosen, true)
         controller.chooseSelected()
@@ -289,7 +281,11 @@ final class PaletteSettingsTests: XCTestCase {
         controller.chooseSelected()
         XCTAssertNil(controller.model.section)
         XCTAssertEqual(controller.model.sectionList?.sections, [])
+        try controller.model.receiveCodex()
+        XCTAssertTrue(controller.model.cycleSection(by: 1))
         controller.escape()
+        XCTAssertEqual(controller.model.section, .settings(.pane(.general)))
+        XCTAssertEqual(controller.model.query, "assistant")
         XCTAssertEqual(controller.model.selected?.command?.title, "Assistant")
         controller.chooseSelected()
         XCTAssertTrue(controller.press(PaletteTests.key(",", .command)))
@@ -343,7 +339,7 @@ final class PaletteSettingsTests: XCTestCase {
         XCTAssertEqual(history.query, "sett")
     }
 
-    func testThePillKeysAndEscWorkAsInHistory() async throws {
+    func testEscapeRestoresTheParentButDoesNotStopOnAllSettings() async throws {
         let (controller, _) = try await openSettings(.stub(), daemon: .with { $0.sttLanguage = "en" })
         let next = PaletteTests.key("\t", .control, code: 48)
         for page in [SettingsPane.general, .dictation, .recognition] {
@@ -359,12 +355,23 @@ final class PaletteSettingsTests: XCTestCase {
 
         controller.escape()
         XCTAssertEqual(controller.model.query, "")
-        controller.escape()
-        XCTAssertNil(controller.model.section, "then every setting")
-        XCTAssertEqual(controller.model.listing, .settings)
+        XCTAssertEqual(controller.model.section, .settings(.pane(.recognition)))
         controller.escape()
         XCTAssertNil(controller.model.listing)
         XCTAssertEqual(controller.model.query, "/settings")
+        XCTAssertEqual(controller.model.selected?.command, .settings)
+    }
+
+    func testCommandEscapeLeavesNestedOptionsWithoutChangingTheSetting() async throws {
+        let (controller, transport) = try await openSettings(.stub(), daemon: .with { $0.sttLanguage = "en" })
+        controller.model.show(section: .settings(.pane(.recognition)))
+        _ = select("language", in: controller)
+        controller.chooseSelected()
+        XCTAssertEqual(controller.model.listing, .options(.row(.language)))
+        controller.model.query = "French"
+        XCTAssertTrue(controller.press(Self.key("\u{1B}", .command)))
+        XCTAssertTrue(controller.model.escape(), "the search bar was already at the empty main search")
+        XCTAssertTrue(transport.sentUpdates.isEmpty)
     }
 
     func testCommandCommaOpensTheWindowAtTheSetting() async throws {

@@ -256,7 +256,7 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertTrue(controller.model.items.isEmpty)
         controller.escape()
         XCTAssertEqual(controller.model.items.map(\.spokenTitle), ["Antigravity, Signed out"])
-        controller.escape()
+        XCTAssertTrue(controller.press(next))
         XCTAssertNil(controller.model.section)
         XCTAssertEqual(controller.model.selected?.spokenTitle, "fast, Claude Code, chosen")
         XCTAssertTrue(controller.press(previous))

@@ -935,7 +935,7 @@ final class PaletteTests: XCTestCase {
     }
 
     @MainActor
-    func testSlashKeepsTheFieldFocusedAndReturnRunsTheFilteredCommand() async throws {
+    func testEscapeRestoresTheModelCommandAndCommandEscapeStartsAFreshSearch() async throws {
         try await withSearchField { controller, editor, host in
             let owner: AnyObject? = editor.delegate
             let field = try XCTUnwrap(owner as? FocusingTextField)
@@ -954,7 +954,52 @@ final class PaletteTests: XCTestCase {
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             XCTAssertEqual(controller.model.listing, .models)
             XCTAssertEqual(controller.model.query, "")
+            try controller.model.receiveCodex()
+            XCTAssertTrue(controller.press(Self.key("\t", .control, code: 48)))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(controller.model.section?.assistantID, .codex)
+
+            XCTAssertTrue(controller.press(Self.key("\u{1B}", [], code: 53)))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertNil(controller.model.listing)
+            XCTAssertEqual(editor.string, "/model")
+            XCTAssertEqual(controller.model.selected?.command?.action, .listModels)
+            XCTAssertTrue(host.window?.firstResponder === editor)
+
+            XCTAssertTrue(controller.press(Self.key("\t", [])))
+            try controller.model.receiveCodex()
+            XCTAssertTrue(controller.press(Self.key("\t", .control, code: 48)))
+            controller.model.query = "gpt"
+            host.layoutSubtreeIfNeeded()
+            XCTAssertTrue(controller.press(Self.key("\u{1B}", .command, code: 53)))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertNil(controller.model.catalogVisit)
+            XCTAssertEqual(controller.model.sectionList, .history)
+            XCTAssertEqual(editor.string, "")
+            XCTAssertTrue(host.window?.firstResponder === editor)
         }
+    }
+
+    @MainActor
+    func testEscapeRestoresTheHistoryCommandNotTheLastFilter() {
+        let controller = PaletteController.stub()
+        controller.model.keepsHistory = true
+        controller.model.query = "/history"
+        controller.model.moveSelection(by: 2)
+        let chats = controller.model.selected
+        XCTAssertEqual(chats?.command?.action, .showHistory(.chat))
+        XCTAssertTrue(controller.press(Self.key("\t", [])))
+        XCTAssertEqual(controller.model.historySection, .chat)
+        XCTAssertTrue(controller.model.cycleSection(by: -1))
+        controller.model.query = "notes"
+        controller.escape()
+        XCTAssertEqual(controller.model.historySection, .systemTranscription)
+        controller.escape()
+        XCTAssertEqual(controller.model.query, "/history")
+        XCTAssertEqual(controller.model.selected, chats)
+        controller.escape()
+        XCTAssertEqual(controller.model.query, "")
+        XCTAssertTrue(controller.model.escape())
     }
 
     @MainActor
@@ -1335,6 +1380,12 @@ final class PaletteTests: XCTestCase {
             editor.insertText("Thank Sam", replacementRange: editor.selectedRange())
             XCTAssertEqual(controller.model.selected?.command?.action, .startChat("Thank Sam", guide: skill))
             XCTAssertFalse(controller.isStartingChat)
+            XCTAssertTrue(controller.press(Self.key("\u{1B}", .command)))
+            host.layoutSubtreeIfNeeded()
+            XCTAssertNil(controller.model.chatGuide)
+            XCTAssertEqual(editor.string, "")
+            editor.insertText("/dr", replacementRange: editor.selectedRange())
+            XCTAssertEqual(controller.model.selected?.command?.action, .useGuide(skill))
         }
     }
 
@@ -1638,6 +1689,17 @@ final class PaletteTests: XCTestCase {
         model.open(PromptDraft())
         model.open(PromptDraft(editing: prompts[0], contents: .text("Fix it.")))
         XCTAssertEqual(model.draft?.id, prompts[0].id, "an unchanged draft gives way")
+    }
+
+    func testReturningToSearchKeepsUnsavedPromptEdits() {
+        var model = openModel(query: "/new prompt")
+        model.open(PromptDraft())
+        model.draft?.name = "Summary"
+        model.returnToSearch()
+        XCTAssertEqual(model.page, .commands)
+        XCTAssertEqual(model.query, "")
+        model.open(PromptDraft())
+        XCTAssertEqual(model.draft?.name, "Summary")
     }
 
     func testEditPromptShowsTheFileAsItIsNow() {
@@ -2374,6 +2436,25 @@ final class PaletteTests: XCTestCase {
         model.open(entry: 1)
         XCTAssertFalse(model.escape())
         XCTAssertEqual(model.page, .commands, "an entry opened from the list goes back to it")
+    }
+
+    @MainActor
+    func testCommandEscapeLeavesTheActionsAndTheChatWithoutBringingBackItsInput() {
+        let controller = PaletteController.stub()
+        controller.model = openModel(history: [Self.entry(1, at: 100)], query: "notes")
+        controller.model.openChat()
+        controller.model.followUp = "chat draft"
+        controller.model.attach(Self.chatRow(2, at: 200))
+        controller.model.show(.result)
+        controller.model.followUp = "follow-up"
+        controller.model.toggleMenu(count: 2)
+
+        XCTAssertTrue(controller.press(Self.key("\u{1B}", .command)))
+        XCTAssertNil(controller.model.menuIndex)
+        XCTAssertNil(controller.model.input)
+        XCTAssertFalse(controller.model.returnsToChat)
+        XCTAssertEqual(controller.model.page, .commands)
+        XCTAssertTrue(controller.model.escape(), "no hidden text or navigation left to undo")
     }
 
     func testAnUnlabeledSessionPointsAtWhatAddsLabels() {

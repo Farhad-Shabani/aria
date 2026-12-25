@@ -35,6 +35,7 @@ struct PaletteKey: Equatable {
     static let nextSection = PaletteKey(character: "\t", modifiers: .control, label: "⌃⇥")
     static let previousSection = PaletteKey(character: "\u{19}", modifiers: [.control, .shift], label: "⌃⇧⇥")
     static let escape = PaletteKey(character: "\u{1B}", modifiers: [], label: "⎋")
+    static let returnToSearch = PaletteKey(character: "\u{1B}", modifiers: .command, label: "⌘⎋")
     /// The search, title, and follow-up fields handle Return themselves. The entry and result
     /// pages match it too, so Return works wherever focus is.
     static let `return` = PaletteKey(character: "\r", modifiers: [], label: "↩")

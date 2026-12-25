@@ -182,7 +182,7 @@ struct PaletteCommandsPage: View {
                     .help("Esc goes back.")
             } else if let section = controller.model.section {
                 PaletteTag(title: section.title, symbol: nil)
-                    .help("Esc shows everything again.")
+                    .help("Esc goes back.")
             }
             PaletteSearchField(controller: controller, placeholder: placeholder)
             if controller.model.sectionList == nil { announcement }
