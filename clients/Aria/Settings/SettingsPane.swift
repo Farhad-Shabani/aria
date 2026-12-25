@@ -20,6 +20,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
     var id: Self { self }
 
+    /// False for a page that holds only a list, such as Prompts.
+    var hasRows: Bool { SettingsRow.allCases.contains { $0.pane == self } }
+
     var title: String {
         switch self {
         case .finishSetup: "Finish Setting Up Aria"

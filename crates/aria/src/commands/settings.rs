@@ -23,7 +23,12 @@ pub(super) enum SettingsCommand {
         json: bool,
     },
     /// Remove a key from settings.toml, so its default applies
-    Reset { key: String },
+    Reset {
+        key: String,
+        /// Print JSON instead
+        #[arg(long)]
+        json: bool,
+    },
     /// Create settings.toml if it is missing, and print its path
     Create,
     /// Check settings.toml without a daemon
@@ -55,7 +60,9 @@ pub(super) fn run(command: SettingsCommand) -> anyhow::Result<()> {
         SettingsCommand::Set { pairs, json } => {
             report_write(aria_settings::command::set(&pairs)?, json)
         }
-        SettingsCommand::Reset { key } => report_write(aria_settings::command::reset(&key)?, false),
+        SettingsCommand::Reset { key, json } => {
+            report_write(aria_settings::command::reset(&key)?, json)
+        }
         SettingsCommand::Check { json } => {
             let fault = aria_settings::command::validate()?;
             if json {
@@ -146,6 +153,7 @@ fn row_json(row: &aria_settings::command::Row) -> serde_json::Value {
         "apply": apply_label(row.apply()),
         "restart_required": row.restart_required,
         "description": row.description(),
+        "offered": row.is_offered(),
     });
     if let Some(reason) = row.streaming_unavailable {
         json["streaming_unavailable"] = reason_id(reason).into();
@@ -179,29 +187,46 @@ fn fault_json(fault: &aria_settings::SettingsFault) -> serde_json::Value {
     })
 }
 
+fn refusal_json(refusal: &aria_settings::command::WriteRefusal) -> serde_json::Value {
+    let mut json = fault_json(&refusal.fault);
+    json["reason"] = refusal_reason_id(refusal.reason).into();
+    json["depends_on"] = refusal.depends_on.map(aria_settings::Key::path).into();
+    json
+}
+
+fn refusal_reason_id(reason: aria_settings::command::RefusalReason) -> &'static str {
+    match reason {
+        aria_settings::command::RefusalReason::Arguments => "arguments",
+        aria_settings::command::RefusalReason::Value => "value",
+        aria_settings::command::RefusalReason::FileInvalid => "file_invalid",
+        aria_settings::command::RefusalReason::FileReadOnly => "file_read_only",
+        aria_settings::command::RefusalReason::FileBusy => "file_busy",
+    }
+}
+
 /// `applied`, `applied, restart key changed`, or the refusal, which exits 1.
 fn report_write(outcome: aria_settings::command::Outcome, json: bool) -> anyhow::Result<()> {
-    let (restart_key_changed, fault) = match &outcome {
+    let (restart_key_changed, refusal) = match &outcome {
         aria_settings::command::Outcome::Applied {
             restart_key_changed,
         } => (*restart_key_changed, None),
-        aria_settings::command::Outcome::Refused(fault) => (false, Some(fault)),
+        aria_settings::command::Outcome::Refused(refusal) => (false, Some(refusal)),
     };
     if json {
         let report = serde_json::json!({
-            "applied": fault.is_none(),
+            "applied": refusal.is_none(),
             "restart_key_changed": restart_key_changed,
-            "error": fault.map(fault_json),
+            "error": refusal.map(refusal_json),
         });
         outln!("{report}")?;
-    } else if let Some(fault) = fault {
-        eprintln!("refused: {fault}");
+    } else if let Some(refusal) = refusal {
+        eprintln!("refused: {}", refusal.fault);
     } else if restart_key_changed {
         outln!("applied, restart key changed")?;
     } else {
         outln!("applied")?;
     }
-    if fault.is_some() {
+    if refusal.is_some() {
         std::process::exit(1);
     }
     Ok(())
@@ -242,7 +267,11 @@ mod tests {
         ));
         assert!(matches!(
             parse(&["aria", "settings", "reset", "memory.enabled"]),
-            SettingsCommand::Reset { key } if key == "memory.enabled"
+            SettingsCommand::Reset { key, json: false } if key == "memory.enabled"
+        ));
+        assert!(matches!(
+            parse(&["aria", "settings", "reset", "--json", "--", "wake.threshold"]),
+            SettingsCommand::Reset { key, json: true } if key == "wake.threshold"
         ));
         assert!(matches!(
             parse(&["aria", "settings", "check", "--json"]),

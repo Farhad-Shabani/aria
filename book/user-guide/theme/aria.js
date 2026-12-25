@@ -124,6 +124,8 @@
     checkmark: `<g transform="scale(1.333)">${GLYPH.checkmark}</g>`,
     sparkles: `<g transform="scale(1.333)">${GLYPH.sparkles}</g>`,
     newPrompt: `<path ${P} d="M8 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8M6 10l.5-2L13 1.5l1.5 1.5L8 9.5z"/>`,
+    doc: `<path ${P} d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3M6 8h4M6 10.6h4"/>`,
+    gear: `<circle ${P} cx="8" cy="8" r="2.2"/><path ${P} d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/>`,
     search: `<circle ${P} cx="7" cy="7" r="4.6"/><path ${P} d="M10.4 10.4 14 14"/>`,
     send: `<path ${P} d="M8 14V2M2.5 7.5 8 2l5.5 5.5"/>`,
     stop: `<rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/>`,
@@ -133,7 +135,7 @@
     bubbles: `<path ${P} d="M1.8 3.2A1.4 1.4 0 0 1 3.2 1.8h6a1.4 1.4 0 0 1 1.4 1.4v4a1.4 1.4 0 0 1-1.4 1.4H5.4L3 10.6V8.6a1.4 1.4 0 0 1-1.2-1.4z"/><path ${P} d="M12.6 6.4h.2a1.4 1.4 0 0 1 1.4 1.4v3.6a1.4 1.4 0 0 1-1.2 1.4v2l-2.4-2H7.8a1.4 1.4 0 0 1-1.4-1.4v-.6"/>`,
     textBubble: `<path ${P} d="M2.4 3.6a1.6 1.6 0 0 1 1.6-1.6h8a1.6 1.6 0 0 1 1.6 1.6v5.6a1.6 1.6 0 0 1-1.6 1.6H6.4L3.2 13.6v-2.8a1.6 1.6 0 0 1-.8-1.4z"/><path ${P} d="M5.2 5.2h5.6M5.2 7.6h3.6"/>`,
   };
-  const icon = (name) => `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">${ICON[name]}</svg>`;
+  const icon = (name) => `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">${ICON[name] ?? PANE_ICON[name]}</svg>`;
 
   // ---------------------------------------------------------------- ground
   // The pictures stay dark in every theme, so none glares on a dark page.
@@ -761,6 +763,7 @@
     .row.sel { position: relative; background: linear-gradient(rgba(255,255,255,.17), rgba(255,255,255,.12)); box-shadow: 0 3px 12px -4px rgba(0,0,0,.45); }
     :is(.row, .item).sel::after { padding: 1px; background: radial-gradient(180px 40px at 22px 0, rgba(255,255,255,.62), transparent 72%), linear-gradient(rgba(255,255,255,.22), rgba(255,255,255,.05) 55%, rgba(255,255,255,.15)); }
     .row.sel :is(.icon, .detail) { color: rgba(var(--ink),.92); }
+    .row .value { display: inline-block; width: 110px; text-align: right; font-size: 13px; color: rgb(var(--ink)); }
     .row.sel .cap { color: rgb(var(--ink)); }
     .row .icon { width: 16px; height: 16px; flex: none; color: var(--secondary); margin: 0 2px; }
     .row .text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -810,8 +813,28 @@
     { day: "Yesterday", symbol: "mic", text: "Thanks, I'll send the draft tonight.", detail: "Mail · 6:12 PM" },
     { day: "Yesterday", symbol: "mic", text: "Book the room for Thursday at 3.", detail: "Slack · 2:47 PM" },
   ];
+  const PANE_ICON = {
+    gear: ICON.gear,
+    mic: ICON.mic,
+    waveform: ICON.waveform,
+    keyboard: `<rect ${P} x="1.6" y="4" width="12.8" height="8" rx="1.6"/><path ${P} d="M4 6.6h.01M6.6 6.6h.01M9.4 6.6h.01M12 6.6h.01M5 9.4h6"/>`,
+    star: `<path ${P} d="M2 4h7M2 7.4h5M2 10.8h4"/><path ${P} d="M11.6 7.6l.9 1.8 2 .3-1.45 1.4.35 2-1.8-.95-1.8.95.35-2-1.45-1.4 2-.3z"/>`,
+    grid: `<rect ${P} x="2" y="2" width="5" height="5" rx="1.2"/><rect ${P} x="9" y="2" width="5" height="5" rx="1.2"/><rect ${P} x="2" y="9" width="5" height="5" rx="1.2"/><rect ${P} x="9" y="9" width="5" height="5" rx="1.2"/>`,
+    hand: `<path ${P} d="M5.2 8V3.4a1 1 0 0 1 2 0V7.4M7.2 7V2.6a1 1 0 0 1 2 0V7.2M9.2 7.4V3.6a1 1 0 0 1 2 0v5.2c0 2.8-1.7 4.8-4.2 4.8-1.8 0-2.9-.9-3.8-2.4L1.9 8.9a1 1 0 0 1 1.6-1.1L5.2 9.6"/>`,
+    iphone: `<rect ${P} x="4.4" y="1.6" width="7.2" height="12.8" rx="1.8"/><path ${P} d="M7.2 3.4h1.6"/>`,
+    info: `<circle ${P} cx="8" cy="8" r="6.2"/><path ${P} d="M8 7.4v3.6M8 5h.01"/>`,
+  };
+  const SETTINGS_GROUPS = [
+    [["General", "gear"]],
+    [["Dictation", "mic"], ["Recognition", "waveform"], ["Shortcuts", "keyboard"], ["Prompts", "star", "list"], ["Apps", "grid", "list"]],
+    [["Privacy", "hand"], ["Phone", "iphone"]],
+    [["About", "info"]],
+  ];
   // PaletteSectionPills: All, then one symbol per history section.
   const SECTION_ICONS = ["mic", "waveform", "bubble"];
+  // Setting.Section: the pages with settings of their own, then the file.
+  const SETTING_ICONS = [...SETTINGS_GROUPS.flat().filter(([, , holds]) => holds !== "list").map(([, symbol]) => symbol), "doc"];
+  const pills = (symbols) => `<div class="pills"><span class="on">All</span>${symbols.map((name) => `<span>${icon(name)}</span>`).join("")}</div>`;
   // A dictation row's actions: the order from PaletteActions, the keys from PaletteKey.
   const ROW_ACTIONS = [["Copy", "⌘C"], ["Run Prompt", "⇥"], ["Rename", "⌘E"], ["Delete…", "⌘⌫"], ["Open", "⌘↩"]];
   const QUESTION = "What changed since the last release?";
@@ -844,10 +867,9 @@
       if (term) actions.push(["Add Word", "⌘D"]);
       if (rows.length) actions.push(["Actions", "⌘K"]);
       actions.push(RULE, [step === "recording" ? "Stop Dictation" : rows.length ? `Type into ${esc(app)}` : "Send to Claude Code", "↩"]);
-      const pills = `<span class="on">All</span>${SECTION_ICONS.map((name) => `<span>${icon(name)}</span>`).join("")}`;
       return `
       <div class="search">${icon("search")}${field}${control(term ? "send" : step === "recording" ? "stop" : "mic")}</div>
-      <div class="pills">${pills}</div>
+      ${pills(SECTION_ICONS)}
       <div class="list">${list}${chat}</div>
       ${footer(actions)}
       ${menu ? `<div class="menu">${ROW_ACTIONS.map(([t, k], i) => `<div class="item${i ? "" : " sel"}"><span>${t}</span>${cap(k)}</div>`).join("")}<div class="note">⌘1–9 runs that prompt on this.</div></div>` : ""}`;
@@ -893,6 +915,13 @@
         ${row("sparkles", "qwen:latest", "Local Provider · 127.0.0.1:11434")}
       </div>
       ${footer([["Set as Default", "↩"]], '<span class="note">Assistant Settings…</span>')}`,
+    settings: () => `
+      <div class="search">${icon("search")}<span class="chip">${icon("gear")}Settings</span><span>mute</span><i class="caret"></i></div>
+      ${pills(SETTING_ICONS)}
+      <div class="list">
+        ${row("mic", "Mute while recording", 'Dictation<span class="value">On</span>', true)}
+      </div>
+      ${footer([["Open in Settings", "⌘,"], RULE, ["Turn Off", "↩"]], '<span class="note">Mutes other apps until recording stops.</span>')}`,
     prompts: () => `
       <div class="search">${icon("search")}<span class="chip">${icon("mic")}${esc(ENTRY)}</span><span class="placeholder">Search prompts</span></div>
       <div class="list">
@@ -991,23 +1020,6 @@
   // The Settings window, from Settings/SettingsPane.swift and its Panes/:
   // General open, or Terminal under Apps for pane="apps".
   const chevron = (d, off) => `<span${off ? ' class="off"' : ""}><svg viewBox="0 0 9 14" aria-hidden="true"><path ${S} d="${d}"/></svg></span>`;
-  const PANE_ICON = {
-    gear: `<circle ${P} cx="8" cy="8" r="2.2"/><path ${P} d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/>`,
-    mic: ICON.mic,
-    waveform: ICON.waveform,
-    keyboard: `<rect ${P} x="1.6" y="4" width="12.8" height="8" rx="1.6"/><path ${P} d="M4 6.6h.01M6.6 6.6h.01M9.4 6.6h.01M12 6.6h.01M5 9.4h6"/>`,
-    star: `<path ${P} d="M2 4h7M2 7.4h5M2 10.8h4"/><path ${P} d="M11.6 7.6l.9 1.8 2 .3-1.45 1.4.35 2-1.8-.95-1.8.95.35-2-1.45-1.4 2-.3z"/>`,
-    grid: `<rect ${P} x="2" y="2" width="5" height="5" rx="1.2"/><rect ${P} x="9" y="2" width="5" height="5" rx="1.2"/><rect ${P} x="2" y="9" width="5" height="5" rx="1.2"/><rect ${P} x="9" y="9" width="5" height="5" rx="1.2"/>`,
-    hand: `<path ${P} d="M5.2 8V3.4a1 1 0 0 1 2 0V7.4M7.2 7V2.6a1 1 0 0 1 2 0V7.2M9.2 7.4V3.6a1 1 0 0 1 2 0v5.2c0 2.8-1.7 4.8-4.2 4.8-1.8 0-2.9-.9-3.8-2.4L1.9 8.9a1 1 0 0 1 1.6-1.1L5.2 9.6"/>`,
-    iphone: `<rect ${P} x="4.4" y="1.6" width="7.2" height="12.8" rx="1.8"/><path ${P} d="M7.2 3.4h1.6"/>`,
-    info: `<circle ${P} cx="8" cy="8" r="6.2"/><path ${P} d="M8 7.4v3.6M8 5h.01"/>`,
-  };
-  const SETTINGS_GROUPS = [
-    [["General", "gear"]],
-    [["Dictation", "mic"], ["Recognition", "waveform"], ["Shortcuts", "keyboard"], ["Prompts", "star"], ["Apps", "grid"]],
-    [["Privacy", "hand"], ["Phone", "iphone"]],
-    [["About", "info"]],
-  ];
   const SETTINGS_CSS = `
     :host { display: block; margin: 1.6em 0; }
     .win { display: grid; grid-template-columns: 200px 1fr; max-width: 700px; margin: 0 auto; border-radius: 12px; overflow: hidden;

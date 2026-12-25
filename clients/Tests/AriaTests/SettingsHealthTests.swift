@@ -142,4 +142,13 @@ final class SettingsHealthTests: XCTestCase {
         XCTAssertNil(health.status)
         XCTAssertEqual(reloads, 1)
     }
+
+    func testSettingsShowsOnlyWhenTheFileDoesNotOpen() async {
+        for (fails, shown) in [(false, 0), (true, 1)] {
+            var shows = 0
+            let health = health(file: Self.file(exists: true) { _ in if fails { throw Refused() } })
+            await health.openSettingsFile { shows += 1 }
+            XCTAssertEqual(shows, shown)
+        }
+    }
 }

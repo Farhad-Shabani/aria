@@ -5,14 +5,19 @@ import XCTest
 
 extension PaletteController {
     static func stub(
-        chats: Chats? = nil, ask: PressController? = nil, dictation: PaletteDictation = PaletteDictation()
+        history: HistoryState? = nil, chats: Chats? = nil, ask: PressController? = nil,
+        dictation: PaletteDictation = PaletteDictation(),
+        allSettings: AllSettings = .stub(),
+        openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void = { _ in }
     ) -> PaletteController {
         let app = AppDelegate()
         return PaletteController(
             prompts: app.promptHotkeys, ask: ask ?? app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
-            history: app.history, chats: chats ?? app.chats, unsaved: app.unsavedTranscripts, events: DaemonEvents(),
-            setup: app.setupStatus, settingsHealth: app.settingsHealth, announcements: app.announcements,
-            openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {}, dictation: dictation)
+            history: history ?? app.history, chats: chats ?? app.chats, unsaved: app.unsavedTranscripts,
+            events: DaemonEvents(),
+            setup: app.setupStatus, allSettings: allSettings,
+            announcements: app.announcements, openSettings: openSettings, openSetup: {}, delivered: { _ in },
+            openedByShortcut: {}, dictation: dictation)
     }
 }
 
@@ -35,6 +40,10 @@ extension XCTestCase {
 }
 
 extension NSView {
+    var texts: [String] {
+        ((self as? NSTextField).map { [$0.stringValue] } ?? []) + subviews.flatMap(\.texts)
+    }
+
     func firstDescendant<Found: NSView>(_ type: Found.Type) -> Found? {
         (self as? Found) ?? subviews.lazy.compactMap { $0.firstDescendant(type) }.first
     }

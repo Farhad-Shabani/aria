@@ -4,17 +4,18 @@ import SwiftUI
 struct HotkeyRecorder: View {
     let title: String
     let hotkey: Aria_Daemon_V1_Shortcut
-    let ariaKey: AriaKey
+    /// The Aria key combo in words.
+    let gesture: String
     @ObservedObject var binding: ChordBinding
     let check: (Chord) async throws -> Void
     let set: (ShortcutBinding?) -> Void
 
     var body: some View {
-        if case .combo(let held) = hotkey.storedBinding {
+        if case .combo = hotkey.storedBinding {
             LabeledContent(title) {
                 HStack {
                     ClearShortcutButton { set(nil) }
-                    Text(ariaKey.gesture(for: held))
+                    Text(gesture)
                 }
             }
         } else {

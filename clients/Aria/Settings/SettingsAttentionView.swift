@@ -1,24 +1,12 @@
 import SwiftUI
-import os
-
-private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "SettingsAttention")
 
 /// Settings notices that aren't setup items, at the top of Settings.
 struct SettingsAttentionView: View {
-    @ObservedObject var health: SettingsHealth
     @ObservedObject var poller: StatusPoller
-    @ObservedObject var settings: DaemonSettings
-
-    private var items: [SettingsAttention] {
-        SettingsAttention.all(
-            status: health.status,
-            isReadOnly: settings.isReadOnlyFailure,
-            hasUnsavedChange: settings.hasUnsavedChange && !settings.isReadOnlyFailure
-        )
-    }
+    @EnvironmentObject private var store: AllSettings
 
     var body: some View {
-        ForEach(items, id: \.self) { item in
+        ForEach(store.notices, id: \.self) { item in
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.message)
                     .font(.caption)
@@ -26,8 +14,8 @@ struct SettingsAttentionView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if item == .restartNeeded {
                     HStack {
-                        Button("Restart to Apply") {
-                            Task { await restart() }
+                        Button(SettingsAttention.restartTitle) {
+                            Task { await poller.restartToApply() }
                         }
                         .disabled(poller.state == .working)
                         if poller.state == .working {
@@ -37,16 +25,8 @@ struct SettingsAttentionView: View {
                 }
             }
         }
-        if let openFailure = health.openFailure {
+        if let openFailure = store.health.openFailure {
             NoticeText(notice: openFailure).font(.caption)
-        }
-    }
-
-    private func restart() async {
-        do {
-            try await poller.restart()
-        } catch {
-            log.error("Restart to apply failed: \(String(describing: error), privacy: .private)")
         }
     }
 }

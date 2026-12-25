@@ -2,11 +2,14 @@ import SwiftUI
 
 struct SettingsContent<Content: View>: View {
     @ObservedObject var settings: DaemonSettings
+    @EnvironmentObject private var store: AllSettings
+    @State private var asked: AskedEdit?
     @ViewBuilder let content: (SettingsEditor) -> Content
 
     var body: some View {
         if let snapshot = settings.snapshot {
-            content(SettingsEditor(snapshot: snapshot, settings: settings))
+            content(SettingsEditor(snapshot: snapshot, settings: settings, store: store) { asked = $0 })
+                .asksConsent(for: $asked, in: store)
         } else if let failure = settings.loadFailure {
             ContentUnavailableView {
                 Label("Settings Unavailable", systemImage: "exclamationmark.triangle")

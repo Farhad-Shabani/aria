@@ -12,6 +12,8 @@ struct PaletteAction: Identifiable, Equatable {
         case copyTranscript
         case runPrompt(on: HistoryItem)
         case useInChat(ChatGuide)
+        /// Lists them in the search bar.
+        case listSettings
         case transcribeAgain
         case rename(HistoryItem)
         case delete(HistoryItem)
@@ -27,6 +29,9 @@ struct PaletteAction: Identifiable, Equatable {
         case renameChat(ChatKey)
         case copyPairingCode(PairingInvite, expiresAt: Date)
         case turnOnPhonePairing
+        case turnOffPhonePairing
+        case openSettings(SettingsPaneRequest.Destination)
+        case restartToApply
         case addWord(String)
         case removeWord(String)
         /// A Mac Audio entry's transcript file.
@@ -46,6 +51,7 @@ struct PaletteAction: Identifiable, Equatable {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript, .copyPairingCode: "copy"
         case .runPrompt: "run-prompt"
         case .useInChat: "use-in-chat"
+        case .listSettings: "list-settings"
         case .transcribeAgain: "transcribe-again"
         case .rename, .renameChat: "rename"
         case .delete: "delete"
@@ -57,6 +63,9 @@ struct PaletteAction: Identifiable, Equatable {
         case .typeText: "type"
         case .deleteChat: "delete-chat"
         case .turnOnPhonePairing: "turn-on-phone-pairing"
+        case .turnOffPhonePairing: "turn-off-phone-pairing"
+        case .openSettings: "open-settings"
+        case .restartToApply: "restart-to-apply"
         case .addWord: "add-word"
         case .removeWord: "remove-word"
         case .showInFinder: "show-in-finder"
@@ -70,6 +79,7 @@ struct PaletteAction: Identifiable, Equatable {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript: "Copy"
         case .runPrompt: "Run Prompt"
         case .useInChat: "Use in Chat"
+        case .listSettings: "Search Settings"
         case .transcribeAgain: "Transcribe Again"
         case .rename, .renameChat: "Rename"
         case .delete: "Delete…"
@@ -82,6 +92,9 @@ struct PaletteAction: Identifiable, Equatable {
         case .deleteChat: "Delete Chat…"
         case .copyPairingCode: "Copy Code"
         case .turnOnPhonePairing: "Turn On"
+        case .turnOffPhonePairing: "Turn Off"
+        case .openSettings: "Open in Settings"
+        case .restartToApply: SettingsAttention.restartTitle
         case .addWord: "Add to Dictionary"
         case .removeWord: "Remove"
         case .showInFinder: "Show in Finder"
@@ -93,7 +106,7 @@ struct PaletteAction: Identifiable, Equatable {
     var key: PaletteKey {
         switch kind {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript, .copyPairingCode: .copy
-        case .runPrompt, .useInChat: .tab
+        case .runPrompt, .useInChat, .listSettings: .tab
         case .transcribeAgain: .transcribeAgain
         case .rename, .renameChat: .rename
         case .delete: .delete
@@ -105,6 +118,9 @@ struct PaletteAction: Identifiable, Equatable {
         case .typeText: .typeText
         case .deleteChat: .delete
         case .turnOnPhonePairing: .turnOn
+        case .turnOffPhonePairing: .delete
+        case .openSettings: .settings
+        case .restartToApply: .restart
         case .addWord: .addWord
         case .removeWord: .delete
         case .showInFinder: .showInFinder

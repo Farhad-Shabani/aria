@@ -5,24 +5,12 @@ struct ShortcutsSettings: View {
     let askChord: ChordBinding
     let paletteChord: ChordBinding
     let openPrompt: (String) -> Void
+    @EnvironmentObject private var store: AllSettings
 
     var body: some View {
         SettingsForm(settings: settings) { editor in
-            let ariaKey = editor.snapshot.storedAriaKey ?? .default
             Section {
-                Picker(
-                    SettingsRow.ariaKey.title,
-                    selection: editor.binding(ariaKey) { key, edit in
-                        edit.ariaKey = key.wire
-                    }
-                ) {
-                    ForEach(AriaKey.allCases, id: \.self) { key in
-                        Text(key.title).tag(key)
-                    }
-                }
-                // An unknown stored key stays untouched rather than shown as Right Option.
-                .disabled(editor.snapshot.storedAriaKey == nil)
-                .settingsRow(.ariaKey)
+                SettingControlRow(.ariaKey)
             } footer: {
                 Text("Tap to dictate, or hold to talk. Requires permission in Privacy & Security.")
             }
@@ -30,7 +18,7 @@ struct ShortcutsSettings: View {
                 HotkeyRecorder(
                     title: SettingsRow.openAria.title,
                     hotkey: editor.snapshot.promptListShortcut,
-                    ariaKey: ariaKey,
+                    gesture: store.control(.openAria)?.value ?? "",
                     binding: paletteChord,
                     check: { chord in
                         try await editor.check { $0.promptListShortcut = Aria_Daemon_V1_Shortcut(.chord(chord)) }
@@ -47,7 +35,7 @@ struct ShortcutsSettings: View {
                 HotkeyRecorder(
                     title: SettingsRow.ask.title,
                     hotkey: editor.snapshot.askShortcut,
-                    ariaKey: ariaKey,
+                    gesture: store.control(.ask)?.value ?? "",
                     binding: askChord,
                     check: { chord in try await editor.check { $0.askShortcut = Aria_Daemon_V1_Shortcut(.chord(chord)) }
                     }

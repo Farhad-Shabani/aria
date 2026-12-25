@@ -217,7 +217,11 @@ final class AssistantSignInTests: XCTestCase {
             },
             open: { daemon.opened.append($0) })
         await catalog.load()
-        let host = NSHostingView(rootView: AssistantSettings(settings: settings, catalog: catalog).formStyle(.grouped))
+        let store = AllSettings.stub()
+        store.track(settings)
+        let host = NSHostingView(
+            rootView: AssistantSettings(settings: settings, catalog: catalog).formStyle(.grouped)
+                .environmentObject(store))
         let window = NSWindow(
             contentRect: NSRect(x: -10000, y: -10000, width: 500, height: 500),
             styleMask: [.borderless], backing: .buffered, defer: false)

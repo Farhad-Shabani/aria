@@ -43,6 +43,13 @@ struct SpeechModels: Equatable {
         return model
     }
 
+    var currentLabel: String? { current.flatMap(model)?.label }
+
+    /// A new choice shows at once, so a change reads as done.
+    func shown(changingTo id: String?) -> Model? {
+        id.flatMap(model) ?? current.flatMap(model)
+    }
+
     func model(_ id: String) -> Model? {
         models.first { $0.id == id }
     }

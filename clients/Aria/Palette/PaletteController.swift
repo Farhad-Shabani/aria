@@ -28,8 +28,9 @@ final class PaletteController: ObservableObject {
     let unsaved: UnsavedTranscripts
     /// `nil` until the app tracks it.
     private(set) var phonePairing: PhonePairing?
-    /// Lists the devices only while the palette lists the microphones.
-    let microphones = Microphones()
+    let allSettings: AllSettings
+    /// Shared with the Settings window. The palette refreshes it only while it lists the microphones.
+    var microphones: Microphones { allSettings.microphones }
     var listSkills: () async throws -> [ChatGuide] = ChatClient.listChatSkills
     var tabMovesFocus: @MainActor () -> Bool = { NSApplication.shared.isFullKeyboardAccessEnabled }
 
@@ -39,7 +40,7 @@ final class PaletteController: ObservableObject {
     let announcements: ReleaseAnnouncements
     private let openSetup: @MainActor () -> Void
     private let setup: SetupStatus
-    private let settingsHealth: SettingsHealth
+    private var settingsHealth: SettingsHealth { allSettings.health }
     /// Shows in the pill how typing went, once the palette is gone.
     private let delivered: @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void
     private let readPromptFile: @MainActor (URL) async throws -> PromptDraft.Contents
@@ -71,7 +72,10 @@ final class PaletteController: ObservableObject {
     private var setupChange: AnyCancellable?
     private var announcementChange: AnyCancellable?
     private var upgradeChange: AnyCancellable?
-    private var microphonesChange: AnyCancellable?
+    /// Nil until the open palette lists settings, since they change with much else.
+    private var settingsChange: AnyCancellable?
+    private var settingsStatusChange: AnyCancellable?
+    private var poller: StatusPoller?
     /// Where Edit Prompt finds a prompt. `nil` until the app tracks the settings.
     private var settings: DaemonSettings?
     /// The prompts that are on, in Settings order, as the settings last said.
@@ -90,8 +94,8 @@ final class PaletteController: ObservableObject {
     init(
         prompts: PromptHotkeys, ask: PressController, systemTranscription: SystemTranscriptionStatus,
         history: HistoryState, chats: Chats, unsaved: UnsavedTranscripts,
-        events: DaemonEvents, setup: SetupStatus, settingsHealth: SettingsHealth,
-        announcements: ReleaseAnnouncements,
+        events: DaemonEvents, setup: SetupStatus,
+        allSettings: AllSettings, announcements: ReleaseAnnouncements,
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void,
         openSetup: @escaping @MainActor () -> Void,
         delivered: @escaping @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void,
@@ -114,7 +118,7 @@ final class PaletteController: ObservableObject {
         self.openSetup = openSetup
         self.openedByShortcut = openedByShortcut
         self.setup = setup
-        self.settingsHealth = settingsHealth
+        self.allSettings = allSettings
         self.delivered = delivered
         self.readPromptFile = readPromptFile
         self.promptChanges = promptChanges
@@ -127,6 +131,17 @@ final class PaletteController: ObservableObject {
             guard let self else { return }
             dictation.apply(event, typesHere: panel.isEditingField)
         }
+        settingsStatusChange = settingsHealth.$status
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                objectWillChange.send()
+                // The file changed, or the daemon came back.
+                if settingsChange != nil {
+                    Task { [allSettings] in await allSettings.refreshKeys() }
+                }
+            }
         dictationChange = dictation.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         // A run's reply is saved under its entry, so the entry's count, its
         // open thread, and the chat ask saved as that entry catch up.
@@ -196,9 +211,7 @@ final class PaletteController: ObservableObject {
         filterChange =
             $model
             .filter(\.searchesHistory)
-            .map { ($0.query, $0.section) }
-            .removeDuplicates(by: ==)
-            .sink { [weak self] query, section in self?.history.filter(query: query, section: section) }
+            .sink { [weak self] model in self?.history.filter(query: model.query, section: model.historySection) }
         commandSearchChange =
             $model
             .map(\.commandSearch.searchesCommandsOnly)
@@ -234,7 +247,7 @@ final class PaletteController: ObservableObject {
                 chats.keepsHistory = keepsHistory
                 guard panel.isVisible else { return }
                 if keepsHistory {
-                    history.open(query: model.searchesHistory ? model.query : "", section: model.section)
+                    history.open(query: model.searchesHistory ? model.query : "", section: model.historySection)
                 } else {
                     history.close()
                 }
@@ -254,27 +267,31 @@ final class PaletteController: ObservableObject {
                 guard let self, model.listing == .models else { return }
                 model.updateModels(selection)
             }
-        microphonesChange = Publishers.CombineLatest(
-            microphones.$list, settings.$snapshot.compactMap { $0?.microphone }
-        )
-        .sink { [weak self] listed, chosen in
-            guard let self else { return }
-            let choices = Microphones.choices(listed: listed, chosen: chosen, names: microphones.names)
-            model.replace(microphones: choices, chosen: chosen)
-        }
+    }
+
+    private func followSettings() {
+        model.replace(settings: allSettings.list)
+        // The hop lets the change land, since each source tells before it.
+        settingsChange = allSettings.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in
+                guard let self else { return }
+                // Another page can cover the list and then give it back.
+                guard model.usesSettings else { return }
+                objectWillChange.send()
+                model.replace(settings: allSettings.list)
+            }
     }
 
     /// The app scene owns the poller and phone pairing, so they arrive after init.
     func track(_ poller: StatusPoller, phonePairing: PhonePairing) {
         self.phonePairing = phonePairing
+        self.poller = poller
         setupChange = Publishers.CombineLatest3(setup.$items, settingsHealth.$status, poller.$failure)
             .map { SetupItem.all(inspected: $0, settingsStatus: $1, startFailure: $2).count }
             .removeDuplicates()
             .sink { [weak self] steps in self?.model.replace(setupSteps: steps) }
     }
-
-    /// `nil` until the settings arrive.
-    var chosenMicrophone: String? { settings?.snapshot?.microphone }
 
     func press() {
         switch gesture.press(isOpen: panel.isVisible, isBusy: { prompts.isBusy($0) }) {
@@ -302,10 +319,12 @@ final class PaletteController: ObservableObject {
 
     func openSettingsFile() {
         closeForWindow()
-        Task { await settingsHealth.openSettingsFile() }
+        Task { await settingsHealth.openSettingsFile { openSettings(nil) } }
     }
 
     func run(_ command: PaletteCommand) {
+        // A click can run a row the keys left, and what opens goes back to it.
+        model.select(command.id)
         switch command.action {
         case .showLiveTranscript:
             model.show(.liveTranscript)
@@ -324,7 +343,7 @@ final class PaletteController: ObservableObject {
         case .useGuide(let guide):
             model.use(guide)
         case .showHistory(let section):
-            model.show(section: section)
+            model.show(section: .history(section))
         case .clearHistory:
             model.isConfirmingClear = true
         case .newPrompt:
@@ -348,15 +367,27 @@ final class PaletteController: ObservableObject {
             openSetup()
         case .showPhonePairing:
             model.show(.phonePairing)
-        case .listMicrophones:
-            model.listMicrophones()
+        case .openSettingsFile:
+            openSettingsFile()
+        case .listOptions(let id):
+            followSettings()
+            model.listOptions(of: id)
+        case .changeSetting(let edit, _):
+            // The setting may have changed since the row was drawn.
+            model.replace(settings: allSettings.list)
+            guard model.items.contains(.command(command)) else { return }
+            if !command.isChosen, let asked = allSettings.apply(edit) {
+                model.askedSetting = asked
+                return
+            }
+            if model.listing != .settings { finishPick() }
         case .listModels:
             model.listModels(selection: settings?.confirmed.map(ModelCatalog.Selection.init))
         case .chooseModel(let choice):
             guard !isSavingModel else { return }
             if choice.isChosen {
-                close()
-            } else if let endpoint = choice.endpoint, endpoint != settings?.confirmed?.providerEndpoint {
+                finishPick()
+            } else if choice.patch.changesModelServer(of: settings?.confirmed) {
                 changingServer = choice
             } else {
                 saveModel(choice)
@@ -368,12 +399,23 @@ final class PaletteController: ObservableObject {
             readDictionary()
         case .listedWord:
             // ⌘⌫ removes it, so a click only selects it.
-            model.select(PaletteItem.command(command).id)
-        case .useMicrophone(let id):
-            guard let settings, let snapshot = settings.snapshot else { return }
-            SettingsEditor(snapshot: snapshot, settings: settings).set(\.microphone, to: id)
-            close()
+            break
         }
+    }
+
+    private func listSettings() {
+        followSettings()
+        model.listSettings()
+        Task { await allSettings.refresh() }
+    }
+
+    var settingFailure: String? { allSettings.failure ?? allSettings.notices.first(where: \.isProblem)?.message }
+
+    /// A restart has a button of its own.
+    var settingNotice: String? { allSettings.notices.first { !$0.isProblem && $0 != .restartNeeded }?.message }
+
+    private func finishPick() {
+        if model.isInSettings { model.leaveList() } else { close() }
     }
 
     func loadModels(from visit: PaletteModel.Visit) async {
@@ -400,7 +442,7 @@ final class PaletteController: ObservableObject {
             let saved = await settings?.setDefaultModel(choice, changeServer: changeServer)
             guard model.catalogVisit == visit, panel.isVisible else { return }
             if saved == true {
-                close()
+                finishPick()
             } else {
                 model.modelSaveFailure = .init()
             }
@@ -547,7 +589,9 @@ final class PaletteController: ObservableObject {
 
     /// Return: saved text is typed into the app in front, as in a clipboard
     /// history. Anything else, or with no app to type into, is chosen.
-    func chooseSelected() {
+    func chooseSelected(isKeyHeld: Bool = false) {
+        // A held Return would flip a setting back and forth.
+        if isKeyHeld, model.isInSettings { return }
         if dictation.phase.takesKeys { return toggleDictation() }
         guard let item = model.selected else { return }
         if case .startChat(let question, nil) = item.command?.action, model.selectedIndex == 0, model.searchesHistory {
@@ -645,7 +689,9 @@ final class PaletteController: ObservableObject {
             replying: selectedReplying, history: history.work, hasFrontApp: frontApp != nil,
             phonePairingStatus: phonePairing?.status ?? .loading,
             canSwitchPhonePairing: phonePairing?.canSwitch ?? false, isEditingDictionary: dictionaryEdit != nil,
-            isChangingUnsaved: unsaved.isChanging, dictation: dictation.phase)
+            isChangingUnsaved: unsaved.isChanging, dictation: dictation.phase,
+            needsRestart: allSettings.notices.contains(.restartNeeded),
+            canRestart: poller.map { $0.state != .working } ?? false)
     }
 
     private var selectedReplying: Chat? {
@@ -667,6 +713,7 @@ final class PaletteController: ObservableObject {
         case .copyTranscript: history.copy(text: systemTranscription.transcript.text)
         case .runPrompt(let entry): model.attach(entry)
         case .useInChat(let guide): model.use(guide)
+        case .listSettings: listSettings()
         case .transcribeAgain: history.regenerate()
         case .rename(let entry): model.startRenaming(entry)
         case .renameChat(let key): model.startRenaming(key)
@@ -682,9 +729,12 @@ final class PaletteController: ObservableObject {
         case .deleteChat(let chat): chatDeletion = chat
         case .copyPairingCode(let invite, let expiresAt): phonePairing?.copy(invite, until: expiresAt)
         case .turnOnPhonePairing:
-            guard let phonePairing else { return }
             showSettings(.pane(.phone))
-            Task { await phonePairing.turn(on: true) }
+            _ = allSettings.apply(.phonePairing(true))
+        case .turnOffPhonePairing: _ = allSettings.apply(.phonePairing(false))
+        case .openSettings(let destination): showSettings(destination)
+        case .restartToApply:
+            Task { [poller] in await poller?.restartToApply() }
         case .showInFinder(let file):
             close(returningFocus: false)
             NSWorkspace.shared.activateFileViewerSelecting([file])
@@ -795,8 +845,8 @@ final class PaletteController: ObservableObject {
         if PaletteKey.nextSection.matches(event) || PaletteKey.previousSection.matches(event) {
             return model.cycleSection(by: PaletteKey.nextSection.matches(event) ? 1 : -1)
         }
-        if let command = model.command(pressing: event) {
-            run(command)
+        if PaletteKey.settings.matches(event), model.opensSettings {
+            showSettings(nil)
             return true
         }
         if runNumber(event) { return true }
@@ -1003,6 +1053,7 @@ final class PaletteController: ObservableObject {
         let leavesChat = model.page == .chat
         if model.page == .result { promptRun.cancel() }
         if model.escape() { close() }
+        if model.usesSettings { model.replace(settings: allSettings.list) }
         if !model.returnsToChat { chats.close() }
         // The list shows a chat at its newest ask, which may have come since it was read.
         if leavesChat, model.page == .commands, history.isOpen { history.refresh() }
@@ -1023,6 +1074,7 @@ final class PaletteController: ObservableObject {
         changingServer = nil
         chats.close()
         loadingSkills?.cancel()
+        settingsChange = nil
         panel.hide(returningTo: returningFocus ? frontApp : nil)
         history.close()
     }

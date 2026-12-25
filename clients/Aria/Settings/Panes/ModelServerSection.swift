@@ -191,7 +191,7 @@ struct ModelServerSection: View {
 
     private func searchAndUse() async {
         guard let found = await search.search(), !found.isEmpty else { return }
-        await editor.settings.edit(ModelServerSearch.useFirst(of: found))
+        await editor.store.edit(ModelServerSearch.useFirst(of: found))
     }
 
     private func usePort() {
@@ -201,6 +201,9 @@ struct ModelServerSection: View {
             return
         }
         save(ProviderEndpoint.endpoint(port: port, keepingHostOf: endpoint))
+        // The person can still say no, so the field keeps the server in use until they agree.
+        portText = currentPort
+        isPortFocused = false
     }
 
     private func save(_ endpoint: String) {

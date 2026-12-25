@@ -54,7 +54,7 @@ struct PaletteSearchField: NSViewRepresentable {
             case #selector(NSResponder.moveLeft(_:)):
                 return controller.model.query.isEmpty && controller.model.foldThread()
             case #selector(NSResponder.insertNewline(_:)):
-                controller.chooseSelected()
+                controller.chooseSelected(isKeyHeld: NSApplication.shared.currentEvent?.isHeldKey == true)
                 return true
             default:
                 return false

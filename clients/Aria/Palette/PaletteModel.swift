@@ -51,7 +51,7 @@ struct PaletteModel: Equatable {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
-            matchWords()
+            matchRows()
             if listing == .models {
                 modelSaveFailure = nil
                 matchModels()
@@ -79,6 +79,9 @@ struct PaletteModel: Equatable {
     /// The listed words the search matches, kept so a read of `items` doesn't
     /// search every word again.
     private var matchingWords: [PaletteCommand] = []
+    private var settings: [Setting] = []
+    private var matchingSettings: [PaletteCommand] = []
+    var askedSetting: AskedEdit?
     private var dictionaryRead = 0
     private enum DictionaryReadState {
         case pending, edited, refreshingAfterEdit
@@ -99,19 +102,31 @@ struct PaletteModel: Equatable {
         if case .entry(let id) = renaming { id } else { nil }
     }
     var renamingTitle = ""
-    /// The one history section the list keeps to. `nil` shows every section.
-    private(set) var section: HistorySection?
+    private(set) var historySection: HistorySection?
+    /// The one section the list keeps to. `nil` shows every section.
+    private(set) var section: PaletteSection? {
+        get { openLists.isEmpty ? historySection.map(PaletteSection.history) : openLists.last?.section }
+        set {
+            if openLists.isEmpty {
+                if case .history(let section) = newValue { historySection = section } else { historySection = nil }
+            } else {
+                openLists[openLists.count - 1].section = newValue
+            }
+        }
+    }
     private struct Attachment: Equatable {
         let entry: HistoryItem
         let query: String
-        let openList: OpenList?
+        let openLists: [OpenList]
+        let selectedID: PaletteItem.ID?
     }
     private var attachment: Attachment?
     /// The entry a prompt runs on, shown as a chip in the search field. The
     /// list holds only prompts meanwhile.
     var input: HistoryItem? { attachment?.entry }
     enum Listing: Equatable {
-        case microphones
+        case settings
+        case options(Setting.ID)
         case dictionary
         case models
         case chat(ChatGuide)
@@ -121,11 +136,34 @@ struct PaletteModel: Equatable {
         let listing: Listing
         /// Esc brings it back.
         let replacedSearch: String
+        let setting: Setting.ID?
+        var section: PaletteSection?
     }
-    private var openList: OpenList?
+    private var openLists: [OpenList] = []
     /// The one list the page holds in place of the commands and history.
-    var listing: Listing? { openList?.listing }
-    var isListingMicrophones: Bool { listing == .microphones }
+    var listing: Listing? { openLists.last?.listing }
+    var isListingMicrophones: Bool { listing == .options(.row(.microphone)) }
+    /// Whether the list, or the one it opened from, is every setting.
+    var isInSettings: Bool { openLists.first?.listing == .settings }
+    var usesSettings: Bool {
+        if case .options = listing { true } else { isInSettings }
+    }
+    /// The setting whose list shows, or the selected one.
+    var setting: Setting? {
+        switch listing {
+        case .options(let id): settings.first { $0.id == id }
+        case .settings:
+            selected?.command?.setting.flatMap { id in settings.first { $0.id == id } }
+        case .dictionary, .models, .chat, nil:
+            openLists.last?.setting.flatMap { id in settings.first { $0.id == id } }
+        }
+    }
+    var optionsHint: String? {
+        guard case .options = listing, let control = setting?.control else { return nil }
+        if let reason = control.offReason { return reason }
+        if case .entry(let entry) = control.kind { return entry.hint }
+        return nil
+    }
     private var catalog: ModelCatalog?
     private var modelItems: [PaletteItem] = []
     var catalogVisit: Visit? { listing == .models && page == .commands ? visit : nil }
@@ -192,12 +230,13 @@ struct PaletteModel: Equatable {
     private(set) var skillLoad = SkillLoad.idle
     private var prompts: [PaletteCommand] = []
     private var skills: [PaletteCommand] = []
-    private var microphones: [PaletteCommand] = []
     private var history: HistoryState.Results?
     private var entries: [HistoryItem] {
-        guard keepsHistory, let history, history.query == query, history.section == section else { return [] }
+        guard keepsHistory, let history, isHistoryCurrent else { return [] }
         return history.items
     }
+    private var isHistoryCurrent: Bool { history?.query == query && history?.section == historySection }
+    var awaitsHistory: Bool { sectionList == .history && !isHistoryCurrent }
 
     private struct EditFailure: Equatable {
         let failure: PromptDraft.Failure
@@ -210,11 +249,12 @@ struct PaletteModel: Equatable {
         followsPointer = false
         self.isSystemTranscriptionRunning = isSystemTranscriptionRunning
         page = .commands
-        openList = nil
+        openLists = []
+        askedSetting = nil
         clearModels()
         query = ""
         selectedIndex = 0
-        section = nil
+        historySection = nil
         isConfirmingClear = false
         isConfirmingDiscard = false
         isConfirmingTranscriptDiscard = false
@@ -246,7 +286,7 @@ struct PaletteModel: Equatable {
         if words == nil && state == .refreshingAfterEdit { return false }
         keepingSelection { model in
             model.dictionary = words.map(ListedWords.init)
-            model.matchWords()
+            model.matchRows()
         }
         return false
     }
@@ -257,13 +297,19 @@ struct PaletteModel: Equatable {
             var words = model.dictionary ?? ListedWords([])
             words.apply(edit)
             model.dictionary = words
-            model.matchWords()
+            model.matchRows()
         }
     }
 
-    private mutating func matchWords() {
+    private mutating func matchRows() {
         matchingWords =
             listing == .dictionary ? commandSearch.results(in: (dictionaryWords ?? []).map(PaletteCommand.word)) : []
+        matchingSettings = listing == .settings ? commandSearch.results(in: sectionSettings) : []
+    }
+
+    private var sectionSettings: [PaletteCommand] {
+        guard case .settings(let section) = section else { return settings.map { .setting($0) } }
+        return settings.filter { $0.section == section }.map { .setting($0, showsSection: false) }
     }
 
     /// A resting selection rests again after `change`. Any other stays on its
@@ -309,10 +355,12 @@ struct PaletteModel: Equatable {
         reselect(selectedID)
     }
 
-    /// Follows the devices and the setting while the palette is open. The selection stays on its row.
-    mutating func replace(microphones: [Microphones.Choice], chosen: String) {
+    /// Follows the settings while the palette lists them. The selection stays on its row.
+    mutating func replace(settings: [Setting]) {
+        guard settings != self.settings else { return }
         let selectedID = selected?.id
-        self.microphones = microphones.map { .microphone($0, isChosen: $0.id == chosen) }
+        self.settings = settings
+        matchRows()
         reselect(selectedID)
     }
 
@@ -355,14 +403,38 @@ struct PaletteModel: Equatable {
     }
 
     private mutating func replaceSearch(with listing: Listing) {
-        openList = OpenList(listing: listing, replacedSearch: query)
+        let opener = self.listing == .settings ? setting?.id : nil
+        openLists.append(OpenList(listing: listing, replacedSearch: query, setting: opener))
         query = ""
+        matchRows()
     }
 
-    /// Lists the microphone choices, with the chosen one selected.
-    mutating func listMicrophones() {
-        replaceSearch(with: .microphones)
-        selectedIndex = microphones.firstIndex(where: \.isChosen) ?? 0
+    mutating func listSettings() {
+        replaceSearch(with: .settings)
+        selectedIndex = 0
+    }
+
+    mutating func listOptions(of id: Setting.ID) {
+        replaceSearch(with: .options(id))
+        selectedIndex = restingIndex
+    }
+
+    mutating func leaveList() {
+        guard let list = openLists.popLast() else { return }
+        query = list.replacedSearch
+        matchRows()
+        if list.listing == .models { clearModels() }
+        if let setting = list.setting {
+            selectCommand { $0.setting == setting }
+            return
+        }
+        switch list.listing {
+        case .chat(let guide): selectCommand { $0.adds(guide) }
+        case .models: selectCommand { $0.action == .listModels }
+        case .settings: selectCommand { $0.action == .openSettings(nil) }
+        case .options(let id): selectCommand { $0.action == .listOptions(id) }
+        case .dictionary: selectCommand { $0.action == .listDictionary }
+        }
     }
 
     mutating func listModels(selection: ModelCatalog.Selection?) {
@@ -422,7 +494,6 @@ struct PaletteModel: Equatable {
     /// Lists your dictionary's words, the first selected.
     mutating func listDictionary() {
         replaceSearch(with: .dictionary)
-        matchWords()
         selectedIndex = 0
     }
 
@@ -500,8 +571,8 @@ struct PaletteModel: Equatable {
 
     mutating func attach(_ entry: HistoryItem) {
         guard canAttach else { return }
-        attachment = Attachment(entry: entry, query: query, openList: openList)
-        openList = nil
+        attachment = Attachment(entry: entry, query: query, openLists: openLists, selectedID: selected?.id)
+        openLists = []
         dropThread()
         page = .commands
         query = ""
@@ -511,10 +582,13 @@ struct PaletteModel: Equatable {
     private mutating func detach() {
         guard let attachment else { return }
         self.attachment = nil
-        openList = attachment.openList
+        openLists = attachment.openLists
         query = attachment.query
+        matchRows()
         let row = Self.historyRow(attachment.entry).id
-        selectedIndex = items.firstIndex { $0.id == row } ?? restingIndex
+        let items = items
+        selectedIndex =
+            items.firstIndex { $0.id == row } ?? items.firstIndex { $0.id == attachment.selectedID } ?? restingIndex
     }
 
     func promptName(_ id: String) -> String? {
@@ -558,7 +632,7 @@ struct PaletteModel: Equatable {
     }
 
     mutating func finishChatDraft() {
-        openList = nil
+        openLists = []
         query = ""
     }
 
@@ -606,7 +680,8 @@ struct PaletteModel: Equatable {
     var commands: [PaletteCommand] {
         switch listing {
         case .chat: return newChat.map { [$0] } ?? []
-        case .microphones: return commandSearch.results(in: microphones)
+        case .settings: return matchingSettings
+        case .options: return optionCommands
         case .models: return modelItems.compactMap(\.command)
         case .dictionary:
             return (unlistedWord.map { [.addWord($0)] } ?? []) + matchingWords
@@ -619,7 +694,20 @@ struct PaletteModel: Equatable {
         return commandSearch.results(in: pageCommands)
     }
 
+    /// Typing offers only the typed value, so Return can't pick an option that happens to match.
+    private var optionCommands: [PaletteCommand] {
+        guard let setting, setting.control.isEnabled else { return [] }
+        switch setting.control.kind {
+        case .options(let options): return commandSearch.results(in: options.map { .option($0, of: setting) })
+        case .entry(let entry):
+            guard !query.isEmpty else { return entry.options.map { .option($0, of: setting) } }
+            return entry.option(typing: query).map { [.option($0, of: setting)] } ?? []
+        case .toggle, .changesElsewhere, .unknown: return []
+        }
+    }
+
     /// Every command the commands page offers with no prompt input, before search.
+    /// Search breaks a tie by this order, so what a person uses most comes first.
     private var pageCommands: [PaletteCommand] {
         let usesSlash = commandSearch.searchesCommandsOnly
         let promptRows: [PaletteCommand]
@@ -635,7 +723,7 @@ struct PaletteModel: Equatable {
             [isSystemTranscriptionRunning ? .liveTranscript : .newTranscription, .newDictation, .ask(assistantName)]
             + promptRows
             + (canAddPrompt ? [.newPrompt] : []) + [
-                .chooseMicrophone, .chooseAssistantModel, .dictionary, .pairPhone, .setUp, .settings,
+                .chooseMicrophone, .chooseAssistantModel, .dictionary, .pairPhone, .settings, .setUp,
             ]
             + (setupSteps > 0 ? [.finishSetup] : [])
             + (keepsHistory ? HistorySection.allCases.map(PaletteCommand.history) + [.clearHistory] : [])
@@ -688,6 +776,9 @@ struct PaletteModel: Equatable {
     private var restingIndex: Int {
         if listing == .models, query.isEmpty {
             return modelItems.firstIndex { $0.command?.isChosen == true } ?? 0
+        }
+        if case .options = listing, query.isEmpty {
+            return items.firstIndex { $0.command?.isChosen == true } ?? 0
         }
         return listing == .dictionary && unlistedWord != nil && items.count > 1 ? 1 : 0
     }
@@ -766,8 +857,8 @@ struct PaletteModel: Equatable {
         threadResults(of: entry).first { $0.id == focusedResultID }
     }
 
-    /// While true, the list hides the commands until something is typed. The digits and ⌘, still
-    /// run theirs.
+    /// While true, the list hides the commands until something is typed. The digits still run
+    /// their prompts.
     var isShowingHistoryFirst: Bool {
         section == nil && !entries.isEmpty && query.trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -884,32 +975,31 @@ struct PaletteModel: Equatable {
         return (id, entry)
     }
 
-    /// A command's key runs it from the commands page, whatever is typed, while the page offers it.
-    func command(pressing event: NSEvent) -> PaletteCommand? {
-        guard page == .commands, !isRenaming, input == nil, listing == nil else { return nil }
-        return pageCommands.first { $0.key?.matches(event) == true }
+    var opensSettings: Bool {
+        page == .commands && !isRenaming && input == nil && listing == nil
     }
 
-    /// The pills pick a section while history shows and no prompt input does.
-    var showsSectionPills: Bool {
-        keepsHistory && searchesHistory
+    var sectionList: PaletteSectionList? {
+        if listing == .settings { return .settings }
+        return keepsHistory && searchesHistory ? .history : nil
     }
 
     /// Moves to the next section pill, or the previous one, wrapping round
     /// past All. Returns whether the pills could move.
     mutating func cycleSection(by step: Int) -> Bool {
-        guard page == .commands, !isRenaming, showsSectionPills else { return false }
-        let order: [HistorySection?] = [nil] + HistorySection.allCases
+        guard page == .commands, !isRenaming, let sectionList else { return false }
+        let order: [PaletteSection?] = [nil] + sectionList.sections
         let index = order.firstIndex(of: section) ?? 0
         show(section: order[(index + step + order.count) % order.count])
         return true
     }
 
-    /// Keeps the list to one section, or to none, and clears the search.
-    mutating func show(section: HistorySection?) {
+    /// Keeps the list to one section, or to none.
+    mutating func show(section: PaletteSection?) {
         self.section = section
         dropThread()
-        query = ""
+        if sectionList?.keepsSearch != true { query = "" }
+        matchRows()
         selectedIndex = restingIndex
         menuIndex = nil
     }
@@ -1017,26 +1107,17 @@ struct PaletteModel: Equatable {
             query = ""
             return false
         }
-        if let openList {
-            self.openList = nil
-            query = openList.replacedSearch
-            switch openList.listing {
-            case .chat(let guide): selectCommand { $0.adds(guide) }
-            case .models:
-                clearModels()
-                selectCommand { $0.action == .listModels }
-            case .microphones: selectCommand { $0.action == .listMicrophones }
-            case .dictionary: selectCommand { $0.action == .listDictionary }
-            }
-            return false
-        }
         if input != nil {
             detach()
             if returnsToChat { page = .chat }
             return false
         }
-        guard section == nil else {
+        if section != nil {
             show(section: nil)
+            return false
+        }
+        if !openLists.isEmpty {
+            leaveList()
             return false
         }
         return true

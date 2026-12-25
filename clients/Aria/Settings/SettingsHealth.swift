@@ -12,6 +12,8 @@ enum SettingsAttention: Equatable, Hashable {
     case restartNeeded
     case reverted
 
+    static let restartTitle = "Restart to Apply"
+
     /// Problems first.
     static func all(
         status: Aria_Daemon_V1_SettingsStatus?,
@@ -19,8 +21,11 @@ enum SettingsAttention: Equatable, Hashable {
         hasUnsavedChange: Bool = false
     ) -> [SettingsAttention] {
         var items: [SettingsAttention] = []
-        if isReadOnly { items.append(.readOnly) }
-        if hasUnsavedChange { items.append(.unsaved) }
+        if isReadOnly {
+            items.append(.readOnly)
+        } else if hasUnsavedChange {
+            items.append(.unsaved)
+        }
         if let status {
             if !status.restartRequired.isEmpty { items.append(.restartNeeded) }
             if !status.reverted.isEmpty { items.append(.reverted) }
@@ -95,6 +100,12 @@ final class SettingsHealth: ObservableObject {
 
     func openSettingsFile() async {
         openFailure = await SettingsFile.open(effects.settingsFile)
+    }
+
+    /// Settings says why the file didn’t open, so `showSettings` runs when it doesn’t.
+    func openSettingsFile(orElse showSettings: () -> Void) async {
+        await openSettingsFile()
+        if openFailure != nil { showSettings() }
     }
 }
 

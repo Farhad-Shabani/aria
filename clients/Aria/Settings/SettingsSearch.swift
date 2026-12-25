@@ -6,21 +6,16 @@ enum SettingsSearch {
         let rows: [SettingsRow]
     }
 
-    /// Nil for a blank query. A pane whose own title matches is listed
-    /// even when none of its rows do.
-    @MainActor static func results(
-        for query: String, isAvailable: (SettingsRow) -> Bool = { $0.isAvailable }
-    ) -> [Result]? {
+    /// The Settings window's pages with the rows `query` finds. Nil for a blank query.
+    static func results(for query: String, in settings: @autoclosure () -> [Setting]) -> [Result]? {
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return nil }
+        let found = settings().matching(needle)
+        let rows = found.compactMap(\.row)
         return SettingsPane.sidebarGroups.flatMap { $0 }.compactMap { pane in
-            let rows = SettingsRow.allCases.filter { $0.pane == pane && isAvailable($0) && matches($0, needle) }
-            guard !rows.isEmpty || pane.title.localizedStandardContains(needle) else { return nil }
+            let rows = rows.filter { $0.pane == pane }
+            guard !rows.isEmpty || found.contains(where: { $0.id == .pane(pane) }) else { return nil }
             return Result(pane: pane, rows: rows)
         }
-    }
-
-    private static func matches(_ row: SettingsRow, _ needle: String) -> Bool {
-        ([row.title] + row.keywords).contains { $0.localizedStandardContains(needle) }
     }
 }

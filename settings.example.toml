@@ -34,9 +34,9 @@ mute_sound = true
 return_sends = true
 # Types only what your enrolled voice said. Removing your voice profile turns it off.
 own_voice_only = false
-# The longest one recording may run. (restart)
+# The longest one recording may run, in seconds. Must stay under timeout_secs. (restart)
 max_recording_secs = 600.0
-# The longest a whole dictation may take, recording included. (restart)
+# The longest a whole dictation may take, in seconds, recording included. At most 660. (restart)
 timeout_secs = 660.0
 
 # Text cleanup. `enabled` is the app's Clean up text switch. Off, nothing below runs.
@@ -137,7 +137,7 @@ prompt_list = "command"
 # ask = { key_code = 49, control = false, option = false, shift = true, command = true }
 
 [wake]
-# Starts dictation when you say the wake word. Needs the microphone. (restart)
+# Starts dictation when you say the wake word. Keeps the microphone open to hear it. (restart)
 enabled = false
 # openwakeword or livekit. (restart)
 backend = "openwakeword"

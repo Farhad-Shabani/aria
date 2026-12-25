@@ -144,6 +144,7 @@ struct AriaApp: App {
                 paneRequest: appDelegate.settingsPaneRequest
             )
             .environmentObject(appDelegate.setupRunner)
+            .environmentObject(appDelegate.allSettings)
         }
         .sidebarWindowScene()
         .commandsRemoved()
@@ -160,9 +161,7 @@ struct AriaApp: App {
         let health = appDelegate.settingsHealth
         let settings = appDelegate.settings
         Task {
-            await health.openSettingsFile()
-            // Settings shows the error if the file won't open.
-            if health.openFailure != nil { settings.request() }
+            await health.openSettingsFile { settings.request() }
         }
     }
 }
@@ -214,6 +213,7 @@ private struct MenuBarLabel: View {
                 poller.startPolling()
                 controller.trackHotkeys(settings)
                 controller.palette.track(poller, phonePairing: phonePairing)
+                controller.allSettings.track(phonePairing)
                 controller.systemTranscriptionStatus.isAriaTurnedOff = { [poller] in poller.isTurnedOff }
                 Task { await settings.sync() }
                 let health = controller.settingsHealth

@@ -40,6 +40,11 @@ impl Row {
     pub fn description(&self) -> &'static str {
         self.key.description()
     }
+
+    /// Whether changing the key does anything for someone using Aria on this system.
+    pub fn is_offered(&self) -> bool {
+        self.key.is_offered()
+    }
 }
 
 /// What `set` or `reset` did.
@@ -49,7 +54,31 @@ pub enum Outcome {
         /// This write changed a key that applies after a restart.
         restart_key_changed: bool,
     },
-    Refused(SettingsFault),
+    Refused(WriteRefusal),
+}
+
+/// Why `set` or `reset` changed nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteRefusal {
+    pub reason: RefusalReason,
+    /// Another key whose value rules this one out. Some pairs can only change
+    /// together. `None` when the value itself is at fault.
+    pub depends_on: Option<Key>,
+    pub fault: SettingsFault,
+}
+
+/// Clients pick their own words by this, never by the fault's message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalReason {
+    /// The arguments name nothing a write can change.
+    Arguments,
+    /// The settings can't hold the value.
+    Value,
+    /// The file is invalid as it stands, whatever the value.
+    FileInvalid,
+    FileReadOnly,
+    /// Another program is writing the file, so trying again can work.
+    FileBusy,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -125,7 +154,12 @@ impl Target {
     /// Reads the path as a TOML dotted key, so a quoted segment keeps its
     /// dots: `application_overrides."com.apple.Terminal".excluded`.
     fn parse(path: &str) -> Result<Self, Outcome> {
-        let unknown = || Outcome::Refused(SettingsError::UnknownKey(path.to_owned()).fault());
+        let unknown = || {
+            refused_by(
+                RefusalReason::Arguments,
+                &SettingsError::UnknownKey(path.to_owned()),
+            )
+        };
         let segments: Vec<String> = toml_edit::Key::parse(path)
             .map_err(|_not_a_path| unknown())?
             .iter()
@@ -136,9 +170,10 @@ impl Target {
             .find_map(|&key| Some((key, below_key(key, &segments)?)))
             .ok_or_else(unknown)?;
         if key.kind().is_table() && below.is_empty() {
-            return Err(refused(format!(
-                "{key} is a table; name an entry inside it"
-            )));
+            return Err(refused(
+                RefusalReason::Arguments,
+                format!("{key} is a table; name an entry inside it"),
+            ));
         }
         Ok(Self { key, below })
     }
@@ -161,6 +196,7 @@ fn below_key(key: Key, segments: &[String]) -> Option<Vec<String>> {
 fn set_with(home: &Path, pairs: &[String]) -> Result<Outcome, CommandError> {
     if pairs.is_empty() || !pairs.len().is_multiple_of(2) {
         return Ok(refused(
+            RefusalReason::Arguments,
             "give every key a value: KEY VALUE [KEY VALUE ...]".to_owned(),
         ));
     }
@@ -175,7 +211,8 @@ fn set_with(home: &Path, pairs: &[String]) -> Result<Outcome, CommandError> {
 
 fn add_to_patch(patch: &mut Patch, path: &str, raw: &str) -> Result<(), Outcome> {
     let Target { key, below } = Target::parse(path)?;
-    let value = literal(key, &below, path, raw).map_err(refused)?;
+    let value = literal(key, &below, path, raw)
+        .map_err(|message| refused(RefusalReason::Value, message))?;
     patch.set_below(key, below, value);
     Ok(())
 }
@@ -198,7 +235,17 @@ fn reset_with(home: &Path, path: &str) -> Result<Outcome, CommandError> {
 fn write(home: &Path, patch: &Patch) -> Result<Outcome, CommandError> {
     let written = super::modify(&default_path(home), home, None, |_current| {
         Ok::<_, SettingsError>(patch.clone())
-    })?;
+    });
+    let written = match written {
+        Ok(written) => written,
+        Err(error @ SettingsError::ReadOnly { .. }) => {
+            return Ok(refused_by(RefusalReason::FileReadOnly, &error));
+        }
+        Err(error @ SettingsError::Locked { .. }) => {
+            return Ok(refused_by(RefusalReason::FileBusy, &error));
+        }
+        Err(error) => return Err(error.into()),
+    };
     Ok(match written {
         Written::Applied(_) => Outcome::Applied {
             restart_key_changed: false,
@@ -206,24 +253,53 @@ fn write(home: &Path, patch: &Patch) -> Result<Outcome, CommandError> {
         Written::AppliedRestartKey(_) => Outcome::Applied {
             restart_key_changed: true,
         },
-        Written::Refused(Refusal::FileInvalid(error) | Refusal::Invalid(error)) => {
-            Outcome::Refused(error.fault())
+        Written::Refused(Refusal::FileInvalid(error)) => {
+            refused_by(RefusalReason::FileInvalid, &error)
         }
-        Written::Refused(Refusal::ChangedRecently) => {
-            refused("settings.toml kept changing; try again".to_owned())
-        }
+        Written::Refused(Refusal::Invalid(error)) => Outcome::Refused(WriteRefusal {
+            reason: RefusalReason::Value,
+            depends_on: other_key(patch, &error),
+            fault: error.fault(),
+        }),
+        Written::Refused(Refusal::ChangedRecently) => refused(
+            RefusalReason::FileBusy,
+            "settings.toml kept changing; try again".to_owned(),
+        ),
         // The CLI writes against the file as it stands, with no revision.
-        Written::Refused(Refusal::Conflict { .. }) => {
-            refused("settings.toml changed during the write; try again".to_owned())
-        }
+        Written::Refused(Refusal::Conflict { .. }) => refused(
+            RefusalReason::FileBusy,
+            "settings.toml changed during the write; try again".to_owned(),
+        ),
     })
 }
 
-fn refused(message: String) -> Outcome {
-    Outcome::Refused(SettingsFault {
-        message,
-        position: None,
+fn refused(reason: RefusalReason, message: String) -> Outcome {
+    Outcome::Refused(WriteRefusal {
+        reason,
+        depends_on: None,
+        fault: SettingsFault {
+            message,
+            position: None,
+        },
     })
+}
+
+fn refused_by(reason: RefusalReason, error: &SettingsError) -> Outcome {
+    Outcome::Refused(WriteRefusal {
+        reason,
+        depends_on: None,
+        fault: error.fault(),
+    })
+}
+
+/// The key at fault or the one it depends on, whichever `patch` leaves alone.
+fn other_key(patch: &Patch, error: &SettingsError) -> Option<Key> {
+    let SettingsError::Invalid { key, source, .. } = error else {
+        return None;
+    };
+    std::iter::once(*key)
+        .chain(source.depends_on(*key))
+        .find(|key| patch.keys().all(|written| written != *key))
 }
 
 /// A switch takes on, off, true or false and is stored as true or false.
@@ -505,10 +581,16 @@ mod tests {
     fn a_bad_value_is_refused_with_its_place_and_nothing_written() {
         let home = home_with("[tts]\nrate = 1.0\n");
 
-        let Outcome::Refused(fault) = set(home.path(), "tts.rate", "9.0") else {
+        let Outcome::Refused(WriteRefusal {
+            reason,
+            depends_on,
+            fault,
+        }) = set(home.path(), "tts.rate", "9.0")
+        else {
             panic!("a wild rate is refused");
         };
 
+        assert_eq!((reason, depends_on), (RefusalReason::Value, None));
         assert!(fault.message.contains("tts.rate"), "{}", fault.message);
         assert!(fault.position.is_some());
         assert_eq!(file(home.path()), "[tts]\nrate = 1.0\n");
@@ -522,9 +604,13 @@ mod tests {
     fn an_invalid_file_refuses_the_write_with_the_files_place() {
         let home = home_with("[memory]\nenabled = maybe\n");
 
-        let Outcome::Refused(fault) = set(home.path(), "tts.rate", "1.5") else {
+        let Outcome::Refused(WriteRefusal { reason, fault, .. }) =
+            set(home.path(), "tts.rate", "1.5")
+        else {
             panic!("an invalid file is never written over");
         };
+
+        assert_eq!(reason, RefusalReason::FileInvalid);
 
         assert_eq!(
             fault.position.map(|position| position.line),
@@ -532,6 +618,61 @@ mod tests {
             "{}",
             fault.message
         );
+    }
+
+    #[test]
+    fn a_refusal_names_the_other_key_only_when_changing_it_can_help() {
+        for (file, key, value, other) in [
+            ("", "capture.backend", "wav_file", Some(Key::CapturePath)),
+            ("", "capture.pace", "realtime", Some(Key::CaptureBackend)),
+            ("", "stt.backend", "parakeet-mlx", Some(Key::SttInterpreter)),
+            ("", "tts.fallback", "system", Some(Key::TtsBackend)),
+            (
+                "",
+                "dictation.cleanup.llm.model",
+                "m",
+                Some(Key::ProviderEndpoint),
+            ),
+            (
+                "",
+                "dictation.timeout_secs",
+                "500",
+                Some(Key::DictationMaxRecordingSecs),
+            ),
+            (
+                "[dictation]\nmax_recording_secs = 50.0\ntimeout_secs = 100.0\n",
+                "dictation.max_recording_secs",
+                "200",
+                Some(Key::DictationTimeoutSecs),
+            ),
+            // Longer than any overall limit allows.
+            ("", "dictation.max_recording_secs", "700", None),
+        ] {
+            let Outcome::Refused(refusal) = set(home_with(file).path(), key, value) else {
+                panic!("{key} = {value} is refused");
+            };
+            assert_eq!(
+                (refusal.reason, refusal.depends_on),
+                (RefusalReason::Value, other),
+                "{key} = {value}: {}",
+                refusal.fault.message
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_file_is_a_refusal_with_its_own_reason() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home_with("[tts]\nrate = 1.5\n");
+        let mode = fs::Permissions::from_mode(0o444);
+        fs::set_permissions(default_path(home.path()), mode).expect("chmod");
+
+        let Outcome::Refused(refusal) = reset_with(home.path(), "tts.rate").expect("runs") else {
+            panic!("a read-only file is never written");
+        };
+
+        assert_eq!(refusal.reason, RefusalReason::FileReadOnly);
     }
 
     #[test]

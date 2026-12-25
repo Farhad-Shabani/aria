@@ -3,61 +3,32 @@ import SwiftUI
 struct GeneralSettings: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var settings: DaemonSettings
-    @ObservedObject var catalog: AssistantCatalog
-    @ObservedObject var setup: SetupStatus
     let openAssistant: () -> Void
     let openStorage: () -> Void
-    @StateObject private var loginItem = LoginItem()
-    @AppStorage(StatusController.enabledKey)
-    private var statusPillEnabled = StatusController.isEnabledByDefault
-    @AppStorage(GlassSetting.enabledKey)
-    private var showsGlass = GlassSetting.isEnabledByDefault
-    @AppStorage(GhostController.enabledKey)
-    private var ghostTextEnabled = GhostController.isEnabledByDefault
-    @AppStorage(CaptionState.enabledKey)
-    private var captionsEnabled = CaptionState.isEnabledByDefault
+    @EnvironmentObject private var store: AllSettings
 
     var body: some View {
         Form {
             Section("Startup") {
-                Toggle(
-                    SettingsRow.openAtLogin.title,
-                    isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set(enabled: $0) })
-                )
-                .settingsRow(.openAtLogin)
+                SettingControlRow(.openAtLogin)
             }
             Section {
                 ItemLink(open: openAssistant) {
                     Text(SettingsRow.assistant.title)
                     Spacer()
-                    Text(assistantName).foregroundStyle(.secondary)
+                    Text(store.control(.assistant)?.value ?? "").foregroundStyle(.secondary)
                 }
                 .settingsRow(.assistant)
             }
             Section("On Screen") {
-                Toggle(SettingsRow.showStatusPill.title, isOn: $statusPillEnabled)
-                    .settingsRow(.showStatusPill)
-                if SettingsRow.glass.isAvailable {
-                    Toggle(isOn: $showsGlass) {
-                        Text(SettingsRow.glass.title)
-                        Text("What’s behind them shows through.")
-                    }
-                    .settingsRow(.glass)
-                }
-                Toggle(isOn: $ghostTextEnabled) {
-                    Text(SettingsRow.showInlinePreview.title)
-                    Text("Words Aria hasn’t typed yet appear faintly at the cursor.")
-                }
-                .settingsRow(.showInlinePreview)
-                Toggle(isOn: $captionsEnabled) {
-                    Text(SettingsRow.showCaptions.title)
-                    Text("What Aria hears appears in a panel while you speak.")
-                }
-                .settingsRow(.showCaptions)
+                SettingControlRow(.showStatusPill)
+                SettingControlRow(.glass)
+                SettingControlRow(.showInlinePreview)
+                SettingControlRow(.showCaptions)
             }
             if let snapshot = settings.snapshot {
                 Section {
-                    SpeakingRateRow(editor: SettingsEditor(snapshot: snapshot, settings: settings))
+                    SpeakingRateRow(stored: snapshot.ttsRate)
                         .settingsRow(.speakingRate)
                 } header: {
                     Text("Spoken Content")
@@ -69,7 +40,7 @@ struct GeneralSettings: View {
                 ItemLink(open: openStorage) {
                     Text(SettingsRow.storage.title)
                     Spacer()
-                    Text(ModelSize.text(setup.downloadedModels.total)).foregroundStyle(.secondary)
+                    Text(store.control(.storage)?.value ?? "").foregroundStyle(.secondary)
                 }
                 .settingsRow(.storage)
             }
@@ -80,24 +51,13 @@ struct GeneralSettings: View {
                 .settingsRow(.ariaSetup)
             }
         }
-        .onAppear { loginItem.refresh() }
-    }
-
-    private var assistantName: String {
-        guard let snapshot = settings.snapshot else {
-            return settings.loadFailure == nil ? "Connecting…" : "Unavailable"
-        }
-        if let assistant = catalog.choices.first(where: { $0.id == snapshot.assistantID }) {
-            return assistant.name
-        }
-        if catalog.isLoading { return "Loading…" }
-        if catalog.failure != nil { return "Unavailable" }
-        return "Choose…"
+        .onAppear { store.refreshLocal() }
     }
 }
 
 private struct SpeakingRateRow: View {
-    let editor: SettingsEditor
+    let stored: Double
+    @EnvironmentObject private var store: AllSettings
     /// Held locally while the thumb moves, then pushed once when it lands.
     @State private var rate = 1.0
 
@@ -108,16 +68,16 @@ private struct SpeakingRateRow: View {
                 Slider(value: $rate, in: DictationEdits.speakingRateRange) { editing in
                     guard !editing else { return }
                     rate = DictationEdits.roundedSpeakingRate(rate)
-                    editor.set(\.ttsRate, to: rate)
+                    _ = store.apply(.speakingRate(rate))
                 }
                 .frame(maxWidth: 160)
-                Text("\(rate, format: .number.precision(.fractionLength(2)))×")
+                Text(DictationEdits.speakingRateTitle(rate))
                     .monospacedDigit()
             }
         } label: {
             Text(SettingsRow.speakingRate.title)
         }
-        .onChange(of: editor.snapshot.ttsRate, initial: true) { _, stored in
+        .onChange(of: stored, initial: true) { _, stored in
             rate = stored
         }
     }

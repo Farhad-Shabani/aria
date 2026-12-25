@@ -247,7 +247,8 @@ final class HistoryStateTests: XCTestCase {
         let controller = PaletteController(
             prompts: app.promptHotkeys, ask: app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
             history: history, chats: Chats(effects: effects), unsaved: app.unsavedTranscripts, events: DaemonEvents(),
-            setup: app.setupStatus, settingsHealth: app.settingsHealth, announcements: app.announcements,
+            setup: app.setupStatus, allSettings: .stub(),
+            announcements: app.announcements,
             openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {})
         controller.model.keepsHistory = keepsHistory
         return controller

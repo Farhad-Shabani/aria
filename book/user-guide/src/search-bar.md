@@ -83,6 +83,20 @@ For example, `/mic` finds **Choose Microphone…**.
 
 <aria-window view="commands" label="Commands and prompts without history entries"></aria-window>
 
+## Change a setting
+
+1. Type `/settings`.
+2. Press **⇥** to list settings. **Return** opens the **Settings** window.
+3. Type “mute” to find **Mute while recording**.
+4. Press **Return** to turn it on or off.
+
+<aria-window view="settings"
+  label="Mute while recording is on. Return turns it off."></aria-window>
+
+For other settings, **Return** shows choices, lets you type a value, or opens
+the **Settings** window. Click the file icon to see settings the window doesn't
+show.
+
 ## Choose an assistant model
 
 To change the model for new chats and prompts:

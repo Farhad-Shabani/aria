@@ -3,6 +3,7 @@ import SwiftUI
 struct PhoneSettings: View {
     @ObservedObject var pairing: PhonePairing
     @ObservedObject var settings: DaemonSettings
+    @EnvironmentObject private var store: AllSettings
     @State private var isConfirmingRevoke = false
 
     var body: some View {
@@ -19,19 +20,11 @@ struct PhoneSettings: View {
     private var form: some View {
         Form {
             Section {
-                Toggle(
-                    isOn: Binding(
-                        get: { pairing.isOn },
-                        set: { on in Task { await pairing.turn(on: on) } }
-                    )
-                ) {
-                    Text(SettingsRow.phonePairing.title)
+                SettingControlRow(row: .phonePairing) {
                     if pairing.status == .restarting {
                         ProgressLabel("Restarting Aria…")
                     }
                 }
-                .disabled(!pairing.canSwitch)
-                .settingsRow(.phonePairing)
             } footer: {
                 problems
             }
@@ -43,18 +36,12 @@ struct PhoneSettings: View {
                     phones: pairing.phones, canRevoke: pairing.canRevoke,
                     revoke: { phone in Task { await pairing.revoke(phone) } })
             }
-            if let snapshot = settings.snapshot {
-                let editor = SettingsEditor(snapshot: snapshot, settings: settings)
+            if settings.snapshot != nil {
                 Section {
-                    Toggle(isOn: editor.binding(\.phoneSubmits, \.phoneSubmits)) {
-                        Text(SettingsRow.phoneReturn.title)
-                        Text("Your Mac presses Return only where your iPhone’s text went.")
-                    }
                     // A disabled switch on macOS keeps its label bright, so
                     // dim the words too, as System Settings does.
-                    .foregroundStyle(pairing.isOn ? .primary : .tertiary)
-                    .disabled(!pairing.isOn)
-                    .settingsRow(.phoneReturn)
+                    SettingControlRow(.phoneReturn)
+                        .foregroundStyle(store.control(.phoneReturn)?.isEnabled == true ? .primary : .tertiary)
                 }
             }
         }

@@ -183,7 +183,26 @@ struct DaemonProcess: DaemonControlling {
     }
 
     static func setPhonePairing(_ enabled: Bool) async throws {
-        try await run(try ariaBinary(), ["settings", "set", "phone.enabled", enabled ? "on" : "off"])
+        try await setSetting(SettingsKey.phoneEnabled, to: SettingsKeyValue.bool(enabled).literal)
+    }
+
+    static func settingsKeys() async throws -> [SettingsKey] {
+        let binary = try ariaBinary()
+        async let shown = ChildProcess.run(binary, ["settings", "show", "--json"])
+        async let schema = ChildProcess.run(binary, ["settings", "schema"])
+        for output in try await [shown, schema] where output.status != 0 {
+            throw exitFailed("aria settings", status: output.status, stderr: output.stderr)
+        }
+        return try await SettingsKey.all(shown: shown.stdout, schema: schema.stdout)
+    }
+
+    /// Nil goes back to the default.
+    static func setSetting(_ key: String, to literal: String?) async throws {
+        let arguments = literal.map { ["set", "--json", "--", key, $0] } ?? ["reset", "--json", "--", key]
+        let output = try await ChildProcess.run(try ariaBinary(), ["settings"] + arguments)
+        guard output.status != 0 else { return }
+        if let refusal = SettingsRefusal(report: output.stdout) { throw refusal }
+        throw exitFailed("aria settings", status: output.status, stderr: output.stderr)
     }
 
     /// The invitation is a secret, so it goes over stdin, never the arguments.

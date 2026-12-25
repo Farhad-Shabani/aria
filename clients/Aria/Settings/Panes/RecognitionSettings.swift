@@ -6,6 +6,7 @@ struct RecognitionSettings: View {
     let serverStt: ServerStt
     @ObservedObject var setup: SetupStatus
     let download: ModelDownload
+    @EnvironmentObject private var store: AllSettings
 
     var body: some View {
         if settings.snapshot == nil, setup.items.contains(.server) {
@@ -19,52 +20,39 @@ struct RecognitionSettings: View {
     private var form: some View {
         SettingsForm(settings: settings) { editor in
             Section {
-                language(editor)
-                    .settingsRow(.language)
+                SettingControlRow(.language)
             } footer: {
                 Text(DictationEdits.languageFooter)
             }
             VoiceSection(
                 voices: voices, setup: setup, download: download, editor: editor)
             Section("Vocabulary") {
-                Toggle(
-                    SettingsRow.useProjectVocabulary.title,
-                    isOn: editor.binding(\.vocabularyEnabled, \.vocabularyEnabled)
-                )
-                .settingsRow(.useProjectVocabulary)
+                SettingControlRow(.useProjectVocabulary)
                 vocabularyFolder(editor)
-                    .disabled(!editor.snapshot.vocabularyEnabled)
                     .settingsRow(.vocabularyFolder)
             }
             ServerSttSection(server: serverStt, setup: setup)
         }
     }
 
-    private func language(_ editor: SettingsEditor) -> some View {
-        Picker(SettingsRow.language.title, selection: editor.binding(\.sttLanguage, \.sttLanguage)) {
-            ForEach(DictationEdits.languageChoices(including: editor.snapshot.sttLanguage), id: \.self) {
-                Text(DictationEdits.languageTitle($0)).tag($0)
-            }
-        }
-    }
-
     /// The daemon clears the folder when sent an empty path.
     private func vocabularyFolder(_ editor: SettingsEditor) -> some View {
-        let chosen = editor.snapshot.hasVocabularyDir ? editor.snapshot.vocabularyDir : nil
+        let control = store.control(.vocabularyFolder)
         return LabeledContent {
             HStack {
                 Button("Choose…") {
-                    if let path = Self.chooseFolder() { editor.set(\.vocabularyDir, to: path) }
+                    if let path = Self.chooseFolder() { _ = store.apply(.daemon(\.vocabularyDir, path)) }
                 }
-                Button("Clear") { editor.set(\.vocabularyDir, to: "") }
-                    .disabled(chosen == nil)
+                Button("Clear") { _ = store.apply(.daemon(\.vocabularyDir, "")) }
+                    .disabled(!editor.snapshot.hasVocabularyDir)
             }
         } label: {
             Text(SettingsRow.vocabularyFolder.title)
-            Text(chosen.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No folder chosen")
+            Text(control?.value ?? "")
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
+        .disabled(control?.isEnabled != true)
     }
 
     private static func chooseFolder() -> String? {

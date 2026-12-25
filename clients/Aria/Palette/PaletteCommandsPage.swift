@@ -9,6 +9,8 @@ struct PaletteCommandsPage: View {
     @ObservedObject var microphones: Microphones
     var announce: @MainActor (String) -> Void = NSAccessibility.announce
     @State private var announcedID: String?
+    /// A section picked but not yet said.
+    @State private var unspokenSection: String?
     private static let skillLoadFailure = "Couldn’t load skills. Retype / to try again."
 
     var body: some View {
@@ -21,9 +23,9 @@ struct PaletteCommandsPage: View {
                 }
             }
         } subheader: {
-            if controller.model.showsSectionPills {
+            if let list = controller.model.sectionList {
                 HStack {
-                    PaletteSectionPills(selected: controller.model.section) { section in
+                    PaletteSectionPills(list: list, selected: controller.model.section) { section in
                         controller.model.show(section: section)
                     }
                     Spacer(minLength: 0)
@@ -35,19 +37,8 @@ struct PaletteCommandsPage: View {
             commandList
                 .confirmingDeletion(of: $controller.deletion, perform: controller.delete)
                 .confirmingDeletion(of: $controller.chatDeletion, perform: controller.deleteChat)
-                .confirmationDialog(
-                    "Change Model Server?",
-                    isPresented: Binding(
-                        get: { controller.changingServer != nil }, set: { if !$0 { controller.changingServer = nil } }),
-                    titleVisibility: .visible, presenting: controller.changingServer
-                ) { choice in
-                    Button("Change Server") { controller.saveModel(choice, changeServer: true) }
-                    Button("Cancel", role: .cancel) {}
-                } message: { choice in
-                    Text(
-                        "Use \(choice.name) on \(choice.source)? The new server also handles text cleanup "
-                            + "and receives earlier messages when you resume a local chat. "
-                            + "It may send this text off your Mac.")
+                .asksConsent(for: $controller.changingServer, { .modelServer("\($0.name) on \($0.source)") }) {
+                    controller.saveModel($0, changeServer: true)
                 }
         } bottom: {
             PaletteFooter {
@@ -97,7 +88,22 @@ struct PaletteCommandsPage: View {
         } message: { _ in
             Text("Aria couldn’t check for matches. Send the search text as a new chat?")
         }
+        .asksConsent(for: $controller.model.askedSetting, in: controller.allSettings)
         .announcingNotes(of: history)
+        .onChange(of: controller.model.listing == .settings ? controller.model.setting : nil) { previous, setting in
+            // A new selection speaks for itself. This speaks for a change to the row in place.
+            guard let previous, let setting, previous.id == setting.id,
+                previous.control.value != setting.control.value
+                    || previous.control.offReason != setting.control.offReason
+            else { return }
+            announce(PaletteItem.command(.setting(setting)).spokenTitle)
+        }
+        .onChange(of: controller.settingFailure) { _, failure in
+            if let failure { announce(failure) }
+        }
+        .onChange(of: controller.model.isInSettings ? controller.settingNotice : nil) { _, notice in
+            if let notice { announce(notice) }
+        }
         .onChange(of: controller.model.headerAnnouncement, initial: true) { previous, item in
             guard let item, item.id != announcedID else { return }
             announcedID = item.id
@@ -162,8 +168,11 @@ struct PaletteCommandsPage: View {
                 PaletteTag(title: input.name, symbol: input.kind.symbol)
                     .help("Prompts run on this. Esc removes it.")
                     .accessibilityLabel("Prompt input: \(input.name)")
-            } else if controller.model.isListingMicrophones {
-                PaletteTag(title: SettingsRow.microphone.title, symbol: PaletteCommand.chooseMicrophone.symbol)
+            } else if controller.model.listing == .settings {
+                PaletteTag(title: "Settings", symbol: PaletteCommand.settings.symbol)
+                    .help("Esc goes back.")
+            } else if case .options = controller.model.listing, let setting = controller.model.setting {
+                PaletteTag(title: setting.title, symbol: setting.symbol)
                     .help("Esc goes back.")
             } else if controller.model.listing == .models {
                 PaletteTag(title: "Model", symbol: PaletteCommand.chooseAssistantModel.symbol)
@@ -176,7 +185,7 @@ struct PaletteCommandsPage: View {
                     .help("Esc shows everything again.")
             }
             PaletteSearchField(controller: controller, placeholder: placeholder)
-            if !controller.model.showsSectionPills { announcement }
+            if controller.model.sectionList == nil { announcement }
         }
         .padding(.horizontal, PaletteBarMetrics.leading)
     }
@@ -228,6 +237,8 @@ struct PaletteCommandsPage: View {
                         ProgressView("Loading models…")
                     } else if controller.model.areModelsUnavailable {
                         ContentUnavailableView("Models Unavailable", systemImage: "sparkles")
+                    } else if let hint = controller.model.optionsHint {
+                        ContentUnavailableView(hint, systemImage: "pencil")
                     } else if controller.model.input != nil && controller.model.query.isEmpty {
                         ContentUnavailableView("No Prompts", systemImage: "text.bubble")
                     } else {
@@ -235,11 +246,20 @@ struct PaletteCommandsPage: View {
                     }
                 }
             }
-            .onChange(of: controller.model.selected?.id) { _, id in
+            .onChange(of: Place(controller.model)) { previous, place in
                 history.forgetCopied()
-                guard let id else { return }
-                proxy.scrollTo(id)
-                if let title = controller.model.selected?.spokenTitle { announce(title) }
+                if let id = place.rowID { proxy.scrollTo(id) }
+                if previous.list != place.list {
+                    unspokenSection = nil
+                } else if previous.section != place.section {
+                    unspokenSection = place.list?.title(of: place.section)
+                }
+                guard previous.rowID != place.rowID || unspokenSection != nil else { return }
+                // Said with its first row, since a second announcement cuts off the first.
+                if unspokenSection != nil, place.awaitsHistory { return }
+                let spoken = [unspokenSection, controller.model.selected?.spokenTitle].compactMap(\.self)
+                unspokenSection = nil
+                if !spoken.isEmpty { announce(spoken.joined(separator: ", ")) }
             }
         }
     }
@@ -248,6 +268,8 @@ struct PaletteCommandsPage: View {
         if controller.model.chatGuide != nil { return "Message \(controller.model.assistantName ?? "your assistant")" }
         if controller.model.listing == .models { return "Search models or assistants" }
         if controller.model.isListingMicrophones { return "Search microphones" }
+        if controller.model.listing == .settings { return "Search settings" }
+        if case .options = controller.model.listing { return controller.model.optionsHint ?? "Search options" }
         if controller.model.listing == .dictionary { return "Search your dictionary" }
         if controller.model.input != nil { return "Search prompts" }
         if controller.model.section != nil { return "Search" }
@@ -317,18 +339,6 @@ struct PaletteCommandsPage: View {
         }
     }
 
-    /// What Settings says under its microphone picker.
-    @ViewBuilder
-    private var microphoneNote: some View {
-        if let failure = microphones.failure {
-            NoticeText(notice: failure)
-        } else if let chosen = controller.chosenMicrophone,
-            let caption = Microphones.caption(listed: microphones.list, chosen: chosen, names: microphones.names)
-        {
-            Text(caption)
-        }
-    }
-
     private func thread(for entry: HistoryItem) -> PaletteThreadBadge? {
         guard entry.resultCount > 0 else { return nil }
         return PaletteThreadBadge(
@@ -355,8 +365,18 @@ struct PaletteCommandsPage: View {
             }
             Button("Assistant Settings…") { controller.showSettings(.row(.assistant)) }
                 .buttonStyle(.link)
-        } else if controller.model.isListingMicrophones {
-            microphoneNote
+        } else if controller.model.isInSettings, let failure = controller.settingFailure {
+            NoticeText(notice: failure)
+        } else if controller.model.isInSettings, controller.allSettings.isSaving {
+            PaletteFooterProgress("Saving…")
+        } else if controller.model.isInSettings, let notice = controller.settingNotice {
+            Text(notice).help(notice)
+        } else if let setting = controller.model.setting {
+            if let failure = setting.control.failure {
+                NoticeText(notice: failure)
+            } else if let explanation = setting.control.explanation {
+                Text(explanation).help(explanation)
+            }
         } else if controller.model.listing == .dictionary {
             dictionaryNote
         } else if systemTranscription.isStarting {
@@ -433,6 +453,21 @@ private struct DictionaryNoticeText: View {
         case .done(let edit): Text(edit.message)
         case .failed(let message): NoticeText(notice: message)
         }
+    }
+}
+
+/// Where the selection is, which VoiceOver can't follow while focus stays in the field.
+private struct Place: Equatable {
+    let list: PaletteSectionList?
+    let section: PaletteSection?
+    let rowID: PaletteItem.ID?
+    let awaitsHistory: Bool
+
+    init(_ model: PaletteModel) {
+        list = model.sectionList
+        section = model.section
+        rowID = model.selected?.id
+        awaitsHistory = model.awaitsHistory
     }
 }
 

@@ -15,7 +15,7 @@ struct VoiceSection: View {
             if let speakers = voices.speakers {
                 profiles(speakers)
             }
-            ownVoiceOnly
+            SettingControlRow(.onlyTypeMyVoice)
                 // On a row, not the form: the form first shows a waiting
                 // view, and a task there would not run again once it loads.
                 .task { await voices.refresh() }
@@ -107,18 +107,5 @@ struct VoiceSection: View {
                     .accessibilityHidden(true)
             }
         }
-    }
-
-    /// Stays switchable off when the owner's voice is gone, so a stale
-    /// setting can still be cleared.
-    private var ownVoiceOnly: some View {
-        Toggle(isOn: editor.binding(\.ownVoiceOnly, \.ownVoiceOnly)) {
-            Text(SettingsRow.onlyTypeMyVoice.title)
-            if let summary = voices.ownVoiceSummary {
-                Text(summary)
-            }
-        }
-        .disabled(!voices.hasOwner && !editor.snapshot.ownVoiceOnly)
-        .settingsRow(.onlyTypeMyVoice)
     }
 }

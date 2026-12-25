@@ -1,7 +1,7 @@
 /// A settings row that search can find. Its page labels the row with
 /// `title`, so a result names the row as the page shows it.
-enum SettingsRow: CaseIterable, Identifiable {
-    // In page order, pane by pane, so results list them as the page does.
+enum SettingsRow: CaseIterable, Identifiable, Searchable {
+    // In page order, pane by pane. Search keeps this order among equal matches.
     case openAtLogin
     case assistant
     case showStatusPill
@@ -118,6 +118,42 @@ enum SettingsRow: CaseIterable, Identifiable {
         case .phoneReturn: ["iPhone", "Return", "Enter", "send", "hold"]
         case .checkForUpdates: ["updates", "version"]
         case .installUpdates: ["updates", "version"]
+        }
+    }
+
+    /// What the row says under its title, where that never changes.
+    var help: String? {
+        switch self {
+        case .glass: "What’s behind them shows through."
+        case .showInlinePreview: "Words Aria hasn’t typed yet appear faintly at the cursor."
+        case .showCaptions: "What Aria hears appears in a panel while you speak."
+        case .cleanUpText:
+            "When Language is set to English, Aria removes fillers like “um” and words repeated by accident."
+        case .muteWhileRecording:
+            "Mutes other apps until recording stops. Apps already using the microphone, such as a call, keep playing."
+        case .keepMicrophoneOpen:
+            "Keeps words you say as you tap the Aria key. With Bluetooth headphones, recording starts right away."
+        case .returnSends: "Pressing Return stops recording, then sends what you said."
+        case .autoStop: "Stops a tapped recording after this much silence."
+        case .saveHistory:
+            "Dictations and chats stay on your Mac for up to 30 days. Transcripts stay until you delete them."
+        case .keepAudio:
+            "Lets you transcribe a dictation again. Audio stays on your Mac and may capture people nearby."
+        case .phoneReturn: "Your Mac presses Return only where your iPhone’s text went."
+        case .openAtLogin, .assistant, .showStatusPill, .speakingRate, .storage, .ariaSetup, .speechModel, .deliver,
+            .output, .microphone, .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder,
+            .serverRecognition, .ariaKey, .openAria, .ask, .transcriptsFolder, .memory, .phonePairing,
+            .checkForUpdates, .installUpdates:
+            nil
+        }
+    }
+
+    var picker: Setting.Picker? {
+        switch self {
+        case .assistant: .assistantModels
+        case .phonePairing: .phonePairing
+        case .ariaSetup: .setup
+        default: nil
         }
     }
 

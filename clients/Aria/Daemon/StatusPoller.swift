@@ -292,3 +292,14 @@ final class StatusPoller: ObservableObject {
         return await stateAfterFailure()
     }
 }
+
+extension StatusPoller {
+    /// The poller shows a failure.
+    func restartToApply() async {
+        do {
+            try await restart()
+        } catch {
+            log.error("Restart to apply failed: \(String(describing: error), privacy: .private)")
+        }
+    }
+}

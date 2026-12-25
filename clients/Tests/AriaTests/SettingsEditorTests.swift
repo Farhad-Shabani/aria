@@ -18,7 +18,10 @@ final class SettingsEditorTests: XCTestCase {
         transport.updates = [accepted]
         let settings = DaemonSettings(transport: transport)
         await settings.sync()
-        let editor = SettingsEditor(snapshot: try XCTUnwrap(settings.snapshot), settings: settings)
+        let store = AllSettings.stub()
+        store.track(settings)
+        let editor = SettingsEditor(snapshot: try XCTUnwrap(settings.snapshot), settings: settings, store: store) { _ in
+        }
         let pushed = expectation(description: "pushed")
         transport.duringUpdate = { pushed.fulfill() }
 
@@ -39,7 +42,10 @@ final class SettingsEditorTests: XCTestCase {
         transport.snapshots = [loaded]
         let settings = DaemonSettings(transport: transport)
         await settings.sync()
-        let drawn = SettingsEditor(snapshot: try XCTUnwrap(settings.snapshot), settings: settings)
+        let store = AllSettings.stub()
+        store.track(settings)
+        let drawn = SettingsEditor(snapshot: try XCTUnwrap(settings.snapshot), settings: settings, store: store) { _ in
+        }
 
         for app in ["com.a", "com.b"] {
             drawn.editLatest(\.applicationOverrides, \.applicationOverrides) {

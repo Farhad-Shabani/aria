@@ -42,7 +42,7 @@ struct SettingsView: View {
             .environment(\.focusRequest, $focusRequest)
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 8) {
-                    SettingsAttentionView(health: settingsHealth, poller: poller, settings: settings)
+                    SettingsAttentionView(poller: poller)
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 4)
@@ -137,7 +137,7 @@ struct SettingsView: View {
                 health: settingsHealth, open: { history.open(.pane($0)) })
         case .general:
             GeneralSettings(
-                settings: settings, catalog: assistantCatalog, setup: setupStatus,
+                settings: settings,
                 openAssistant: { history.open(.assistant) },
                 openStorage: { history.open(.storage) })
         case .dictation:
