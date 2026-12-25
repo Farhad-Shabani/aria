@@ -84,10 +84,14 @@ pub fn parakeet_fallback(home: &Path, configured: Option<&Path>) -> Option<PathB
     if configured.is_some_and(|path| path != primary) || parakeet_default_files_present(&primary) {
         return None;
     }
-    let fp32 = models.join(model_folder::PARAKEET_FP32);
-    aria_kit::backend::validate_model_directory(fp32.clone(), model_folder::PARAKEET_FP32_FILES)
-        .ok()
-        .map(|_| fp32)
+    model_folder::PARAKEET_LEGACY
+        .iter()
+        .find_map(|&(folder, files)| {
+            let legacy = models.join(folder);
+            aria_kit::backend::validate_model_directory(legacy.clone(), files)
+                .ok()
+                .map(|_| legacy)
+        })
 }
 
 pub fn resolve_parakeet_fallback(mut config: SttConfig, home: &Path) -> SttConfig {
@@ -131,7 +135,9 @@ pub fn parakeet_upgrade_ready(running: &SttBackend, configured: &SttBackend, hom
     };
     let models = models_dir(home);
     let primary = models.join(model_folder::PARAKEET);
-    *running_dir == models.join(model_folder::PARAKEET_FP32)
+    model_folder::PARAKEET_LEGACY
+        .iter()
+        .any(|(folder, _)| *running_dir == models.join(folder))
         && *configured_dir == primary
         && parakeet_default_files_present(&primary)
 }
@@ -302,6 +308,7 @@ mod tests {
         let home = TempDir::new().expect("test home should be created");
         let models = models_dir(home.path());
         let primary = models.join(model_folder::PARAKEET);
+        let legacy_w8 = models.join(model_folder::PARAKEET_W8);
         let legacy = models.join(model_folder::PARAKEET_FP32);
         let resolve = |dir: std::path::PathBuf| match resolve_parakeet_fallback(
             SttConfig::Parakeet {
@@ -342,20 +349,56 @@ mod tests {
         assert_eq!(parakeet_fallback(home.path(), None).as_ref(), Some(&legacy));
         assert_eq!(resolve(primary.clone()), legacy);
 
+        fs::create_dir_all(&legacy_w8).unwrap();
+        fs::set_permissions(&legacy_w8, fs::Permissions::from_mode(0o755)).unwrap();
+        write_model_file(&legacy_w8, "vocab.txt", SECURE_MODE);
+        assert_eq!(parakeet_fallback(home.path(), None).as_ref(), Some(&legacy));
+        for name in model_folder::PARAKEET_W8_FILES {
+            write_model_file(&legacy_w8, name, SECURE_MODE);
+        }
+        assert_eq!(
+            parakeet_fallback(home.path(), None).as_ref(),
+            Some(&legacy_w8)
+        );
+        assert_eq!(resolve(primary.clone()), legacy_w8);
+
         fs::create_dir_all(&primary).unwrap();
         write_model_file(&primary, "vocab.txt", SECURE_MODE);
-        assert_eq!(resolve(primary.clone()), legacy);
+        assert_eq!(resolve(primary.clone()), legacy_w8);
         let alias = home.path().join("alias");
         std::os::unix::fs::symlink(&primary, &alias).unwrap();
         assert_eq!(resolve(alias.clone()), alias);
+
+        let backend_for = |dir: &std::path::Path| {
+            SttBackend::Local(SttConfig::Parakeet {
+                model_directory: dir.to_path_buf(),
+                device: SttDevice::Cpu,
+            })
+        };
+        assert!(!parakeet_upgrade_ready(
+            &backend_for(&legacy_w8),
+            &backend_for(&primary),
+            home.path(),
+        ));
 
         for file in aria_stt::parakeet::MODEL {
             write_model_file(&primary, file.file_name, SECURE_MODE);
         }
         assert_eq!(resolve(primary.clone()), primary);
+        assert!(parakeet_upgrade_ready(
+            &backend_for(&legacy_w8),
+            &backend_for(&primary),
+            home.path(),
+        ));
+        assert!(parakeet_upgrade_ready(
+            &backend_for(&legacy),
+            &backend_for(&primary),
+            home.path(),
+        ));
 
         let custom = home.path().join("custom-tdt");
         assert_eq!(resolve(custom.clone()), custom);
+        assert_eq!(resolve(legacy_w8.clone()), legacy_w8);
         assert_eq!(resolve(legacy.clone()), legacy);
     }
 }

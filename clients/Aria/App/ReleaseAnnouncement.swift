@@ -12,7 +12,7 @@ struct ReleaseAnnouncement: Equatable {
     /// news changes, so people who dismissed it don't see it again.
     static func current(for models: SpeechModels) -> Self? {
         guard let upgrade = models.upgrade else { return nil }
-        let id = "speech-model-w8-\(upgrade.id)"
+        let id = "speech-model-ultra-\(upgrade.id)"
         if let savings = upgrade.savings {
             let benefit = "Free about \(savings)"
             return Self(

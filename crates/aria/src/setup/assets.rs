@@ -68,10 +68,7 @@ pub(super) const PARAKEET: Asset = Asset {
     title: "Parakeet TDT 0.6B",
     default: true,
     folders: &[(model_folder::PARAKEET, aria_stt::parakeet::MODEL)],
-    legacy_files: &[(
-        model_folder::PARAKEET_FP32,
-        model_folder::PARAKEET_FP32_FILES,
-    )],
+    legacy_files: model_folder::PARAKEET_LEGACY,
 };
 
 pub(super) const MOONSHINE: Asset = Asset {

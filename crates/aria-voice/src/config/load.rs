@@ -428,7 +428,7 @@ mod tests {
                 "parakeet",
                 SttConfig::Parakeet {
                     model_directory: PathBuf::from(
-                        "/home/user/.aria/models/parakeet/parakeet-tdt-0.6b-v3-w8",
+                        "/home/user/.aria/models/parakeet/parakeet-ultra-w8",
                     ),
                     device: SttDevice::Cpu,
                 },
@@ -510,7 +510,7 @@ mod tests {
             system_transcription.engine,
             SystemTranscriptionEngine::new(SttConfig::Parakeet {
                 model_directory: PathBuf::from(
-                    "/home/user/.aria/models/parakeet/parakeet-tdt-0.6b-v3-w8"
+                    "/home/user/.aria/models/parakeet/parakeet-ultra-w8"
                 ),
                 device: SttDevice::Cpu,
             })
@@ -629,12 +629,12 @@ mod tests {
                 LoadedModel {
                     section: Section::Stt,
                     engine: Some(backend::PARAKEET),
-                    path: models.join("parakeet/parakeet-tdt-0.6b-v3-w8"),
+                    path: models.join("parakeet/parakeet-ultra-w8"),
                 },
                 LoadedModel {
                     section: Section::SystemTranscription,
                     engine: Some(backend::PARAKEET),
-                    path: models.join("parakeet/parakeet-tdt-0.6b-v3-w8"),
+                    path: models.join("parakeet/parakeet-ultra-w8"),
                 },
                 LoadedModel {
                     section: Section::Speaker,

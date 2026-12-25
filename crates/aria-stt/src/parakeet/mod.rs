@@ -70,41 +70,41 @@ impl Device {
 const BACKEND: &str = NAME;
 const VOCABULARY_FILE: &str = "vocab.txt";
 
-/// TDT 0.6B v3 with 8-bit weight-only encoder weights. parakeet-rs finds the
-/// encoder and decoder among several export names, int8 included, so a load
-/// requires only the vocabulary by name.
+/// Parakeet Ultra (post-trained TDT 0.6B v3) with 8-bit weight-only encoder
+/// weights. parakeet-rs finds the encoder and decoder among several export
+/// names, int8 included, so a load requires only the vocabulary by name.
 pub const MODEL: &[ModelDownload] = &[
     ModelDownload {
         file_name: "encoder-model.onnx",
-        url: "https://huggingface.co/FarhadShabani/parakeet-tdt-0.6b-v3-onnx-w8/resolve/44ef7e9063e8ceeeaefae3816a75c03c608b310e/encoder-model.onnx",
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/encoder-model.onnx",
         bytes: 879_150,
         sha256: "4f04458dbde6d477c578de713e378243434b5ec86b17685a286228ce135a030f",
         unpack: Unpack::Plain,
     },
     ModelDownload {
         file_name: "encoder-model.onnx.data",
-        url: "https://huggingface.co/FarhadShabani/parakeet-tdt-0.6b-v3-onnx-w8/resolve/44ef7e9063e8ceeeaefae3816a75c03c608b310e/encoder-model.onnx.data",
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/encoder-model.onnx.data",
         bytes: 727_875_584,
-        sha256: "0f8c836fa75185c81cd2a73998209f3119600e13c8f66b217c94d1214c463f84",
+        sha256: "b7520ea8b7d6f590553e219e0b45effe3a209f1198042db080ad87de08a4afc1",
         unpack: Unpack::Plain,
     },
     ModelDownload {
         file_name: "decoder_joint-model.onnx",
-        url: "https://huggingface.co/FarhadShabani/parakeet-tdt-0.6b-v3-onnx-w8/resolve/44ef7e9063e8ceeeaefae3816a75c03c608b310e/decoder_joint-model.onnx",
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/decoder_joint-model.onnx",
         bytes: 7_806,
         sha256: "ab92b80a47ed601b277584827fffcc465fd3bc1187593568aeeaa05ed70ff710",
         unpack: Unpack::Plain,
     },
     ModelDownload {
         file_name: "decoder_joint-model.onnx.data",
-        url: "https://huggingface.co/FarhadShabani/parakeet-tdt-0.6b-v3-onnx-w8/resolve/44ef7e9063e8ceeeaefae3816a75c03c608b310e/decoder_joint-model.onnx.data",
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/decoder_joint-model.onnx.data",
         bytes: 72_514_072,
-        sha256: "c1406230ff7c2a69580f60024b2f72d2264fbde844ab097d94b13676010503e4",
+        sha256: "5d6873a9bf49b704270a3e3dcc6c71090e1edd3248c6499b5d3cadd9f23dbcec",
         unpack: Unpack::Plain,
     },
     ModelDownload {
         file_name: VOCABULARY_FILE,
-        url: "https://huggingface.co/FarhadShabani/parakeet-tdt-0.6b-v3-onnx-w8/resolve/44ef7e9063e8ceeeaefae3816a75c03c608b310e/vocab.txt",
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/vocab.txt",
         bytes: 93_939,
         sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
         unpack: Unpack::Plain,
