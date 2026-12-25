@@ -23,7 +23,8 @@ off, or to open Settings.
 
 At the top of the menu, a switch turns Aria on or off. Beside it, the menu shows
 **Running** or **Stopped**, and **Working…** while it switches. If Aria can't
-start, the reason shows below.
+start, the menu shows the reason, or **Finish Setting Up Aria…** with what to
+fix. Aria starts once you fix it.
 
 The menu can also show:
 

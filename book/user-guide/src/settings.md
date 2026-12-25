@@ -84,7 +84,8 @@ The
 lists every key. `aria settings schema` prints a JSON Schema for your editor.
 
 If the file isn't valid, Aria keeps your last good settings, and **Finish
-Setting Up Aria** names the bad line. If Aria is starting, it waits until you
-fix the file.
+Setting Up Aria** names the bad line. Aria can't start with a file that isn't
+valid. On a Mac, it starts once you fix the file. On Linux, run `aria service
+start`.
 
 Next, [dictate into any app](./macos.md).

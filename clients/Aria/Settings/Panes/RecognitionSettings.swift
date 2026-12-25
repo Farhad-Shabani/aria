@@ -1,14 +1,22 @@
 import SwiftUI
 
 struct RecognitionSettings: View {
-    let settings: DaemonSettings
+    @ObservedObject var settings: DaemonSettings
     @ObservedObject var voices: VoiceProfiles
     let serverStt: ServerStt
-    let setup: SetupStatus
+    @ObservedObject var setup: SetupStatus
     let download: ModelDownload
-    let downloaded: @MainActor () async -> Void
 
     var body: some View {
+        if settings.snapshot == nil, setup.items.contains(.server) {
+            // The other settings load once Aria runs, which waits on this one.
+            Form { ServerSttSection(server: serverStt, setup: setup) }
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
         SettingsForm(settings: settings) { editor in
             Section {
                 language(editor)
@@ -17,8 +25,7 @@ struct RecognitionSettings: View {
                 Text(DictationEdits.languageFooter)
             }
             VoiceSection(
-                voices: voices, setup: setup, download: download,
-                editor: editor, downloaded: downloaded)
+                voices: voices, setup: setup, download: download, editor: editor)
             Section("Vocabulary") {
                 Toggle(
                     SettingsRow.useProjectVocabulary.title,

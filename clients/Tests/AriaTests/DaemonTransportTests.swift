@@ -47,6 +47,17 @@ final class DaemonTransportTests: XCTestCase {
         let elapsed = ContinuousClock.now - started
         XCTAssertLessThan(elapsed, .seconds(2), "the deadline, not the connection, ended the call")
     }
+
+    func testADaemonThatAcceptsButNeverAnswersIsNotReady() async throws {
+        let socket = directory.appendingPathComponent("deaf.sock")
+        let nobody = await HealthClient.liveness(socket: socket)
+        XCTAssertEqual(nobody, .notRunning)
+
+        let listener = try DeafListener(path: socket.path)
+        defer { listener.close() }
+        let deaf = await HealthClient.liveness(socket: socket)
+        XCTAssertEqual(deaf, .starting)
+    }
 }
 
 /// A bound Unix socket that accepts connections into its backlog and never

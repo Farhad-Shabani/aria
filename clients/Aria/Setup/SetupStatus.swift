@@ -73,6 +73,10 @@ final class SetupStatus: ObservableObject {
         }
     }
 
+    nonisolated static func isServerUnpaired(in inspection: Aria_Setup_V1_Inspection) -> Bool {
+        SetupItem.items(in: inspection, ariaKey: .needsAccessibility).contains(.server)
+    }
+
     /// Setup's name for the embedding model an enrollment needs.
     nonisolated static let speakerModelID = "speaker"
 }

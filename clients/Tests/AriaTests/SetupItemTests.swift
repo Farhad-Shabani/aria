@@ -13,7 +13,7 @@ final class SetupItemTests: XCTestCase {
     func testWhatStopsAriaFromStartingComesFirst() {
         let items = SetupItem.all(
             inspected: [.ariaKey(.needsAccessibility), .speechModel(id: "parakeet")], settingsStatus: nil,
-            startFailure: .backgroundItemOff)
+            startFailure: .blocked(.backgroundItemOff))
 
         XCTAssertEqual(items, [.backgroundService, .ariaKey(.needsAccessibility), .speechModel(id: "parakeet")])
     }
@@ -29,7 +29,7 @@ final class SetupItemTests: XCTestCase {
     func testAFileThatStopsTheStartIsListedOnce() {
         let items = SetupItem.all(
             inspected: [], settingsStatus: Self.invalidStatus(line: 2),
-            startFailure: .settingsInvalid(InvalidSettings(line: 2)))
+            startFailure: .blocked(.settingsInvalid(InvalidSettings(line: 2))))
 
         XCTAssertEqual(items, [.settingsFileStopsStart(line: 2)])
         XCTAssertEqual(items[0].detail, "Aria can’t start because line 2 isn’t valid.")

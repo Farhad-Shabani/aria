@@ -7,7 +7,6 @@ struct VoiceSection: View {
     @ObservedObject var setup: SetupStatus
     let download: ModelDownload
     let editor: SettingsEditor
-    let downloaded: @MainActor () async -> Void
     @State private var removing: EnrolledSpeaker?
 
     var body: some View {
@@ -55,7 +54,7 @@ struct VoiceSection: View {
                 title: "Speaker recognition",
                 detail: Self.speakerModelDetail(size),
                 download: download,
-                downloaded: downloaded
+                downloaded: setup.refresh
             )
         } else if speakers.isEmpty {
             LabeledContent {
