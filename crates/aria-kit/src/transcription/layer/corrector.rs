@@ -7,7 +7,7 @@ use super::super::sentences::{
     HeardBoundary, Punctuated, SentenceBoundary, SentenceEnds, without_owed_mark,
 };
 use super::super::spacing::{Attachment, Caret, Ending, Lead, Spacing};
-use super::super::{Language, Sources, TranscriptSegment};
+use super::super::{DroppedWords, Language, Sources, TranscriptSegment};
 use super::correction::{CorrectionMode, PhraseEdges, Preceding};
 use super::deferred::{DeferredWords, Undeferred};
 use super::{Corrected, VocabularyMatcher, Writing};
@@ -83,6 +83,14 @@ impl<'a> SegmentCorrector<'a> {
         self
     }
 
+    /// Drops words said again by accident, as
+    /// [`RemoveRepeats`](super::RemoveRepeats) does, also when a segment
+    /// repeats the end of the one before. English only.
+    pub fn without_repeats(mut self) -> Self {
+        self.mode.drop_repeats();
+        self
+    }
+
     /// Corrects every segment from the next one on with `vocabulary`. Held
     /// words wait as heard, so they are corrected with it too.
     pub fn set_vocabulary(&mut self, vocabulary: Arc<VocabularyMatcher>) {
@@ -96,15 +104,25 @@ impl<'a> SegmentCorrector<'a> {
     /// is the last one pushed.
     #[must_use = "the corrector counts the text as typed"]
     pub fn push(&mut self, segment: &str, heard_before: &HeardBoundary) -> Option<Punctuated> {
-        self.push_with(segment, heard_before, Sources::default())
-            .map(|typed| typed.punctuated)
+        self.push_with(
+            segment,
+            heard_before,
+            Sources::default(),
+            DroppedWords::Nowhere,
+        )
+        .map(|typed| typed.punctuated)
     }
 
     /// Pass the cleaned text of `segment`. The original segment supplies the
     /// word positions and preceding boundary.
     #[must_use = "the corrector counts the text as typed"]
     pub fn push_sourced(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
-        self.push_with(text, segment.boundary_before(), segment.sources_of(text))
+        self.push_with(
+            text,
+            segment.boundary_before(),
+            segment.sources_of(text),
+            segment.dropped_words(),
+        )
     }
 
     fn push_with(
@@ -112,6 +130,7 @@ impl<'a> SegmentCorrector<'a> {
         segment: &str,
         heard_before: &HeardBoundary,
         sources: Sources,
+        dropped_words: DroppedWords,
     ) -> Option<Sourced> {
         #[cfg(feature = "latency-bench")]
         let pass = Pass::start(
@@ -131,11 +150,12 @@ impl<'a> SegmentCorrector<'a> {
             self.last_word.clear();
             self.last_word.push_str(last);
         }
+        self.words.record_dropped(dropped_words);
         // Deferred words can't go on into a new sentence, so they're corrected
         // on their own first: "H T T P", then "S now" after a sentence end.
         let ended = if boundary_before.ended() {
             self.words
-                .finish()
+                .finish(&self.mode)
                 .and_then(|deferred| self.correct(deferred))
         } else {
             None
@@ -159,7 +179,10 @@ impl<'a> SegmentCorrector<'a> {
     }
 
     /// A pause releases deferred words except a named slash or backslash,
-    /// letters, or a filename whose case the next word may still change.
+    /// letters, a filename whose case the next word may still change, or a
+    /// word said twice that the next one may show to be meant. Unless such a
+    /// word waits, [`without_repeats`](Self::without_repeats) keeps a repeat
+    /// said after the pause.
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused(&mut self) -> Option<Punctuated> {
         self.release_paused_sourced().map(|typed| typed.punctuated)
@@ -167,7 +190,9 @@ impl<'a> SegmentCorrector<'a> {
 
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused_sourced(&mut self) -> Option<Sourced> {
-        let deferred = self.words.release_paused(&self.vocabulary, &self.text)?;
+        let deferred = self
+            .words
+            .release_paused(&self.mode, &self.vocabulary, &self.text)?;
         self.correct_deferred(deferred)
     }
 
@@ -184,7 +209,7 @@ impl<'a> SegmentCorrector<'a> {
     /// closing mark owed by the text before them is left out so the preview
     /// contains only the deferred words.
     pub fn deferred_words(&self) -> Option<String> {
-        let deferred = self.words.peek_finish()?;
+        let deferred = self.words.peek_finish(&self.mode)?;
         if deferred.text.is_empty() {
             return None;
         }
@@ -223,17 +248,10 @@ impl<'a> SegmentCorrector<'a> {
     pub fn finish_sourced(mut self) -> SourcedEnd {
         let words = self
             .words
-            .finish()
+            .finish(&self.mode)
             .and_then(|deferred| self.correct_deferred(deferred));
         let mark = self.sentences.finish().map(|mark| Sourced {
-            punctuated: self.keep(Punctuated {
-                text: mark,
-                spacing: Spacing {
-                    lead: Lead::DeferredEnding,
-                    ending: Ending::Open,
-                    ..Spacing::default()
-                },
-            }),
+            punctuated: self.keep(owed(mark, Ending::Open)),
             sources: Sources::default(),
         });
         SourcedEnd {
@@ -279,28 +297,45 @@ impl<'a> SegmentCorrector<'a> {
     }
 
     fn correct(&mut self, undeferred: Undeferred) -> Option<Sourced> {
+        let mark = match (undeferred.repeat_end, self.mark_timing) {
+            (None, _) => None,
+            (Some(end), MarkTiming::Deferred) => {
+                self.sentences.end_last_word(end);
+                None
+            }
+            (Some(end), MarkTiming::AsDecoded) => end
+                .as_char()
+                .filter(|_| self.text.ends_with(char::is_alphanumeric)),
+        };
         if undeferred.text.is_empty() {
-            return None;
+            let mark = mark?;
+            return Some(Sourced {
+                punctuated: self.keep(owed(mark.into(), Ending::Spaced)),
+                sources: undeferred.sources,
+            });
         }
         let Undeferred {
             text,
             phrase_edges,
             boundary_before,
             sources,
+            ..
         } = undeferred;
         let (corrected, after_symbol) = self.correct_text(text, boundary_before, phrase_edges);
         self.after_symbol = after_symbol;
-        let punctuated = self.punctuate(corrected, boundary_before)?;
+        let punctuated = self.punctuate(corrected, boundary_before, mark)?;
         Some(Sourced {
             punctuated,
             sources,
         })
     }
 
+    /// `mark` ends the text before `corrected`.
     fn punctuate(
         &mut self,
         corrected: Corrected,
         boundary_before: SentenceBoundary,
+        mark: Option<char>,
     ) -> Option<Punctuated> {
         if corrected.text.is_empty() {
             return None;
@@ -319,12 +354,15 @@ impl<'a> SegmentCorrector<'a> {
                 }
                 punctuated
             }
-            MarkTiming::AsDecoded => Punctuated {
-                text: corrected.text,
-                spacing: Spacing {
-                    attachment: corrected.attachment,
-                    ending: Ending::Spaced,
-                    ..Spacing::default()
+            MarkTiming::AsDecoded => match mark {
+                Some(mark) => owed(format!("{mark} {}", corrected.text), Ending::Spaced),
+                None => Punctuated {
+                    text: corrected.text,
+                    spacing: Spacing {
+                        attachment: corrected.attachment,
+                        ending: Ending::Spaced,
+                        ..Spacing::default()
+                    },
                 },
             },
         };
@@ -336,6 +374,18 @@ impl<'a> SegmentCorrector<'a> {
             Caret::between(&self.text, "").insert_with(&punctuated.text, punctuated.spacing);
         self.text.push_str(&spaced);
         punctuated
+    }
+}
+
+/// `text` that opens with a mark owed to the text before it.
+fn owed(text: String, ending: Ending) -> Punctuated {
+    Punctuated {
+        text,
+        spacing: Spacing {
+            lead: Lead::DeferredEnding,
+            ending,
+            ..Spacing::default()
+        },
     }
 }
 
@@ -376,7 +426,8 @@ pub struct Sourced {
 
 #[cfg(feature = "latency-bench")]
 impl Sourced {
-    /// Finalized word indices in order. A closing mark has no sources.
+    /// Finalized word indices in order. Empty for a closing mark that came with
+    /// no word.
     pub fn sources(&self) -> &[u32] {
         self.sources.ordinals()
     }

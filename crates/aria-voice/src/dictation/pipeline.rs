@@ -40,7 +40,7 @@ use aria_speaker::wespeaker::WeSpeaker;
 
 use super::preview::{Ghost, Preview, caption_suffix};
 use super::primary_speaker::{self, QuieterSpans};
-use super::rewrites::{self, CorrectedTranscript, CorrectionSettings};
+use super::rewrites::{self, CorrectedTranscript, CorrectionSettings, KeptText};
 use super::unvoiced::has_unvoiced_speech;
 use super::{
     Backlog, CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
@@ -233,7 +233,7 @@ impl<V: VoiceActivityDetector, E: Embedder, G: Segmenter> Listening<V, E, G> {
 
 struct CompleteDecode {
     segments: Vec<Heard>,
-    transcript: Transcript,
+    text: KeptText,
     served_by: Option<&'static str>,
 }
 
@@ -464,24 +464,21 @@ where
         }
         self.transcription.favor(favored, cancel)?;
         let mut operation = self.transcription.start_with(language, cancel)?;
-        let (transcript, served_by) = match heard {
+        let (text, served_by) = match heard {
             Some((Some(timeline), utterances)) => {
                 let decoded = self.filtered_complete(
                     recording, &timeline, utterances, operation, language, cancel,
                 )?;
-                (decoded.transcript, decoded.served_by)
+                (decoded.text, decoded.served_by)
             }
             unfiltered => {
                 let served_by = operation.served_by();
                 let utterances = unfiltered.map(|(_, utterances)| utterances);
                 let transcript = decode_saved(&mut operation, recording, utterances, |_| Ok(()))?;
-                (transcript, served_by)
+                (transcript.into(), served_by)
             }
         };
-        Ok((
-            self.rewrites.finish(transcript, correction, cancel)?,
-            served_by,
-        ))
+        Ok((self.rewrites.finish(text, correction, cancel)?, served_by))
     }
 
     fn collect_completed(
@@ -516,7 +513,7 @@ where
         }
         Ok(CompleteDecode {
             segments,
-            transcript,
+            text: transcript.into(),
             served_by,
         })
     }
@@ -584,16 +581,16 @@ where
         } else {
             DroppedWords::Nowhere
         };
-        let segment = TranscriptSegment::new(decoded.transcript.as_str(), None)?
+        let segment = TranscriptSegment::new(decoded.text.into_text(), None)?
             .with_source_window(source.clone())?
             .with_dropped_words(dropped_words);
         Ok(CompleteDecode {
+            text: KeptText::from_segments([&segment]),
             segments: vec![Heard {
                 segment,
                 span: None,
                 window: source,
             }],
-            transcript: decoded.transcript,
             served_by: decoded.served_by,
         })
     }
@@ -1187,7 +1184,7 @@ where
         let finished = self
             .rewrites
             .finish(
-                decoded.transcript,
+                decoded.text,
                 settings.correction(Some(published.ends.vocabulary())),
                 cancel,
             )
@@ -1222,8 +1219,12 @@ where
         cancel: &CancelToken,
     ) -> Result<Option<Sourced>, TranscriptionError> {
         let mut text = heard.segment.as_str().to_owned();
-        self.rewrites
-            .clean(&mut text, &settings.cleanup, &settings.stt_language, cancel)?;
+        self.rewrites.drop_hesitations(
+            &mut text,
+            &settings.cleanup,
+            &settings.stt_language,
+            cancel,
+        )?;
         // Nothing fails after this check: the words `push` takes back would
         // be lost.
         check_cancelled(cancel)?;
@@ -1402,6 +1403,13 @@ impl<'a, N: PressNames> Published<'a, N> {
         }
         .with_writing(settings.writing())
         .with_language(settings.stt_language.clone());
+        // The corrector drops repeats, since a stream can split one across
+        // two segments.
+        let corrector = if settings.cleanup.drops_fillers() {
+            corrector.without_repeats()
+        } else {
+            corrector
+        };
         Self {
             ends: SegmentEnds::new(corrector, names),
             delivery: Delivery {
@@ -2097,14 +2105,12 @@ fn gate_timed(
         .into_iter()
         .map(|released| released.heard)
         .collect();
-    let text = segments
-        .iter()
-        .map(|heard| heard.segment.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
+    if segments.is_empty() {
+        return Err(TranscriptionError::NoSpeech.into());
+    }
     Ok(CompleteDecode {
+        text: KeptText::from_segments(segments.iter().map(|heard| &heard.segment)),
         segments,
-        transcript: Transcript::new(text)?,
         served_by: decoded.served_by,
     })
 }
@@ -6541,7 +6547,7 @@ mod tests {
         );
 
         assert_eq!(openings.load(Ordering::Relaxed), 1);
-        assert_eq!(decoded.transcript.as_str(), "own");
+        assert_eq!(decoded.text.into_text(), "own");
         assert_eq!(decoded.segments[0].window, 8_000..48_000);
         assert_eq!(
             decoded.segments[0].segment.source_window(),
@@ -6560,7 +6566,7 @@ mod tests {
             8_000,
         );
 
-        assert_eq!(decoded.transcript.as_str(), "own");
+        assert_eq!(decoded.text.into_text(), "own");
         assert_eq!(decoded.segments.len(), 1);
         let heard = &decoded.segments[0];
         assert_eq!(heard.window, 8_000..source.len() as u64);
@@ -6571,6 +6577,73 @@ mod tests {
             heard.segment.source_window(),
             Some(8_000..source.len() as u64)
         );
+    }
+
+    #[test]
+    fn a_whole_decode_repeats_nothing_across_another_voice() {
+        let timed_words: fn() -> Hypothesis = || {
+            timed(
+                "fix the report really the report is is late",
+                &[
+                    (0.2, 0.6),
+                    (0.6, 1.0),
+                    (1.0, 2.0),
+                    (4.2, 5.8),
+                    (7.2, 7.6),
+                    (7.6, 8.0),
+                    (8.0, 8.4),
+                    (8.4, 8.8),
+                    (8.8, 9.6),
+                ],
+            )
+        };
+        let meant: fn() -> Hypothesis = || {
+            timed(
+                "I know really that that is true",
+                &[
+                    (0.2, 0.6),
+                    (0.6, 2.0),
+                    (4.2, 5.8),
+                    (7.2, 7.6),
+                    (7.6, 8.0),
+                    (8.0, 8.4),
+                    (8.4, 9.6),
+                ],
+            )
+        };
+        let untimed: fn() -> Hypothesis =
+            || Hypothesis::new("fix the report the report is is late");
+        let between = [OWN_SPEECH, PAUSE, OTHER_SPEECH, PAUSE, OWN_SPEECH].concat();
+        let before = [OTHER_SPEECH, PAUSE, OWN_SPEECH].concat();
+        for (heard, audio, typed) in [
+            (timed_words, &between, "fix the report the report is late"),
+            (meant, &between, "I know that that is true"),
+            (untimed, &between, "fix the report the report is is late"),
+            (untimed, &before, "fix the report is late"),
+        ] {
+            let log = CallLog::default();
+            let (events, stages) = stage_events();
+            let pipeline = filtered_pipeline(
+                Finished(audio.clone()),
+                diarizer(VoiceByLevel),
+                Transcription::complete(Hypotheses(move |_| Ok(heard()))),
+                (log.history(), log.cursor()),
+            );
+            let mut settings = own_voice_only(settings(DeliveryMode::Complete, OutputMode::Insert));
+            settings.cleanup.enabled = true;
+            settings.cleanup.fillers = true;
+
+            let result = pipeline.run_observed(settings, &events).unwrap();
+            assert_eq!(result.text, typed);
+            let shown: Vec<_> = stages
+                .try_iter()
+                .filter_map(|stage| match stage {
+                    DictationStage::SegmentTranscribed { text, .. } => Some(text.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shown.join(" "), typed);
+        }
     }
 
     #[test]

@@ -53,7 +53,7 @@ pub enum Attachment {
 pub enum Lead {
     #[default]
     Own,
-    /// The mark the text before held back, as `. Then rest`. The mark meets
+    /// A mark owed to the text before, as `. Then rest`. The mark meets
     /// that text whatever the attachment, which stays the words' own.
     DeferredEnding,
 }

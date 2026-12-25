@@ -281,6 +281,31 @@ pub(super) fn named_by(name: &str) -> Option<char> {
         .find(|symbol| listed_names(*symbol).contains(&name))
 }
 
+/// Names of symbols missing from [`SYMBOLS`]: the "plus" of "C plus plus".
+const OTHER_SYMBOL_NAMES: [&str; 16] = [
+    "ampersand",
+    "asterisk",
+    "backtick",
+    "bang",
+    "colon",
+    "dollar",
+    "equals",
+    "hash",
+    "minus",
+    "percent",
+    "pipe",
+    "plus",
+    "quote",
+    "semicolon",
+    "star",
+    "tilde",
+];
+
+/// Whether lowercase `word` names a symbol.
+pub(super) fn names_a_symbol(word: &str) -> bool {
+    named_by(word).is_some() || OTHER_SYMBOL_NAMES.contains(&word)
+}
+
 /// The first name of `character`: `_` → "underscore".
 pub(super) fn word(character: char) -> Option<&'static str> {
     names(character).first().copied()

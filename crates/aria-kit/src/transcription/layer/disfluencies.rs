@@ -1,8 +1,10 @@
-use super::super::Language;
+use std::mem;
+
+use super::super::{DroppedWords, Language};
 use crate::cancel::CancelToken;
 
-use super::letter_words::{is_capital, is_spelled_letter};
-use super::symbol_words::leading_name;
+use super::removal::{Kept, rendered, words};
+use super::repeats::StreamedRepeats;
 use super::{Layer, TranscriptionError};
 
 const FILLERS: &[&str] = &[
@@ -15,9 +17,11 @@ pub struct RemoveHesitations;
 
 impl Layer for RemoveHesitations {
     fn apply(&self, text: &mut String, _cancel: &CancelToken) -> Result<(), TranscriptionError> {
-        remove_words(text, DroppedCapital::Carry, |_, word, _| {
-            FILLERS.contains(&squeezed(&word.core()).as_str())
-        });
+        let mut spoken = WithoutHesitations::default();
+        spoken.hear(text);
+        if spoken.dropped {
+            *text = rendered(&spoken.kept.words);
+        }
         Ok(())
     }
 
@@ -26,177 +30,44 @@ impl Layer for RemoveHesitations {
     }
 }
 
-/// Drops the second of two identical spoken words in a row, even valid
-/// English such as "had had". Punctuation between them keeps both, as in
-/// "very, very good". A symbol's name said twice stays, as "backslash
-/// backslash" for `\\`.
-///
-/// Apply it after [`RemoveHesitations`]. A filler between two copies, as in
-/// "the um the", hides the repeat.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RemoveRepeats;
-
-impl Layer for RemoveRepeats {
-    fn apply(&self, text: &mut String, _cancel: &CancelToken) -> Result<(), TranscriptionError> {
-        remove_words(text, DroppedCapital::Discard, |kept, word, next| {
-            let previous = kept.last();
-            let core = word.core();
-            is_spoken(&core)
-                && !names_a_run_twice(&core)
-                && !is_spelled_letter(word.spoken())
-                // A letter that is also a word stays beside spelled letters:
-                // "O O P", "A S C I I".
-                && !(is_capital(word.spoken())
-                    && [kept.iter().nth_back(1), next]
-                        .into_iter()
-                        .flatten()
-                        .any(|beside| is_spelled_letter(beside.spoken())))
-                && previous.is_some_and(|previous| {
-                    !previous.ends_with_punctuation() && previous.core() == core
-                })
-        });
-        Ok(())
-    }
-
-    fn understands(&self, language: &Language) -> bool {
-        language.is_english()
-    }
+#[derive(Default)]
+struct WithoutHesitations {
+    kept: Kept,
+    dropped: bool,
+    capitalize_next: bool,
 }
 
-/// Whether `word` said twice names a listed run, as "dot dot" names `..`.
-fn names_a_run_twice(word: &str) -> bool {
-    leading_name([word, word].into_iter()).is_some_and(|name| name.word_count == 2)
-}
-
-/// Whether a dropped capitalized word passes its capital to the word after
-/// it. A filler does; a repeat leaves its first copy capitalized.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DroppedCapital {
-    Carry,
-    Discard,
-}
-
-fn remove_words(
-    text: &mut String,
-    capital: DroppedCapital,
-    should_drop: impl Fn(&[Word], &Word, Option<&Word>) -> bool,
-) {
-    let mut kept: Vec<Word> = Vec::new();
-    let mut opening = String::new();
-    let mut capitalize_next = false;
-    let mut dropped = false;
-    let mut words = words(text).into_iter().peekable();
-    while let Some(mut word) = words.next() {
-        if !should_drop(&kept, &word, words.peek()) {
-            if capitalize_next {
+impl WithoutHesitations {
+    fn hear(&mut self, text: &str) {
+        for mut word in words(text) {
+            if FILLERS.contains(&squeezed(&word.core()).as_str()) {
+                self.dropped = true;
+                self.capitalize_next |= word.spoken().starts_with(char::is_uppercase);
+                self.kept.drop(&word);
+                continue;
+            }
+            if mem::take(&mut self.capitalize_next) {
                 word.capitalize();
-                capitalize_next = false;
             }
-            word.text.insert_str(0, &opening);
-            opening.clear();
-            kept.push(word);
-            continue;
-        }
-        dropped = true;
-        let spoken = word.spoken();
-        capitalize_next |=
-            capital == DroppedCapital::Carry && spoken.starts_with(char::is_uppercase);
-        let start = word.text.len()
-            - word
-                .text
-                .trim_start_matches(|c: char| c.is_ascii_punctuation())
-                .len();
-        let end = word
-            .text
-            .trim_end_matches(|c: char| c.is_ascii_punctuation())
-            .len();
-        opening.extend(
-            word.text[..start]
-                .chars()
-                .filter(|c| matches!(c, '(' | '[' | '{' | '\"' | '\'')),
-        );
-        let mut punctuation = String::new();
-        for character in word.text[end..].chars() {
-            if matches!(
-                (opening.chars().next_back(), character),
-                (Some('('), ')')
-                    | (Some('['), ']')
-                    | (Some('{'), '}')
-                    | (Some('\"'), '\"')
-                    | (Some('\''), '\'')
-            ) {
-                opening.pop();
-            } else {
-                punctuation.push(character);
-            }
-        }
-        if let Some(last) = kept.last_mut() {
-            last.absorb(&punctuation, &word.trailing_space);
+            self.kept.push(word);
         }
     }
-    if !dropped {
-        return;
-    }
-    *text = kept.iter().map(Word::render).collect();
 }
 
-struct Word {
-    text: String,
-    trailing_space: String,
-}
-
-impl Word {
-    fn spoken(&self) -> &str {
-        self.text.trim_matches(|c: char| c.is_ascii_punctuation())
+/// Joins the `pieces` of one English decode without the words
+/// [`RemoveHesitations`] and [`RemoveRepeats`](super::RemoveRepeats) drop from
+/// whole text. Each piece says where words were dropped around it. Nothing
+/// repeats across those places.
+pub fn without_fillers<'a>(pieces: impl IntoIterator<Item = (DroppedWords, &'a str)>) -> String {
+    let mut repeats = StreamedRepeats::default();
+    let mut spoken = WithoutHesitations::default();
+    let mut joins = Vec::new();
+    for (dropped_words, text) in pieces {
+        repeats.record_dropped(dropped_words);
+        joins.push((spoken.kept.words.len(), repeats.take_join()));
+        spoken.hear(text);
     }
-
-    fn core(&self) -> String {
-        self.text
-            .trim_matches(|c: char| c.is_ascii_punctuation())
-            .to_lowercase()
-    }
-
-    fn ends_with_punctuation(&self) -> bool {
-        self.text.ends_with(|c: char| c.is_ascii_punctuation())
-    }
-
-    fn capitalize(&mut self) {
-        let start = self.text.len()
-            - self
-                .text
-                .trim_start_matches(|c: char| c.is_ascii_punctuation())
-                .len();
-        let mut chars = self.text[start..].chars();
-        if let Some(first) = chars.next() {
-            self.text.replace_range(
-                start..start + first.len_utf8(),
-                &first.to_uppercase().to_string(),
-            );
-        }
-    }
-
-    fn absorb(&mut self, punctuation: &str, trailing_space: &str) {
-        if punctuation.contains(['.', '!', '?', ')', ']', '}', '"', '\'']) {
-            self.text
-                .truncate(self.text.trim_end_matches([',', ';', ':']).len());
-        }
-        if !self.ends_with_punctuation() {
-            self.text.push_str(punctuation);
-        } else {
-            self.text.extend(
-                punctuation
-                    .chars()
-                    .filter(|c| matches!(c, ')' | ']' | '}' | '"' | '\'')),
-            );
-        }
-        if !self.trailing_space.contains('\n') {
-            trailing_space.clone_into(&mut self.trailing_space);
-        }
-    }
-
-    fn render(&self) -> String {
-        format!("{}{}", self.text, self.trailing_space)
-    }
+    repeats.finish(spoken.kept.words, &joins)
 }
 
 fn squeezed(core: &str) -> String {
@@ -213,34 +84,15 @@ fn squeezed(core: &str) -> String {
     out
 }
 
-fn is_spoken(core: &str) -> bool {
-    !core.is_empty() && core.chars().all(|c| c.is_alphabetic() || c == '\'')
-}
-
-fn words(text: &str) -> Vec<Word> {
-    let mut words = Vec::new();
-    let mut rest = text.trim_start();
-    while !rest.is_empty() {
-        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let (word, after) = rest.split_at(end);
-        let space_end = after
-            .find(|c: char| !c.is_whitespace())
-            .unwrap_or(after.len());
-        let (space, next) = after.split_at(space_end);
-        words.push(Word {
-            text: word.to_owned(),
-            trailing_space: space.to_owned(),
-        });
-        rest = next;
-    }
-    words
-}
-
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use crate::cancel::CancelToken;
 
+    use super::super::super::DroppedWords::{self, Before, Inside, Nowhere};
     use super::super::{Layer, Layered, RemoveHesitations, RemoveRepeats};
+    use super::without_fillers;
 
     fn applied(layer: impl Layer, input: &str) -> String {
         let mut text = input.to_owned();
@@ -286,45 +138,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_letter_spelled_twice_stays() {
-        for input in [
-            "H T T P S",
-            "S S H now",
-            "A P P I",
-            "B B",
-            "O O P",
-            "A A P I",
-        ] {
-            assert_eq!(applied(RemoveRepeats, input), input, "{input:?}");
-        }
-        assert_eq!(applied(RemoveRepeats, "I I think"), "I think");
-        assert_eq!(applied(RemoveRepeats, "I I I think"), "I think");
-        assert_eq!(applied(RemoveRepeats, "use A S C I I."), "use A S C I I.");
-        assert_eq!(applied(RemoveRepeats, "plan A I I think"), "plan A I think");
-    }
-
-    #[test]
-    fn a_repeated_symbol_word_stays() {
-        assert_eq!(
-            applied(RemoveRepeats, "Backslash backslash conf"),
-            "Backslash backslash conf"
-        );
-    }
-
-    #[test]
-    fn repeats_drop_the_second_of_two_identical_words() {
-        for (input, expected) in [
-            ("The the report", "The report"),
-            ("the The report", "the report"),
-            ("so so so", "so"),
-            ("the the, report", "the, report"),
-            ("the (the report)", "the (report)"),
-            ("ok (ok) go", "ok go"),
-            ("", ""),
-        ] {
-            assert_eq!(applied(RemoveRepeats, input), expected, "{input:?}");
-        }
+    #[rstest]
+    #[case::word_before(&[(Nowhere, "I know"), (Before, "that that is true")], "I know that that is true")]
+    #[case::word_after(&[(Nowhere, "I know that that"), (Before, "is true")], "I know that that is true")]
+    #[case::phrase_before(&[(Nowhere, "yes I do I do"), (Before, "okay next")], "yes I do I do okay next")]
+    #[case::phrase_before_a_splice(&[(Nowhere, "yes I do I do"), (Inside, "okay next")], "yes I do I do okay next")]
+    #[case::repeat_across(&[(Nowhere, "fix the report"), (Before, "the report is is late")], "fix the report the report is late")]
+    #[case::straight(&[(Nowhere, "fix the"), (Nowhere, "the report")], "fix the report")]
+    #[case::spliced(&[(Inside, "fix the the report"), (Nowhere, "report is is late")], "fix the the report report is late")]
+    #[case::mark(&[(Nowhere, "I like it"), (Before, "um. Then we go")], "I like it. Then we go")]
+    #[case::capital(&[(Nowhere, "Um"), (Before, "send it")], "Send it")]
+    #[case::only_hesitations(&[(Nowhere, "um"), (Before, "uh")], "")]
+    fn pieces_clean_as_one_text_that_repeats_nothing_across_dropped_words(
+        #[case] pieces: &[(DroppedWords, &str)],
+        #[case] typed: &str,
+    ) {
+        assert_eq!(without_fillers(pieces.iter().copied()), typed);
     }
 
     #[test]

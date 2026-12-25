@@ -37,8 +37,8 @@ forward slash review” types `run /review`.
 
 ## Clean up text
 
-To drop “um”, “uh”, and repeated words in English, turn on **Settings →
-Dictation → Clean up text**, or run:
+To drop “um”, “uh”, and accidental repeats in English, turn on
+**Settings → Dictation → Clean up text**, or run:
 
 ```sh
 aria settings set dictation.cleanup.enabled on
@@ -56,7 +56,7 @@ set the other off in your settings file:
 ```toml
 [dictation.cleanup]
 enabled = true
-fillers = true      # drops "um", "uh", and repeated words
+fillers = true      # drops "um", "uh", and accidental repeats
 backtrack = false   # keeps spoken corrections as you said them
 ```
 

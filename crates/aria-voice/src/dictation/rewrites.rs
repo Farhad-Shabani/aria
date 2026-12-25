@@ -6,8 +6,12 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use aria_kit::cancel::CancelToken;
-use aria_kit::transcription::layer::{Backtrack, Layer, Layered, RemoveHesitations, RemoveRepeats};
-use aria_kit::transcription::{Attachment, Writing, check_cancelled};
+use aria_kit::transcription::layer::{
+    Backtrack, Layer, Layered, RemoveHesitations, without_fillers,
+};
+use aria_kit::transcription::{
+    Attachment, DroppedWords, TranscriptSegment, Writing, check_cancelled,
+};
 use aria_settings::LlmCleanupTarget;
 
 use super::{LlmCleanup, LlmCleanupError, llm};
@@ -19,7 +23,7 @@ use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
 pub struct Cleanup {
     /// Off, no cleanup runs.
     pub enabled: bool,
-    /// Drops fillers and doubled words.
+    /// Drops hesitations and words repeated by accident.
     pub fillers: bool,
     /// Applies "scratch that" and the like, which need the whole text.
     pub backtrack: bool,
@@ -28,8 +32,16 @@ pub struct Cleanup {
     pub target: Option<LlmCleanupTarget>,
 }
 
-/// The passes dictation runs on its text. Each released segment gets the
-/// cheap ones. A transcript delivered whole gets every one.
+impl Cleanup {
+    pub(crate) fn drops_fillers(&self) -> bool {
+        self.enabled && self.fillers
+    }
+}
+
+/// The passes dictation runs on its text. Each released segment only loses
+/// its hesitations here, and `SegmentCorrector` drops its repeats. A
+/// transcript delivered whole gets every pass, but spliced text keeps its
+/// repeats.
 /// What each press runs and its vocabulary come with the press.
 #[derive(Default)]
 pub struct Rewrites<L = ()> {
@@ -76,10 +88,10 @@ impl<L: Layer> Rewrites<L> {
         }
     }
 
-    /// Drops fillers from `text`. Calls each layer directly rather than
+    /// Drops "um" and "uh" from `text`. Calls the layer directly rather than
     /// through `Layered`, whose 64 KiB bound would stop deterministic cleanup
     /// on a long transcript.
-    pub(crate) fn clean(
+    pub(crate) fn drop_hesitations(
         &self,
         text: &mut String,
         cleanup: &Cleanup,
@@ -87,9 +99,8 @@ impl<L: Layer> Rewrites<L> {
         cancel: &CancelToken,
     ) -> Result<(), TranscriptionError> {
         check_cancelled(cancel)?;
-        if cleanup.enabled && cleanup.fillers {
+        if cleanup.drops_fillers() {
             RemoveHesitations.apply_in(text, language, cancel)?;
-            RemoveRepeats.apply_in(text, language, cancel)?;
         }
         Ok(())
     }
@@ -97,7 +108,7 @@ impl<L: Layer> Rewrites<L> {
     /// Corrects the whole transcript once the press ends.
     pub(crate) fn finish(
         &self,
-        transcript: Transcript,
+        kept: impl Into<KeptText>,
         correction: CorrectionSettings<'_>,
         cancel: &CancelToken,
     ) -> Result<CorrectedTranscript, TranscriptionError> {
@@ -107,11 +118,15 @@ impl<L: Layer> Rewrites<L> {
             writing,
             language,
         } = correction;
-        let mut text = transcript.into_text();
+        let kept = kept.into();
+        let mut text = if cleanup.drops_fillers() && language.is_english() {
+            kept.into_text_without_fillers()
+        } else {
+            kept.into_text()
+        };
         if cleanup.enabled && cleanup.backtrack {
             Backtrack.apply_in(&mut text, language, cancel)?;
         }
-        self.clean(&mut text, cleanup, language, cancel)?;
         let mut attachment = Attachment::default();
         if let Some(corrected) = spoken(vocabulary).correct_spoken_in(&text, writing, language) {
             text = corrected.text;
@@ -174,6 +189,45 @@ impl<L: Layer> Rewrites<L> {
             transcript: Transcript::new(text)?,
             attachment,
         })
+    }
+}
+
+/// The text a press keeps from a whole decode. Each piece says where words were
+/// dropped around it.
+pub(crate) struct KeptText(Vec<(DroppedWords, String)>);
+
+impl From<Transcript> for KeptText {
+    fn from(transcript: Transcript) -> Self {
+        Self(vec![(DroppedWords::Nowhere, transcript.into_text())])
+    }
+}
+
+impl KeptText {
+    pub(crate) fn from_segments<'a>(
+        segments: impl IntoIterator<Item = &'a TranscriptSegment>,
+    ) -> Self {
+        let pieces = segments
+            .into_iter()
+            .map(|segment| (segment.dropped_words(), segment.as_str().to_owned()));
+        Self(pieces.collect())
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        let mut pieces = self.0.into_iter().map(|(_, text)| text);
+        let mut text = pieces.next().unwrap_or_default();
+        for piece in pieces {
+            text.push(' ');
+            text.push_str(&piece);
+        }
+        text
+    }
+
+    fn into_text_without_fillers(self) -> String {
+        without_fillers(
+            self.0
+                .iter()
+                .map(|(dropped_words, text)| (*dropped_words, text.as_str())),
+        )
     }
 }
 

@@ -84,6 +84,16 @@ impl<'a> Claimed<'a> {
         self.deferred_from = self.deferred_from.min(self.outside_kept_whole(at));
     }
 
+    /// Like [`defer_at`](Self::defer_at), but defers the whole claim `at`
+    /// falls inside, as "by the by" read as `BTW`.
+    pub(super) fn defer_claims_at(&mut self, at: usize) {
+        let claim = self
+            .words
+            .iter()
+            .find(|word| word.claim.is_some() && word.span.start < at && at < word.span.end);
+        self.defer_at(claim.map_or(at, |word| word.span.start));
+    }
+
     /// Keeps `span` whole: no cut falls inside it.
     pub(super) fn keep_whole(&mut self, span: Range<usize>) {
         self.kept_whole.push(span);

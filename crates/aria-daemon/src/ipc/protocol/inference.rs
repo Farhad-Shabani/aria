@@ -282,8 +282,8 @@ fn finalized(
         segment.comma_before,
     ) {
         (Some(false), None, None, Some(false)) => HeardBoundary::GoesOn,
-        // A sender that predates the comma may have heard one. Reading one that
-        // isn't there only keeps a repeat, and missing one drops a meant word.
+        // A sender that predates `comma_before` may have heard a comma. Assuming
+        // one only keeps a repeat. Missing one drops a meant word.
         (Some(false), None, None, Some(true) | None) => HeardBoundary::GoesOnAfterComma,
         (None, None, None, None) => HeardBoundary::Unknown,
         (Some(true), None, None, None) => HeardBoundary::Ended,
