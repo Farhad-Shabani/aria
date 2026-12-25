@@ -38,7 +38,6 @@ struct PaletteModel: Equatable {
         didSet {
             menuIndex = nil
             visit.number += 1
-            if page == .commands, !skills.isEmpty { replace(skills: []) }
         }
     }
     /// One showing of a page. Showing any page, even the same one again,
@@ -52,7 +51,6 @@ struct PaletteModel: Equatable {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
-            if !commandSearch.searchesCommandsOnly { skills = [] }
             matchWords()
             if listing == .models {
                 modelSaveFailure = nil
@@ -175,13 +173,17 @@ struct PaletteModel: Equatable {
     /// New Prompt shows while the prompts are under the daemon's limit.
     var canAddPrompt = false
     var assistantName: String? {
-        didSet { if assistantName != oldValue { skills = [] } }
+        didSet { if assistantName != oldValue { clearSkills() } }
     }
     var assistantNames: [Aria_Daemon_V1_AssistantId: String] = [:]
     /// The steps left in Finish Setting Up Aria.
     private(set) var setupSteps = 0
     var announcement: ReleaseAnnouncement?
     private var upgradeCommand: PaletteCommand?
+    enum SkillLoad {
+        case idle, loading, failed
+    }
+    private(set) var skillLoad = SkillLoad.idle
     private var prompts: [PaletteCommand] = []
     private var skills: [PaletteCommand] = []
     private var microphones: [PaletteCommand] = []
@@ -217,6 +219,7 @@ struct PaletteModel: Equatable {
         dictionaryNotice = nil
         dropThread()
         leaveChat()
+        clearSkills()
     }
 
     mutating func beginDictionaryRead() -> Int {
@@ -416,8 +419,13 @@ struct PaletteModel: Equatable {
     }
 
     private mutating func reselect(_ id: PaletteItem.ID?) {
-        selectedIndex = items.firstIndex { $0.id == id } ?? min(selectedIndex, max(items.count - 1, 0))
-        menuIndex = nil
+        let items = items
+        if let index = items.firstIndex(where: { $0.id == id }) {
+            selectedIndex = index
+        } else {
+            selectedIndex = min(selectedIndex, max(items.count - 1, 0))
+            menuIndex = nil
+        }
     }
 
     /// Shows `draft`, unless a draft for the same prompt is kept and `replacing` is off. Any other
@@ -547,7 +555,21 @@ struct PaletteModel: Equatable {
         query = ""
     }
 
+    mutating func startSkillLoad() {
+        skillLoad = .loading
+    }
+
+    mutating func failSkillLoad() {
+        skillLoad = .failed
+    }
+
+    private mutating func clearSkills() {
+        skills = []
+        skillLoad = .idle
+    }
+
     mutating func replace(skills: [ChatGuide]) {
+        skillLoad = .idle
         keepingSelection { model in model.skills = skills.map { .useGuide($0) } }
     }
 

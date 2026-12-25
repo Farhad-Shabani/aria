@@ -525,13 +525,19 @@ final class PaletteTests: XCTestCase {
         XCTAssertNil(model.menuIndex)
     }
 
-    func testANewListOfEntriesKeepsTheActionsListOpen() {
+    func testARefreshKeepsTheActionsListOpen() {
         var model = openModel(history: [Self.entry(1, at: 100)])
         model.toggleMenu(count: 3)
 
         model.replace(history: .init(query: "", section: nil, items: [Self.entry(2, at: 200), Self.entry(1, at: 100)]))
 
         XCTAssertEqual(model.menuIndex, 0)
+
+        model.moveSelection(by: 1)
+        model.toggleMenu(count: 3)
+        model.replace(skills: [.skill(name: "draft", assistantID: .codex)])
+        XCTAssertEqual(model.menuIndex, 0)
+        XCTAssertEqual(model.selected?.entry?.id, 1)
     }
 
     func testOpeningDropsAConfirmationLeftOpen() {
@@ -940,7 +946,6 @@ final class PaletteTests: XCTestCase {
             editor.insertText("/draft", replacementRange: editor.selectedRange())
             editor.insertText(" Write a reply", replacementRange: editor.selectedRange())
             host.layoutSubtreeIfNeeded()
-            for _ in 0..<200 where controller.model.selected == nil { await Task.yield() }
             XCTAssertEqual(editor.string, "/draft Write a reply")
             XCTAssertEqual(controller.model.selected?.command?.action, .startChat("Write a reply", guide: skill))
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
@@ -961,7 +966,6 @@ final class PaletteTests: XCTestCase {
         // A short list hides scroll position errors because it always starts at the top.
         let skills = (1...30).map { ChatGuide.skill(name: "skill-\($0)", assistantID: .claudeCode) }
         try await withSearchField(skills: skills) { controller, _, host in
-            controller.model.replace(skills: skills)
             let entries = (0..<10).map { Self.entry(UInt64(10 - $0), at: 1_000_000 - Double($0) * 9000) }
             controller.model.replace(history: .init(query: "", section: nil, items: entries))
             let list = try XCTUnwrap(host.firstDescendant(NSScrollView.self))
@@ -1047,13 +1051,14 @@ final class PaletteTests: XCTestCase {
         let app = AppDelegate()
         let controller = app.palette
         controller.model.reset(prompts: [], isSystemTranscriptionRunning: false)
+        controller.model.replace(skills: skills)
         controller.model.keepsHistory = true
         controller.model.replace(history: .init(query: "", section: nil, items: [Self.entry(1, at: 100)]))
         let host = NSHostingView(
             rootView: PaletteCommandsPage(
                 controller: controller, systemTranscription: app.systemTranscriptionStatus, history: app.history,
                 unsaved: app.unsavedTranscripts, chats: app.chats, microphones: controller.microphones,
-                listSkills: { skills }, announce: { _ in }
+                announce: { _ in }
             ).paletteGround(ground))
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: PalettePanel.size),
@@ -1177,18 +1182,47 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(app.history.query, "draft", "the message is not a search")
     }
 
-    func testReturningToSlashOffersNoPreviousSkillsUntilDiscoverySucceeds() {
+    func testSkillsStayUntilTheAssistantChangesOrThePaletteOpensAgain() {
         var model = openModel()
         let skill = ChatGuide.skill(name: "draft", assistantID: .codex)
-        model.query = "/"
-        model.replace(skills: [skill])
-        model.show(.phonePairing)
+        let changes: [(inout PaletteModel) -> Void] = [
+            { $0.assistantName = "Codex" },
+            { $0.reset(prompts: [], isSystemTranscriptionRunning: false) },
+        ]
+        for change in changes {
+            model.replace(skills: [skill])
+            model.query = "note"
+            model.show(.phonePairing)
+            model.show(.commands)
+            model.query = "/draft"
+            XCTAssertEqual(model.selected?.command?.action, .useGuide(skill))
+            change(&model)
+            model.query = "/draft"
+            XCTAssertNil(model.selected)
+        }
+    }
 
-        XCTAssertFalse(model.escape())
-        model.query = "/draft"
-        XCTAssertNil(model.selected)
-        model.replace(skills: [skill])
-        XCTAssertEqual(model.selected?.command?.action, .useGuide(skill))
+    @MainActor
+    func testTypingSlashReadsTheSkillsAgainOnlyAfterAFailedRead() async throws {
+        let controller = AppDelegate().palette
+        let skill = ChatGuide.skill(name: "draft", assistantID: .codex)
+        var reads = 0
+        controller.listSkills = {
+            reads += 1
+            if reads == 1 { throw DaemonFailure.invalidResponse }
+            return [skill]
+        }
+        controller.model.failSkillLoad()
+        controller.model.query = "/dr"
+        try await waitForViews { reads == 1 && controller.model.skillLoad == .failed }
+        controller.model.query = ""
+        controller.model.query = "/dr"
+        try await waitForViews { controller.model.selected?.command?.action == .useGuide(skill) }
+        controller.model.query = ""
+        controller.model.query = "/"
+        await Task.yield()
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(controller.model.skillLoad, .idle)
     }
 
     func testAnUnrelatedChatKeepsTheGuidedDraftUntilItIsSent() {

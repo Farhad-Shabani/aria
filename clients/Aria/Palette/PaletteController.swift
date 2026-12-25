@@ -30,6 +30,7 @@ final class PaletteController: ObservableObject {
     private(set) var phonePairing: PhonePairing?
     /// Lists the devices only while the palette lists the microphones.
     let microphones = Microphones()
+    var listSkills: () async throws -> [ChatGuide] = ChatClient.listChatSkills
 
     private let prompts: PromptHotkeys
     private let ask: PressController
@@ -62,6 +63,7 @@ final class PaletteController: ObservableObject {
     private var entriesChange: AnyCancellable?
     private var openedEntryChange: AnyCancellable?
     private var filterChange: AnyCancellable?
+    private var commandSearchChange: AnyCancellable?
     private var pageChange: AnyCancellable?
     private var replyChange: AnyCancellable?
     private var promptsChange: AnyCancellable?
@@ -81,6 +83,7 @@ final class PaletteController: ObservableObject {
     /// Reads the prompt Edit Prompt opens.
     private var editing: Task<Void, Never>?
     private var namingAssistants: Task<Void, Never>?
+    private var loadingSkills: Task<Void, Never>?
     @Published private var dictionaryEdit: Task<Void, Never>?
 
     init(
@@ -195,6 +198,13 @@ final class PaletteController: ObservableObject {
             .map { ($0.query, $0.section) }
             .removeDuplicates(by: ==)
             .sink { [weak self] query, section in self?.history.filter(query: query, section: section) }
+        commandSearchChange =
+            $model
+            .map(\.commandSearch.searchesCommandsOnly)
+            .removeDuplicates()
+            .sink { [weak self] isSearching in
+                if isSearching, self?.model.skillLoad == .failed { self?.loadSkills() }
+            }
     }
 
     func track(_ settings: DaemonSettings) {
@@ -231,8 +241,10 @@ final class PaletteController: ObservableObject {
         assistantChange = settings.$assistantName
             .removeDuplicates()
             .sink { [weak self] name in
-                self?.unsearchedChat = nil
-                self?.model.assistantName = name
+                guard let self else { return }
+                unsearchedChat = nil
+                model.assistantName = name
+                if panel.isVisible { loadSkills() }
             }
         modelChange = settings.$snapshot
             .compactMap { [weak settings] _ in settings?.confirmed.map(ModelCatalog.Selection.init) }
@@ -996,6 +1008,7 @@ final class PaletteController: ObservableObject {
         chatDeletion = nil
         changingServer = nil
         chats.close()
+        loadingSkills?.cancel()
         panel.hide(returningTo: returningFocus ? frontApp : nil)
         history.close()
     }
@@ -1035,6 +1048,8 @@ final class PaletteController: ObservableObject {
         unsaved.spawnRefresh()
         nameAssistants()
         readDictionary()
+        // Read before `/` is typed, so a skill is usually listed by the time its name is.
+        loadSkills()
         panel.show(
             PaletteView(
                 controller: self, systemTranscription: systemTranscription, setup: setup, history: history,
@@ -1050,6 +1065,22 @@ final class PaletteController: ObservableObject {
                 let words = try? await VocabularyClient.words()
                 readAgain = model.read(dictionary: words, request: request)
             } while readAgain
+        }
+    }
+
+    private func loadSkills() {
+        loadingSkills?.cancel()
+        loadingSkills = Task {
+            model.startSkillLoad()
+            do {
+                let skills = try await listSkills()
+                guard !Task.isCancelled else { return }
+                model.replace(skills: skills)
+            } catch {
+                guard !Task.isCancelled else { return }
+                log.error("Listing the skills failed: \(String(describing: error), privacy: .private)")
+                model.failSkillLoad()
+            }
         }
     }
 
