@@ -53,7 +53,9 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
     /// The choice the setting holds now. Its row shows a checkmark.
     var isChosen = false
     var detail: String?
-    /// What a setting holds now. Empty keeps its column where a setting has no value to show.
+    /// The setting the row stands for.
+    var setting: Setting.ID?
+    /// What a setting holds now.
     var value: String?
     var offReason: String?
     let action: Action
@@ -139,12 +141,11 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
     /// `showsSection` where rows from several sections mix.
     static func setting(_ setting: Setting, showsSection: Bool = true) -> PaletteCommand {
         PaletteCommand(
-            id: settingID(setting.id), title: setting.title, symbol: setting.symbol, number: nil, chord: nil,
+            id: "setting-\(setting.id)", title: setting.title, symbol: setting.symbol, number: nil, chord: nil,
             keywords: setting.keywords, detail: showsSection ? setting.section?.title ?? "Settings" : nil,
-            value: setting.control.value ?? "",
-            offReason: setting.offReason, action: action(for: setting))
+            setting: setting.id, value: setting.control.value, offReason: setting.control.offReason,
+            action: action(for: setting))
     }
-    static func settingID(_ id: Setting.ID) -> String { "setting-\(id)" }
     private static func action(for setting: Setting) -> Action {
         switch setting.picker {
         case .assistantModels: return .listModels
@@ -152,11 +153,11 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
         case .setup: return .openSetup
         case nil: break
         }
-        guard setting.offReason == nil else { return .openSettings(setting.destination) }
+        guard setting.control.isEnabled else { return .openSettings(setting.destination) }
         switch setting.control.kind {
         case .toggle(let isOn, let edit): return .changeSetting(edit, title: isOn ? "Turn Off" : "Turn On")
         case .options, .entry: return .listOptions(setting.id)
-        case .page: return setting.destination.map(Action.openSettings) ?? .openSettingsFile
+        case .changesElsewhere, .unknown: return setting.destination.map(Action.openSettings) ?? .openSettingsFile
         }
     }
     static func option(_ option: SettingOption, of setting: Setting) -> PaletteCommand {

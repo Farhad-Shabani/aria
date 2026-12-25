@@ -55,8 +55,9 @@ final class Microphones: ObservableObject {
         do {
             let list = try await fetch()
             guard !Task.isCancelled, refresh == refreshes else { return }
-            self.list = list
-            failure = nil
+            // Each new value draws every setting again, so an unchanged list stays.
+            if self.list != list { self.list = list }
+            if failure != nil { failure = nil }
             remember(list.microphones)
         } catch {
             guard !Task.isCancelled, refresh == refreshes else { return }
@@ -64,9 +65,10 @@ final class Microphones: ObservableObject {
             if failure == nil {
                 Self.log.error("Listing microphones failed: \(String(describing: error), privacy: .private)")
             }
-            failure = Self.failureMessage(error)
+            let message = Self.failureMessage(error)
+            if failure != message { failure = message }
             // A device from an old list may be gone, so none is offered.
-            list = nil
+            if list != nil { list = nil }
         }
     }
 

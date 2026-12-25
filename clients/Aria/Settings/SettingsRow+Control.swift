@@ -6,6 +6,7 @@ struct SettingValues {
     var streamingUnavailable: [Aria_Daemon_V1_StreamingUnavailableOutput] = []
     var transcriptsDir = ""
     var assistantName: String?
+    var hasDaemonFailed = false
     var local: Set<LocalSetting> = []
     var microphones: MicrophoneList?
     var microphoneNames: [String: String] = [:]
@@ -15,8 +16,11 @@ struct SettingValues {
     var downloadedBytes: UInt64 = 0
     var hasOwnerVoice = false
     var ownVoiceSummary: String?
-    var isPhonePairingOn = false
-    var canSwitchPhonePairing = false
+    /// Nil while nothing knows, which is not the same as off.
+    var isPhonePairingOn: Bool?
+    var isPhonePairingBusy = false
+    /// The speech model a running change ends with.
+    var changingSpeechModel: String?
 }
 
 extension SettingsRow {
@@ -24,7 +28,7 @@ extension SettingsRow {
     @MainActor func control(in values: SettingValues) -> SettingControl? {
         guard isAvailable else { return nil }
         if let control = appControl(in: values) { return control }
-        guard let settings = values.daemon else { return SettingControl(kind: .page(value: nil)) }
+        guard let settings = values.daemon else { return SettingControl(kind: .unknown) }
         return daemonControl(settings, in: values)
     }
 
@@ -42,18 +46,25 @@ extension SettingsRow {
                 .installUpdates, in: values,
                 offReason: values.local.contains(.checkForUpdates) ? nil : Self.turnOnFirst(.checkForUpdates))
         case .phonePairing:
-            SettingControl(
-                kind: .toggle(isOn: values.isPhonePairingOn, edit: .phonePairing(!values.isPhonePairingOn)),
-                offReason: values.canSwitchPhonePairing ? nil : "Aria is checking phone pairing.")
-        case .assistant: SettingControl(kind: .page(value: values.assistantName))
-        case .storage: SettingControl(kind: .page(value: ModelSize.text(values.downloadedBytes)))
+            if let isOn = values.isPhonePairingOn {
+                SettingControl(
+                    kind: .toggle(isOn: isOn, edit: .phonePairing(!isOn)),
+                    isBusy: values.isPhonePairingBusy)
+            } else {
+                SettingControl(kind: .unknown)
+            }
+        case .assistant: SettingControl(kind: .changesElsewhere(value: Self.assistant(in: values)))
+        case .storage: SettingControl(kind: .changesElsewhere(value: ModelSize.text(values.downloadedBytes)))
         case .speechModel where values.runsOn == .server:
             SettingControl(
-                kind: .page(value: "Your server"),
+                kind: .changesElsewhere(value: "Your server"),
                 offReason: "Your server recognizes speech. Change this in Recognition.")
-        case .speechModel: SettingControl(kind: .page(value: values.speechModels.currentLabel))
-        case .serverRecognition: SettingControl(kind: .page(value: values.runsOn == .server ? "On" : "Off"))
-        case .ariaSetup: SettingControl(kind: .page(value: nil))
+        case .speechModel:
+            SettingControl(
+                kind: .changesElsewhere(
+                    value: values.speechModels.shown(changingTo: values.changingSpeechModel)?.label))
+        case .serverRecognition: SettingControl(kind: .changesElsewhere(value: values.runsOn == .server ? "On" : "Off"))
+        case .ariaSetup: SettingControl(kind: .changesElsewhere(value: nil))
         case .speakingRate, .deliver, .output, .cleanUpText, .microphone, .muteWhileRecording, .keepMicrophoneOpen,
             .returnSends, .autoStop, .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder, .ariaKey,
             .openAria, .ask, .saveHistory, .keepAudio, .transcriptsFolder, .memory, .phoneReturn:
@@ -74,23 +85,21 @@ extension SettingsRow {
             return .options(
                 \.deliveryMode, DictationEdits.deliveryModes,
                 chosen: DictationEdits.shownDelivery(settings.deliveryMode, canStream: unavailable == nil),
-                note: reason, offReason: reason, title: \.title)
+                offReason: reason, title: \.title)
         case .output:
             return .options(\.outputMode, DictationEdits.outputModes, chosen: settings.outputMode, title: \.title)
         case .cleanUpText: return .toggle(\.cleanupEnabled, isOn: settings.cleanupEnabled, note: help)
         case .microphone:
             let choices = Microphones.choices(
                 listed: values.microphones, chosen: settings.microphone, names: values.microphoneNames)
-            let note =
-                values.microphoneFailure
-                ?? Microphones.caption(
-                    listed: values.microphones, chosen: settings.microphone, names: values.microphoneNames)
+            let note = Microphones.caption(
+                listed: values.microphones, chosen: settings.microphone, names: values.microphoneNames)
             let options = choices.map { choice in
                 SettingOption(
                     id: choice.id, title: choice.title, isChosen: choice.id == settings.microphone,
                     edit: .daemon(\.microphone, choice.id))
             }
-            return SettingControl(kind: .options(options), note: note)
+            return SettingControl(kind: .options(options), note: note, failure: values.microphoneFailure)
         case .muteWhileRecording: return .toggle(\.muteSound, isOn: settings.muteSound, note: help)
         case .keepMicrophoneOpen: return .toggle(\.holdMicrophone, isOn: settings.holdMicrophone, note: help)
         case .returnSends: return .toggle(\.returnSends, isOn: settings.returnSends, note: help)
@@ -106,12 +115,15 @@ extension SettingsRow {
             // It can still turn off when the owner's voice is gone, so a stale setting clears.
             return .toggle(
                 \.ownVoiceOnly, isOn: settings.ownVoiceOnly, note: values.ownVoiceSummary,
-                offReason: values.hasOwnerVoice || settings.ownVoiceOnly ? nil : "Set up your voice first.")
+                offReason: values.hasOwnerVoice || settings.ownVoiceOnly
+                    ? nil
+                    : values.ownVoiceSummary ?? "Set up your voice first.")
         case .useProjectVocabulary: return .toggle(\.vocabularyEnabled, isOn: settings.vocabularyEnabled)
         case .vocabularyFolder:
             let folder = settings.hasVocabularyDir ? settings.vocabularyDir : nil
             return SettingControl(
-                kind: .page(value: folder.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No folder chosen"),
+                kind: .changesElsewhere(
+                    value: folder.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No folder chosen"),
                 offReason: settings.vocabularyEnabled ? nil : Self.turnOnFirst(.useProjectVocabulary))
         case .ariaKey:
             // An unknown stored key shows as Right Option, but turned off so it stays untouched.
@@ -120,8 +132,10 @@ extension SettingsRow {
                 offReason: settings.storedAriaKey == nil ? "This version of Aria doesn’t know your Aria key." : nil
             ) { AriaKey(wire: $0)?.title ?? "Unknown" }
         case .openAria:
-            return SettingControl(kind: .page(value: Self.title(of: settings.promptListShortcut, in: settings)))
-        case .ask: return SettingControl(kind: .page(value: Self.title(of: settings.askShortcut, in: settings)))
+            return SettingControl(
+                kind: .changesElsewhere(value: Self.title(of: settings.promptListShortcut, in: settings)))
+        case .ask:
+            return SettingControl(kind: .changesElsewhere(value: Self.title(of: settings.askShortcut, in: settings)))
         case .saveHistory: return .toggle(\.historyEnabled, isOn: settings.historyEnabled, note: help)
         case .keepAudio:
             return .toggle(
@@ -130,12 +144,13 @@ extension SettingsRow {
         case .transcriptsFolder:
             // A daemon from before this row sends none.
             guard !values.transcriptsDir.isEmpty else { return nil }
-            return SettingControl(kind: .page(value: (values.transcriptsDir as NSString).abbreviatingWithTildeInPath))
+            return SettingControl(
+                kind: .changesElsewhere(value: (values.transcriptsDir as NSString).abbreviatingWithTildeInPath))
         case .memory: return .toggle(\.memoryEnabled, isOn: settings.memoryEnabled)
         case .phoneReturn:
             return .toggle(
                 \.phoneSubmits, isOn: settings.phoneSubmits, note: help,
-                offReason: values.isPhonePairingOn ? nil : Self.turnOnFirst(.phonePairing))
+                offReason: values.isPhonePairingOn == false ? Self.turnOnFirst(.phonePairing) : nil)
         case .openAtLogin, .assistant, .showStatusPill, .glass, .showInlinePreview, .showCaptions, .storage,
             .ariaSetup, .speechModel, .serverRecognition, .phonePairing, .checkForUpdates, .installUpdates:
             return nil
@@ -148,6 +163,12 @@ extension SettingsRow {
         let isOn = values.local.contains(setting)
         return SettingControl(
             kind: .toggle(isOn: isOn, edit: .local(setting, !isOn)), note: help, offReason: offReason)
+    }
+
+    private static func assistant(in values: SettingValues) -> String {
+        if let name = values.assistantName { return name }
+        if values.daemon != nil { return "Choose…" }
+        return values.hasDaemonFailed ? "Unavailable" : "Connecting…"
     }
 
     private static func turnOnFirst(_ row: SettingsRow) -> String {

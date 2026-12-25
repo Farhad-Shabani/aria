@@ -19,9 +19,18 @@ enum SettingEdit: Equatable {
         .daemon(\.ttsRate, DictationEdits.roundedSpeakingRate(rate))
     }
 
-    /// Turning Memory on sends text off the Mac, so the person agrees first.
-    var needsConsent: Bool {
-        if case .daemon(let patch) = self { patch.hasMemoryEnabled && patch.memoryEnabled } else { false }
+    /// What the person agrees to before `settings` change this way. Nil when it needs no asking.
+    func consent(changing settings: Aria_Daemon_V1_Settings?) -> SettingConsent? {
+        guard case .daemon(let patch) = self else { return nil }
+        if patch.hasMemoryEnabled, patch.memoryEnabled { return .memory }
+        guard patch.changesModelServer(of: settings) else { return nil }
+        return .modelServer("the server at \(ProviderEndpoint.address(of: patch.providerEndpoint))")
+    }
+}
+
+extension Aria_Daemon_V1_SettingsPatch {
+    func changesModelServer(of settings: Aria_Daemon_V1_Settings?) -> Bool {
+        hasProviderEndpoint && !providerEndpoint.isEmpty && providerEndpoint != settings?.providerEndpoint
     }
 }
 
@@ -39,23 +48,33 @@ struct SettingControl: Equatable {
         case toggle(isOn: Bool, edit: SettingEdit)
         case options([SettingOption])
         case entry(SettingEntry)
-        /// Has nothing to switch, pick, or type here. It changes somewhere else.
-        case page(value: String?)
+        /// Has nothing to switch, pick, or type here, such as a folder.
+        case changesElsewhere(value: String?)
+        /// Nothing has said yet what it holds.
+        case unknown
     }
 
     let kind: Kind
     var note: String?
     /// Why it can't change now. Nil while it can.
     var offReason: String?
+    /// What went wrong reading it.
+    var failure: String?
+    /// Whether a change to it is still landing. It can't change again until then.
+    var isBusy = false
 
-    var isEnabled: Bool { offReason == nil }
+    var isEnabled: Bool { offReason == nil && !isBusy }
+
+    /// What to say about it while nothing went wrong.
+    var explanation: String? { offReason ?? note }
 
     var value: String? {
         switch kind {
         case .toggle(let isOn, _): isOn ? "On" : "Off"
         case .options(let options): options.first(where: \.isChosen)?.title
         case .entry(let entry): entry.value
-        case .page(let value): value
+        case .changesElsewhere(let value): value
+        case .unknown: nil
         }
     }
 

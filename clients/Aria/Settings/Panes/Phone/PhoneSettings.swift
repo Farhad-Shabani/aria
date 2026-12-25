@@ -3,7 +3,7 @@ import SwiftUI
 struct PhoneSettings: View {
     @ObservedObject var pairing: PhonePairing
     @ObservedObject var settings: DaemonSettings
-    @EnvironmentObject private var store: SettingsStore
+    @EnvironmentObject private var store: AllSettings
     @State private var isConfirmingRevoke = false
 
     var body: some View {
@@ -20,7 +20,7 @@ struct PhoneSettings: View {
     private var form: some View {
         Form {
             Section {
-                SettingRow(row: .phonePairing) {
+                SettingControlRow(row: .phonePairing) {
                     if pairing.status == .restarting {
                         ProgressLabel("Restarting Aria…")
                     }
@@ -40,7 +40,7 @@ struct PhoneSettings: View {
                 Section {
                     // A disabled switch on macOS keeps its label bright, so
                     // dim the words too, as System Settings does.
-                    SettingRow(.phoneReturn)
+                    SettingControlRow(.phoneReturn)
                         .foregroundStyle(store.control(.phoneReturn)?.isEnabled == true ? .primary : .tertiary)
                 }
             }

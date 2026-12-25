@@ -37,19 +37,8 @@ struct PaletteCommandsPage: View {
             commandList
                 .confirmingDeletion(of: $controller.deletion, perform: controller.delete)
                 .confirmingDeletion(of: $controller.chatDeletion, perform: controller.deleteChat)
-                .confirmationDialog(
-                    "Change Model Server?",
-                    isPresented: Binding(
-                        get: { controller.changingServer != nil }, set: { if !$0 { controller.changingServer = nil } }),
-                    titleVisibility: .visible, presenting: controller.changingServer
-                ) { choice in
-                    Button("Change Server") { controller.saveModel(choice, changeServer: true) }
-                    Button("Cancel", role: .cancel) {}
-                } message: { choice in
-                    Text(
-                        "Use \(choice.name) on \(choice.source)? The new server also handles text cleanup "
-                            + "and receives earlier messages when you resume a local chat. "
-                            + "It may send this text off your Mac.")
+                .asksConsent(for: $controller.changingServer, { .modelServer("\($0.name) on \($0.source)") }) {
+                    controller.saveModel($0, changeServer: true)
                 }
         } bottom: {
             PaletteFooter {
@@ -99,18 +88,21 @@ struct PaletteCommandsPage: View {
         } message: { _ in
             Text("Aria couldn’t check for matches. Send the search text as a new chat?")
         }
-        .confirmsSetting($controller.model.askedSetting, in: controller.settingsStore)
+        .asksConsent(for: $controller.model.askedSetting, in: controller.allSettings)
         .announcingNotes(of: history)
         .onChange(of: controller.model.listing == .settings ? controller.model.setting : nil) { previous, setting in
             // A new selection speaks for itself. This speaks for a change to the row in place.
             guard let previous, let setting, previous.id == setting.id,
                 previous.control.value != setting.control.value
-                    || previous.offReason != setting.offReason
+                    || previous.control.offReason != setting.control.offReason
             else { return }
             announce(PaletteItem.command(.setting(setting)).spokenTitle)
         }
         .onChange(of: controller.settingFailure) { _, failure in
             if let failure { announce(failure) }
+        }
+        .onChange(of: controller.model.isInSettings ? controller.settingNotice : nil) { _, notice in
+            if let notice { announce(notice) }
         }
         .onChange(of: controller.model.headerAnnouncement, initial: true) { previous, item in
             guard let item, item.id != announcedID else { return }
@@ -375,10 +367,16 @@ struct PaletteCommandsPage: View {
                 .buttonStyle(.link)
         } else if controller.model.isInSettings, let failure = controller.settingFailure {
             NoticeText(notice: failure)
-        } else if controller.model.isInSettings, controller.settingsStore.isSaving {
+        } else if controller.model.isInSettings, controller.allSettings.isSaving {
             PaletteFooterProgress("Saving…")
+        } else if controller.model.isInSettings, let notice = controller.settingNotice {
+            Text(notice).help(notice)
         } else if let setting = controller.model.setting {
-            if let note = setting.offReason ?? setting.control.note { Text(note).help(note) }
+            if let failure = setting.control.failure {
+                NoticeText(notice: failure)
+            } else if let explanation = setting.control.explanation {
+                Text(explanation).help(explanation)
+            }
         } else if controller.model.listing == .dictionary {
             dictionaryNote
         } else if systemTranscription.isStarting {

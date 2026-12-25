@@ -56,9 +56,6 @@ struct Setting: Equatable, Identifiable, Searchable {
 
     var picker: Picker? { row?.picker }
 
-    /// Why it can't change now. A picker of its own says so itself.
-    var offReason: String? { picker == nil ? control.offReason : nil }
-
     init(_ row: SettingsRow, control: SettingControl) {
         id = .row(row)
         title = row.title
@@ -74,7 +71,7 @@ struct Setting: Equatable, Identifiable, Searchable {
         section = nil
         symbol = pane.symbol
         keywords = []
-        control = SettingControl(kind: .page(value: nil))
+        control = SettingControl(kind: .changesElsewhere(value: nil))
     }
 
     init(_ key: SettingsKey) {

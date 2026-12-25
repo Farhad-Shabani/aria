@@ -43,6 +43,8 @@ final class SttEngineChange: ObservableObject {
         }
     }
 
+    var runningEngine: String? { isRunning ? engine : nil }
+
     private let effects: Effects
     private let runner: SetupRunner
     private var task: Task<Void, Never>?

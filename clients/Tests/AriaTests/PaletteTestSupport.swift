@@ -7,7 +7,7 @@ extension PaletteController {
     static func stub(
         history: HistoryState? = nil, chats: Chats? = nil, ask: PressController? = nil,
         dictation: PaletteDictation = PaletteDictation(),
-        settingsStore: SettingsStore = .stub(),
+        allSettings: AllSettings = .stub(),
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void = { _ in }
     ) -> PaletteController {
         let app = AppDelegate()
@@ -15,7 +15,7 @@ extension PaletteController {
             prompts: app.promptHotkeys, ask: ask ?? app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
             history: history ?? app.history, chats: chats ?? app.chats, unsaved: app.unsavedTranscripts,
             events: DaemonEvents(),
-            setup: app.setupStatus, settingsHealth: app.settingsHealth, settingsStore: settingsStore,
+            setup: app.setupStatus, allSettings: allSettings,
             announcements: app.announcements, openSettings: openSettings, openSetup: {}, delivered: { _ in },
             openedByShortcut: {}, dictation: dictation)
     }

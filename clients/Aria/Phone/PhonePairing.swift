@@ -67,20 +67,28 @@ final class PhonePairing: ObservableObject {
         return false
     }
 
-    var isOn: Bool {
-        targetIsOn ?? isLive
+    /// Whether anything asks the daemon now. `status` may be stale otherwise.
+    var isWatched: Bool { viewers > 0 }
+
+    /// Nil until the daemon says.
+    var isOn: Bool? {
+        if let targetIsOn { return targetIsOn }
+        guard isWatched else { return nil }
+        return switch status {
+        case .live: true
+        case .relayOff: false
+        case .loading, .daemonOff, .failed, .restarting: nil
+        }
     }
 
-    /// Nil when `status` may be stale, since nothing asks the daemon while no view shows pairing.
-    var watchedIsOn: Bool? { targetIsOn != nil || viewers > 0 ? isOn : nil }
+    /// Whether Aria is restarting, for pairing or anything else.
+    var isBusy: Bool { targetIsOn != nil || poller.state == .working }
 
     var canSwitch: Bool {
-        targetIsOn == nil && poller.state != .working && (isLive || status == .relayOff)
+        !isBusy && (isLive || status == .relayOff)
     }
 
-    var canRevoke: Bool {
-        targetIsOn == nil && poller.state != .working
-    }
+    var canRevoke: Bool { !isBusy }
 
     /// Polls until the calling task is cancelled. Views showing pairing at
     /// once share one loop, and the first starts afresh: nothing seen while
@@ -127,7 +135,7 @@ final class PhonePairing: ObservableObject {
             if case .failed = failure, failure != status {
                 log.error("Fetching a pairing code failed: \(String(describing: error), privacy: .private)")
             }
-            status = failure
+            if status != failure { status = failure }
             return Self.pollInterval
         }
         guard self.generation == generation else { return Self.pollInterval }
@@ -156,14 +164,15 @@ final class PhonePairing: ObservableObject {
         do {
             let listed = try await daemon.listPhones()
             guard self.generation == generation else { return }
-            phones = .listed(listed)
+            // Each new value draws every setting again, so an unchanged list stays.
+            if phones != .listed(listed) { phones = .listed(listed) }
         } catch {
             guard self.generation == generation else { return }
             // Polled every couple of seconds, so only a new failure is logged.
             if phones != .failed {
                 log.error("Listing paired phones failed: \(String(describing: error), privacy: .private)")
+                phones = .failed
             }
-            phones = .failed
         }
     }
 

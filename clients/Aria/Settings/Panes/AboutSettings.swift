@@ -24,8 +24,8 @@ struct AboutSettings: View {
                 .frame(maxWidth: .infinity)
             }
             Section {
-                SettingRow(.checkForUpdates)
-                SettingRow(.installUpdates)
+                SettingControlRow(.checkForUpdates)
+                SettingControlRow(.installUpdates)
             }
             Section {
                 if let url = URL(string: Self.legal + "privacy-policy.md") {

@@ -173,7 +173,7 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         case .saveHistory: ["history.enabled"]
         case .keepAudio: ["history.keep_audio"]
         case .memory: ["memory.enabled"]
-        case .phonePairing: ["phone.enabled"]
+        case .phonePairing: [SettingsKey.phoneEnabled]
         case .phoneReturn: ["phone.submits"]
         case .openAtLogin, .showStatusPill, .glass, .showInlinePreview, .showCaptions, .storage, .ariaSetup,
             .transcriptsFolder, .checkForUpdates, .installUpdates:

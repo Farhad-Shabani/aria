@@ -2,19 +2,19 @@ import SwiftUI
 
 struct PrivacySettings: View {
     let settings: DaemonSettings
-    @EnvironmentObject private var store: SettingsStore
+    @EnvironmentObject private var store: AllSettings
 
     var body: some View {
         SettingsForm(settings: settings) { _ in
             Section("History") {
-                SettingRow(.saveHistory)
-                SettingRow(.keepAudio)
-                if store.control(.transcriptsFolder) != nil {
-                    TranscriptsFolderRow(folder: settings.transcriptsDir)
+                SettingControlRow(.saveHistory)
+                SettingControlRow(.keepAudio)
+                if let name = store.control(.transcriptsFolder)?.value {
+                    TranscriptsFolderRow(folder: settings.transcriptsDir, name: name)
                 }
             }
             Section {
-                SettingRow(.memory)
+                SettingControlRow(.memory)
             } footer: {
                 Text("Aria sends the requests you speak to Claude to remember facts.")
             }

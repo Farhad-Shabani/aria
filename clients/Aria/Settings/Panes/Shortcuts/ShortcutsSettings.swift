@@ -5,12 +5,12 @@ struct ShortcutsSettings: View {
     let askChord: ChordBinding
     let paletteChord: ChordBinding
     let openPrompt: (String) -> Void
+    @EnvironmentObject private var store: AllSettings
 
     var body: some View {
         SettingsForm(settings: settings) { editor in
-            let ariaKey = editor.snapshot.storedAriaKey ?? .default
             Section {
-                SettingRow(.ariaKey)
+                SettingControlRow(.ariaKey)
             } footer: {
                 Text("Tap to dictate, or hold to talk. Requires permission in Privacy & Security.")
             }
@@ -18,7 +18,7 @@ struct ShortcutsSettings: View {
                 HotkeyRecorder(
                     title: SettingsRow.openAria.title,
                     hotkey: editor.snapshot.promptListShortcut,
-                    ariaKey: ariaKey,
+                    gesture: store.control(.openAria)?.value ?? "",
                     binding: paletteChord,
                     check: { chord in
                         try await editor.check { $0.promptListShortcut = Aria_Daemon_V1_Shortcut(.chord(chord)) }
@@ -35,7 +35,7 @@ struct ShortcutsSettings: View {
                 HotkeyRecorder(
                     title: SettingsRow.ask.title,
                     hotkey: editor.snapshot.askShortcut,
-                    ariaKey: ariaKey,
+                    gesture: store.control(.ask)?.value ?? "",
                     binding: askChord,
                     check: { chord in try await editor.check { $0.askShortcut = Aria_Daemon_V1_Shortcut(.chord(chord)) }
                     }

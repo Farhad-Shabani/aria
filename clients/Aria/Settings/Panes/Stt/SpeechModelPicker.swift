@@ -8,7 +8,7 @@ struct SpeechModelPicker: View {
     @ObservedObject var engineChange: SttEngineChange
     let download: ModelDownload
     @EnvironmentObject private var runner: SetupRunner
-    @EnvironmentObject private var store: SettingsStore
+    @EnvironmentObject private var store: AllSettings
     @State private var confirmation: String?
 
     private var models: SpeechModels { setup.speechModels }
@@ -19,11 +19,9 @@ struct SpeechModelPicker: View {
 
     private var usesServer: Bool { setup.sttRunsOn == .server }
 
-    /// The menu shows a new choice at once, so a change reads as done.
     private var shown: String {
         if usesServer { return Self.serverTag }
-        if engineChange.isRunning, let target { return target.id }
-        return models.current ?? ""
+        return models.shown(changingTo: engineChange.runningEngine)?.id ?? ""
     }
 
     var body: some View {

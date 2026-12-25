@@ -28,6 +28,7 @@ final class SettingControlTests: XCTestCase {
     func testASettingThatNeedsAnotherSaysWhichToTurnOn() {
         var values = SettingValues(daemon: settings)
         values.daemon?.historyEnabled = false
+        values.isPhonePairingOn = false
         XCTAssertEqual(SettingsRow.keepAudio.control(in: values)?.offReason, "Turn on “Save history” first.")
         XCTAssertEqual(SettingsRow.phoneReturn.control(in: values)?.offReason, "Turn on “Phone pairing” first.")
         XCTAssertEqual(
@@ -45,6 +46,9 @@ final class SettingControlTests: XCTestCase {
     func testOnlyTypeMyVoiceNeedsAnOwnerToTurnOnButAlwaysTurnsOff() {
         var values = SettingValues(daemon: settings)
         XCTAssertEqual(SettingsRow.onlyTypeMyVoice.control(in: values)?.isEnabled, false)
+        values.ownVoiceSummary = "Make one voice the owner to use this."
+        XCTAssertEqual(
+            SettingsRow.onlyTypeMyVoice.control(in: values)?.explanation, "Make one voice the owner to use this.")
         values.daemon?.ownVoiceOnly = true
         XCTAssertEqual(SettingsRow.onlyTypeMyVoice.control(in: values)?.isEnabled, true)
     }
@@ -82,6 +86,17 @@ final class SettingControlTests: XCTestCase {
         XCTAssertEqual(SettingsRow.serverRecognition.control(in: values)?.value, "On")
     }
 
+    func testTheAssistantSaysWhyItHasNoNameYet() {
+        var values = SettingValues()
+        XCTAssertEqual(SettingsRow.assistant.control(in: values)?.value, "Connecting…")
+        values.hasDaemonFailed = true
+        XCTAssertEqual(SettingsRow.assistant.control(in: values)?.value, "Unavailable")
+        values.daemon = settings
+        XCTAssertEqual(SettingsRow.assistant.control(in: values)?.value, "Choose…")
+        values.assistantName = "Codex"
+        XCTAssertEqual(SettingsRow.assistant.control(in: values)?.value, "Codex")
+    }
+
     func testAnUnknownAriaKeyStaysUntouched() {
         var values = SettingValues(daemon: settings)
         values.daemon?.ariaKey = .unspecified
@@ -89,9 +104,9 @@ final class SettingControlTests: XCTestCase {
     }
 
     func testOnlyTurningMemoryOnNeedsConsent() {
-        XCTAssertTrue(SettingEdit.daemon(\.memoryEnabled, true).needsConsent)
-        XCTAssertFalse(SettingEdit.daemon(\.memoryEnabled, false).needsConsent)
-        XCTAssertFalse(SettingEdit.daemon(\.historyEnabled, true).needsConsent)
+        XCTAssertEqual(SettingEdit.daemon(\.memoryEnabled, true).consent(changing: settings), .memory)
+        XCTAssertNil(SettingEdit.daemon(\.memoryEnabled, false).consent(changing: settings))
+        XCTAssertNil(SettingEdit.daemon(\.historyEnabled, true).consent(changing: settings))
     }
 
     func testTheSpeakingRateTakesATypedNumberInRange() throws {

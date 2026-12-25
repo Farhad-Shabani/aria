@@ -2,11 +2,11 @@ import Combine
 import Foundation
 import os
 
-private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "SettingsStore")
+private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "AllSettings")
 
 /// Reads settings and applies each `SettingEdit`, for the Settings window and the search bar alike.
 @MainActor
-final class SettingsStore: ObservableObject {
+final class AllSettings: ObservableObject {
     struct Effects {
         var isOn: (LocalSetting) -> Bool
         var set: (LocalSetting, Bool) -> Void
@@ -22,9 +22,11 @@ final class SettingsStore: ObservableObject {
     static let keysFailure = "Aria couldn’t read the settings file’s other keys."
 
     let microphones: Microphones
+    let health: SettingsHealth
     private let effects: Effects
     private let voices: VoiceProfiles
     private let setup: SetupStatus
+    private let engineChange: SttEngineChange
     private var daemon: DaemonSettings?
     private var pairing: PhonePairing?
     @Published private var file: [SettingsKey] = []
@@ -41,14 +43,27 @@ final class SettingsStore: ObservableObject {
     @Published private var isFileUnreadable = false
     private var changes: Set<AnyCancellable> = []
 
-    init(voices: VoiceProfiles, setup: SetupStatus, microphones: Microphones, effects: Effects) {
+    init(
+        voices: VoiceProfiles, setup: SetupStatus, engineChange: SttEngineChange, microphones: Microphones,
+        health: SettingsHealth, effects: Effects
+    ) {
         self.microphones = microphones
+        self.health = health
         self.voices = voices
         self.setup = setup
+        self.engineChange = engineChange
         self.effects = effects
         follow(voices)
         follow(setup)
         follow(microphones)
+        follow(health)
+        // A download reports often, and only which model it changes to shows here.
+        engineChange.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .map { [engineChange] in engineChange.runningEngine }
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &changes)
         effects.localChanges.sink { [weak self] in self?.objectWillChange.send() }.store(in: &changes)
         NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .receive(on: DispatchQueue.main)
@@ -88,6 +103,7 @@ final class SettingsStore: ObservableObject {
             streamingUnavailable: daemon?.streamingUnavailable ?? [],
             transcriptsDir: daemon?.transcriptsDir ?? "",
             assistantName: daemon?.assistantName,
+            hasDaemonFailed: daemon?.loadFailure != nil,
             local: Set(LocalSetting.allCases.filter(effects.isOn)),
             microphones: microphones.list,
             microphoneNames: microphones.names,
@@ -97,14 +113,21 @@ final class SettingsStore: ObservableObject {
             downloadedBytes: setup.downloadedModels.total,
             hasOwnerVoice: voices.hasOwner,
             ownVoiceSummary: voices.ownVoiceSummary,
-            isPhonePairingOn: pairing?.watchedIsOn ?? file.first { $0.path == "phone.enabled" }?.isOnNow ?? false,
-            canSwitchPhonePairing: pairing?.canSwitch ?? false)
+            isPhonePairingOn: isPhonePairingOn,
+            isPhonePairingBusy: pairing?.isBusy ?? false,
+            changingSpeechModel: engineChange.runningEngine)
+    }
+
+    /// The file answers only while nothing asks the daemon, since it may have been read long ago.
+    private var isPhonePairingOn: Bool? {
+        if let pairing, pairing.isWatched || pairing.isOn != nil { return pairing.isOn }
+        return file.first { $0.path == SettingsKey.phoneEnabled }?.isOnNow
     }
 
     /// Nil when this Mac or daemon doesn't offer the setting.
     func control(_ row: SettingsRow) -> SettingControl? { row.control(in: values) }
 
-    var all: [Setting] { Setting.all(values: values, keys: keys) }
+    var list: [Setting] { Setting.all(values: values, keys: keys) }
 
     /// The file's keys, with the changes on their way to it.
     private var keys: [SettingsKey] {
@@ -117,12 +140,11 @@ final class SettingsStore: ObservableObject {
 
     var failure: String? { refusal?.message ?? (isFileUnreadable ? Self.keysFailure : nil) }
 
-    var attention: SettingsAttention? {
-        guard let daemon else { return nil }
-        return SettingsAttention.all(
-            status: nil, isReadOnly: daemon.isReadOnlyFailure,
-            hasUnsavedChange: daemon.hasUnsavedChange && !daemon.isReadOnlyFailure
-        ).first
+    /// What to tell the person about saving settings, problems first.
+    var notices: [SettingsAttention] {
+        SettingsAttention.all(
+            status: health.status, isReadOnly: daemon?.isReadOnlyFailure ?? false,
+            hasUnsavedChange: daemon?.hasUnsavedChange ?? false)
     }
 
     func refreshLocal() {
@@ -132,7 +154,7 @@ final class SettingsStore: ObservableObject {
 
     /// Reads what doesn't announce its changes to the app, and the keys only the file holds.
     func refresh() async {
-        refusal = nil
+        forgetRefusal()
         // What the file held at the last visit may be long out of date.
         if !isSaving { file = [] }
         refreshLocal()
@@ -166,7 +188,9 @@ final class SettingsStore: ObservableObject {
             file = file.map { $0.path == change.key ? $0.holding(change.value) : $0 }
             if refusal?.key == change.key { refusal = nil }
         } catch let error as SettingsRefusal {
-            refusal = (change.key, error.message)
+            log.error("A settings key was refused: \(error.message, privacy: .private)")
+            let help = file.first { $0.path == change.key }?.help ?? ""
+            refusal = (change.key, error.notice(changing: change.key, to: change.value, help: help))
         } catch {
             log.error("Changing a settings key failed: \(String(describing: error), privacy: .private)")
             refusal = (change.key, "Aria couldn’t change \(change.key). Try again.")
@@ -187,10 +211,23 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// Returns false, changing nothing, when the person has to agree first.
-    func apply(_ edit: SettingEdit, hasConsent: Bool = false) -> Bool {
-        guard hasConsent || !edit.needsConsent else { return false }
-        refusal = nil
+    private func forgetRefusal() {
+        if refusal != nil { refusal = nil }
+    }
+
+    /// For a change made from the newest settings, such as one to a list.
+    func edit(_ edit: @escaping DaemonSettings.Edit) async {
+        forgetRefusal()
+        await daemon?.edit(edit)
+    }
+
+    /// Changes nothing and returns what to ask when the person has to agree first.
+    func apply(_ edit: SettingEdit, hasConsent: Bool = false) -> AskedEdit? {
+        // What shows, since a change still on its way counts as made.
+        if !hasConsent, let consent = edit.consent(changing: daemon?.snapshot) {
+            return AskedEdit(edit: edit, consent: consent)
+        }
+        forgetRefusal()
         switch edit {
         case .local(let setting, let isOn):
             objectWillChange.send()
@@ -203,34 +240,28 @@ final class SettingsStore: ObservableObject {
             writes.append(KeyWrite(key: key, value: value))
             syncFile()
         }
-        return true
+        return nil
     }
 }
 
-extension SettingsStore.Effects {
+extension AllSettings.Effects {
     @MainActor static func live(loginItem: LoginItem, updates: UpdateController) -> Self {
         .init(
             isOn: { setting in
-                if let preference = setting.preference {
-                    return UserDefaults.standard.object(forKey: preference.key) as? Bool ?? preference.isOnByDefault
-                }
-                return switch setting {
-                case .openAtLogin: loginItem.isEnabled
-                case .checkForUpdates: updates.checksAutomatically
-                case .installUpdates: updates.installsAutomatically
-                case .statusPill, .glass, .inlinePreview, .captions: false
+                switch setting.holder {
+                case .preference(let key, let isOnByDefault):
+                    UserDefaults.standard.object(forKey: key) as? Bool ?? isOnByDefault
+                case .loginItem: loginItem.isEnabled
+                case .updateChecks: updates.checksAutomatically
+                case .updateInstalls: updates.installsAutomatically
                 }
             },
             set: { setting, isOn in
-                if let preference = setting.preference {
-                    UserDefaults.standard.set(isOn, forKey: preference.key)
-                    return
-                }
-                switch setting {
-                case .openAtLogin: loginItem.set(enabled: isOn)
-                case .checkForUpdates: updates.setChecksAutomatically(isOn)
-                case .installUpdates: updates.setInstallsAutomatically(isOn)
-                case .statusPill, .glass, .inlinePreview, .captions: break
+                switch setting.holder {
+                case .preference(let key, _): UserDefaults.standard.set(isOn, forKey: key)
+                case .loginItem: loginItem.set(enabled: isOn)
+                case .updateChecks: updates.setChecksAutomatically(isOn)
+                case .updateInstalls: updates.setInstallsAutomatically(isOn)
                 }
             },
             refreshLocal: { loginItem.refresh() },

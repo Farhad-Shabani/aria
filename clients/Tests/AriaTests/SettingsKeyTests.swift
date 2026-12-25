@@ -5,14 +5,15 @@ import XCTest
 final class SettingsKeyTests: XCTestCase {
     private static let shown = """
         [
-          {"key": "wake.enabled", "value": false, "state": "default", "description": "Starts dictation.", "restart_required": false},
-          {"key": "wake.threshold", "value": 0.6, "state": "set", "description": "Detection score.", "restart_required": false},
-          {"key": "phone.port", "value": 9850, "state": "default", "description": "The port.", "restart_required": false},
-          {"key": "tts.fallback", "value": null, "state": "default", "description": "The fallback.", "restart_required": false},
-          {"key": "wake.backend", "value": "livekit", "state": "set", "description": "The backend.", "restart_required": false},
-          {"key": "assistant.project_roots", "value": ["~/a", "~/b"], "state": "set", "description": "Folders.", "restart_required": false},
-          {"key": "prompts", "value": {"x": {}}, "state": "set", "description": "Prompts.", "restart_required": false},
-          {"key": "gone.key", "value": 1, "state": "set", "description": "Not in the schema.", "restart_required": false}
+          {"key": "wake.enabled", "value": false, "state": "default", "description": "Starts dictation.", "restart_required": false, "offered": true},
+          {"key": "wake.threshold", "value": 0.6, "state": "set", "description": "Detection score.", "restart_required": false, "offered": true},
+          {"key": "phone.port", "value": 9850, "state": "default", "description": "The port.", "restart_required": false, "offered": true},
+          {"key": "tts.fallback", "value": null, "state": "default", "description": "The fallback.", "restart_required": false, "offered": true},
+          {"key": "wake.backend", "value": "livekit", "state": "set", "description": "The backend.", "restart_required": false, "offered": true},
+          {"key": "assistant.project_roots", "value": ["~/a", "~/b"], "state": "set", "description": "Folders.", "restart_required": false, "offered": true},
+          {"key": "prompts", "value": {"x": {}}, "state": "set", "description": "Prompts.", "restart_required": false, "offered": true},
+          {"key": "gone.key", "value": 1, "state": "set", "description": "Not in the schema.", "restart_required": false, "offered": true},
+          {"key": "capture.pace", "value": null, "state": "default", "description": "Testing only.", "restart_required": false, "offered": false}
         ]
         """
     private static let schema = """
@@ -25,6 +26,7 @@ final class SettingsKeyTests: XCTestCase {
           "tts": {"type": "object", "properties": {"fallback": {"type": "string", "enum": ["none", "system"]}}},
           "assistant": {"type": "object", "properties": {
             "project_roots": {"type": "array", "items": {"type": "string"}, "default": []}}},
+          "capture": {"type": "object", "properties": {"pace": {"type": "string"}}},
           "prompts": {"type": "object", "additionalProperties": {"type": "object"}}}}
         """
 
@@ -41,6 +43,7 @@ final class SettingsKeyTests: XCTestCase {
         XCTAssertEqual(keys["wake.backend"]?.kind, .choice(["openwakeword", "livekit"]))
         XCTAssertNil(keys["prompts"], "a table has its own page")
         XCTAssertNil(keys["gone.key"])
+        XCTAssertNil(keys["capture.pace"], "it does nothing on this Mac")
         XCTAssertEqual(
             keys.mapValues(\.control.value),
             [
@@ -88,13 +91,27 @@ final class SettingsKeyTests: XCTestCase {
         XCTAssertFalse(key.isOnNow)
     }
 
-    func testARefusalKeepsTheReasonWithoutItsPlaceInADraft() {
+    func testARefusalIsWordedByItsReasonNeverByTheCLI() throws {
+        func notice(_ error: String, to value: SettingsKeyValue? = .number(2)) throws -> String {
+            let report = Data(#"{"applied":false,"error":{"message":"raw words","column":1,\#(error)}}"#.utf8)
+            return try XCTUnwrap(SettingsRefusal(report: report))
+                .notice(changing: "wake.threshold", to: value, help: "From 0 to 1.")
+        }
         XCTAssertEqual(
-            SettingsRefusal(stderr: Data("refused: line 6, column 1: wake.threshold must be finite; got 2\n".utf8))?
-                .message, "wake.threshold must be finite; got 2")
+            try notice(#""reason":"value","depends_on":null,"line":6"#),
+            "Aria can’t use “2” for wake.threshold. From 0 to 1.")
         XCTAssertEqual(
-            SettingsRefusal(stderr: Data("refused: there is no setting named nope\n".utf8))?.message,
-            "there is no setting named nope")
-        XCTAssertNil(SettingsRefusal(stderr: Data("Error: cannot read".utf8)))
+            try notice(#""reason":"value","depends_on":"wake.model","line":6"#),
+            "wake.threshold and wake.model go together. Change both in your settings file.")
+        XCTAssertEqual(
+            try notice(#""reason":"value","depends_on":null,"line":null"#, to: nil),
+            "Aria needs a value for wake.threshold. From 0 to 1.")
+        XCTAssertEqual(
+            try notice(#""reason":"file_invalid","depends_on":null,"line":4"#),
+            "Your settings file isn’t valid. Fix line 4, then try again.")
+        XCTAssertEqual(
+            try notice(#""reason":"file_read_only","depends_on":null,"line":null"#), SettingsAttention.readOnly.message)
+        XCTAssertNil(SettingsRefusal(report: Data(#"{"applied":true,"error":null}"#.utf8)))
+        XCTAssertNil(SettingsRefusal(report: Data()))
     }
 }

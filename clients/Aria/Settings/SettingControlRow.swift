@@ -1,10 +1,10 @@
 import SwiftUI
 
 /// A setting on its page in the Settings window: a switch or a menu, drawn from its control.
-struct SettingRow<Accessory: View>: View {
+struct SettingControlRow<Accessory: View>: View {
     let row: SettingsRow
-    @EnvironmentObject private var store: SettingsStore
-    @State private var asking: SettingEdit?
+    @EnvironmentObject private var store: AllSettings
+    @State private var asked: AskedEdit?
     @ViewBuilder let accessory: Accessory
 
     var body: some View {
@@ -12,7 +12,7 @@ struct SettingRow<Accessory: View>: View {
             content(control)
                 .disabled(!control.isEnabled)
                 .settingsRow(row)
-                .confirmsSetting($asking, in: store)
+                .asksConsent(for: $asked, in: store)
         }
     }
 
@@ -34,9 +34,15 @@ struct SettingRow<Accessory: View>: View {
             } label: {
                 label(control)
             }
-        case .entry, .page:
+        case .entry, .changesElsewhere:
             LabeledContent {
                 if let value = control.value { Text(value) }
+            } label: {
+                label(control)
+            }
+        case .unknown:
+            LabeledContent {
+                ProgressView().controlSize(.small).accessibilityLabel("Loading")
             } label: {
                 label(control)
             }
@@ -46,34 +52,21 @@ struct SettingRow<Accessory: View>: View {
     @ViewBuilder
     private func label(_ control: SettingControl) -> some View {
         Text(row.title)
-        if let note = control.note { Text(note) }
+        if let failure = control.failure {
+            NoticeText(notice: failure)
+        } else if let explanation = control.explanation {
+            Text(explanation)
+        }
         accessory
     }
 
     private func apply(_ edit: SettingEdit) {
-        if !store.apply(edit) { asking = edit }
+        asked = store.apply(edit)
     }
 }
 
-extension SettingRow where Accessory == EmptyView {
+extension SettingControlRow where Accessory == EmptyView {
     init(_ row: SettingsRow) {
         self.init(row: row, accessory: { EmptyView() })
-    }
-}
-
-extension View {
-    /// Asks before `edit`, which `SettingsStore` wouldn't make without the person's consent.
-    func confirmsSetting(_ edit: Binding<SettingEdit?>, in store: SettingsStore) -> some View {
-        confirmationDialog(
-            "Turn On Memory?",
-            isPresented: Binding(get: { edit.wrappedValue != nil }, set: { if !$0 { edit.wrappedValue = nil } }),
-            titleVisibility: .visible, presenting: edit.wrappedValue
-        ) { asked in
-            Button("Turn On") { _ = store.apply(asked, hasConsent: true) }
-        } message: { _ in
-            Text(
-                "Aria sends the requests you speak to Claude to find facts about you. This includes Local Provider chats."
-            )
-        }
     }
 }

@@ -12,8 +12,9 @@ struct PaletteCommandRow: View {
             if let detail = command.detail {
                 Text(detail).paletteRowDetail()
             }
-            if let value = command.value {
-                Text(value).paletteRowValue()
+            // Kept without a value too, so every setting's row lines up.
+            if command.setting != nil {
+                Text(command.value ?? "").paletteRowValue()
             }
             if let chord = command.chord {
                 ChordLabel(chord: chord)

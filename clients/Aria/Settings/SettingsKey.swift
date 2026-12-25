@@ -12,6 +12,8 @@ struct SettingsKey: Equatable {
         case list
     }
 
+    static let phoneEnabled = "phone.enabled"
+
     let path: String
     let kind: Kind
     /// The file's value, or the default. Nil when no single value stands for the default.
@@ -54,7 +56,7 @@ struct SettingsKey: Equatable {
         case .integer: return .entry(entry(.integer(key: path)))
         case .number: return .entry(entry(.number(key: path)))
         case .text: return .entry(entry(.text(key: path)))
-        case .list: return .page(value: value?.text)
+        case .list: return .changesElsewhere(value: value?.text)
         }
     }
 
@@ -132,10 +134,12 @@ extension SettingsKey {
         let state: String
         let description: String
         let awaitsRestart: Bool
+        let isOffered: Bool
 
         enum CodingKeys: String, CodingKey {
             case key, value, state, description
             case awaitsRestart = "restart_required"
+            case isOffered = "offered"
         }
     }
 
@@ -166,11 +170,12 @@ extension SettingsKey {
         }
     }
 
-    /// Leaves out tables and shortcuts, which only their own pages edit.
+    /// Leaves out tables and shortcuts, which only their own pages edit, and keys that do nothing here.
     static func all(shown: Data, schema: Data) throws -> [SettingsKey] {
         let decoder = JSONDecoder()
         let root = try decoder.decode(Property.self, from: schema)
         return try decoder.decode([Row].self, from: shown).compactMap { row in
+            guard row.isOffered else { return nil }
             let property = row.key.split(separator: ".").reduce(root as Property?) { table, name in
                 table?.properties?[String(name)]
             }

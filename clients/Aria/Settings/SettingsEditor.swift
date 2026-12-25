@@ -4,6 +4,8 @@ import SwiftUI
 struct SettingsEditor {
     let snapshot: Aria_Daemon_V1_Settings
     let settings: DaemonSettings
+    let store: AllSettings
+    let ask: (AskedEdit) -> Void
 
     /// Snapshot and patch name their fields alike, so most controls pass
     /// the same key path twice.
@@ -31,9 +33,9 @@ struct SettingsEditor {
         _ patch: WritableKeyPath<Aria_Daemon_V1_SettingsPatch, Value> & Sendable,
         _ change: @escaping @MainActor (inout Value) -> Void
     ) {
-        let settings = settings
+        let store = store
         Task {
-            await settings.edit { base in
+            await store.edit { base in
                 var value = base[keyPath: field]
                 change(&value)
                 var edit = Aria_Daemon_V1_SettingsPatch()
@@ -54,11 +56,9 @@ struct SettingsEditor {
         set(value) { value, edit in edit[keyPath: patch] = value }
     }
 
-    /// Builds the patch here, so the edit closure never crosses into the task.
     func set<Value>(_ value: Value, edit: (Value, inout Aria_Daemon_V1_SettingsPatch) -> Void) {
         var patch = Aria_Daemon_V1_SettingsPatch()
         edit(value, &patch)
-        let settings = settings
-        Task { await settings.set { patch.apply(to: &$0) } }
+        if let asked = store.apply(.daemon(patch)) { ask(asked) }
     }
 }

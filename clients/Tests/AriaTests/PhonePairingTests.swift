@@ -126,7 +126,7 @@ final class PhonePairingTests: XCTestCase {
         await pairing.turn(on: true)
 
         XCTAssertEqual(pairing.actionError, "Aria couldn’t turn phone pairing on. Try again.")
-        XCTAssertFalse(pairing.isOn)
+        XCTAssertNil(pairing.isOn, "nobody can say while Aria is off")
         XCTAssertEqual(pairing.status, .daemonOff)
     }
 

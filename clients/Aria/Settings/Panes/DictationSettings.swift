@@ -5,25 +5,25 @@ struct DictationSettings: View {
     @ObservedObject var setup: SetupStatus
     let engineChange: SttEngineChange
     let download: ModelDownload
-    @EnvironmentObject private var store: SettingsStore
+    @EnvironmentObject private var store: AllSettings
 
     var body: some View {
         SettingsForm(settings: settings) { _ in
             Section {
                 SpeechModelPicker(setup: setup, engineChange: engineChange, download: download)
-                SettingRow(.deliver)
+                SettingControlRow(.deliver)
             }
             Section("Text") {
-                SettingRow(.output)
-                SettingRow(.cleanUpText)
+                SettingControlRow(.output)
+                SettingControlRow(.cleanUpText)
             }
             Section("Recording") {
-                SettingRow(.microphone)
+                SettingControlRow(.microphone)
                     .task { await store.microphones.run() }
-                SettingRow(.muteWhileRecording)
-                SettingRow(.keepMicrophoneOpen)
-                SettingRow(.returnSends)
-                SettingRow(.autoStop)
+                SettingControlRow(.muteWhileRecording)
+                SettingControlRow(.keepMicrophoneOpen)
+                SettingControlRow(.returnSends)
+                SettingControlRow(.autoStop)
             }
         }
     }

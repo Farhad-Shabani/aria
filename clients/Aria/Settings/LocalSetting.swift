@@ -10,14 +10,22 @@ enum LocalSetting: CaseIterable {
     case checkForUpdates
     case installUpdates
 
-    /// The preference that holds it. Nil when macOS or Sparkle does.
-    @MainActor var preference: (key: String, isOnByDefault: Bool)? {
+    enum Holder {
+        case preference(key: String, isOnByDefault: Bool)
+        case loginItem, updateChecks, updateInstalls
+    }
+
+    @MainActor var holder: Holder {
         switch self {
-        case .statusPill: (StatusController.enabledKey, StatusController.isEnabledByDefault)
-        case .glass: (GlassSetting.enabledKey, GlassSetting.isEnabledByDefault)
-        case .inlinePreview: (GhostController.enabledKey, GhostController.isEnabledByDefault)
-        case .captions: (CaptionState.enabledKey, CaptionState.isEnabledByDefault)
-        case .openAtLogin, .checkForUpdates, .installUpdates: nil
+        case .openAtLogin: .loginItem
+        case .statusPill:
+            .preference(key: StatusController.enabledKey, isOnByDefault: StatusController.isEnabledByDefault)
+        case .glass: .preference(key: GlassSetting.enabledKey, isOnByDefault: GlassSetting.isEnabledByDefault)
+        case .inlinePreview:
+            .preference(key: GhostController.enabledKey, isOnByDefault: GhostController.isEnabledByDefault)
+        case .captions: .preference(key: CaptionState.enabledKey, isOnByDefault: CaptionState.isEnabledByDefault)
+        case .checkForUpdates: .updateChecks
+        case .installUpdates: .updateInstalls
         }
     }
 }

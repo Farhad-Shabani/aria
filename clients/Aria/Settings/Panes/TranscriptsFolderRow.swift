@@ -4,6 +4,7 @@ import SwiftUI
 struct TranscriptsFolderRow: View {
     /// Absolute, as the daemon sends it.
     let folder: String
+    let name: String
     @State private var openFailed = false
 
     var body: some View {
@@ -11,7 +12,7 @@ struct TranscriptsFolderRow: View {
             Button("Open") { openFailed = !Self.open(folder) }
         } label: {
             Text(SettingsRow.transcriptsFolder.title)
-            Text((folder as NSString).abbreviatingWithTildeInPath)
+            Text(name)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }

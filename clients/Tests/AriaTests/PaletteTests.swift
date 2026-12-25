@@ -1278,7 +1278,9 @@ final class PaletteTests: XCTestCase {
         let announce: @MainActor (String) -> Void = { spoken.append($0) }
         try await withSearchField(announce: announce) { controller, _, _ in
             controller.model.replace(
-                settings: [.language, .phonePairing].map { Setting($0, control: .init(kind: .page(value: nil))) })
+                settings: [.language, .phonePairing].map {
+                    Setting($0, control: .init(kind: .changesElsewhere(value: nil)))
+                })
             controller.model.listSettings()
             try await waitForViews { spoken.last == "Language, Recognition" }
             controller.model.show(section: .settings(.pane(.phone)))
@@ -1661,7 +1663,7 @@ final class PaletteTests: XCTestCase {
         let controller = PaletteController(
             prompts: app.promptHotkeys, ask: app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
             history: app.history, chats: app.chats, unsaved: app.unsavedTranscripts, events: DaemonEvents(),
-            setup: app.setupStatus, settingsHealth: app.settingsHealth, settingsStore: .stub(),
+            setup: app.setupStatus, allSettings: .stub(),
             announcements: app.announcements,
             openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {},
             readPromptFile: { .text(read($0)) }, promptChanges: PromptChanges(send: save))

@@ -15,7 +15,7 @@ struct VoiceSection: View {
             if let speakers = voices.speakers {
                 profiles(speakers)
             }
-            SettingRow(.onlyTypeMyVoice)
+            SettingControlRow(.onlyTypeMyVoice)
                 // On a row, not the form: the form first shows a waiting
                 // view, and a task there would not run again once it loads.
                 .task { await voices.refresh() }

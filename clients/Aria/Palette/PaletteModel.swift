@@ -81,7 +81,7 @@ struct PaletteModel: Equatable {
     private var matchingWords: [PaletteCommand] = []
     private var settings: [Setting] = []
     private var matchingSettings: [PaletteCommand] = []
-    var askedSetting: SettingEdit?
+    var askedSetting: AskedEdit?
     private var dictionaryRead = 0
     private enum DictionaryReadState {
         case pending, edited, refreshingAfterEdit
@@ -145,7 +145,7 @@ struct PaletteModel: Equatable {
     var isListingMicrophones: Bool { listing == .options(.row(.microphone)) }
     /// Whether the list, or the one it opened from, is every setting.
     var isInSettings: Bool { openLists.first?.listing == .settings }
-    var listsSettings: Bool {
+    var usesSettings: Bool {
         if case .options = listing { true } else { isInSettings }
     }
     /// The setting whose list shows, or the selected one.
@@ -153,7 +153,7 @@ struct PaletteModel: Equatable {
         switch listing {
         case .options(let id): settings.first { $0.id == id }
         case .settings:
-            selected.flatMap { item in settings.first { PaletteCommand.settingID($0.id) == item.id } }
+            selected?.command?.setting.flatMap { id in settings.first { $0.id == id } }
         case .dictionary, .models, .chat, nil:
             openLists.last?.setting.flatMap { id in settings.first { $0.id == id } }
         }
@@ -425,7 +425,7 @@ struct PaletteModel: Equatable {
         matchRows()
         if list.listing == .models { clearModels() }
         if let setting = list.setting {
-            selectCommand { $0.id == PaletteCommand.settingID(setting) }
+            selectCommand { $0.setting == setting }
             return
         }
         switch list.listing {
@@ -702,7 +702,7 @@ struct PaletteModel: Equatable {
         case .entry(let entry):
             guard !query.isEmpty else { return entry.options.map { .option($0, of: setting) } }
             return entry.option(typing: query).map { [.option($0, of: setting)] } ?? []
-        case .toggle, .page: return []
+        case .toggle, .changesElsewhere, .unknown: return []
         }
     }
 
@@ -976,7 +976,7 @@ struct PaletteModel: Equatable {
     }
 
     var opensSettings: Bool {
-        page == .commands && !isRenaming && input == nil && (listing == nil || isInSettings)
+        page == .commands && !isRenaming && input == nil && listing == nil
     }
 
     var sectionList: PaletteSectionList? {

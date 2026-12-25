@@ -1,7 +1,18 @@
 import AppKit
+import SwiftUI
 import XCTest
 
 @testable import Aria
+
+private struct ConsentHost: View {
+    @State var asked: AskedEdit?
+    let agree: () -> Void
+
+    var body: some View {
+        Color.clear.frame(width: 400, height: 300)
+            .asksConsent(for: $asked, \.consent) { _ in agree() }
+    }
+}
 
 @MainActor
 final class PaletteSettingsTests: XCTestCase {
@@ -10,7 +21,7 @@ final class PaletteSettingsTests: XCTestCase {
     private var settings: DaemonSettings?
 
     private func openSettings(
-        _ store: SettingsStore, daemon: Aria_Daemon_V1_Settings? = nil,
+        _ store: AllSettings, daemon: Aria_Daemon_V1_Settings? = nil,
         answers: [Aria_Daemon_V1_Settings] = [],
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void = { _ in }
     ) async throws -> (PaletteController, FakeSettingsTransport) {
@@ -21,7 +32,7 @@ final class PaletteSettingsTests: XCTestCase {
         await settings.sync()
         self.settings = settings
         store.track(settings)
-        let controller = PaletteController.stub(settingsStore: store, openSettings: openSettings)
+        let controller = PaletteController.stub(allSettings: store, openSettings: openSettings)
         controller.track(settings)
         controller.model.query = "/settings"
         controller.chooseSelected()
@@ -37,8 +48,8 @@ final class PaletteSettingsTests: XCTestCase {
 
     func testTabListsTheSettingsButNeverChangesOne() async throws {
         var changes: [LocalSetting] = []
-        let store = SettingsStore.stub(set: { setting, _ in changes.append(setting) })
-        let controller = PaletteController.stub(settingsStore: store)
+        let store = AllSettings.stub(set: { setting, _ in changes.append(setting) })
+        let controller = PaletteController.stub(allSettings: store)
         controller.model.query = "/settings"
 
         XCTAssertTrue(controller.press(Self.tab))
@@ -51,7 +62,7 @@ final class PaletteSettingsTests: XCTestCase {
 
     func testReturnFlipsASwitchInPlace() async throws {
         var on: Set<LocalSetting> = []
-        let store = SettingsStore.stub(
+        let store = AllSettings.stub(
             isOn: { on.contains($0) }, set: { if $1 { on.insert($0) } else { on.remove($0) } })
         let (controller, _) = try await openSettings(store)
         XCTAssertEqual(select("captions", in: controller)?.value, "Off")
@@ -101,7 +112,7 @@ final class PaletteSettingsTests: XCTestCase {
 
     func testMemoryAsksBeforeItTurnsOn() async throws {
         let on = Aria_Daemon_V1_Settings.with { $0.memoryEnabled = true }
-        let store = SettingsStore.stub()
+        let store = AllSettings.stub()
         let (controller, transport) = try await openSettings(store, daemon: .init(), answers: [on])
         XCTAssertEqual(select("memory", in: controller)?.title, "Memory")
 
@@ -109,20 +120,48 @@ final class PaletteSettingsTests: XCTestCase {
 
         let asked = try XCTUnwrap(controller.model.askedSetting)
         XCTAssertTrue(transport.sentUpdates.isEmpty)
-        XCTAssertTrue(store.apply(asked, hasConsent: true))
+        XCTAssertNil(store.apply(asked.edit, hasConsent: true))
         try await waitForViews { transport.sentUpdates.count == 1 }
         XCTAssertTrue(transport.sentUpdates[0].patch.memoryEnabled)
+    }
+
+    func testASecondReturnAgreesToNothingAndEscCancels() async throws {
+        for (key, characters, isClosed) in [(UInt16(36), "\r", false), (53, "\u{1B}", true)] {
+            var agreed = 0
+            let asked = AskedEdit(edit: .daemon(\.memoryEnabled, true), consent: .memory)
+            let host = NSHostingView(rootView: ConsentHost(asked: asked) { agreed += 1 })
+            let window = NSWindow(
+                contentRect: NSRect(x: -10000, y: -10000, width: 400, height: 300), styleMask: [.borderless],
+                backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = host
+            window.orderBack(nil)
+            try await waitForViews { window.attachedSheet != nil }
+            let sheet = try XCTUnwrap(window.attachedSheet)
+
+            sheet.sendEvent(Self.key(characters, [], code: key))
+
+            if isClosed {
+                try await waitForViews { window.attachedSheet == nil }
+            } else {
+                try await Task.sleep(for: .milliseconds(100))
+                XCTAssertNotNil(window.attachedSheet)
+                window.endSheet(sheet)
+            }
+            XCTAssertEqual(agreed, 0)
+        }
     }
 
     func testATypedValueIsSavedAndARefusalSaysWhy() async throws {
         var written: [String?] = []
         var threshold = SettingsKeyValue.number(0.5)
-        let store = SettingsStore.stub(
+        let store = AllSettings.stub(
             keys: { [.stub("wake.threshold", .number, value: threshold, defaultValue: .number(0.5), isSet: true)] },
             setKey: { _, literal in
                 written.append(literal)
                 guard literal == "0.7" else {
-                    throw try XCTUnwrap(SettingsRefusal(stderr: Data("refused: too high".utf8)))
+                    throw SettingsRefusal(reason: .value)
                 }
                 threshold = .number(0.7)
             })
@@ -137,14 +176,15 @@ final class PaletteSettingsTests: XCTestCase {
             try await waitForViews { controller.model.selected?.command?.value == value }
         }
         XCTAssertEqual(written, ["0.7", "2"])
-        XCTAssertEqual(controller.settingFailure, "too high")
+        XCTAssertEqual(
+            controller.settingFailure, "Aria can’t use “2” for wake.threshold. About wake.threshold.")
         await store.refresh()
         XCTAssertNil(controller.settingFailure, "opening the settings again starts clean")
     }
 
     func testReturnOnTheCurrentValueChangesNothing() async throws {
         var writes = 0
-        let store = SettingsStore.stub(
+        let store = AllSettings.stub(
             keys: { [.stub("wake.threshold", .number, value: .number(0.6), defaultValue: .number(0.5), isSet: true)] },
             setKey: { _, _ in writes += 1 })
         let (controller, _) = try await openSettings(store)
@@ -231,7 +271,7 @@ final class PaletteSettingsTests: XCTestCase {
     }
 
     func testAPillKeepsTheSettingsToItsPageAndTheSearchGoesOn() async throws {
-        let store = SettingsStore.stub(keys: {
+        let store = AllSettings.stub(keys: {
             [.stub("wake.enabled", .toggle), .stub("phone.port", .integer, defaultValue: .number(9850))]
         })
         let (controller, _) = try await openSettings(store, daemon: .init())
@@ -299,6 +339,17 @@ final class PaletteSettingsTests: XCTestCase {
         _ = select("language", in: controller)
         XCTAssertTrue(controller.press(PaletteTests.key(",", .command)))
         XCTAssertEqual(opened, [.row(.language)])
+    }
+
+    func testCommandCommaDoesNothingOnAKeyTheWindowDoesNotShow() async throws {
+        var opened = 0
+        let store = AllSettings.stub(keys: { [.stub("wake.enabled", .toggle)] })
+        let (controller, _) = try await openSettings(store, daemon: .init(), openSettings: { _ in opened += 1 })
+        try await waitForViews { controller.model.items.last?.command?.title == "wake.enabled" }
+        _ = select("wake", in: controller)
+        XCTAssertFalse(controller.actions.contains { $0.key == .settings })
+        _ = controller.press(PaletteTests.key(",", .command))
+        XCTAssertEqual(opened, 0)
     }
 
     func testASettingThatCanNotChangeHereOpensItsRow() async throws {

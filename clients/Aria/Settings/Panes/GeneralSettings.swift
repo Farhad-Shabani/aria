@@ -3,30 +3,28 @@ import SwiftUI
 struct GeneralSettings: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var settings: DaemonSettings
-    @ObservedObject var catalog: AssistantCatalog
-    @ObservedObject var setup: SetupStatus
     let openAssistant: () -> Void
     let openStorage: () -> Void
-    @EnvironmentObject private var store: SettingsStore
+    @EnvironmentObject private var store: AllSettings
 
     var body: some View {
         Form {
             Section("Startup") {
-                SettingRow(.openAtLogin)
+                SettingControlRow(.openAtLogin)
             }
             Section {
                 ItemLink(open: openAssistant) {
                     Text(SettingsRow.assistant.title)
                     Spacer()
-                    Text(assistantName).foregroundStyle(.secondary)
+                    Text(store.control(.assistant)?.value ?? "").foregroundStyle(.secondary)
                 }
                 .settingsRow(.assistant)
             }
             Section("On Screen") {
-                SettingRow(.showStatusPill)
-                SettingRow(.glass)
-                SettingRow(.showInlinePreview)
-                SettingRow(.showCaptions)
+                SettingControlRow(.showStatusPill)
+                SettingControlRow(.glass)
+                SettingControlRow(.showInlinePreview)
+                SettingControlRow(.showCaptions)
             }
             if let snapshot = settings.snapshot {
                 Section {
@@ -42,7 +40,7 @@ struct GeneralSettings: View {
                 ItemLink(open: openStorage) {
                     Text(SettingsRow.storage.title)
                     Spacer()
-                    Text(ModelSize.text(setup.downloadedModels.total)).foregroundStyle(.secondary)
+                    Text(store.control(.storage)?.value ?? "").foregroundStyle(.secondary)
                 }
                 .settingsRow(.storage)
             }
@@ -55,23 +53,11 @@ struct GeneralSettings: View {
         }
         .onAppear { store.refreshLocal() }
     }
-
-    private var assistantName: String {
-        guard let snapshot = settings.snapshot else {
-            return settings.loadFailure == nil ? "Connecting…" : "Unavailable"
-        }
-        if let assistant = catalog.choices.first(where: { $0.id == snapshot.assistantID }) {
-            return assistant.name
-        }
-        if catalog.isLoading { return "Loading…" }
-        if catalog.failure != nil { return "Unavailable" }
-        return "Choose…"
-    }
 }
 
 private struct SpeakingRateRow: View {
     let stored: Double
-    @EnvironmentObject private var store: SettingsStore
+    @EnvironmentObject private var store: AllSettings
     /// Held locally while the thumb moves, then pushed once when it lands.
     @State private var rate = 1.0
 

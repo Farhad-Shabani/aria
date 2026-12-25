@@ -62,7 +62,8 @@ struct ModelChoice: Identifiable, Equatable, Sendable {
             || modelID?.localizedStandardContains(term) == true
     }
 
-    fileprivate func apply(to patch: inout Aria_Daemon_V1_SettingsPatch) {
+    var patch: Aria_Daemon_V1_SettingsPatch {
+        var patch = Aria_Daemon_V1_SettingsPatch()
         switch id {
         case .commandLine(let assistant, _): patch.assistantID = assistant
         case .local(let endpoint, _):
@@ -70,6 +71,7 @@ struct ModelChoice: Identifiable, Equatable, Sendable {
             patch.providerEndpoint = endpoint
         }
         AssistantEdits.setModelID(savedSpelling ?? modelID ?? "", for: patch.assistantID, in: &patch)
+        return patch
     }
 }
 
@@ -282,12 +284,9 @@ extension ChatClient {
 
 extension DaemonSettings {
     func setDefaultModel(_ choice: ModelChoice, changeServer: Bool = false) async -> Bool {
-        let patch = Aria_Daemon_V1_SettingsPatch.with { choice.apply(to: &$0) }
+        let patch = choice.patch
         let answer = await submit { base in
-            if patch.hasProviderEndpoint, !changeServer, patch.providerEndpoint != base.providerEndpoint {
-                return nil
-            }
-            return patch
+            changeServer || !patch.changesModelServer(of: base) ? patch : nil
         }
         guard let answer, answer.assistantID == patch.assistantID,
             AssistantEdits.modelID(in: answer) == patch.assistantModels.first?.modelID

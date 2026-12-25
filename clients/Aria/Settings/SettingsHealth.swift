@@ -21,8 +21,11 @@ enum SettingsAttention: Equatable, Hashable {
         hasUnsavedChange: Bool = false
     ) -> [SettingsAttention] {
         var items: [SettingsAttention] = []
-        if isReadOnly { items.append(.readOnly) }
-        if hasUnsavedChange { items.append(.unsaved) }
+        if isReadOnly {
+            items.append(.readOnly)
+        } else if hasUnsavedChange {
+            items.append(.unsaved)
+        }
         if let status {
             if !status.restartRequired.isEmpty { items.append(.restartNeeded) }
             if !status.reverted.isEmpty { items.append(.reverted) }

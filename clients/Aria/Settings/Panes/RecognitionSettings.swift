@@ -6,7 +6,7 @@ struct RecognitionSettings: View {
     let serverStt: ServerStt
     @ObservedObject var setup: SetupStatus
     let download: ModelDownload
-    @EnvironmentObject private var store: SettingsStore
+    @EnvironmentObject private var store: AllSettings
 
     var body: some View {
         if settings.snapshot == nil, setup.items.contains(.server) {
@@ -20,14 +20,14 @@ struct RecognitionSettings: View {
     private var form: some View {
         SettingsForm(settings: settings) { editor in
             Section {
-                SettingRow(.language)
+                SettingControlRow(.language)
             } footer: {
                 Text(DictationEdits.languageFooter)
             }
             VoiceSection(
                 voices: voices, setup: setup, download: download, editor: editor)
             Section("Vocabulary") {
-                SettingRow(.useProjectVocabulary)
+                SettingControlRow(.useProjectVocabulary)
                 vocabularyFolder(editor)
                     .settingsRow(.vocabularyFolder)
             }

@@ -6,15 +6,15 @@ enum SettingsSearch {
         let rows: [SettingsRow]
     }
 
-    /// The Settings window's pages with the rows `query` finds. Nil for a blank query. A page whose
-    /// own title matches is listed even when it has no rows.
-    static func results(for query: String, in settings: [Setting]) -> [Result]? {
+    /// The Settings window's pages with the rows `query` finds. Nil for a blank query.
+    static func results(for query: String, in settings: @autoclosure () -> [Setting]) -> [Result]? {
         let needle = query.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return nil }
-        let rows = settings.matching(needle).compactMap(\.row)
+        let found = settings().matching(needle)
+        let rows = found.compactMap(\.row)
         return SettingsPane.sidebarGroups.flatMap { $0 }.compactMap { pane in
             let rows = rows.filter { $0.pane == pane }
-            guard !rows.isEmpty || pane.title.localizedStandardContains(needle) else { return nil }
+            guard !rows.isEmpty || found.contains(where: { $0.id == .pane(pane) }) else { return nil }
             return Result(pane: pane, rows: rows)
         }
     }
