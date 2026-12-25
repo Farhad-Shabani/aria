@@ -944,12 +944,8 @@ pub fn hotkey_grant(socket: &Path, wait: Duration) -> Grant {
     }
 }
 
-/// Copies the bundled wake-word models into `dest`, or does nothing when
-/// none ship beside the binary. A file already there is left alone: the
-/// classifier path is the one a user retrains, and a rerun of setup must
-/// not overwrite their model.
 /// Two runs would race on the settings file and the service.
-fn lock_setup(settings_path: &Path) -> Result<fs::File, SetupError> {
+fn lock_setup(settings_path: &Path) -> Result<SetupLock, SetupError> {
     let path = settings_path.with_file_name("setup.lock");
     let io_error = |source| SetupError::Io {
         action: "lock",
@@ -978,9 +974,24 @@ fn lock_setup(settings_path: &Path) -> Result<fs::File, SetupError> {
         fs::TryLockError::WouldBlock => SetupError::Busy,
         fs::TryLockError::Error(source) => io_error(source),
     })?;
-    Ok(lock)
+    Ok(SetupLock(lock))
 }
 
+struct SetupLock(fs::File);
+
+impl Drop for SetupLock {
+    fn drop(&mut self) {
+        // Closing the file isn't enough: a child forked by another thread holds a copy until exec.
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(%error, "failed to unlock setup");
+        }
+    }
+}
+
+/// Copies the bundled wake-word models into `dest`, or does nothing when
+/// none ship beside the binary. A file already there is left alone: the
+/// classifier path is the one a user retrains, and a rerun of setup must
+/// not overwrite their model.
 fn install_wakeword(exe: &Path, dest: &Path) -> Result<Option<PathBuf>, SetupError> {
     let Some(source) = bundled_wakeword_dir(exe) else {
         return Ok(None);
@@ -1786,6 +1797,18 @@ mod tests {
             forget_server_at(home.path()),
             Ok(Forgotten::Server { .. })
         ));
+    }
+
+    #[test]
+    fn a_child_that_inherited_the_lock_does_not_keep_setup_busy() {
+        let home = tempfile::tempdir().unwrap();
+        let config = aria_settings::default_path(home.path());
+        let running = lock_setup(&config).unwrap();
+        let _inherited = running.0.try_clone().unwrap();
+
+        drop(running);
+
+        assert!(lock_setup(&config).is_ok());
     }
 
     #[test]
