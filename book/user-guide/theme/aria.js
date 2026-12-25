@@ -414,7 +414,7 @@
         { at: 0, caption: "In any app, hold the Aria key and tap Command." },
         { at: 0.8, key: "opt+cmd", window: true, caption: "Click the microphone in the search field." },
         { at: 2.6, windowStep: "recording", pill: { state: "recording", clock: "0" }, caption: "Say “release.” Pause or click the square to stop." },
-        { at: 4.6, query: "release", pill: null, caption: "Aria searches without sending a message." },
+        { at: 4.6, windowStep: "", query: "release", pill: null, caption: "Aria searches without sending a message." },
         { at: 7.6, window: false, caption: "Press Esc to close the search bar." },
         { at: 9.0, end: true },
       ],
