@@ -402,7 +402,7 @@ pub struct ExecutionControl {
     /// Set when the terminal stage stopped waiting for capture, so the
     /// scope's late end says nothing after it.
     capture_abandoned: AtomicBool,
-    end_announced: AtomicBool,
+    terminal_announced: AtomicBool,
     #[cfg(target_os = "macos")]
     sound_muting: SoundMuting,
     #[cfg(target_os = "macos")]
@@ -433,7 +433,7 @@ impl ExecutionControl {
             target_process: AtomicU32::new(0),
             capture_polled: AtomicBool::new(false),
             capture_abandoned: AtomicBool::new(false),
-            end_announced: AtomicBool::new(false),
+            terminal_announced: AtomicBool::new(false),
             #[cfg(target_os = "macos")]
             sound_muting: _sound_muting,
             #[cfg(target_os = "macos")]
@@ -695,12 +695,26 @@ impl ExecutionControl {
         taken
     }
 
-    /// Announces how the dictation ended. A crash after that adds no second
-    /// end. Waits for capture first, so `Transcribing` never follows the end
-    /// and the end's cue is audible.
-    pub(crate) fn announce_end(&self, stage: DictationStage, events: &DictationEventEmitter) {
+    /// Announces the terminal stage. A later call announces nothing, so a
+    /// crash after the stage adds no second one. Waits for capture first, so
+    /// `Transcribing` never follows the stage and its cue is audible.
+    pub(crate) fn announce_terminal_stage(
+        &self,
+        stage: DictationStage,
+        events: &DictationEventEmitter,
+    ) {
+        debug_assert!(
+            matches!(
+                stage,
+                DictationStage::Delivered { .. }
+                    | DictationStage::Cancelled
+                    | DictationStage::Failed(_)
+            ),
+            "`{}` does not end a dictation",
+            stage.label()
+        );
         self.await_capture_release();
-        if !self.end_announced.swap(true, Ordering::AcqRel) {
+        if !self.terminal_announced.swap(true, Ordering::AcqRel) {
             events.emit(stage);
         }
     }
@@ -878,25 +892,12 @@ impl Drop for RecordingGuard {
     }
 }
 
-struct ExecutionGuard<'a> {
-    control: &'a ExecutionControl,
-    events: &'a DictationEventEmitter,
-}
+struct ExecutionGuard<'a>(&'a ExecutionControl);
 
 impl Drop for ExecutionGuard<'_> {
     fn drop(&mut self) {
-        self.control.await_capture_release();
-        self.control.restore_output();
-        // The claim is still held here. The end names no recording, so one
-        // sent after the claim drops would end the next press.
-        if thread::panicking() {
-            let end = if self.control.is_cancelled() {
-                DictationStage::Cancelled
-            } else {
-                DictationStage::Failed(RpcErrorCode::Internal)
-            };
-            self.control.announce_end(end, self.events);
-        }
+        self.0.await_capture_release();
+        self.0.restore_output();
     }
 }
 
@@ -963,7 +964,19 @@ where
             control,
             discard: true,
         };
-        let result = self.executor.execute(settings, audio, control, events);
+        let execute = std::panic::AssertUnwindSafe(|| {
+            self.executor.execute(settings, audio, control, events)
+        });
+        let result = std::panic::catch_unwind(execute).unwrap_or_else(|crash| {
+            // `claim` is still held. The terminal stage names no recording,
+            // so one sent after the claim drops would end the next press.
+            if control.is_cancelled() {
+                control.announce_terminal_stage(DictationStage::Cancelled, events);
+                return Err(DictationError::Cancelled);
+            }
+            control.announce_terminal_stage(DictationStage::Failed(RpcErrorCode::Internal), events);
+            std::panic::resume_unwind(crash)
+        });
         if matches!(&result, Err(DictationError::Cancelled))
             && let Some(undo) = control.undo.get()
         {
@@ -987,10 +1000,7 @@ where
                 // outside this span.
                 let _span =
                     tracing::info_span!("dictation", recording = %control.recording_id()).entered();
-                let _execution = ExecutionGuard {
-                    control: &control,
-                    events,
-                };
+                let _execution = ExecutionGuard(&control);
                 let started = Instant::now();
                 let result = self.run(settings, PressAudio::Captured, &control, &claim, events);
                 log_execution_result(&result, started);
@@ -1060,10 +1070,7 @@ where
         );
         let claim = Arc::new(_claim);
         let _span = tracing::info_span!("dictation", recording = %control.recording_id()).entered();
-        let _execution = ExecutionGuard {
-            control: &control,
-            events,
-        };
+        let _execution = ExecutionGuard(&control);
         let started = Instant::now();
         let result = self.run(settings, PressAudio::Pushed(feed), &control, &claim, events);
         log_execution_result(&result, started);
@@ -1985,10 +1992,7 @@ mod tests {
                 drop(guard);
             }
             assert_eq!(*writes.lock().unwrap(), [1, 0], "{ending}");
-            drop(ExecutionGuard {
-                control: &control,
-                events: &events,
-            });
+            drop(ExecutionGuard(&control));
             assert_eq!(*writes.lock().unwrap(), [1, 0], "{ending}");
         }
     }
@@ -2091,14 +2095,18 @@ mod tests {
         );
     }
 
-    /// The stages a crashing press announces while it holds the microphone.
+    /// The stages a crashing press announces while it holds the microphone,
+    /// and what its caller gets.
     fn crash_stages(
         on_recording: fn(ActiveDictation),
         press: impl FnOnce(
             &DictationCoordinator<crate::dictation::testing::CrashesAfterRecording>,
             &DictationEventEmitter,
-        ),
-    ) -> Vec<&'static str> {
+        ) -> Result<(), DictationError>,
+    ) -> (
+        Vec<&'static str>,
+        thread::Result<Result<(), DictationError>>,
+    ) {
         let microphone = Gate::new();
         let heard = Arc::new(Mutex::new(Vec::new()));
         let events = DictationEventEmitter::forwarded_by({
@@ -2123,81 +2131,81 @@ mod tests {
             Arc::clone(&microphone),
         );
 
-        let _crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            press(&coordinator, &events);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            press(&coordinator, &events)
         }));
 
-        let heard = heard.lock().unwrap();
-        heard.clone()
+        let heard = heard.lock().unwrap().clone();
+        (heard, outcome)
     }
 
     #[test]
     fn a_crash_announces_its_failure_before_the_microphone_frees() {
-        let local = crash_stages(
+        let (local, local_outcome) = crash_stages(
             |_active| {},
             |coordinator, events| {
-                let _crashed = coordinator.execute(
-                    settings(StopMode::Manual),
-                    EscapeRule::Passes,
-                    CancelToken::never(),
-                    events,
-                );
+                coordinator
+                    .execute(
+                        settings(StopMode::Manual),
+                        EscapeRule::Passes,
+                        CancelToken::never(),
+                        events,
+                    )
+                    .map(|_outcome| ())
             },
         );
-        let pushed = crash_stages(
+        let (pushed, pushed_outcome) = crash_stages(
             |_active| {},
             |coordinator, events| {
-                let _crashed = coordinator.execute_pushed(
+                coordinator.execute_pushed(
                     empty_feed(),
                     Some(RecordingDevice::Phone),
                     settings(StopMode::Manual),
                     CancelToken::never(),
                     events,
                     |_executed| Ok(()),
-                );
+                )
             },
         );
 
         assert_eq!(local, ["recording", "transcribing", "failed"]);
         assert_eq!(pushed, local);
+        assert!(local_outcome.is_err());
+        assert!(pushed_outcome.is_err());
     }
 
     #[test]
     fn a_crash_after_escape_still_ends_as_cancelled() {
-        let stages = crash_stages(
+        let (stages, outcome) = crash_stages(
             |active| assert!(active.take_escape()),
             |coordinator, events| {
-                let _crashed = coordinator.execute(
-                    settings(StopMode::Manual),
-                    EscapeRule::Cancels,
-                    CancelToken::never(),
-                    events,
-                );
+                coordinator
+                    .execute(
+                        settings(StopMode::Manual),
+                        EscapeRule::Cancels,
+                        CancelToken::never(),
+                        events,
+                    )
+                    .map(|_outcome| ())
             },
         );
 
         assert_eq!(stages, ["recording", "cancelled"]);
+        assert!(matches!(outcome, Ok(Err(DictationError::Cancelled))));
     }
 
     #[test]
-    fn a_crash_after_the_end_was_announced_adds_no_second_end() {
+    fn a_second_terminal_stage_is_not_announced() {
         let (events, stages) = announcing();
         let control = ExecutionControl::for_test();
         let delivered = DictationStage::Delivered {
             outcome: None,
             words: 1,
         };
-        control.announce_end(delivered.clone(), &events);
 
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _execution = ExecutionGuard {
-                control: &control,
-                events: &events,
-            };
-            panic!("cleanup crashed");
-        }));
+        control.announce_terminal_stage(delivered.clone(), &events);
+        control.announce_terminal_stage(DictationStage::Failed(RpcErrorCode::Internal), &events);
 
-        assert!(result.is_err());
         drop(events);
         assert_eq!(stages.iter().collect::<Vec<_>>(), [delivered]);
     }

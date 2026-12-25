@@ -728,7 +728,8 @@ impl DictationExecutor for CrashesAfterRecording {
             settings.route,
             events,
         )?;
-        recording.should_stop();
+        // Only a polled capture announces `Transcribing` when it ends.
+        let _polled = recording.should_stop();
         drop(recording);
         panic!("the executor crashed");
     }

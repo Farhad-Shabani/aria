@@ -612,7 +612,7 @@ where
             events.emit(CaptionSnapshot::empty(control.recording_id(), true));
         }
         if let Err(error) = &result {
-            control.announce_end(DictationStage::ended_by(error.into()), events);
+            control.announce_terminal_stage(DictationStage::ended_by(error.into()), events);
         }
         // After the terminal stage, so the overlay shows it last. A
         // cancelled press says only that: nobody waits on its Return.
@@ -680,7 +680,9 @@ where
             // Transcription can fail before it has read the press to its end —
             // an unsupported language is refused on the first line. Capture would
             // otherwise keep running until its own timeout, and the meter above
-            // would wait on it before anything could stop it.
+            // would wait on it before anything could stop it. A crash unwinds
+            // into that same wait.
+            let _crash = StopsRecordingOnUnwind(control);
             let heard = self
                 .hear(
                     &settings,
@@ -751,7 +753,7 @@ where
         }
         sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
         if let Ok(transcript) = &result {
-            control.announce_end(
+            control.announce_terminal_stage(
                 DictationStage::delivered(sinks.delivered(), &transcript.text),
                 events,
             );
@@ -2065,6 +2067,16 @@ where
 fn stop_recording(control: &ExecutionControl, error: DictationError) -> DictationError {
     control.request_recording_stop();
     error
+}
+
+struct StopsRecordingOnUnwind<'a>(&'a ExecutionControl);
+
+impl Drop for StopsRecordingOnUnwind<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.request_recording_stop();
+        }
+    }
 }
 
 fn check_execution(control: &ExecutionControl) -> Result<(), DictationError> {
@@ -9355,14 +9367,7 @@ mod tests {
     #[test]
     fn an_early_failure_stops_the_recording() {
         let directory = tempfile::tempdir().expect("test directory is created");
-        // Realtime and longer than the press's 5 s budget, so only a stop
-        // ends capture before the bound.
-        let capture = WavReplayCapture::new(
-            Duration::from_secs(20),
-            &fixture_of(directory.path(), 160_000),
-            ReplayPace::Realtime,
-        )
-        .expect("fixture is replayable");
+        let capture = outlasting_capture(directory.path());
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
@@ -9380,6 +9385,56 @@ mod tests {
         );
 
         assert!(matches!(result, Err(DictationError::Delivery(_))));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    /// Realtime and longer than a press's 5 s budget, so only a stop ends
+    /// capture before the bound.
+    fn outlasting_capture(directory: &Path) -> WavReplayCapture {
+        WavReplayCapture::new(
+            Duration::from_secs(20),
+            &fixture_of(directory, 160_000),
+            ReplayPace::Realtime,
+        )
+        .expect("fixture is replayable")
+    }
+
+    struct CrashingSink;
+
+    impl TranscriptSink for CrashingSink {
+        type Error = DictationError;
+
+        fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+            panic!("the sink crashed")
+        }
+
+        fn completed(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+            panic!("the sink crashed")
+        }
+    }
+
+    #[test]
+    fn a_crash_while_recording_stops_the_recording() {
+        let directory = tempfile::tempdir().expect("test directory is created");
+        let pipeline = DictationPipeline::new(
+            outlasting_capture(directory.path()),
+            Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
+            CrashingSink,
+        );
+        let control = ExecutionControl::for_test();
+        let started = std::time::Instant::now();
+
+        let crashed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            pipeline.execute(
+                settings(DeliveryMode::Streaming, OutputMode::Insert),
+                PressAudio::Captured,
+                &control,
+                &DictationEventEmitter::unsubscribed(),
+                &mut FixedNames(Arc::default()),
+            )
+        }));
+
+        assert!(crashed.is_err());
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
