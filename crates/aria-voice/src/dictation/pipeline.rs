@@ -612,11 +612,7 @@ where
             events.emit(CaptionSnapshot::empty(control.recording_id(), true));
         }
         if let Err(error) = &result {
-            // Capture may still be letting go. The terminal stage waits for
-            // it, so it never lands ahead of the `Transcribing` the guard
-            // announces.
-            control.await_capture_release();
-            events.emit(DictationStage::ended_by(error.into()));
+            control.announce_terminal_stage(DictationStage::ended_by(error.into()), events);
         }
         // After the terminal stage, so the overlay shows it last. A
         // cancelled press says only that: nobody waits on its Return.
@@ -668,25 +664,28 @@ where
             self.rewrites.prepare(&settings.cleanup);
         }
 
-        let result = (|| {
-            sinks
-                .dictation_started(&settings, control)
-                .map_err(|error| stop_recording(control, map_sink_error(error, control)))
-                .map_err(|error| log_delivery_error(stage_started.elapsed(), error))?;
-            tracing::info!(
-                stage = "transcription",
-                audio_ms = recording.duration().as_millis(),
-                "dictation stage started"
-            );
-            // Held only for the transcribing stage: the meter ends with
-            // capture, and the pill has its next stage to draw by then.
-            let meter = meter(&recording, control, events);
-            // Transcription can fail before it has read the press to its end —
-            // an unsupported language is refused on the first line. Capture would
-            // otherwise keep running until its own timeout, and the meter above
-            // would wait on it before anything could stop it.
-            let heard = self
-                .hear(
+        // A crash ends as a failure, so what follows a failed press follows
+        // it too: history keeps the recording, and the sinks hear the end.
+        let result = control.catching_crash(|| {
+            let heard = {
+                // Held while the press is heard: the meter ends with capture,
+                // and the pill has its next stage to draw by then.
+                let _meter = meter(&recording, control, events);
+                // Hearing can end before it has read the press to its end: a
+                // refused start, an unsupported language, a crash. Capture
+                // would keep running until its own timeout, and the meter
+                // above would wait on it. Dropped first, this stops it.
+                let _stop = StopsRecording(control);
+                sinks
+                    .dictation_started(&settings, control)
+                    .map_err(|error| map_sink_error(error, control))
+                    .map_err(|error| log_delivery_error(stage_started.elapsed(), error))?;
+                tracing::info!(
+                    stage = "transcription",
+                    audio_ms = recording.duration().as_millis(),
+                    "dictation stage started"
+                );
+                self.hear(
                     &settings,
                     &mut recording,
                     control,
@@ -694,8 +693,7 @@ where
                     sinks,
                     &mut *names,
                 )
-                .map_err(|error| stop_recording(control, error));
-            drop(meter);
+            };
             log_capture_stage(&recording, stage_started);
             let Dictated {
                 finished,
@@ -727,16 +725,13 @@ where
                 text: finished.transcript.into_text(),
                 own_voice,
             })
-        })();
+        });
         // Settle cancellation before history can save audio from a failed recording.
         let result = if control.is_cancelled() || !control.finish() {
             Err(DictationError::Cancelled)
         } else {
             result
         };
-        if result.is_err() {
-            control.request_recording_stop();
-        }
         sinks.set_project(names.project().as_deref());
         let target = sinks.target_application().cloned();
         let typed = result
@@ -755,12 +750,10 @@ where
         }
         sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
         if let Ok(transcript) = &result {
-            // The stop cue plays on this stage, so the sound must be back first.
-            control.await_capture_release();
-            events.emit(DictationStage::delivered(
-                sinks.delivered(),
-                &transcript.text,
-            ));
+            control.announce_terminal_stage(
+                DictationStage::delivered(sinks.delivered(), &transcript.text),
+                events,
+            );
         }
         result
     }
@@ -2068,9 +2061,12 @@ where
     }
 }
 
-fn stop_recording(control: &ExecutionControl, error: DictationError) -> DictationError {
-    control.request_recording_stop();
-    error
+struct StopsRecording<'a>(&'a ExecutionControl);
+
+impl Drop for StopsRecording<'_> {
+    fn drop(&mut self) {
+        self.0.request_recording_stop();
+    }
 }
 
 fn check_execution(control: &ExecutionControl) -> Result<(), DictationError> {
@@ -9358,11 +9354,50 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_early_failure_stops_the_recording() {
+    /// Refuses a press as it starts, or crashes: on its first words, or as
+    /// it starts once the person has cancelled it.
+    enum EndsEarly {
+        Refusing,
+        Crashing,
+        CrashingAfterEscape,
+    }
+
+    impl TranscriptSink for EndsEarly {
+        type Error = DictationError;
+
+        fn dictation_started(
+            &mut self,
+            _settings: &DictationSettings,
+            control: &Arc<ExecutionControl>,
+        ) -> Result<(), DictationError> {
+            match self {
+                Self::Refusing => Err(DictationError::Busy),
+                Self::Crashing => Ok(()),
+                Self::CrashingAfterEscape => {
+                    assert!(control.cancel());
+                    panic!("the sink crashed")
+                }
+            }
+        }
+
+        fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+            panic!("the sink crashed")
+        }
+
+        fn completed(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+            panic!("the sink crashed")
+        }
+    }
+
+    /// How a streaming press into `sinks` ends, and whether that came soon.
+    /// Its recording is realtime and longer than the press's 5 s budget, so
+    /// only a stop ends capture before the bound.
+    fn early_end<S>(sinks: S) -> (Result<Executed, DictationError>, bool)
+    where
+        S: TranscriptSink,
+        S::Error: Into<DictationError>,
+    {
         let directory = tempfile::tempdir().expect("test directory is created");
-        // Realtime and longer than the press's 5 s budget, so only a stop
-        // ends capture before the bound.
         let capture = WavReplayCapture::new(
             Duration::from_secs(20),
             &fixture_of(directory.path(), 160_000),
@@ -9372,12 +9407,12 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            CallLog::default().failing_cursor(),
+            sinks,
         );
         let control = ExecutionControl::for_test();
         let started = std::time::Instant::now();
 
-        let result = pipeline.execute(
+        let ended = pipeline.execute(
             settings(DeliveryMode::Streaming, OutputMode::Insert),
             PressAudio::Captured,
             &control,
@@ -9385,8 +9420,62 @@ mod tests {
             &mut FixedNames(Arc::default()),
         );
 
-        assert!(matches!(result, Err(DictationError::Delivery(_))));
-        assert!(started.elapsed() < Duration::from_secs(2));
+        (ended, started.elapsed() < Duration::from_secs(2))
+    }
+
+    #[test]
+    fn every_early_end_stops_the_recording() {
+        let (refused, soon) = early_end(EndsEarly::Refusing);
+        assert!(matches!(refused, Err(DictationError::Busy)));
+        assert!(soon, "a refused start");
+
+        let (failed, soon) = early_end(CallLog::default().failing_cursor());
+        assert!(matches!(failed, Err(DictationError::Delivery(_))));
+        assert!(soon, "a failed delivery");
+
+        let (crashed, soon) = early_end(EndsEarly::Crashing);
+        assert!(matches!(crashed, Err(DictationError::Crashed)));
+        assert!(soon, "a crash");
+
+        let (cancelled, soon) = early_end(EndsEarly::CrashingAfterEscape);
+        assert!(matches!(cancelled, Err(DictationError::Cancelled)));
+        assert!(soon, "a crash after Escape");
+    }
+
+    #[test]
+    fn a_crash_ends_like_any_failed_press() {
+        let (_directory, capture) = capture();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::complete(Answering("hello")),
+            EndsEarly::Crashing,
+        );
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let events = DictationEventEmitter::forwarded_by({
+            let heard = Arc::clone(&heard);
+            move |event| match event {
+                super::super::DictationEvent::Stage(stage) => {
+                    heard.lock().unwrap().push(stage.label());
+                }
+                super::super::DictationEvent::Caption(caption) if caption.ended => {
+                    heard.lock().unwrap().push("captions ended");
+                }
+                _ => {}
+            }
+        });
+
+        let result = pipeline.run_observed(
+            settings(DeliveryMode::Complete, OutputMode::Insert),
+            &events,
+        );
+
+        assert!(matches!(result, Err(DictationError::Crashed)));
+        assert!(
+            heard
+                .lock()
+                .unwrap()
+                .ends_with(&["captions ended", "failed"])
+        );
     }
 
     #[test]

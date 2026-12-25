@@ -584,7 +584,6 @@ where
         let device = opening.device();
         let history_enabled = settings.history_enabled;
         let job = tokio::task::spawn_blocking({
-            let dictation = Arc::clone(&dictation);
             let listens = client.listens();
             move || {
                 let pressing = cancel.clone();
@@ -657,7 +656,6 @@ where
                 return;
             }
             Err(_join) => {
-                dictation.announce_failure(RpcErrorCode::Internal);
                 client
                     .emit(Err(super::failed(
                         client.method,
