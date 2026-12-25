@@ -256,6 +256,7 @@
     .sweep::before { content: ""; display: block; height: 100%; background: linear-gradient(to right, transparent, currentColor, transparent);
       animation: sweep 1.6s linear -.8s infinite; }
     @keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+    :host([paused]) :is(.glow, .breathe), :host([paused]) .sweep::before { animation-play-state: paused; }
     .appicon { position: relative; width: 20px; height: 20px; }
     .appicon::before { content: ""; position: absolute; inset: calc(20px * 100 / 1024); border-radius: calc(20px * 185 / 1024);
       background: linear-gradient(#fbe27a, #f2c230 45%, #fff 46%, #f7f5ef); box-shadow: inset 0 0 0 .5px rgba(0,0,0,.25); }
@@ -356,7 +357,7 @@
     }
 
     tick(dt) {
-      if (this.paused) return;
+      if (this.hasAttribute("paused")) return;
       this.t += dt;
       if (this.clockEl) this.clockEl.textContent = timer(this.t - this.clockStart);
       if (reduceMotion.matches) return;
@@ -629,7 +630,7 @@
     syncPlaying() {
       this.button.textContent = this.playing ? "Pause" : "Play";
       this.button.setAttribute("aria-label", this.playing ? "Pause" : "Play");
-      this.pill.paused = !this.playing;
+      this.pill.toggleAttribute("paused", !this.playing);
       this.main.classList.toggle("paused", !this.playing);
     }
     showPill(shown) {
