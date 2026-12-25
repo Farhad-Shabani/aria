@@ -655,6 +655,7 @@ mod tests {
             kind: wire::PromptKind::Compose as i32,
             file: None,
             instructions: Some(instructions.to_owned()),
+            expected: None,
         }
     }
 
@@ -692,6 +693,44 @@ mod tests {
             .await
             .expect_err("no prompt has that ID");
         assert_eq!(code(&refused), RpcErrorCode::PromptMissing);
+    }
+
+    #[tokio::test]
+    async fn a_save_over_text_the_client_never_read_is_refused() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let (_runtime, rpc) = rpc(directory.path(), DaemonLifetime::OnDemand);
+        let saved = rpc
+            .save_prompt(tonic::Request::new(save_request(None, "Three bullets.")))
+            .await
+            .expect("saves")
+            .into_inner();
+        let read = rpc
+            .get_prompt(tonic::Request::new(wire::GetPromptRequest {
+                source: Some(wire::get_prompt_request::Source::File(saved.file.clone())),
+            }))
+            .await
+            .expect("reads")
+            .into_inner();
+        let Some(wire::get_prompt_response::Contents::Instructions(text)) = read.contents else {
+            panic!("the file is there: {read:?}");
+        };
+        std::fs::write(&saved.file, "Four bullets.").expect("another editor saves");
+
+        let refused = rpc
+            .save_prompt(tonic::Request::new(wire::SavePromptRequest {
+                expected: Some(wire::save_prompt_request::Expected::ExpectedInstructions(
+                    text,
+                )),
+                ..save_request(Some(&saved.id), "Two bullets.")
+            }))
+            .await
+            .expect_err("the file changed");
+
+        assert_eq!(code(&refused), RpcErrorCode::PromptChanged);
+        assert_eq!(
+            std::fs::read_to_string(&saved.file).expect("the file"),
+            "Four bullets."
+        );
     }
 
     #[tokio::test]

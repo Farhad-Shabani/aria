@@ -576,17 +576,9 @@ enum ChatClient {
         }
     }
 
-    /// The prompt's file as a run reads it.
-    static func getPrompt(id: String) async throws -> PromptDraft.Contents {
-        try await getPrompt(.with { $0.promptID = id })
-    }
-
     /// `file` as a run would read it.
     static func getPrompt(file: URL) async throws -> PromptDraft.Contents {
-        try await getPrompt(.with { $0.file = file.standardizedFileURL.path })
-    }
-
-    private static func getPrompt(_ request: Aria_Daemon_V1_GetPromptRequest) async throws -> PromptDraft.Contents {
+        let request = Aria_Daemon_V1_GetPromptRequest.with { $0.file = file.standardizedFileURL.path }
         do {
             let response = try await DaemonTransport.call { client, options in
                 try await Aria_Daemon_V1_ChatService.Client(wrapping: client)

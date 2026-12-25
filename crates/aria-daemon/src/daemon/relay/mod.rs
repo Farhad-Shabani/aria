@@ -560,6 +560,7 @@ pub(in crate::daemon) fn redacted(status: Status) -> Status {
         | RpcErrorCode::PromptsFull
         | RpcErrorCode::PromptWriteFailed
         | RpcErrorCode::ChatNameTaken
+        | RpcErrorCode::PromptChanged
         | RpcErrorCode::SpeakerModelMissing
         | RpcErrorCode::SpeakerAlreadyEnrolled
         | RpcErrorCode::SpeakerNotEnrolled

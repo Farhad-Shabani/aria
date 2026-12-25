@@ -145,7 +145,7 @@ pub(super) fn run(command: PromptCommand) -> anyhow::Result<()> {
                 Some(file) => NewSource::Chosen {
                     file,
                     name,
-                    instructions: given.instructions,
+                    instructions: given.instructions.map(Into::into),
                 },
                 None => NewSource::Written {
                     name: name.context("give the prompt a --name, or a --file to name it after")?,
@@ -192,7 +192,7 @@ pub(super) fn run(command: PromptCommand) -> anyhow::Result<()> {
                     name,
                     kind: kind.map(Into::into),
                     file: given.file,
-                    instructions: given.instructions,
+                    instructions: given.instructions.map(Into::into),
                 },
             )?;
             eprintln!("saved {} in {}", saved.name(), saved.file().display());

@@ -91,6 +91,7 @@ fn message(code: RpcErrorCode) -> &'static str {
         | RpcErrorCode::PromptsFull
         | RpcErrorCode::PromptWriteFailed
         | RpcErrorCode::ChatNameTaken
+        | RpcErrorCode::PromptChanged
         | RpcErrorCode::Unauthenticated
         | RpcErrorCode::PermissionDenied
         | RpcErrorCode::Unsupported

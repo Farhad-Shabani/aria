@@ -420,15 +420,18 @@ struct PaletteModel: Equatable {
         menuIndex = nil
     }
 
-    /// Shows `draft`, unless a kept draft for the same prompt exists and `replacing` is off. A kept
-    /// draft with changes is discarded only once the user says so.
+    /// Shows `draft`, unless a draft for the same prompt is kept and `replacing` is off. Any other
+    /// kept draft with changes is discarded only once the user says so.
     mutating func open(_ draft: PromptDraft, replacing: Bool = false) {
         show(.prompt)
         guard let kept = self.draft else {
             self.draft = draft
             return
         }
-        if !replacing && kept.id == draft.id { return }
+        if !replacing && kept.id == draft.id {
+            if kept.file == draft.file { self.draft?.reread(draft.contents) }
+            return
+        }
         if kept.hasChanges {
             waitingDraft = draft
             isConfirmingDiscard = true
@@ -462,16 +465,17 @@ struct PaletteModel: Equatable {
         editFailure = EditFailure(failure: failure, rowID: rowID)
     }
 
-    /// Applies how the save of `saved` ended. An unchanged draft closes. One changed meanwhile
-    /// stays, now editing the saved prompt. A draft opened in its place is left alone.
+    /// Applies how the save of `saved` ended. A draft with nothing left to save closes. One changed
+    /// meanwhile stays, now editing the saved prompt. A draft opened in its place is left alone.
     mutating func finishSave(
         of saved: PromptDraft, with outcome: Result<Aria_Daemon_V1_SavePromptResponse, PromptDraft.Failure>
     ) {
         guard draft?.identity == saved.identity else { return }
         switch outcome {
-        case .success where draft == saved: discardDraft()
-        case .success(let response): draft?.didSave(saved, as: response)
-        case .failure(let failure): draft?.fail(failure)
+        case .success(let response):
+            self.draft?.didSave(saved, as: response)
+            if self.draft?.hasChanges == false { discardDraft() }
+        case .failure(let failure): self.draft?.fail(failure)
         }
     }
 
