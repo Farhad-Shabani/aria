@@ -44,7 +44,7 @@ struct SettingsAttentionView: View {
 }
 
 extension StatusPoller {
-    /// Restarts Aria so the settings it reads only at the start take effect. The poller shows a failure.
+    /// The poller shows a failure.
     func restartToApply() async {
         do {
             try await restart()

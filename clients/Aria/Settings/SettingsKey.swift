@@ -14,20 +14,25 @@ struct SettingsKey: Equatable {
 
     let path: String
     let kind: Kind
-    /// The value in effect. Nil when no single value stands for the default.
-    let value: SettingsKeyValue?
+    /// The file's value, or the default. Nil when no single value stands for the default.
+    var value: SettingsKeyValue?
     let defaultValue: SettingsKeyValue?
     /// Whether the file holds it, rather than the default applying.
-    let isSet: Bool
+    var isSet: Bool
+    /// Whether the running daemon started with another value, which it uses until a restart.
+    var awaitsRestart = false
     let help: String
 
-    /// `text` as a TOML string, so a word such as `123` stays text.
-    static func quoted(_ text: String) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        guard let data = try? encoder.encode(text) else { return "\"\"" }
-        return String(decoding: data, as: UTF8.self)
+    /// The key as it reads once `value` is stored. Nil goes back to the default.
+    func holding(_ value: SettingsKeyValue?) -> SettingsKey {
+        var key = self
+        key.value = value ?? defaultValue
+        key.isSet = value != nil
+        return key
     }
+
+    /// Whether the running daemon has a switch on, whatever the file says it will use next.
+    var isOnNow: Bool { (value == .bool(true)) != awaitsRestart }
 
     var control: SettingControl {
         SettingControl(kind: controlKind, note: help)
@@ -37,14 +42,14 @@ struct SettingsKey: Equatable {
         switch kind {
         case .toggle:
             let isOn = value == .bool(true)
-            return .toggle(isOn: isOn, edit: .file(key: path, literal: isOn ? "off" : "on"))
+            return .toggle(isOn: isOn, edit: .file(key: path, .bool(!isOn)))
         case .choice(let words):
             return .options(
                 [defaultOption]
                     + words.map { word in
                         SettingOption(
                             id: word, title: word, isChosen: isSet && value == .text(word),
-                            edit: .file(key: path, literal: Self.quoted(word)))
+                            edit: .file(key: path, .text(word)))
                     })
         case .integer: return .entry(entry(.integer(key: path)))
         case .number: return .entry(entry(.number(key: path)))
@@ -56,7 +61,7 @@ struct SettingsKey: Equatable {
     private var defaultOption: SettingOption {
         SettingOption(
             id: "default", title: defaultValue.map { "Default (\($0.text))" } ?? "Default", isChosen: !isSet,
-            edit: .file(key: path, literal: nil))
+            edit: .file(key: path, nil))
     }
 
     private func entry(_ target: SettingEntry.Target) -> SettingEntry {
@@ -64,7 +69,7 @@ struct SettingsKey: Equatable {
             return SettingEntry(target: target, value: defaultOption.title, options: [defaultOption])
         }
         let current = SettingOption(
-            id: "current", title: value.text, isChosen: true, edit: .file(key: path, literal: value.literal))
+            id: "current", title: value.text, isChosen: true, edit: .file(key: path, value))
         return SettingEntry(target: target, value: value.text, options: [current, defaultOption])
     }
 }
@@ -102,8 +107,21 @@ enum SettingsKeyValue: Equatable, Decodable {
         }
     }
 
-    fileprivate var literal: String {
-        if case .text(let text) = self { SettingsKey.quoted(text) } else { text }
+    /// As `aria settings set` reads it.
+    var literal: String {
+        switch self {
+        case .bool(let isOn): isOn ? "on" : "off"
+        case .text(let text): Self.quoted(text)
+        case .number, .list, .table: text
+        }
+    }
+
+    /// `text` as a TOML string, so a word such as `123` stays text.
+    private static func quoted(_ text: String) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        guard let data = try? encoder.encode(text) else { return "\"\"" }
+        return String(decoding: data, as: UTF8.self)
     }
 }
 
@@ -113,6 +131,12 @@ extension SettingsKey {
         let value: SettingsKeyValue?
         let state: String
         let description: String
+        let awaitsRestart: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case key, value, state, description
+            case awaitsRestart = "restart_required"
+        }
     }
 
     private struct Property: Decodable {
@@ -142,7 +166,7 @@ extension SettingsKey {
         }
     }
 
-    /// The keys that `aria settings show --json` lists and `aria settings schema` describes.
+    /// Leaves out tables and shortcuts, which only their own pages edit.
     static func all(shown: Data, schema: Data) throws -> [SettingsKey] {
         let decoder = JSONDecoder()
         let root = try decoder.decode(Property.self, from: schema)
@@ -153,7 +177,7 @@ extension SettingsKey {
             guard let property, let kind = property.kind else { return nil }
             return SettingsKey(
                 path: row.key, kind: kind, value: row.value, defaultValue: property.defaultValue,
-                isSet: row.state == "set", help: row.description)
+                isSet: row.state == "set", awaitsRestart: row.awaitsRestart, help: row.description)
         }
     }
 }

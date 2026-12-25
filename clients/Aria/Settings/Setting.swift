@@ -1,4 +1,3 @@
-/// One entry in the list of every setting.
 struct Setting: Equatable, Identifiable, Searchable {
     enum ID: Hashable {
         case row(SettingsRow)
@@ -10,11 +9,14 @@ struct Setting: Equatable, Identifiable, Searchable {
 
     let id: ID
     let title: String
-    /// Where Settings shows it.
     let group: String
     let symbol: String
     let keywords: [String]
     let control: SettingControl
+
+    var row: SettingsRow? {
+        if case .row(let row) = id { row } else { nil }
+    }
 
     /// Nil for a key the Settings window doesn't show.
     var destination: SettingsPaneRequest.Destination? {
@@ -24,6 +26,16 @@ struct Setting: Equatable, Identifiable, Searchable {
         case .key: nil
         }
     }
+
+    /// A picker of its own, for what neither a switch nor a list of options covers.
+    enum Picker {
+        case assistantModels, phonePairing, setup
+    }
+
+    var picker: Picker? { row?.picker }
+
+    /// Why it can't change now. A picker of its own says so itself.
+    var offReason: String? { picker == nil ? control.offReason : nil }
 
     init(_ row: SettingsRow, control: SettingControl) {
         id = .row(row)

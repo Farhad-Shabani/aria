@@ -49,11 +49,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var askChordChange: AnyCancellable?
     private var systemTranscriptionFailure: AnyCancellable?
     private(set) lazy var settingsStore = SettingsStore(
-        voices: voices, setup: setupStatus, effects: .live(loginItem: LoginItem(), updates: updates))
+        voices: voices, setup: setupStatus, microphones: Microphones(),
+        effects: .live(loginItem: LoginItem(), updates: updates))
     private(set) lazy var palette = PaletteController(
         prompts: promptHotkeys, ask: askShortcut, systemTranscription: systemTranscriptionStatus, history: history,
         chats: chats, unsaved: unsavedTranscripts, events: events,
-        setup: setupStatus, settingsHealth: settingsHealth, announcements: announcements,
+        setup: setupStatus, settingsHealth: settingsHealth, settingsStore: settingsStore, announcements: announcements,
         openSettings: { [weak self] destination in
             guard let self else { return }
             if let destination { settingsPaneRequest.destination = destination }

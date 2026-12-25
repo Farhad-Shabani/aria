@@ -1,4 +1,5 @@
 import Combine
+import Foundation
 
 @testable import Aria
 
@@ -8,12 +9,16 @@ extension SettingsStore {
         isOn: @escaping (LocalSetting) -> Bool = { _ in false },
         set: @escaping (LocalSetting, Bool) -> Void = { _, _ in },
         keys: @escaping () async throws -> [SettingsKey] = { [] },
-        setKey: @escaping (String, String?) async throws -> Void = { _, _ in }
+        setKey: @escaping (String, String?) async throws -> Void = { _, _ in },
+        setup: SetupStatus = SetupStatus(inspect: { .init() }),
+        microphones: @escaping @MainActor () async throws -> MicrophoneList = { .init(microphones: [], current: nil) }
     ) -> SettingsStore {
         SettingsStore(
             voices: VoiceProfiles(
                 effects: .init(list: { [] }, enroll: { _, _ in }, remove: { _ in }, setOwner: { _ in })),
-            setup: SetupStatus(inspect: { .init() }),
+            setup: setup,
+            microphones: Microphones(
+                fetch: microphones, defaults: UserDefaults(suiteName: "SettingsStoreTests") ?? UserDefaults()),
             effects: .init(
                 isOn: isOn, set: set, refreshLocal: {}, localChanges: Empty().eraseToAnyPublisher(), keys: keys,
                 setKey: setKey))

@@ -83,6 +83,22 @@ For example, `/mic` finds **Choose Microphone…**.
 
 <aria-window view="commands" label="Commands and prompts without history entries"></aria-window>
 
+## Change a setting
+
+To change a setting without opening a window:
+
+1. Type `/settings` and press **⇥**.
+2. Type part of the setting's name, such as “mute”.
+3. Press **Return** to turn it on or off, or to see its choices.
+
+<aria-window view="settings" label="Searching settings for mute finds Mute while recording, which is on. Return turns it off."></aria-window>
+
+For a number or a file path, type the new value and press **Return**. Some
+settings, such as shortcuts and your speech model, open in the **Settings**
+window instead. To open the window at any setting it shows, press **⌘,**. The
+list ends with the keys that only the
+[settings file](./settings.md#edit-the-file) holds.
+
 ## Choose an assistant model
 
 To change the model for new chats and prompts:

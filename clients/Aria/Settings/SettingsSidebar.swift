@@ -7,10 +7,11 @@ struct SettingsSidebar: View {
     let reveal: (SettingsRow) -> Void
     @Binding var focusRequest: SettingsRow?
     @State private var query = ""
+    @EnvironmentObject private var store: SettingsStore
 
     var body: some View {
         Group {
-            if let results = SettingsSearch.results(for: query) {
+            if let results = SettingsSearch.results(for: query, in: store.all) {
                 SettingsSearchResults(
                     query: query, results: results, selection: $selection, reveal: reveal,
                     focusRequest: $focusRequest)

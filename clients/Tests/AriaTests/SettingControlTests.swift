@@ -59,10 +59,27 @@ final class SettingControlTests: XCTestCase {
                 $0.reason = .model
             }
         ]
-        values.speechModel = "Whisper"
+        var inspection = Aria_Setup_V1_Inspection()
+        inspection.defaults.sttEngineID = "whisper"
+        inspection.sttChoices = [
+            .with {
+                $0.id = "whisper"
+                $0.label = "Whisper"
+            }
+        ]
+        values.speechModels = SpeechModels(inspection)
         let control = SettingsRow.deliver.control(in: values)
         XCTAssertEqual(control?.value, "After recording stops")
         XCTAssertEqual(control?.offReason, "Whisper can’t type while you speak.")
+    }
+
+    func testTheSpeechModelNamesTheServerWhileItRecognizesSpeech() {
+        var values = SettingValues(daemon: settings)
+        XCTAssertEqual(SettingsRow.speechModel.control(in: values)?.isEnabled, true)
+        values.runsOn = .server
+        XCTAssertEqual(SettingsRow.speechModel.control(in: values)?.value, "Your server")
+        XCTAssertEqual(SettingsRow.speechModel.control(in: values)?.isEnabled, false)
+        XCTAssertEqual(SettingsRow.serverRecognition.control(in: values)?.value, "On")
     }
 
     func testAnUnknownAriaKeyStaysUntouched() {
@@ -81,8 +98,7 @@ final class SettingControlTests: XCTestCase {
         let control = try XCTUnwrap(SettingsRow.speakingRate.control(in: SettingValues(daemon: settings)))
         guard case .entry(let entry) = control.kind else { return XCTFail("\(control.kind)") }
 
-        XCTAssertEqual(
-            entry.option(typing: " 1.52 ")?.edit, .daemon(\.ttsRate, DictationEdits.roundedSpeakingRate(1.52)))
+        XCTAssertEqual(entry.option(typing: " 1.52 ")?.edit, .daemon(\.ttsRate, 1.5))
         for text in ["", "fast", "0.1", "5", "nan"] { XCTAssertNil(entry.option(typing: text), text) }
     }
 

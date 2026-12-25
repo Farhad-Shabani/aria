@@ -76,6 +76,24 @@ final class MicrophonesTests: XCTestCase {
             "AirPods Pro isn’t available, so Aria records with your iPhone.")
     }
 
+    func testAFailedRefreshOffersNoDeviceFromAnOldList() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "MicrophonesTests.failed"))
+        defer { defaults.removePersistentDomain(forName: "MicrophonesTests.failed") }
+        var calls = 0
+        let listed = list([builtIn], current: builtIn.id)
+        let microphones = Microphones(
+            fetch: {
+                calls += 1
+                if calls == 2 { throw DaemonFailure.unavailable }
+                return listed
+            }, defaults: defaults)
+        await microphones.refresh()
+        XCTAssertEqual(microphones.list, listed)
+        await microphones.refresh()
+        XCTAssertNil(microphones.list)
+        XCTAssertEqual(microphones.failure, DaemonFailure.offlineMessage)
+    }
+
     func testARefreshRemembersEachDevicesName() async throws {
         let suite = "MicrophonesTests.\(UUID())"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

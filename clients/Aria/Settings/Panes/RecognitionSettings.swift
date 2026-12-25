@@ -41,9 +41,9 @@ struct RecognitionSettings: View {
         return LabeledContent {
             HStack {
                 Button("Choose…") {
-                    if let path = Self.chooseFolder() { editor.set(\.vocabularyDir, to: path) }
+                    if let path = Self.chooseFolder() { _ = store.apply(.daemon(\.vocabularyDir, path)) }
                 }
-                Button("Clear") { editor.set(\.vocabularyDir, to: "") }
+                Button("Clear") { _ = store.apply(.daemon(\.vocabularyDir, "")) }
                     .disabled(!editor.snapshot.hasVocabularyDir)
             }
         } label: {

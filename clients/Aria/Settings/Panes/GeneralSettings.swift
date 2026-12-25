@@ -30,7 +30,7 @@ struct GeneralSettings: View {
             }
             if let snapshot = settings.snapshot {
                 Section {
-                    SpeakingRateRow(editor: SettingsEditor(snapshot: snapshot, settings: settings))
+                    SpeakingRateRow(stored: snapshot.ttsRate)
                         .settingsRow(.speakingRate)
                 } header: {
                     Text("Spoken Content")
@@ -70,7 +70,8 @@ struct GeneralSettings: View {
 }
 
 private struct SpeakingRateRow: View {
-    let editor: SettingsEditor
+    let stored: Double
+    @EnvironmentObject private var store: SettingsStore
     /// Held locally while the thumb moves, then pushed once when it lands.
     @State private var rate = 1.0
 
@@ -81,7 +82,7 @@ private struct SpeakingRateRow: View {
                 Slider(value: $rate, in: DictationEdits.speakingRateRange) { editing in
                     guard !editing else { return }
                     rate = DictationEdits.roundedSpeakingRate(rate)
-                    editor.set(\.ttsRate, to: rate)
+                    _ = store.apply(.speakingRate(rate))
                 }
                 .frame(maxWidth: 160)
                 Text(DictationEdits.speakingRateTitle(rate))
@@ -90,7 +91,7 @@ private struct SpeakingRateRow: View {
         } label: {
             Text(SettingsRow.speakingRate.title)
         }
-        .onChange(of: editor.snapshot.ttsRate, initial: true) { _, stored in
+        .onChange(of: stored, initial: true) { _, stored in
             rate = stored
         }
     }

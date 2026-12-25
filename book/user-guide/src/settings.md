@@ -12,7 +12,8 @@ while Aria is in front.
 ## Find a setting
 
 Type in **Search** at the top of the sidebar. Search matches related words too,
-so “AirPods” finds **Microphone**.
+so “AirPods” finds **Microphone**. You can also find and change a setting in the
+[search bar](./search-bar.md#change-a-setting).
 
 | Page | What you set there |
 |---|---|

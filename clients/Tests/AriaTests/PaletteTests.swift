@@ -34,13 +34,12 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(gesture.press(isOpen: true) { _ in true }, .close)
     }
 
-    func testOnlyTheFirstNinePromptsGetANumberAndSettingsComesLast() throws {
+    func testOnlyTheFirstNinePromptsGetANumber() throws {
         let rows = openModel().commands
 
         XCTAssertEqual(rows.compactMap(\.number), Array(1...9))
         let tenth = try XCTUnwrap(rows.first { $0.action == .runPrompt(id: prompts[9].id) })
         XCTAssertNil(tenth.number)
-        XCTAssertEqual(rows.last?.action, .openSettings(nil))
     }
 
     func testNewDictationAndAskFollowTranscriptionAndClearHistoryShowsOnlyWithHistoryOn() {
@@ -60,40 +59,52 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.commands.map(\.action), [.showPhonePairing])
     }
 
-    @MainActor private static let microphoneChoices = [
-        Microphones.Choice(id: Microphones.automatic, title: "Automatic"),
-        Microphones.Choice(id: Microphones.systemDefault, title: "System Default"),
-        Microphones.Choice(id: "airpods", title: "AirPods Pro"),
-    ]
+    @MainActor private static func microphones(chosen: String) throws -> [Setting] {
+        var values = SettingValues(daemon: .with { $0.microphone = chosen })
+        values.microphones = MicrophoneList(
+            microphones: [.init(id: "airpods", label: "AirPods Pro")], current: .device("airpods"))
+        return [Setting(.microphone, control: try XCTUnwrap(SettingsRow.microphone.control(in: values)))]
+    }
 
     func testSearchingForMicFindsChooseMicrophone() {
         var model = openModel()
         model.query = "mic"
 
-        XCTAssertEqual(model.commands.map(\.action), [.listMicrophones])
+        XCTAssertEqual(model.commands.map(\.action), [.listOptions(.row(.microphone))])
     }
 
-    @MainActor func testListingMicrophonesSelectsAndMarksTheChosenOneAndSearchNarrowsThem() {
+    @MainActor func testListingMicrophonesSelectsAndMarksTheChosenOneAndSearchNarrowsThem() throws {
         var model = openModel(history: [Self.entry(1, at: 100)])
-        model.replace(microphones: Self.microphoneChoices, chosen: "airpods")
+        model.replace(settings: try Self.microphones(chosen: "airpods"))
 
-        model.listMicrophones()
+        model.listOptions(of: .row(.microphone))
 
+        XCTAssertEqual(model.items.compactMap(\.command?.title), ["Automatic", "System Default", "AirPods Pro"])
         XCTAssertEqual(
-            model.items.compactMap(\.command?.action),
-            Self.microphoneChoices.map { .useMicrophone(id: $0.id) })
-        XCTAssertEqual(model.selected?.command?.action, .useMicrophone(id: "airpods"))
+            model.selected?.command?.action, .changeSetting(.daemon(\.microphone, "airpods"), title: "Use"))
         XCTAssertEqual(model.selected?.spokenTitle, "AirPods Pro, chosen")
         XCTAssertFalse(model.showsSectionPills)
         XCTAssertNil(model.command(forNumber: 1), "digits stay with the search")
         model.query = "system"
-        XCTAssertEqual(model.items.compactMap(\.command?.action), [.useMicrophone(id: Microphones.systemDefault)])
+        XCTAssertEqual(model.items.compactMap(\.command?.title), ["System Default"])
     }
 
-    @MainActor func testEscapeFromTheMicrophoneListBringsBackTheSearchBeforeClosing() {
+    func testTheSettingsListComesBackWholeAfterAPromptCoversIt() {
+        var model = openModel(history: [Self.entry(1, at: 100)])
+        model.replace(settings: [Setting(.prompts), Setting(.apps)])
+        model.listSettings()
+        model.attach(Self.entry(1, at: 100))
+        model.query = "polish"
+        XCTAssertFalse(model.escape())
+        XCTAssertFalse(model.escape())
+        XCTAssertEqual(model.listing, .settings)
+        XCTAssertEqual(model.commands.map(\.title), ["Prompts", "Apps"])
+    }
+
+    @MainActor func testEscapeFromTheMicrophoneListBringsBackTheSearchBeforeClosing() throws {
         var model = openModel(history: [Self.entry(1, at: 100)], query: "/mic")
-        model.replace(microphones: Self.microphoneChoices, chosen: Microphones.automatic)
-        model.listMicrophones()
+        model.replace(settings: try Self.microphones(chosen: Microphones.automatic))
+        model.listOptions(of: .row(.microphone))
         model.query = "air"
 
         XCTAssertFalse(model.escape())
@@ -101,7 +112,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertFalse(model.escape())
         XCTAssertFalse(model.isListingMicrophones)
         XCTAssertEqual(model.query, "/mic")
-        XCTAssertEqual(model.selected?.command?.action, .listMicrophones)
+        XCTAssertEqual(model.selected?.command?.action, .listOptions(.row(.microphone)))
         XCTAssertFalse(model.escape())
         XCTAssertTrue(model.escape())
     }
@@ -114,7 +125,11 @@ final class PaletteTests: XCTestCase {
 
         let live = PaletteActions(model: model, phonePairingStatus: .live(invite, expiresAt: expiresAt))
         XCTAssertEqual(
-            live.all, [PaletteAction(kind: .copyPairingCode(invite, expiresAt: expiresAt), isInFooter: true)])
+            live.all,
+            [
+                PaletteAction(kind: .copyPairingCode(invite, expiresAt: expiresAt), isInFooter: true),
+                PaletteAction(kind: .turnOffPhonePairing, isEnabled: false),
+            ])
         let off = PaletteActions(model: model, phonePairingStatus: .relayOff, canSwitchPhonePairing: false)
         XCTAssertEqual(off.all, [PaletteAction(kind: .turnOnPhonePairing, isInFooter: true, isEnabled: false)])
         XCTAssertNotEqual(off.all.first?.key, .return, "the Return that opened the page can’t turn pairing on")
@@ -658,17 +673,22 @@ final class PaletteTests: XCTestCase {
 
         model.query = "sett"
 
-        XCTAssertEqual(model.commands.map(\.action), [.openSettings(nil)])
-        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
+        XCTAssertEqual(model.commands.map(\.action), [.listSettings])
+        XCTAssertEqual(model.selected?.command?.action, .listSettings)
     }
 
     func testTypingSettingsStillSelectsSettingsWhileSetupStepsAreLeft() {
         var model = openModel()
         model.replace(setupSteps: 1)
 
-        model.query = "sett"
-
-        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
+        for query in ["set", "/set", "sett"] {
+            model.query = query
+            XCTAssertEqual(model.selected?.command?.action, .listSettings, query)
+        }
+        for query in ["set up", "/setup"] {
+            model.query = query
+            XCTAssertEqual(model.selected?.command?.action, .openSetup, query)
+        }
     }
 
     func testSearchingAFeaturesNameFindsTheCommandThatStartsIt() {
@@ -747,7 +767,7 @@ final class PaletteTests: XCTestCase {
         model.attach(Self.entry(1, at: 100))
         XCTAssertNil(model.headerAnnouncement)
         model.reset(prompts: [], isSystemTranscriptionRunning: false)
-        model.listMicrophones()
+        model.listOptions(of: .row(.microphone))
         XCTAssertNil(model.headerAnnouncement)
     }
 
@@ -766,13 +786,13 @@ final class PaletteTests: XCTestCase {
     func testSetupStepsChangingKeepsTheSelectionOnItsRow() {
         var model = openModel()
         model.moveSelection(by: model.items.count)
-        XCTAssertEqual(model.selected?.command, .settings)
+        XCTAssertEqual(model.selected?.command, .setUp)
 
         model.replace(setupSteps: 1)
-        XCTAssertEqual(model.selected?.command, .settings)
+        XCTAssertEqual(model.selected?.command, .setUp)
 
         model.replace(setupSteps: 0)
-        XCTAssertEqual(model.selected?.command, .settings)
+        XCTAssertEqual(model.selected?.command, .setUp)
     }
 
     func testWritingBackTheSameSearchKeepsTheSelection() {
@@ -807,22 +827,22 @@ final class PaletteTests: XCTestCase {
         XCTAssertTrue(model.escape())
     }
 
-    func testCommandCommaOpensSettingsWhateverIsTypedButOnlyOnTheCommandsPage() {
-        var model = openModel()
-        model.query = "no match"
+    @MainActor func testCommandCommaOpensSettingsWhateverIsTypedButOnlyOnTheCommandsPage() {
+        var opened: [SettingsPaneRequest.Destination?] = []
+        let controller = PaletteController.stub(openSettings: { opened.append($0) })
         let commandComma = Self.key(",", [.command, .capsLock])
-        XCTAssertEqual(model.command(pressing: commandComma)?.action, .openSettings(nil))
-        XCTAssertNil(model.command(pressing: Self.key(",", [])))
+        controller.model.query = "no match"
+        XCTAssertFalse(controller.press(Self.key(",", [])))
+        XCTAssertTrue(controller.press(commandComma))
+        XCTAssertEqual(opened, [nil])
 
-        model.show(.liveTranscript)
-        XCTAssertNil(model.command(pressing: commandComma))
-    }
-
-    func testAKeyRunsNoCommandThePageDoesNotList() {
-        var model = openModel(history: [Self.entry(1, at: 100)])
-        model.attach(Self.entry(1, at: 100))
-
-        XCTAssertNil(model.command(pressing: Self.key(",", [.command])))
+        controller.model.show(.liveTranscript)
+        XCTAssertFalse(controller.press(commandComma))
+        controller.model.reset(prompts: [.stub(file: "/Draft.md")], isSystemTranscriptionRunning: false)
+        controller.model.attach(Self.entry(1, at: 100))
+        XCTAssertNotNil(controller.model.input)
+        XCTAssertFalse(controller.press(commandComma), "a prompt input keeps the list to prompts")
+        XCTAssertEqual(opened.count, 1)
     }
 
     func testWithNothingTypedSavedDictationsReplaceTheCommandsBelowTheLiveRow() {
@@ -1333,7 +1353,7 @@ final class PaletteTests: XCTestCase {
         let chips = model.commands.filter(\.action.addsChip).map(\.title)
         XCTAssertEqual(
             chips,
-            prompts.map(\.name) + ["Choose Microphone…", "Choose Assistant Model…", "Dictionary…"]
+            prompts.map(\.name) + ["Choose Microphone…", "Choose Assistant Model…", "Dictionary…", "Settings…"]
                 + HistorySection.allCases.map(\.title))
         model.select(PaletteCommand.chooseMicrophone.id)
         XCTAssertTrue(PaletteActions(model: model).tabChoosesSelected)
@@ -1403,7 +1423,7 @@ final class PaletteTests: XCTestCase {
         model.replace(prompts: [prompt])
         let row = try XCTUnwrap(model.command(forNumber: 1))
         model.select(PaletteCommand.settings.id)
-        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
+        XCTAssertEqual(model.selected?.command?.action, .listSettings)
         model.select(row.id)
         XCTAssertEqual(model.selected?.command?.action, .runPrompt(id: prompt.id))
         XCTAssertEqual(PaletteActions(model: model).all.first?.kind, .editPrompt(id: prompt.id))
@@ -1411,7 +1431,7 @@ final class PaletteTests: XCTestCase {
         model.query = "/settings"
         XCTAssertEqual(model.selected?.command?.action, .useGuide(.prompt(id: prompt.id, name: prompt.name)))
         model.select(PaletteCommand.settings.id)
-        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
+        XCTAssertEqual(model.selected?.command?.action, .listSettings)
     }
 
     func testSendStartsAChatWhileReturnStillPrefersTheSelectedMatch() {
@@ -1419,7 +1439,7 @@ final class PaletteTests: XCTestCase {
         model.assistantName = "Codex"
 
         XCTAssertEqual(model.sendCommand?.action, .startChat("sett"))
-        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
+        XCTAssertEqual(model.selected?.command?.action, .listSettings)
         model.moveSelection(by: 1)
         XCTAssertEqual(model.selected?.entry?.id, 1)
         model.moveSelection(by: 1)
@@ -1455,7 +1475,7 @@ final class PaletteTests: XCTestCase {
         model.replace(history: nil)
 
         XCTAssertNil(model.menuIndex)
-        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
+        XCTAssertEqual(model.selected?.command?.action, .listSettings)
     }
 
     func testAnEmptyHistoryStillShowsTheCommands() {
@@ -1604,7 +1624,8 @@ final class PaletteTests: XCTestCase {
         let controller = PaletteController(
             prompts: app.promptHotkeys, ask: app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
             history: app.history, chats: app.chats, unsaved: app.unsavedTranscripts, events: DaemonEvents(),
-            setup: app.setupStatus, settingsHealth: app.settingsHealth, announcements: app.announcements,
+            setup: app.setupStatus, settingsHealth: app.settingsHealth, settingsStore: .stub(),
+            announcements: app.announcements,
             openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {},
             readPromptFile: { .text(read($0)) }, promptChanges: PromptChanges(send: save))
         controller.track(settings)
@@ -1826,7 +1847,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertNil(addAction(model))
 
         model = openModel(history: [Self.entry(1, at: 100)])
-        model.listMicrophones()
+        model.listOptions(of: .row(.microphone))
         model.query = "Adzviser"
         XCTAssertNil(addAction(model))
     }

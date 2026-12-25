@@ -12,19 +12,24 @@ struct PaletteCommandRow: View {
             if let detail = command.detail {
                 Text(detail).paletteRowDetail()
             }
+            if let value = command.value {
+                Text(value).paletteRowValue()
+            }
             if let chord = command.chord {
                 ChordLabel(chord: chord)
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
-            if let key = command.key {
-                PaletteKeyCap(key.label)
-            }
             if let number = command.number {
                 PaletteKeyCap(String(number))
             }
         }
-        .accessibilityValue(command.isChosen ? "Chosen" : "")
-        .accessibilityHint("Opens Assistant settings.", isEnabled: command.action == .openSettings(.row(.assistant)))
+        .accessibilityValue(command.isChosen ? "Chosen" : command.value ?? "")
+        .accessibilityHint(hint ?? "", isEnabled: hint != nil)
+    }
+
+    private var hint: String? {
+        guard case .openSettings(.row(let row)?) = command.action else { return nil }
+        return [command.offReason, "Opens \(row.title) in Settings."].compactMap(\.self).joined(separator: " ")
     }
 }

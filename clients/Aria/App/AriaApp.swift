@@ -161,9 +161,7 @@ struct AriaApp: App {
         let health = appDelegate.settingsHealth
         let settings = appDelegate.settings
         Task {
-            await health.openSettingsFile()
-            // Settings shows the error if the file won't open.
-            if health.openFailure != nil { settings.request() }
+            await health.openSettingsFile { settings.request() }
         }
     }
 }

@@ -97,7 +97,19 @@ struct PaletteCommandsPage: View {
         } message: { _ in
             Text("Aria couldn’t check for matches. Send the search text as a new chat?")
         }
+        .confirmsSetting($controller.model.askedSetting, in: controller.settingsStore)
         .announcingNotes(of: history)
+        .onChange(of: controller.model.listing == .settings ? controller.model.setting : nil) { previous, setting in
+            // A new selection speaks for itself. This speaks for a change to the row in place.
+            guard let previous, let setting, previous.id == setting.id,
+                previous.control.value != setting.control.value
+                    || previous.offReason != setting.offReason
+            else { return }
+            announce(PaletteItem.command(.setting(setting)).spokenTitle)
+        }
+        .onChange(of: controller.settingFailure) { _, failure in
+            if let failure { announce(failure) }
+        }
         .onChange(of: controller.model.headerAnnouncement, initial: true) { previous, item in
             guard let item, item.id != announcedID else { return }
             announcedID = item.id
@@ -162,8 +174,11 @@ struct PaletteCommandsPage: View {
                 PaletteTag(title: input.name, symbol: input.kind.symbol)
                     .help("Prompts run on this. Esc removes it.")
                     .accessibilityLabel("Prompt input: \(input.name)")
-            } else if controller.model.isListingMicrophones {
-                PaletteTag(title: SettingsRow.microphone.title, symbol: PaletteCommand.chooseMicrophone.symbol)
+            } else if controller.model.listing == .settings {
+                PaletteTag(title: "Settings", symbol: PaletteCommand.settings.symbol)
+                    .help("Esc goes back.")
+            } else if case .options = controller.model.listing, let setting = controller.model.setting {
+                PaletteTag(title: setting.title, symbol: setting.symbol)
                     .help("Esc goes back.")
             } else if controller.model.listing == .models {
                 PaletteTag(title: "Model", symbol: PaletteCommand.chooseAssistantModel.symbol)
@@ -228,6 +243,8 @@ struct PaletteCommandsPage: View {
                         ProgressView("Loading models…")
                     } else if controller.model.areModelsUnavailable {
                         ContentUnavailableView("Models Unavailable", systemImage: "sparkles")
+                    } else if let hint = controller.model.optionsHint {
+                        ContentUnavailableView(hint, systemImage: "pencil")
                     } else if controller.model.input != nil && controller.model.query.isEmpty {
                         ContentUnavailableView("No Prompts", systemImage: "text.bubble")
                     } else {
@@ -248,6 +265,8 @@ struct PaletteCommandsPage: View {
         if controller.model.chatGuide != nil { return "Message \(controller.model.assistantName ?? "your assistant")" }
         if controller.model.listing == .models { return "Search models or assistants" }
         if controller.model.isListingMicrophones { return "Search microphones" }
+        if controller.model.listing == .settings { return "Search settings" }
+        if case .options = controller.model.listing { return controller.model.optionsHint ?? "Search options" }
         if controller.model.listing == .dictionary { return "Search your dictionary" }
         if controller.model.input != nil { return "Search prompts" }
         if controller.model.section != nil { return "Search" }
@@ -317,18 +336,6 @@ struct PaletteCommandsPage: View {
         }
     }
 
-    /// What Settings says under its microphone picker.
-    @ViewBuilder
-    private var microphoneNote: some View {
-        if let failure = microphones.failure {
-            NoticeText(notice: failure)
-        } else if let chosen = controller.chosenMicrophone,
-            let caption = Microphones.caption(listed: microphones.list, chosen: chosen, names: microphones.names)
-        {
-            Text(caption)
-        }
-    }
-
     private func thread(for entry: HistoryItem) -> PaletteThreadBadge? {
         guard entry.resultCount > 0 else { return nil }
         return PaletteThreadBadge(
@@ -355,8 +362,12 @@ struct PaletteCommandsPage: View {
             }
             Button("Assistant Settings…") { controller.showSettings(.row(.assistant)) }
                 .buttonStyle(.link)
-        } else if controller.model.isListingMicrophones {
-            microphoneNote
+        } else if controller.model.isInSettings, let failure = controller.settingFailure {
+            NoticeText(notice: failure)
+        } else if controller.model.isInSettings, controller.settingsStore.isSaving {
+            PaletteFooterProgress("Saving…")
+        } else if let setting = controller.model.setting {
+            if let note = setting.offReason ?? setting.control.note { Text(note).help(note) }
         } else if controller.model.listing == .dictionary {
             dictionaryNote
         } else if systemTranscription.isStarting {

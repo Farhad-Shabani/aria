@@ -1,6 +1,6 @@
 import Foundation
 
-/// A switch the app keeps itself, outside the settings file.
+/// A switch kept outside the settings file, by the app, macOS, or Sparkle.
 enum LocalSetting: CaseIterable {
     case openAtLogin
     case statusPill

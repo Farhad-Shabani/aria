@@ -75,6 +75,14 @@ extension View {
             .lineLimit(1)
             .fixedSize()
     }
+
+    func paletteRowValue() -> some View {
+        lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: PaletteRowMetrics.valueWidth, alignment: .trailing)
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
+    }
 }
 
 enum PaletteRowMetrics {
@@ -84,4 +92,5 @@ enum PaletteRowMetrics {
     /// Between the highlight's edges and what the row holds.
     static let padding: CGFloat = 10
     static let height: CGFloat = 36
+    static let valueWidth: CGFloat = 220
 }

@@ -51,7 +51,7 @@ final class PhonePairing: ObservableObject {
     /// The daemon's pairing count at the last poll. Nil until one answers.
     private var pairingCount: UInt64?
     /// The views showing pairing now. They share one poll loop.
-    private var viewers = 0
+    @Published private var viewers = 0
     private var polling: Task<Void, Never>?
     private var pollerChange: AnyCancellable?
 
@@ -59,7 +59,7 @@ final class PhonePairing: ObservableObject {
         self.poller = poller
         self.daemon = daemon
         // `canSwitch` and `canRevoke` read the poller's state.
-        pollerChange = poller.$state.sink { [weak self] _ in self?.objectWillChange.send() }
+        pollerChange = poller.$state.removeDuplicates().sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     private var isLive: Bool {
@@ -71,10 +71,8 @@ final class PhonePairing: ObservableObject {
         targetIsOn ?? isLive
     }
 
-    /// Nil until the daemon answers, which it's asked only while a view shows pairing.
-    var knownIsOn: Bool? {
-        targetIsOn != nil || isLive || status == .relayOff ? isOn : nil
-    }
+    /// Nil when `status` may be stale, since nothing asks the daemon while no view shows pairing.
+    var watchedIsOn: Bool? { targetIsOn != nil || viewers > 0 ? isOn : nil }
 
     var canSwitch: Bool {
         targetIsOn == nil && poller.state != .working && (isLive || status == .relayOff)

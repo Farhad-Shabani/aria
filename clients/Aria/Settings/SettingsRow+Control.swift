@@ -1,18 +1,17 @@
 import Foundation
 
-/// Everything the settings' controls read, gathered by `SettingsStore`.
 struct SettingValues {
     /// Nil until the daemon answers.
     var daemon: Aria_Daemon_V1_Settings?
     var streamingUnavailable: [Aria_Daemon_V1_StreamingUnavailableOutput] = []
     var transcriptsDir = ""
     var assistantName: String?
-    /// The settings in `LocalSetting` that are on.
     var local: Set<LocalSetting> = []
     var microphones: MicrophoneList?
     var microphoneNames: [String: String] = [:]
     var microphoneFailure: String?
-    var speechModel: String?
+    var speechModels = SpeechModels()
+    var runsOn = RunsOn.local
     var downloadedBytes: UInt64 = 0
     var hasOwnerVoice = false
     var ownVoiceSummary: String?
@@ -48,8 +47,13 @@ extension SettingsRow {
                 offReason: values.canSwitchPhonePairing ? nil : "Aria is checking phone pairing.")
         case .assistant: SettingControl(kind: .page(value: values.assistantName))
         case .storage: SettingControl(kind: .page(value: ModelSize.text(values.downloadedBytes)))
-        case .speechModel: SettingControl(kind: .page(value: values.speechModel))
-        case .ariaSetup, .serverRecognition: SettingControl(kind: .page(value: nil))
+        case .speechModel where values.runsOn == .server:
+            SettingControl(
+                kind: .page(value: "Your server"),
+                offReason: "Your server recognizes speech. Change this in Recognition.")
+        case .speechModel: SettingControl(kind: .page(value: values.speechModels.currentLabel))
+        case .serverRecognition: SettingControl(kind: .page(value: values.runsOn == .server ? "On" : "Off"))
+        case .ariaSetup: SettingControl(kind: .page(value: nil))
         case .speakingRate, .deliver, .output, .cleanUpText, .microphone, .muteWhileRecording, .keepMicrophoneOpen,
             .returnSends, .autoStop, .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder, .ariaKey,
             .openAria, .ask, .saveHistory, .keepAudio, .transcriptsFolder, .memory, .phoneReturn:
@@ -66,7 +70,7 @@ extension SettingsRow {
         case .deliver:
             let unavailable = DictationEdits.streamingUnavailable(
                 for: settings.outputMode, in: values.streamingUnavailable)
-            let reason = unavailable?.explanation(model: values.speechModel)
+            let reason = unavailable?.explanation(model: values.speechModels.currentLabel)
             return .options(
                 \.deliveryMode, DictationEdits.deliveryModes,
                 chosen: DictationEdits.shownDelivery(settings.deliveryMode, canStream: unavailable == nil),
@@ -110,7 +114,7 @@ extension SettingsRow {
                 kind: .page(value: folder.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "No folder chosen"),
                 offReason: settings.vocabularyEnabled ? nil : Self.turnOnFirst(.useProjectVocabulary))
         case .ariaKey:
-            // An unknown stored key stays untouched rather than shown as Right Option.
+            // An unknown stored key shows as Right Option, but turned off so it stays untouched.
             return .options(
                 \.ariaKey, AriaKey.allCases.map(\.wire), chosen: (settings.storedAriaKey ?? .default).wire,
                 offReason: settings.storedAriaKey == nil ? "This version of Aria doesn’t know your Aria key." : nil
@@ -157,7 +161,7 @@ extension SettingsRow {
             options: rates.map {
                 SettingOption(
                     id: "\($0)", title: DictationEdits.speakingRateTitle($0), isChosen: $0 == rate,
-                    edit: .daemon(\.ttsRate, $0))
+                    edit: .speakingRate($0))
             })
     }
 

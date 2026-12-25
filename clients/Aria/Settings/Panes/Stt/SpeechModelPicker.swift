@@ -8,6 +8,7 @@ struct SpeechModelPicker: View {
     @ObservedObject var engineChange: SttEngineChange
     let download: ModelDownload
     @EnvironmentObject private var runner: SetupRunner
+    @EnvironmentObject private var store: SettingsStore
     @State private var confirmation: String?
 
     private var models: SpeechModels { setup.speechModels }
@@ -105,8 +106,8 @@ struct SpeechModelPicker: View {
 
     @ViewBuilder
     private var status: some View {
-        if usesServer {
-            Text("Your server recognizes speech. Change this in Recognition.")
+        if let reason = store.control(.speechModel)?.offReason {
+            Text(reason)
         } else if let target, case .downloading(let transfer) = engineChange.state {
             if let transfer {
                 Text(
@@ -126,7 +127,7 @@ struct SpeechModelPicker: View {
     private var picker: some View {
         Picker(SettingsRow.speechModel.title, selection: Binding(get: { shown }, set: { choose($0) })) {
             if usesServer {
-                Text("Your server").tag(Self.serverTag)
+                Text(store.control(.speechModel)?.value ?? "").tag(Self.serverTag)
             }
             ForEach(models.onMac) { model in
                 Text(model.label).tag(model.id)

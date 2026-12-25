@@ -124,6 +124,7 @@
     checkmark: `<g transform="scale(1.333)">${GLYPH.checkmark}</g>`,
     sparkles: `<g transform="scale(1.333)">${GLYPH.sparkles}</g>`,
     newPrompt: `<path ${P} d="M8 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8M6 10l.5-2L13 1.5l1.5 1.5L8 9.5z"/>`,
+    gear: `<circle ${P} cx="8" cy="8" r="2.2"/><path ${P} d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/>`,
     search: `<circle ${P} cx="7" cy="7" r="4.6"/><path ${P} d="M10.4 10.4 14 14"/>`,
     send: `<path ${P} d="M8 14V2M2.5 7.5 8 2l5.5 5.5"/>`,
     stop: `<rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/>`,
@@ -761,6 +762,7 @@
     .row.sel { position: relative; background: linear-gradient(rgba(255,255,255,.17), rgba(255,255,255,.12)); box-shadow: 0 3px 12px -4px rgba(0,0,0,.45); }
     :is(.row, .item).sel::after { padding: 1px; background: radial-gradient(180px 40px at 22px 0, rgba(255,255,255,.62), transparent 72%), linear-gradient(rgba(255,255,255,.22), rgba(255,255,255,.05) 55%, rgba(255,255,255,.15)); }
     .row.sel :is(.icon, .detail) { color: rgba(var(--ink),.92); }
+    .row .value { display: inline-block; width: 110px; text-align: right; font-size: 13px; color: rgb(var(--ink)); }
     .row.sel .cap { color: rgb(var(--ink)); }
     .row .icon { width: 16px; height: 16px; flex: none; color: var(--secondary); margin: 0 2px; }
     .row .text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -893,6 +895,12 @@
         ${row("sparkles", "qwen:latest", "Local Provider · 127.0.0.1:11434")}
       </div>
       ${footer([["Set as Default", "↩"]], '<span class="note">Assistant Settings…</span>')}`,
+    settings: () => `
+      <div class="search">${icon("search")}<span class="chip">${icon("gear")}Settings</span><span>mute</span><i class="caret"></i></div>
+      <div class="list">
+        ${row("mic", "Mute while recording", 'Dictation<span class="value">On</span>', true)}
+      </div>
+      ${footer([["Open in Settings", "⌘,"], RULE, ["Turn Off", "↩"]], '<span class="note">Mutes other apps until recording stops.</span>')}`,
     prompts: () => `
       <div class="search">${icon("search")}<span class="chip">${icon("mic")}${esc(ENTRY)}</span><span class="placeholder">Search prompts</span></div>
       <div class="list">
@@ -992,7 +1000,7 @@
   // General open, or Terminal under Apps for pane="apps".
   const chevron = (d, off) => `<span${off ? ' class="off"' : ""}><svg viewBox="0 0 9 14" aria-hidden="true"><path ${S} d="${d}"/></svg></span>`;
   const PANE_ICON = {
-    gear: `<circle ${P} cx="8" cy="8" r="2.2"/><path ${P} d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/>`,
+    gear: ICON.gear,
     mic: ICON.mic,
     waveform: ICON.waveform,
     keyboard: `<rect ${P} x="1.6" y="4" width="12.8" height="8" rx="1.6"/><path ${P} d="M4 6.6h.01M6.6 6.6h.01M9.4 6.6h.01M12 6.6h.01M5 9.4h6"/>`,

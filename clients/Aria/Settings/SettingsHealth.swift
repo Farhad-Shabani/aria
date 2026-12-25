@@ -98,6 +98,12 @@ final class SettingsHealth: ObservableObject {
     func openSettingsFile() async {
         openFailure = await SettingsFile.open(effects.settingsFile)
     }
+
+    /// Settings says why the file didn’t open, so `showSettings` runs when it doesn’t.
+    func openSettingsFile(orElse showSettings: () -> Void) async {
+        await openSettingsFile()
+        if openFailure != nil { showSettings() }
+    }
 }
 
 @MainActor

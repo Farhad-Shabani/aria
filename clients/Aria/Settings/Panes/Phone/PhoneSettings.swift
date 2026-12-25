@@ -3,6 +3,7 @@ import SwiftUI
 struct PhoneSettings: View {
     @ObservedObject var pairing: PhonePairing
     @ObservedObject var settings: DaemonSettings
+    @EnvironmentObject private var store: SettingsStore
     @State private var isConfirmingRevoke = false
 
     var body: some View {
@@ -40,7 +41,7 @@ struct PhoneSettings: View {
                     // A disabled switch on macOS keeps its label bright, so
                     // dim the words too, as System Settings does.
                     SettingRow(.phoneReturn)
-                        .foregroundStyle(pairing.isOn ? .primary : .tertiary)
+                        .foregroundStyle(store.control(.phoneReturn)?.isEnabled == true ? .primary : .tertiary)
                 }
             }
         }

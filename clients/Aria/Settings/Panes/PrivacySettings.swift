@@ -2,14 +2,14 @@ import SwiftUI
 
 struct PrivacySettings: View {
     let settings: DaemonSettings
+    @EnvironmentObject private var store: SettingsStore
 
     var body: some View {
         SettingsForm(settings: settings) { _ in
             Section("History") {
                 SettingRow(.saveHistory)
                 SettingRow(.keepAudio)
-                // A daemon from before this row sends none.
-                if !settings.transcriptsDir.isEmpty {
+                if store.control(.transcriptsFolder) != nil {
                     TranscriptsFolderRow(folder: settings.transcriptsDir)
                 }
             }

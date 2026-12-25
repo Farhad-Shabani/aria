@@ -22,7 +22,8 @@ enum PaletteItem: Identifiable, Equatable {
     var spokenTitle: String {
         switch self {
         case .command(let command):
-            command.title + (command.detail.map { ", \($0)" } ?? "") + (command.isChosen ? ", chosen" : "")
+            ([command.title, command.value, command.detail, command.offReason].compactMap(\.self).filter { !$0.isEmpty }
+                + (command.isChosen ? ["chosen"] : [])).joined(separator: ", ")
         case .entry(let entry) where entry.resultCount > 0:
             "\(entry.name), \(PromptResult.countLabel(entry.resultCount))"
         case .entry(let entry): entry.name

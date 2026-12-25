@@ -1,0 +1,272 @@
+import AppKit
+import XCTest
+
+@testable import Aria
+
+@MainActor
+final class PaletteSettingsTests: XCTestCase {
+    private static let tab = PaletteTests.key("\t", [], code: 48)
+
+    private var settings: DaemonSettings?
+
+    private func openSettings(
+        _ store: SettingsStore, daemon: Aria_Daemon_V1_Settings? = nil,
+        answers: [Aria_Daemon_V1_Settings] = [],
+        openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void = { _ in }
+    ) async throws -> (PaletteController, FakeSettingsTransport) {
+        let transport = FakeSettingsTransport()
+        if let daemon { transport.snapshots = [.with { $0.settings = daemon }] }
+        transport.updates = answers.map { settings in .with { $0.snapshot.settings = settings } }
+        let settings = DaemonSettings(transport: transport)
+        await settings.sync()
+        self.settings = settings
+        store.track(settings)
+        let controller = PaletteController.stub(settingsStore: store, openSettings: openSettings)
+        controller.track(settings)
+        controller.model.query = "/settings"
+        controller.chooseSelected()
+        XCTAssertEqual(controller.model.listing, .settings)
+        try await waitForViews { controller.model.items.count > 10 }
+        return (controller, transport)
+    }
+
+    private func select(_ query: String, in controller: PaletteController) -> PaletteCommand? {
+        controller.model.query = query
+        return controller.model.selected?.command
+    }
+
+    func testTabListsTheSettingsButNeverChangesOne() async throws {
+        var changes: [LocalSetting] = []
+        let store = SettingsStore.stub(set: { setting, _ in changes.append(setting) })
+        let controller = PaletteController.stub(settingsStore: store)
+        controller.model.query = "/settings"
+
+        XCTAssertTrue(controller.press(Self.tab))
+        XCTAssertEqual(controller.model.listing, .settings)
+        XCTAssertEqual(select("captions", in: controller)?.title, "Show captions")
+        _ = controller.press(Self.tab)
+        XCTAssertEqual(changes, [])
+        XCTAssertEqual(controller.model.query, "captions")
+    }
+
+    func testReturnFlipsASwitchInPlace() async throws {
+        var on: Set<LocalSetting> = []
+        let store = SettingsStore.stub(
+            isOn: { on.contains($0) }, set: { if $1 { on.insert($0) } else { on.remove($0) } })
+        let (controller, _) = try await openSettings(store)
+        XCTAssertEqual(select("captions", in: controller)?.value, "Off")
+        XCTAssertEqual(controller.returnTitle, "Turn On")
+
+        controller.chooseSelected()
+
+        try await waitForViews { controller.model.selected?.command?.value == "On" }
+        XCTAssertEqual(on, [.captions])
+        XCTAssertEqual(controller.model.query, "captions", "the list stays as it was")
+        XCTAssertEqual(controller.returnTitle, "Turn Off")
+    }
+
+    func testPickingAnOptionSavesItAndGoesBackToItsRow() async throws {
+        let before = Aria_Daemon_V1_Settings.with { $0.sttLanguage = "en" }
+        let after = Aria_Daemon_V1_Settings.with { $0.sttLanguage = "auto" }
+        let (controller, transport) = try await openSettings(.stub(), daemon: before, answers: [after])
+        XCTAssertEqual(select("language", in: controller)?.value, "English")
+        XCTAssertTrue(controller.press(Self.tab))
+        XCTAssertEqual(controller.model.setting?.title, "Language")
+        XCTAssertEqual(controller.model.selected?.command?.title, "English", "the current value is selected")
+
+        XCTAssertEqual(select("auto", in: controller)?.title, "Automatic")
+        controller.chooseSelected()
+
+        XCTAssertEqual(controller.model.listing, .settings)
+        XCTAssertEqual(controller.model.query, "language")
+        try await waitForViews { controller.model.selected?.command?.value == "Automatic" }
+        XCTAssertEqual(transport.sentUpdates.map(\.patch.sttLanguage), ["auto"])
+    }
+
+    func testEscapeStepsBackThroughTheListsWithoutAChange() async throws {
+        let (controller, transport) = try await openSettings(.stub(), daemon: .with { $0.sttLanguage = "en" })
+        _ = select("language", in: controller)
+        controller.chooseSelected()
+
+        controller.escape()
+        XCTAssertEqual(controller.model.listing, .settings)
+        XCTAssertEqual(controller.model.selected?.command?.title, "Language")
+        controller.escape()
+        controller.escape()
+        XCTAssertNil(controller.model.listing)
+        XCTAssertEqual(controller.model.query, "/settings")
+        XCTAssertEqual(controller.model.selected?.command, .settings)
+        XCTAssertTrue(transport.sentUpdates.isEmpty)
+    }
+
+    func testMemoryAsksBeforeItTurnsOn() async throws {
+        let on = Aria_Daemon_V1_Settings.with { $0.memoryEnabled = true }
+        let store = SettingsStore.stub()
+        let (controller, transport) = try await openSettings(store, daemon: .init(), answers: [on])
+        XCTAssertEqual(select("memory", in: controller)?.title, "Memory")
+
+        controller.chooseSelected()
+
+        let asked = try XCTUnwrap(controller.model.askedSetting)
+        XCTAssertTrue(transport.sentUpdates.isEmpty)
+        XCTAssertTrue(store.apply(asked, hasConsent: true))
+        try await waitForViews { transport.sentUpdates.count == 1 }
+        XCTAssertTrue(transport.sentUpdates[0].patch.memoryEnabled)
+    }
+
+    func testATypedValueIsSavedAndARefusalSaysWhy() async throws {
+        var written: [String?] = []
+        var threshold = SettingsKeyValue.number(0.5)
+        let store = SettingsStore.stub(
+            keys: { [.stub("wake.threshold", .number, value: threshold, defaultValue: .number(0.5), isSet: true)] },
+            setKey: { _, literal in
+                written.append(literal)
+                guard literal == "0.7" else {
+                    throw try XCTUnwrap(SettingsRefusal(stderr: Data("refused: too high".utf8)))
+                }
+                threshold = .number(0.7)
+            })
+        let (controller, _) = try await openSettings(store)
+        try await waitForViews { controller.model.items.last?.command?.title == "wake.threshold" }
+        for (typed, value) in [("0.7", "0.7"), ("2", "0.7")] {
+            XCTAssertEqual(select("wake threshold", in: controller)?.title, "wake.threshold")
+            controller.chooseSelected()
+            XCTAssertEqual(select(typed, in: controller)?.title, "Set to “\(typed)”")
+            controller.chooseSelected()
+            await eventually { !store.isSaving }
+            try await waitForViews { controller.model.selected?.command?.value == value }
+        }
+        XCTAssertEqual(written, ["0.7", "2"])
+        XCTAssertEqual(controller.settingFailure, "too high")
+        await store.refresh()
+        XCTAssertNil(controller.settingFailure, "opening the settings again starts clean")
+    }
+
+    func testReturnOnTheCurrentValueChangesNothing() async throws {
+        var writes = 0
+        let store = SettingsStore.stub(
+            keys: { [.stub("wake.threshold", .number, value: .number(0.6), defaultValue: .number(0.5), isSet: true)] },
+            setKey: { _, _ in writes += 1 })
+        let (controller, _) = try await openSettings(store)
+        try await waitForViews { controller.model.items.last?.command?.title == "wake.threshold" }
+        _ = select("threshold", in: controller)
+        controller.chooseSelected()
+        XCTAssertEqual(controller.model.selected?.command?.title, "0.6")
+        XCTAssertNil(select("high", in: controller))
+        XCTAssertEqual(controller.model.optionsHint, "Type a number")
+        controller.model.query = ""
+
+        controller.chooseSelected()
+
+        XCTAssertEqual(controller.model.listing, .settings)
+        XCTAssertFalse(store.isSaving)
+        XCTAssertEqual(writes, 0)
+    }
+
+    func testAHeldReturnDoesNotFlipTheSettingAgain() async throws {
+        var changes = 0
+        let (controller, _) = try await openSettings(.stub(set: { _, _ in changes += 1 }))
+        XCTAssertEqual(select("captions", in: controller)?.title, "Show captions")
+        controller.chooseSelected(isKeyHeld: true)
+        XCTAssertEqual(changes, 0)
+        controller.chooseSelected()
+        XCTAssertEqual(changes, 1)
+    }
+
+    func testAnOptionCanNotBePickedOnceItsSettingTurnsOff() async throws {
+        let streaming = Aria_Daemon_V1_Settings.with {
+            $0.outputMode = .insert
+            $0.deliveryMode = .complete
+        }
+        let (controller, transport) = try await openSettings(.stub(), daemon: streaming)
+        _ = select("deliver", in: controller)
+        controller.chooseSelected()
+        let stale = try XCTUnwrap(select("while speaking", in: controller))
+
+        // Another client switches to an output that can't stream.
+        transport.snapshots = [
+            .with {
+                $0.revision = 2
+                $0.settings = streaming
+                $0.streamingUnavailable = [
+                    .with {
+                        $0.outputMode = .insert
+                        $0.reason = .copy
+                    }
+                ]
+            }
+        ]
+        await settings?.sync()
+        controller.run(stale)
+
+        await eventually { !transport.sentUpdates.isEmpty }
+        XCTAssertTrue(transport.sentUpdates.isEmpty)
+        XCTAssertEqual(controller.model.items, [])
+        XCTAssertEqual(controller.model.optionsHint, "Copying always delivers after recording stops.")
+        controller.model.query = ""
+        controller.escape()
+        XCTAssertEqual(controller.model.selected?.command?.title, "Deliver", "Esc still finds its row")
+    }
+
+    func testTheModelListRemembersItOpenedFromAssistant() async throws {
+        var opened: [SettingsPaneRequest.Destination?] = []
+        let (controller, _) = try await openSettings(.stub(), daemon: .init(), openSettings: { opened.append($0) })
+        XCTAssertEqual(select("assistant", in: controller)?.action, .listModels)
+        controller.chooseSelected()
+        XCTAssertEqual(controller.model.listing, .models)
+        controller.escape()
+        XCTAssertEqual(controller.model.selected?.command?.title, "Assistant")
+        controller.chooseSelected()
+        XCTAssertTrue(controller.press(PaletteTests.key(",", .command)))
+        XCTAssertEqual(opened, [.row(.assistant)])
+    }
+
+    func testEscGoesBackToTheRowThatWasClickedNotTheOneTheKeysWereOn() async throws {
+        let (controller, _) = try await openSettings(.stub(), daemon: .with { $0.sttLanguage = "en" })
+        let language = try XCTUnwrap(controller.model.commands.first { $0.title == "Language" })
+        XCTAssertNotEqual(controller.model.selected?.command, language)
+        controller.run(language)
+        controller.escape()
+        XCTAssertEqual(controller.model.selected?.command, language)
+    }
+
+    func testCommandCommaOpensTheWindowAtTheSetting() async throws {
+        var opened: [SettingsPaneRequest.Destination?] = []
+        let (controller, _) = try await openSettings(
+            .stub(), daemon: .with { $0.sttLanguage = "en" }, openSettings: { opened.append($0) })
+        _ = select("language", in: controller)
+        XCTAssertTrue(controller.press(PaletteTests.key(",", .command)))
+        XCTAssertEqual(opened, [.row(.language)])
+    }
+
+    func testASettingThatCanNotChangeHereOpensItsRow() async throws {
+        let (controller, _) = try await openSettings(.stub(), daemon: .init())
+        for (query, row) in [("keep audio", SettingsRow.keepAudio), ("speech model", .speechModel)] {
+            XCTAssertEqual(select(query, in: controller)?.action, .openSettings(.row(row)))
+        }
+    }
+
+    func testPickingAMicrophoneFromTheSettingsGoesBackToThem() async throws {
+        let (controller, transport) = try await openSettings(
+            .stub(), daemon: .with { $0.microphone = Microphones.automatic },
+            answers: [.with { $0.microphone = Microphones.systemDefault }])
+        XCTAssertEqual(select("microphone", in: controller)?.title, "Microphone")
+        controller.chooseSelected()
+        XCTAssertTrue(controller.model.isListingMicrophones)
+        _ = select("system", in: controller)
+        controller.chooseSelected()
+        XCTAssertEqual(controller.model.listing, .settings)
+        try await waitForViews { transport.sentUpdates.count == 1 }
+        XCTAssertEqual(transport.sentUpdates[0].patch.microphone, Microphones.systemDefault)
+    }
+
+    func testARestartIsOfferedOnlyWhileASettingWaitsForOne() async throws {
+        let (controller, _) = try await openSettings(.stub(), daemon: .init())
+        var actions = PaletteActions(model: controller.model)
+        XCTAssertFalse(actions.all.contains { $0.kind == .restartToApply })
+        actions.needsRestart = true
+        XCTAssertEqual(actions.all.first, PaletteAction(kind: .restartToApply, isInFooter: true, isEnabled: false))
+        actions.canRestart = true
+        XCTAssertEqual(actions.all.first?.isEnabled, true)
+    }
+}

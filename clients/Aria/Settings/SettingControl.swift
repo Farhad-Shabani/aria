@@ -1,13 +1,11 @@
 import Foundation
 
-/// One change to a setting, whoever stores it.
 enum SettingEdit: Equatable {
     case daemon(Aria_Daemon_V1_SettingsPatch)
     case local(LocalSetting, Bool)
     case phonePairing(Bool)
-    /// A key only the settings file holds. `literal` is as `aria settings set` reads it, and nil
-    /// goes back to the default.
-    case file(key: String, literal: String?)
+    /// A key only the settings file holds. Nil goes back to the default.
+    case file(key: String, SettingsKeyValue?)
 
     static func daemon<Value>(
         _ field: WritableKeyPath<Aria_Daemon_V1_SettingsPatch, Value>, _ value: Value
@@ -15,6 +13,10 @@ enum SettingEdit: Equatable {
         var patch = Aria_Daemon_V1_SettingsPatch()
         patch[keyPath: field] = value
         return .daemon(patch)
+    }
+
+    static func speakingRate(_ rate: Double) -> SettingEdit {
+        .daemon(\.ttsRate, DictationEdits.roundedSpeakingRate(rate))
     }
 
     /// Turning Memory on sends text off the Mac, so the person agrees first.
@@ -37,12 +39,11 @@ struct SettingControl: Equatable {
         case toggle(isOn: Bool, edit: SettingEdit)
         case options([SettingOption])
         case entry(SettingEntry)
-        /// Changes only on its own page in Settings.
+        /// Has nothing to switch, pick, or type here. It changes somewhere else.
         case page(value: String?)
     }
 
     let kind: Kind
-    /// Explains the setting, or what its value leads to.
     var note: String?
     /// Why it can't change now. Nil while it can.
     var offReason: String?
@@ -77,7 +78,6 @@ struct SettingControl: Equatable {
     }
 }
 
-/// A setting that takes a typed value.
 struct SettingEntry: Equatable {
     enum Target: Equatable {
         case speakingRate
@@ -87,8 +87,7 @@ struct SettingEntry: Equatable {
     }
 
     let target: Target
-    /// Nil while nothing is set.
-    let value: String?
+    let value: String
     /// Values offered without typing, the current one among them.
     let options: [SettingOption]
 
@@ -108,20 +107,19 @@ struct SettingEntry: Equatable {
         switch target {
         case .speakingRate:
             guard let rate = Double(text), DictationEdits.speakingRateRange.contains(rate) else { return nil }
-            let rounded = DictationEdits.roundedSpeakingRate(rate)
-            title = DictationEdits.speakingRateTitle(rounded)
-            edit = .daemon(\.ttsRate, rounded)
+            title = DictationEdits.speakingRateTitle(DictationEdits.roundedSpeakingRate(rate))
+            edit = .speakingRate(rate)
         case .integer(let key):
             guard let number = Int(text) else { return nil }
-            title = String(number)
-            edit = .file(key: key, literal: title)
+            title = text
+            edit = .file(key: key, .number(Double(number)))
         case .number(let key):
             guard let number = Double(text), number.isFinite else { return nil }
             title = text
-            edit = .file(key: key, literal: "\(number)")
+            edit = .file(key: key, .number(number))
         case .text(let key):
             title = text
-            edit = .file(key: key, literal: SettingsKey.quoted(text))
+            edit = .file(key: key, .text(text))
         }
         return SettingOption(id: "typed", title: "Set to “\(title)”", isChosen: false, edit: edit)
     }

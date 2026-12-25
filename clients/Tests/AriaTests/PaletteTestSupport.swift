@@ -5,14 +5,17 @@ import XCTest
 
 extension PaletteController {
     static func stub(
-        chats: Chats? = nil, ask: PressController? = nil, dictation: PaletteDictation = PaletteDictation()
+        chats: Chats? = nil, ask: PressController? = nil, dictation: PaletteDictation = PaletteDictation(),
+        settingsStore: SettingsStore = .stub(),
+        openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void = { _ in }
     ) -> PaletteController {
         let app = AppDelegate()
         return PaletteController(
             prompts: app.promptHotkeys, ask: ask ?? app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
             history: app.history, chats: chats ?? app.chats, unsaved: app.unsavedTranscripts, events: DaemonEvents(),
-            setup: app.setupStatus, settingsHealth: app.settingsHealth, announcements: app.announcements,
-            openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {}, dictation: dictation)
+            setup: app.setupStatus, settingsHealth: app.settingsHealth, settingsStore: settingsStore,
+            announcements: app.announcements, openSettings: openSettings, openSetup: {}, delivered: { _ in },
+            openedByShortcut: {}, dictation: dictation)
     }
 }
 

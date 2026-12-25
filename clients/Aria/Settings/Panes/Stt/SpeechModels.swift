@@ -43,6 +43,8 @@ struct SpeechModels: Equatable {
         return model
     }
 
+    var currentLabel: String? { current.flatMap(model)?.label }
+
     func model(_ id: String) -> Model? {
         models.first { $0.id == id }
     }

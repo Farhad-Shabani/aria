@@ -196,7 +196,7 @@ struct DaemonProcess: DaemonControlling {
         return try await SettingsKey.all(shown: shown.stdout, schema: schema.stdout)
     }
 
-    /// Writes `literal` as `aria settings set` reads it. Nil goes back to the default.
+    /// Nil goes back to the default.
     static func setSetting(_ key: String, to literal: String?) async throws {
         let arguments = literal.map { ["set", "--", key, $0] } ?? ["reset", "--", key]
         let output = try await ChildProcess.run(try ariaBinary(), ["settings"] + arguments)

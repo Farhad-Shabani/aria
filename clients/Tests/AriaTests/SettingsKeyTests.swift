@@ -5,14 +5,14 @@ import XCTest
 final class SettingsKeyTests: XCTestCase {
     private static let shown = """
         [
-          {"key": "wake.enabled", "value": false, "state": "default", "description": "Starts dictation."},
-          {"key": "wake.threshold", "value": 0.6, "state": "set", "description": "Detection score."},
-          {"key": "phone.port", "value": 9850, "state": "default", "description": "The port."},
-          {"key": "tts.fallback", "value": null, "state": "default", "description": "The fallback."},
-          {"key": "wake.backend", "value": "livekit", "state": "set", "description": "The backend."},
-          {"key": "assistant.project_roots", "value": ["~/a", "~/b"], "state": "set", "description": "Folders."},
-          {"key": "prompts", "value": {"x": {}}, "state": "set", "description": "Prompts."},
-          {"key": "gone.key", "value": 1, "state": "set", "description": "Not in the schema."}
+          {"key": "wake.enabled", "value": false, "state": "default", "description": "Starts dictation.", "restart_required": false},
+          {"key": "wake.threshold", "value": 0.6, "state": "set", "description": "Detection score.", "restart_required": false},
+          {"key": "phone.port", "value": 9850, "state": "default", "description": "The port.", "restart_required": false},
+          {"key": "tts.fallback", "value": null, "state": "default", "description": "The fallback.", "restart_required": false},
+          {"key": "wake.backend", "value": "livekit", "state": "set", "description": "The backend.", "restart_required": false},
+          {"key": "assistant.project_roots", "value": ["~/a", "~/b"], "state": "set", "description": "Folders.", "restart_required": false},
+          {"key": "prompts", "value": {"x": {}}, "state": "set", "description": "Prompts.", "restart_required": false},
+          {"key": "gone.key", "value": 1, "state": "set", "description": "Not in the schema.", "restart_required": false}
         ]
         """
     private static let schema = """
@@ -49,28 +49,43 @@ final class SettingsKeyTests: XCTestCase {
             ])
     }
 
-    func testASwitchFlipsWithTheWordsTheCLITakes() throws {
+    func testASwitchFlips() throws {
         XCTAssertEqual(
             try keys()["wake.enabled"]?.control.kind,
-            .toggle(isOn: false, edit: .file(key: "wake.enabled", literal: "on")))
+            .toggle(isOn: false, edit: .file(key: "wake.enabled", .bool(true))))
     }
 
     func testAChoiceMarksOneOptionAndOffersTheDefault() throws {
         guard case .options(let options) = try keys()["wake.backend"]?.control.kind else { return XCTFail() }
         XCTAssertEqual(options.map(\.title), ["Default (openwakeword)", "openwakeword", "livekit"])
         XCTAssertEqual(options.filter(\.isChosen).map(\.id), ["livekit"])
-        XCTAssertEqual(options.first?.edit, .file(key: "wake.backend", literal: nil))
+        XCTAssertEqual(options.first?.edit, .file(key: "wake.backend", nil))
     }
 
-    func testTypedTextIsQuotedSoAWordLikeANumberStaysText() {
-        let text = SettingEntry(target: .text(key: "stt.device"), value: nil, options: [])
-        XCTAssertEqual(text.option(typing: "123")?.edit, .file(key: "stt.device", literal: "\"123\""))
+    func testTypedTextStaysTextAndANumberMustBeOne() {
+        let text = SettingEntry(target: .text(key: "stt.device"), value: "", options: [])
+        XCTAssertEqual(text.option(typing: "123")?.edit, .file(key: "stt.device", .text("123")))
         XCTAssertEqual(
-            text.option(typing: "~/a \"b\"/c")?.edit, .file(key: "stt.device", literal: #""~/a \"b\"/c""#))
+            text.option(typing: "~/a \"b\"/c")?.edit, .file(key: "stt.device", .text("~/a \"b\"/c")))
 
-        let port = SettingEntry(target: .integer(key: "phone.port"), value: nil, options: [])
-        XCTAssertEqual(port.option(typing: "9851")?.edit, .file(key: "phone.port", literal: "9851"))
+        let port = SettingEntry(target: .integer(key: "phone.port"), value: "", options: [])
+        XCTAssertEqual(port.option(typing: "9851")?.edit, .file(key: "phone.port", .number(9851)))
         XCTAssertNil(port.option(typing: "1.5"))
+    }
+
+    func testValuesAreWrittenAsTheCLIReadsThem() {
+        let literals: [(SettingsKeyValue, String)] = [
+            (.bool(true), "on"), (.bool(false), "off"), (.number(9851), "9851"), (.number(0.7), "0.7"),
+            (.text("123"), "\"123\""), (.text("~/a \"b\"/c"), #""~/a \"b\"/c""#),
+        ]
+        for (value, literal) in literals { XCTAssertEqual(value.literal, literal) }
+    }
+
+    func testASwitchThatAwaitsARestartStillRunsAsItStarted() {
+        var key = SettingsKey.stub("phone.enabled", .toggle, value: .bool(true), isSet: true)
+        XCTAssertTrue(key.isOnNow)
+        key.awaitsRestart = true
+        XCTAssertFalse(key.isOnNow)
     }
 
     func testARefusalKeepsTheReasonWithoutItsPlaceInADraft() {

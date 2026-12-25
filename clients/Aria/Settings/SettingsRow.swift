@@ -1,7 +1,7 @@
 /// A settings row that search can find. Its page labels the row with
 /// `title`, so a result names the row as the page shows it.
 enum SettingsRow: CaseIterable, Identifiable, Searchable {
-    // In page order, pane by pane, so results list them as the page does.
+    // In page order, pane by pane. Search keeps this order among equal matches.
     case openAtLogin
     case assistant
     case showStatusPill
@@ -178,6 +178,15 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         case .openAtLogin, .showStatusPill, .glass, .showInlinePreview, .showCaptions, .storage, .ariaSetup,
             .transcriptsFolder, .checkForUpdates, .installUpdates:
             []
+        }
+    }
+
+    var picker: Setting.Picker? {
+        switch self {
+        case .assistant: .assistantModels
+        case .phonePairing: .phonePairing
+        case .ariaSetup: .setup
+        default: nil
         }
     }
 

@@ -27,6 +27,8 @@ struct PaletteActions {
     /// One save or discard of an unsaved transcript at a time.
     var isChangingUnsaved = false
     var dictation = PaletteDictation.Phase.idle
+    var needsRestart = false
+    var canRestart = false
 
     var all: [PaletteAction] {
         pageActions.map { action in
@@ -44,6 +46,7 @@ struct PaletteActions {
         switch model.page {
         case .commands:
             guard model.input == nil else { return [] }
+            if model.isInSettings { return settingActions }
             let add = model.unlistedWord.map {
                 [PaletteAction(kind: .addWord($0), isInFooter: true, isEnabled: !isEditingDictionary)]
             }
@@ -62,7 +65,10 @@ struct PaletteActions {
         case .phonePairing:
             switch phonePairingStatus {
             case .live(let invite, let expiresAt):
-                return [PaletteAction(kind: .copyPairingCode(invite, expiresAt: expiresAt), isInFooter: true)]
+                return [
+                    PaletteAction(kind: .copyPairingCode(invite, expiresAt: expiresAt), isInFooter: true),
+                    PaletteAction(kind: .turnOffPhonePairing, isEnabled: canSwitchPhonePairing),
+                ]
             case .relayOff:
                 return [PaletteAction(kind: .turnOnPhonePairing, isInFooter: true, isEnabled: canSwitchPhonePairing)]
             case .loading, .daemonOff, .failed, .restarting:
@@ -87,6 +93,12 @@ struct PaletteActions {
         }
     }
 
+    private var settingActions: [PaletteAction] {
+        let restart = PaletteAction(kind: .restartToApply, isInFooter: true, isEnabled: canRestart)
+        let open = model.setting?.destination.map { PaletteAction(kind: .openSettings($0), isInFooter: true) }
+        return (needsRestart ? [restart] : []) + (open.map { [$0] } ?? [])
+    }
+
     private var rowActions: [PaletteAction] {
         switch model.selected {
         case .entry(let entry):
@@ -103,6 +115,7 @@ struct PaletteActions {
                 ]
             case .useGuide(.prompt(let id, _)):
                 return [PaletteAction(kind: .editPrompt(id: id), isInFooter: true)]
+            case .listSettings: return [PaletteAction(kind: .openSettings(nil), isInFooter: true)]
             case .listedWord(let word):
                 return [PaletteAction(kind: .removeWord(word), isInFooter: true, isEnabled: !isEditingDictionary)]
             default: return []
@@ -314,10 +327,10 @@ struct PaletteActions {
             case .startChat: "Send to \(model.assistantName ?? "Your Assistant")"
             case .useGuide: "Use in Chat"
             case .runPrompt, .runOneOff: "Run Prompt"
-            case .openSettings, .openSetup, .newPrompt: "Open"
+            case .openSettings, .openSettingsFile, .openSetup, .newPrompt: "Open"
+            case .changeSetting(_, let title): title
             case .clearHistory: "Clear…"
-            case .showHistory, .showPhonePairing, .listMicrophones, .listModels: "Show"
-            case .useMicrophone: "Use"
+            case .showHistory, .showPhonePairing, .listSettings, .listOptions, .listModels: "Show"
             case .chooseModel: "Set as Default"
             case .addWord: "Add"
             case .listDictionary: "Show"

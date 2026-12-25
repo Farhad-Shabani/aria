@@ -1,8 +1,8 @@
 import Foundation
 import os
 
-/// The microphones the picker offers, read from the daemon while the picker
-/// shows. Devices come and go, AirPods above all, so the list refreshes.
+/// The microphones the pickers offer, read from the daemon while one shows.
+/// Devices come and go, AirPods above all, so the list refreshes.
 @MainActor
 final class Microphones: ObservableObject {
     private static let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "Microphones")
@@ -24,6 +24,8 @@ final class Microphones: ObservableObject {
     @Published private(set) var list: MicrophoneList?
     @Published private(set) var failure: String?
 
+    /// Only the newest refresh counts, since the window and the search bar can both ask.
+    private var refreshes = 0
     private let fetch: @MainActor () async throws -> MicrophoneList
     private let defaults: UserDefaults
 
@@ -48,19 +50,23 @@ final class Microphones: ObservableObject {
     }
 
     func refresh() async {
+        refreshes += 1
+        let refresh = refreshes
         do {
             let list = try await fetch()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, refresh == refreshes else { return }
             self.list = list
             failure = nil
             remember(list.microphones)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, refresh == refreshes else { return }
             // Refreshed every couple of seconds, so only a new failure is logged.
             if failure == nil {
                 Self.log.error("Listing microphones failed: \(String(describing: error), privacy: .private)")
             }
             failure = Self.failureMessage(error)
+            // A device from an old list may be gone, so none is offered.
+            list = nil
         }
     }
 

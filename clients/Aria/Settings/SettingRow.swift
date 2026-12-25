@@ -5,7 +5,6 @@ struct SettingRow<Accessory: View>: View {
     let row: SettingsRow
     @EnvironmentObject private var store: SettingsStore
     @State private var asking: SettingEdit?
-    /// Shown under the title, such as a wait in progress.
     @ViewBuilder let accessory: Accessory
 
     var body: some View {

@@ -24,6 +24,7 @@ struct PaletteKey: Equatable {
     static let actions = PaletteKey(character: "k", modifiers: .command, label: "⌘K")
     static let stop = PaletteKey(character: ".", modifiers: .command, label: "⌘.")
     static let retry = PaletteKey(character: "r", modifiers: .command, label: "⌘R")
+    static let restart = PaletteKey(character: "r", modifiers: .command, label: "⌘R")
     /// Not Return, which opened the page: a held or doubled Return would turn it on unasked.
     static let turnOn = PaletteKey(character: "\r", modifiers: .command, label: "⌘↩")
     static let settings = PaletteKey(character: ",", modifiers: .command, label: "⌘,")
@@ -62,4 +63,9 @@ struct PaletteKey: Equatable {
         else { return nil }
         return character.wholeNumberValue
     }
+}
+
+extension NSEvent {
+    /// Asking any other kind of event whether it repeats raises an exception.
+    var isHeldKey: Bool { type == .keyDown && isARepeat }
 }
