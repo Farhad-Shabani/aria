@@ -15,7 +15,7 @@ use objc2_foundation::NSString;
 
 use super::{
     Application, Caret, CaretUpdate, DeliveryError, DeliveryOutcome, Finished, Input, OutputMode,
-    Placement, TextDelivery, validate_text, validate_timeout,
+    Placement, TargetFocus, TextDelivery, validate_text, validate_timeout,
 };
 use crate::accessibility::Trust;
 
@@ -81,12 +81,14 @@ pub enum MacOsDeliveryTarget {
     Application {
         destination: InsertionTarget,
         anchoring: RefCell<Anchoring>,
+        initial_focus: Cell<Option<TargetFocus>>,
     },
     ApplicationAndSubmit {
         destination: InsertionTarget,
         anchoring: RefCell<Anchoring>,
         submission: Cell<Submission>,
         initial_caret: Caret,
+        initial_focus: TargetFocus,
     },
     ApplicationOrClipboard(InsertionTarget),
     Clipboard,
@@ -106,6 +108,7 @@ impl MacOsDeliveryTarget {
         Self::Application {
             destination,
             anchoring: RefCell::new(Anchoring::Pending),
+            initial_focus: Cell::new(None),
         }
     }
 
@@ -113,6 +116,7 @@ impl MacOsDeliveryTarget {
         destination: InsertionTarget,
         anchoring: Anchoring,
         initial_caret: Caret,
+        initial_focus: TargetFocus,
     ) -> Self {
         let submission = if anchoring.is_unavailable() {
             Submission::Unbound
@@ -124,6 +128,7 @@ impl MacOsDeliveryTarget {
             anchoring: RefCell::new(anchoring),
             submission: Cell::new(submission),
             initial_caret,
+            initial_focus,
         }
     }
 }
@@ -225,6 +230,26 @@ impl InsertionTarget {
         {
             Some(fixed_caret) => caret::UnsettableSelection::Highlight { fixed_caret },
             None => caret::UnsettableSelection::Editable,
+        }
+    }
+
+    fn initial_focus_without_bind(&self) -> TargetFocus {
+        match &self.route {
+            Route::Tmux(pane) => {
+                if pane.initially_blocked() {
+                    TargetFocus::Blocked
+                } else {
+                    TargetFocus::Ready
+                }
+            }
+            Route::Paste(_) => TargetFocus::Ready,
+            Route::Field(_) | Route::Terminal(_) => autoreleasepool(|_| {
+                let deadline = Instant::now() + FIELD_BUDGET;
+                let focus =
+                    caret::read_focus_with(self.process, self.unsettable_selection(), deadline);
+                let app_in_front = insertable(observe()).ok() == Some(self.process);
+                initial_focus(&self.route, app_in_front, &Ok(()), &focus)
+            }),
         }
     }
 
@@ -488,6 +513,7 @@ impl MacOsTextDelivery {
             MacOsDeliveryTarget::Application {
                 destination,
                 anchoring,
+                ..
             }
             | MacOsDeliveryTarget::ApplicationAndSubmit {
                 destination,
@@ -554,8 +580,10 @@ impl TextDelivery for MacOsTextDelivery {
                 let process = insertable(observe())?;
                 let destination = InsertionTarget::choose(process);
                 let mut anchoring = Anchoring::Pending;
-                let (caret, focus, pinned) = read_in_pin(&destination);
-                let (caret, focus) = if pinned {
+                let (caret, focus, pin) = read_in_pin(&destination);
+                let app_in_front = insertable(observe()).ok() == Some(destination.process);
+                let initial = initial_focus(&destination.route, app_in_front, &pin, &focus);
+                let (caret, focus) = if pin.is_ok() {
                     (caret, focus)
                 } else {
                     (
@@ -568,6 +596,7 @@ impl TextDelivery for MacOsTextDelivery {
                     destination,
                     anchoring,
                     caret,
+                    initial,
                 ))
             }),
             // The same question, but a refusal costs nothing here: the
@@ -652,6 +681,7 @@ impl TextDelivery for MacOsTextDelivery {
             MacOsDeliveryTarget::Application {
                 destination,
                 anchoring,
+                ..
             } => {
                 destination.reserve_return(Some(anchoring))?;
                 check_return(destination, anchoring, &should_cancel)?;
@@ -744,6 +774,7 @@ impl TextDelivery for MacOsTextDelivery {
             MacOsDeliveryTarget::Application {
                 destination,
                 anchoring,
+                ..
             }
             | MacOsDeliveryTarget::ApplicationAndSubmit {
                 destination,
@@ -776,6 +807,23 @@ impl TextDelivery for MacOsTextDelivery {
         prepared.destination()?.application.as_ref()
     }
 
+    fn initial_focus(&self, prepared: &Self::Prepared) -> TargetFocus {
+        match prepared {
+            MacOsDeliveryTarget::Application {
+                destination,
+                initial_focus,
+                ..
+            } => initial_focus
+                .get()
+                .unwrap_or_else(|| destination.initial_focus_without_bind()),
+            MacOsDeliveryTarget::ApplicationAndSubmit { initial_focus, .. } => *initial_focus,
+            MacOsDeliveryTarget::ApplicationOrClipboard(destination) => {
+                destination.initial_focus_without_bind()
+            }
+            MacOsDeliveryTarget::Clipboard => TargetFocus::Ready,
+        }
+    }
+
     fn destination(&self, prepared: &Self::Prepared) -> Option<Destination> {
         let target = prepared.destination()?;
         let focused = match &target.route {
@@ -796,13 +844,21 @@ impl TextDelivery for MacOsTextDelivery {
             MacOsDeliveryTarget::Application {
                 destination,
                 anchoring,
-            }
-            | MacOsDeliveryTarget::ApplicationAndSubmit {
+                initial_focus,
+            } => autoreleasepool(|_| {
+                let (caret, focus) =
+                    read_caret_with(destination, &mut anchoring.borrow_mut(), observe);
+                if initial_focus.get().is_none() {
+                    initial_focus.set(Some(focus));
+                }
+                caret
+            }),
+            MacOsDeliveryTarget::ApplicationAndSubmit {
                 destination,
                 anchoring,
                 ..
             } => autoreleasepool(|_| {
-                read_caret_with(destination, &mut anchoring.borrow_mut(), observe)
+                read_caret_with(destination, &mut anchoring.borrow_mut(), observe).0
             }),
             MacOsDeliveryTarget::ApplicationOrClipboard(destination) => autoreleasepool(|_| {
                 caret::read(destination.process, destination.unsettable_selection()).0
@@ -824,6 +880,7 @@ impl TextDelivery for MacOsTextDelivery {
         let (MacOsDeliveryTarget::Application {
             destination,
             anchoring,
+            ..
         }
         | MacOsDeliveryTarget::ApplicationAndSubmit {
             destination,
@@ -852,6 +909,7 @@ impl TextDelivery for MacOsTextDelivery {
         let (MacOsDeliveryTarget::Application {
             destination,
             anchoring,
+            ..
         }
         | MacOsDeliveryTarget::ApplicationAndSubmit {
             destination,
@@ -923,6 +981,35 @@ fn check_text_field(
     }
 }
 
+fn initial_focus(
+    route: &Route,
+    app_in_front: bool,
+    pin: &Result<(), DeliveryError>,
+    focus: &Result<caret::Focus, caret::Refusal>,
+) -> TargetFocus {
+    if !app_in_front {
+        return TargetFocus::Unknown;
+    }
+    match route {
+        Route::Tmux(pane) => match pin {
+            Ok(()) => TargetFocus::Ready,
+            Err(DeliveryError::TargetChanged) => TargetFocus::Blocked,
+            Err(_) if pane.initially_blocked() => TargetFocus::Blocked,
+            Err(_) => TargetFocus::Unknown,
+        },
+        Route::Paste(_) => match pin {
+            Ok(()) => TargetFocus::Ready,
+            Err(DeliveryError::TargetChanged) => TargetFocus::Blocked,
+            Err(_) => TargetFocus::Unknown,
+        },
+        Route::Field(_) | Route::Terminal(_) => match focus {
+            Ok(_) => TargetFocus::Ready,
+            Err(caret::Refusal::NoText(_)) => TargetFocus::Blocked,
+            Err(caret::Refusal::Unreadable(_)) => TargetFocus::Unknown,
+        },
+    }
+}
+
 /// Reads the caret typing continues from, and binds the field to it. Only a
 /// read with the target in front binds: from behind, it may see another
 /// app's secure input, or a field the user hasn't come back to.
@@ -930,22 +1017,23 @@ fn read_caret_with(
     destination: &InsertionTarget,
     anchoring: &mut Anchoring,
     observe: impl Fn() -> Facts,
-) -> Caret {
+) -> (Caret, TargetFocus) {
     // An anchored field only updates its expected caret, so it skips the pin
     // check.
-    let (caret, focus, pinned) = if matches!(anchoring, Anchoring::Anchored(_)) {
+    let (caret, focus, pin) = if matches!(anchoring, Anchoring::Anchored(_)) {
         let (caret, focus) = caret::read(destination.process, destination.unsettable_selection());
-        (caret, focus, true)
+        (caret, focus, Ok(()))
     } else {
         read_in_pin(destination)
     };
-    let in_front = pinned && insertable(observe()).ok() == Some(destination.process);
-    if in_front {
+    let app_in_front = insertable(observe()).ok() == Some(destination.process);
+    let initial = initial_focus(&destination.route, app_in_front, &pin, &focus);
+    if pin.is_ok() && app_in_front {
         anchoring.start(focus, &destination.field);
     } else {
         anchoring.spend_first_read();
     }
-    caret
+    (caret, initial)
 }
 
 /// The caret, the focused field, and whether the route's focus check passed
@@ -953,11 +1041,15 @@ fn read_caret_with(
 /// anchored, since the app's other windows have their own fields.
 fn read_in_pin(
     destination: &InsertionTarget,
-) -> (Caret, Result<caret::Focus, caret::Refusal>, bool) {
-    let pinned = || destination.route.check_pin(destination.process).is_ok();
-    let before = pinned();
+) -> (
+    Caret,
+    Result<caret::Focus, caret::Refusal>,
+    Result<(), DeliveryError>,
+) {
+    let pin = destination.route.check_pin(destination.process);
     let (caret, focus) = caret::read(destination.process, destination.unsettable_selection());
-    (caret, focus, before && pinned())
+    let pin = pin.and_then(|()| destination.route.check_pin(destination.process));
+    (caret, focus, pin)
 }
 
 fn time_left(deadline: Instant) -> Result<Duration, &'static str> {
@@ -1466,8 +1558,12 @@ mod tests {
     #[test]
     fn a_field_unread_at_the_start_sends_no_return() {
         let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap();
-        let target =
-            MacOsDeliveryTarget::submitting(keys(), Anchoring::Unavailable, Caret::default());
+        let target = MacOsDeliveryTarget::submitting(
+            keys(),
+            Anchoring::Unavailable,
+            Caret::default(),
+            TargetFocus::Unknown,
+        );
 
         assert!(matches!(
             delivery.finish(&target, || false),
@@ -1500,7 +1596,12 @@ mod tests {
     #[test]
     fn a_refused_return_stays_owed() {
         let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap();
-        let target = MacOsDeliveryTarget::submitting(keys(), Anchoring::Pending, Caret::default());
+        let target = MacOsDeliveryTarget::submitting(
+            keys(),
+            Anchoring::Pending,
+            Caret::default(),
+            TargetFocus::Ready,
+        );
 
         assert!(delivery.finish(&target, || false).is_err());
         assert!(!matches!(
@@ -1786,8 +1887,9 @@ mod tests {
     fn a_first_read_from_behind_spends_the_choice_but_keeps_the_press_unbound() {
         let mut anchoring = Anchoring::Pending;
 
-        let _ = read_caret_with(&keys(), &mut anchoring, || permitted(Ok(1)));
+        let (_, focus) = read_caret_with(&keys(), &mut anchoring, || permitted(Ok(1)));
 
+        assert_eq!(focus, TargetFocus::Unknown);
         assert!(matches!(anchoring, Anchoring::Away));
         assert!(matches!(
             focus_lost(&anchoring, false),
@@ -1797,6 +1899,82 @@ mod tests {
             anchoring.check(Post::Return, caret::UnsettableSelection::Editable),
             Err(DeliveryError::TargetUnverified)
         ));
+    }
+
+    #[test]
+    fn initial_focus_distinguishes_paste_routes_key_routes_and_timeouts() {
+        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap();
+        let pane = |blocked| {
+            paste::TmuxPane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2)
+                .with_initially_blocked(blocked)
+        };
+        let ready = MacOsDeliveryTarget::application(InsertionTarget {
+            route: Route::Tmux(pane(false)),
+            ..keys()
+        });
+        let blocked = MacOsDeliveryTarget::application(InsertionTarget {
+            route: Route::Tmux(pane(true)),
+            ..keys()
+        });
+        let blocked_or_copy = MacOsDeliveryTarget::ApplicationOrClipboard(InsertionTarget {
+            route: Route::Tmux(pane(true)),
+            ..keys()
+        });
+
+        assert_eq!(delivery.initial_focus(&ready), TargetFocus::Ready);
+        assert_eq!(delivery.initial_focus(&blocked), TargetFocus::Blocked);
+        assert_eq!(
+            delivery.initial_focus(&blocked_or_copy),
+            TargetFocus::Blocked
+        );
+
+        let tmux_route = Route::Tmux(pane(false));
+        assert_eq!(
+            initial_focus(
+                &tmux_route,
+                true,
+                &Ok(()),
+                &Err(caret::Refusal::NoText("tab bar"))
+            ),
+            TargetFocus::Ready
+        );
+        assert_eq!(
+            initial_focus(
+                &tmux_route,
+                true,
+                &Err(DeliveryError::TargetUnavailable),
+                &Ok(text_field(1))
+            ),
+            TargetFocus::Unknown
+        );
+        assert_eq!(
+            initial_focus(
+                &tmux_route,
+                false,
+                &Err(DeliveryError::TargetChanged),
+                &Ok(text_field(1))
+            ),
+            TargetFocus::Unknown
+        );
+        let field_route = Route::Field(None);
+        assert_eq!(
+            initial_focus(
+                &field_route,
+                true,
+                &Ok(()),
+                &Err(caret::Refusal::NoText("web page"))
+            ),
+            TargetFocus::Blocked
+        );
+        assert_eq!(
+            initial_focus(
+                &field_route,
+                true,
+                &Ok(()),
+                &Err(caret::Refusal::Unreadable("busy"))
+            ),
+            TargetFocus::Unknown
+        );
     }
 
     #[test]

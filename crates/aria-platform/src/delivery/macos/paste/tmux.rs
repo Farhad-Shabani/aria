@@ -72,6 +72,7 @@ pub(in crate::delivery::macos) struct Pane {
     socket: PathBuf,
     server: i32,
     pane: String,
+    initially_blocked: bool,
 }
 
 impl Pane {
@@ -96,7 +97,14 @@ impl Pane {
             socket,
             server,
             pane,
+            initially_blocked: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::delivery::macos) fn with_initially_blocked(mut self, blocked: bool) -> Self {
+        self.initially_blocked = blocked;
+        self
     }
 
     pub(super) fn focused(host: Host, process: u32) -> Result<Self, Unpinned> {
@@ -118,15 +126,21 @@ impl Pane {
         let Some(client) = Client::in_front(&focus.tty) else {
             return Err(Unpinned::NoTmux { tty: focus.tty });
         };
-        let (socket, server, shown) = client
+        let (socket, server, shown, listing) = client
             .server(|| time_left(deadline), &CancelToken::never())
             .map_err(Unpinned::PaneUnknown)?;
+        let child_terminals = std::iter::once_with(|| proc_info::children(server))
+            .flatten()
+            .filter_map(proc_info::terminal);
         Ok(Self {
             focus,
             client,
             socket,
             server,
             pane: shown.pane,
+            initially_blocked: shown.in_mode
+                || shown.input_off
+                || has_popup(&listing, child_terminals),
         })
     }
 
@@ -140,6 +154,10 @@ impl Pane {
 
     pub(in crate::delivery::macos) fn pane_id(&self) -> &str {
         &self.pane
+    }
+
+    pub(in crate::delivery::macos) fn initially_blocked(&self) -> bool {
+        self.initially_blocked
     }
 
     pub(in crate::delivery::macos) fn check_pin(&self) -> Result<(), DeliveryError> {
@@ -552,6 +570,7 @@ mod tests {
                 .parse()
                 .unwrap(),
             pane: "%0".into(),
+            initially_blocked: false,
         };
         let route = Route::Tmux(pane.clone());
         assert_eq!(route.paces(), Some(Input::Shell));
@@ -581,12 +600,20 @@ mod tests {
         test.run(&["select-pane", "-t", "%0"]);
         test.run(&["copy-mode"]);
         assert!(current().is_none());
+        let blocked = Pane::pin(pane.focus.clone(), Instant::now() + LOOKUP_TIMEOUT)
+            .ok()
+            .expect("pinned pane in copy mode");
+        assert!(blocked.initially_blocked());
         assert!(matches!(
             pane.paste("x", LOOKUP_TIMEOUT),
             Err(Undelivered::Refused(DeliveryError::TargetChanged))
         ));
         test.run(&["send-keys", "-X", "cancel"]);
         assert_eq!(current().as_deref(), Some("%0"));
+        let ready = Pane::pin(pane.focus.clone(), Instant::now() + LOOKUP_TIMEOUT)
+            .ok()
+            .expect("pinned pane after copy mode");
+        assert!(!ready.initially_blocked());
         assert!(pane.paste("c", LOOKUP_TIMEOUT).is_ok());
         pane.server += 1;
         assert!(matches!(

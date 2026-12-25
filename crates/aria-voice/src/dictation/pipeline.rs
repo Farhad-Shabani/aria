@@ -8223,7 +8223,7 @@ mod tests {
                 _settings: &DictationSettings,
                 control: &Arc<ExecutionControl>,
             ) -> Result<(), DictationError> {
-                let _armed = control.arm_return(1);
+                let _armed = control.arm_return(1, aria_platform::delivery::TargetFocus::Ready);
                 assert!(control.take_return());
                 assert!(control.cancel());
                 Ok(())
@@ -9330,7 +9330,7 @@ mod tests {
                 _settings: &DictationSettings,
                 control: &Arc<ExecutionControl>,
             ) -> Result<(), DictationError> {
-                let _armed = control.arm_return(1);
+                let _armed = control.arm_return(1, aria_platform::delivery::TargetFocus::Ready);
                 assert!(control.take_return());
                 Ok(())
             }

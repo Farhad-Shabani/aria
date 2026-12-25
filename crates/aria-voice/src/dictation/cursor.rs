@@ -247,7 +247,7 @@ impl<D: TextDelivery> Session<D> {
             .return_sends
             .then(|| delivery.target_process(&target.prepared))
             .flatten()
-            .map(|process| control.arm_return(process));
+            .map(|process| control.arm_return(process, delivery.initial_focus(&target.prepared)));
         let insertion = match delivery.paces(&target.prepared) {
             Some(input) if !matches!(plan, Plan::Complete(_)) => {
                 Insertion::paced(paced_unit(input, settings), Instant::now(), initial)
@@ -290,7 +290,7 @@ impl<D: TextDelivery> Session<D> {
                 Ok(self.insertion.discard_mark())
             }
             Err(error) if self.plan.keeps_queue(&error) => {
-                self.insertion.hold_for_person();
+                self.hold_for_person();
                 Ok(Paced::default())
             }
             Err(error) => Err(self.interrupt(error, true)),
@@ -323,12 +323,26 @@ impl<D: TextDelivery> Session<D> {
         Ok(())
     }
 
+    fn hold_for_person(&mut self) {
+        self.insertion.hold_for_person();
+        self.hold_return();
+    }
+
+    fn hold_return(&self) {
+        if let Stage::Typing(Some(armed)) = &self.stage {
+            armed.hold_for_person();
+        }
+    }
+
     fn posted(&mut self, outcome: DeliveryOutcome) {
         if self.delivered.is_none()
             && outcome == DeliveryOutcome::Inserted
             && let Some(undo) = self.control.undo.get()
         {
             undo.inserted();
+        }
+        if let Stage::Typing(Some(armed)) = &self.stage {
+            armed.resume();
         }
         self.retried = None;
         self.delivered = Some(Delivered {
@@ -364,7 +378,7 @@ impl<D: TextDelivery> Session<D> {
             && let Some(app) = delivery.target_application(&self.target.prepared)
             && delivery.frontmost().as_ref() != Some(app)
         {
-            self.insertion.hold_for_person();
+            self.hold_for_person();
             return Ok(Paced::default());
         }
         self.type_text(Text::Queued, delivery)
@@ -415,9 +429,12 @@ impl<D: TextDelivery> Session<D> {
                 return Ok(paced);
             }
             Err(error) if self.plan.keeps_queue(&error) => match next {
-                Some(utterance) if has_words => self.insertion.enqueue(utterance, Held::OnPerson),
+                Some(utterance) if has_words => {
+                    self.insertion.enqueue(utterance, Held::OnPerson);
+                    self.hold_return();
+                }
                 Some(_) => return Err(error),
-                None => self.insertion.hold_for_person(),
+                None => self.hold_for_person(),
             },
             Err(error) => return Err(self.interrupt(error, has_words)),
         }
@@ -907,6 +924,16 @@ mod tests {
 
         fn target_application<'a>(&self, prepared: &'a PreparedField) -> Option<&'a Application> {
             prepared.application.as_ref()
+        }
+
+        fn initial_focus(&self, _prepared: &PreparedField) -> aria_platform::delivery::TargetFocus {
+            if self.refusal.lock().unwrap().is_none()
+                && !self.selected.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                aria_platform::delivery::TargetFocus::Ready
+            } else {
+                aria_platform::delivery::TargetFocus::Blocked
+            }
         }
 
         fn press_return(
@@ -2196,6 +2223,99 @@ mod tests {
             "the focused field holds something else"
         );
         assert!(control.return_dropped(), "the person hears of it");
+    }
+
+    #[test]
+    fn a_return_passes_while_words_wait_on_the_person_then_arms_once_flushed() {
+        for paces in [None, Some(Input::Shell)] {
+            for block in [DeliveryError::TargetChanged, DeliveryError::TextSelected] {
+                let log = CallLog::default();
+                let mut delivery = wandering(&log);
+                delivery.paces = paces;
+                let mut cursor = Cursor::new(delivery);
+                let control = ExecutionControl::for_test();
+                let _recording = control
+                    .start_recording(
+                        DeliveryMode::Streaming,
+                        crate::dictation::TranscriptRoute::Deliver,
+                        &crate::dictation::DictationEventEmitter::unsubscribed(),
+                    )
+                    .unwrap();
+                let active = ActiveDictation::new(Arc::clone(&control));
+                cursor
+                    .dictation_started(
+                        &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                        &control,
+                    )
+                    .unwrap();
+                let start = Instant::now();
+                cursor.set_post_time(start);
+                match block {
+                    DeliveryError::TextSelected => cursor.delivery.select(true),
+                    _ => cursor.delivery.leave(|| DeliveryError::TargetChanged),
+                }
+
+                cursor.segment(streamed("hello")).unwrap();
+                if paces.is_some() {
+                    let due = cursor.next_due(start).unwrap();
+                    cursor.set_post_time(due);
+                    cursor.advance(due).unwrap();
+                }
+                assert_eq!(cursor.held(), Held::OnPerson);
+                assert_eq!(active.target_process(), None);
+                assert!(!active.take_return());
+                assert!(active.is_recording());
+
+                cursor.delivery.come_back();
+                cursor.delivery.select(false);
+                let retry_at = start + QUEUE_RETRY + Duration::from_secs(1);
+                cursor.set_post_time(retry_at);
+                cursor.advance(retry_at).unwrap();
+                assert_eq!(cursor.held(), Held::Nothing);
+                assert_eq!(active.target_process(), Some(TYPED_PROCESS));
+                assert!(active.take_return());
+
+                cursor.completed(Utterance::anonymous("hello")).unwrap();
+                assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
+                assert!(!control.return_dropped());
+            }
+        }
+    }
+
+    #[test]
+    fn a_target_blocked_at_start_lets_return_pass_until_typing_lands() {
+        let log = CallLog::default();
+        let delivery = wandering(&log);
+        delivery.leave(|| DeliveryError::TargetChanged);
+        let mut cursor = Cursor::new(delivery);
+        let control = ExecutionControl::for_test();
+        let _recording = control
+            .start_recording(
+                DeliveryMode::Streaming,
+                crate::dictation::TranscriptRoute::Deliver,
+                &crate::dictation::DictationEventEmitter::unsubscribed(),
+            )
+            .unwrap();
+        let active = ActiveDictation::new(Arc::clone(&control));
+
+        cursor
+            .dictation_started(
+                &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                &control,
+            )
+            .unwrap();
+        assert_eq!(active.target_process(), None);
+        assert!(!active.take_return());
+        assert!(active.is_recording());
+
+        cursor.delivery.come_back();
+        cursor.segment(streamed("hello")).unwrap();
+        assert_eq!(active.target_process(), Some(TYPED_PROCESS));
+        assert!(active.take_return());
+
+        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
+        assert!(!control.return_dropped());
     }
 
     #[test]

@@ -239,6 +239,12 @@ pub trait TextDelivery: Send + Sync + 'static {
         None
     }
 
+    /// Returns `Blocked` only when a check confirms the target refuses text in its app.
+    /// Timeouts and other apps stay `Unknown`.
+    fn initial_focus(&self, _prepared: &Self::Prepared) -> TargetFocus {
+        TargetFocus::Ready
+    }
+
     /// The text beside the caret where `deliver` would type. Unknown unless
     /// the destination shows it.
     fn caret(&self, _prepared: &Self::Prepared) -> Caret {
@@ -287,6 +293,13 @@ pub struct Rect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetFocus {
+    Ready,
+    Blocked,
+    Unknown,
 }
 
 pub enum CaretUpdate {
