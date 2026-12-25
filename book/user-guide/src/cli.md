@@ -49,7 +49,7 @@ Read, update, and validate `~/.aria/settings.toml`. See
 |---|---|
 | `aria settings show [KEY]` | Print all settings or one key (`--json`) |
 | `aria settings set KEY VALUE` | Write one or more `KEY VALUE` pairs (`--json`) |
-| `aria settings reset KEY` | Remove a key so its default applies |
+| `aria settings reset KEY` | Remove a key so its default applies (`--json`) |
 | `aria settings create` | Create `settings.toml` if missing and print its path |
 | `aria settings check` | Validate `settings.toml` offline (`--json`) |
 | `aria settings path` | Print the resolved path to `settings.toml` |

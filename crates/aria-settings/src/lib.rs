@@ -392,3 +392,23 @@ pub enum InvalidValue {
     #[error("is not usable: {0}")]
     Override(#[source] OverrideError),
 }
+
+impl InvalidValue {
+    /// The other key that decides whether `key` can hold this value.
+    pub(crate) fn depends_on(&self, key: Key) -> Option<Key> {
+        match self {
+            Self::NeedsKey(other) => Some(*other),
+            Self::NotApplicable { .. } | Self::Required { .. } => key.backend(),
+            // No overall limit is long enough for a recording this long.
+            Self::RecordingOutlastsOverall { recording, .. }
+                if *recording >= limits::MAX_DICTATION_TIMEOUT =>
+            {
+                None
+            }
+            Self::RecordingOutlastsOverall { .. } => Some(Key::DictationTimeoutSecs),
+            Self::OverallWithinRecording { .. } => Some(Key::DictationMaxRecordingSecs),
+            Self::NeedsMicrophone => Some(Key::CaptureBackend),
+            _ => None,
+        }
+    }
+}
