@@ -77,10 +77,9 @@ pub(super) fn fbank(samples: &[f32]) -> Vec<[f32; N_MELS]> {
             *bin = value.norm_sqr();
         }
         for (out, filter) in feature.iter_mut().zip(mel) {
-            let energy: f64 = power[..N_FFT_BINS]
+            let energy: f64 = filter
                 .iter()
-                .zip(filter)
-                .map(|(p, w)| p * w)
+                .map(|&(bin, weight)| power[bin] * weight)
                 .sum();
             *out = energy.max(LOG_FLOOR).ln();
         }
@@ -117,8 +116,10 @@ fn hamming() -> &'static [f32; FRAME_LENGTH] {
 /// weighted by where its own frequency falls inside one. Rounding the
 /// triangle's corners to whole bins instead — the textbook shortcut —
 /// collapses the narrow low-frequency filters onto each other.
-fn mel_filterbank() -> &'static Vec<[f64; N_FFT_BINS]> {
-    static FILTERS: OnceLock<Vec<[f64; N_FFT_BINS]>> = OnceLock::new();
+type MelFilter = Vec<(usize, f64)>;
+
+fn mel_filterbank() -> &'static [MelFilter] {
+    static FILTERS: OnceLock<Vec<MelFilter>> = OnceLock::new();
     FILTERS.get_or_init(|| {
         let hz_to_mel = |hz: f64| 1127.0 * (1.0 + hz / 700.0).ln();
         let bin_width = SAMPLE_RATE / PADDED_LENGTH as f64;
@@ -131,16 +132,18 @@ fn mel_filterbank() -> &'static Vec<[f64; N_FFT_BINS]> {
                 let left = mel_low + filter as f64 * mel_delta;
                 let center = left + mel_delta;
                 let right = center + mel_delta;
-                std::array::from_fn(|bin| {
-                    let mel = hz_to_mel(bin_width * bin as f64);
-                    if mel <= left || mel >= right {
-                        0.0
-                    } else if mel <= center {
-                        (mel - left) / (center - left)
-                    } else {
-                        (right - mel) / (right - center)
-                    }
-                })
+                (0..N_FFT_BINS)
+                    .filter_map(|bin| {
+                        let mel = hz_to_mel(bin_width * bin as f64);
+                        if mel <= left || mel >= right {
+                            None
+                        } else if mel <= center {
+                            Some((bin, (mel - left) / (center - left)))
+                        } else {
+                            Some((bin, (right - mel) / (right - center)))
+                        }
+                    })
+                    .collect()
             })
             .collect()
     })
@@ -199,7 +202,7 @@ mod tests {
     #[test]
     fn every_mel_filter_covers_some_of_the_spectrum() {
         for (bin, filter) in mel_filterbank().iter().enumerate() {
-            let weight: f64 = filter.iter().sum();
+            let weight: f64 = filter.iter().map(|(_, weight)| weight).sum();
             assert!(weight > 0.0, "mel bin {bin} weighs nothing");
         }
     }

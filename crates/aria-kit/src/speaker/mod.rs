@@ -71,6 +71,16 @@ pub trait Embedder {
     fn dimension(&self) -> usize;
 }
 
+impl<E: Embedder> Embedder for &mut E {
+    fn embed(&mut self, window: &[f32]) -> Result<Option<Vec<f32>>, SpeakerError> {
+        (**self).embed(window)
+    }
+
+    fn dimension(&self) -> usize {
+        (**self).dimension()
+    }
+}
+
 /// How an engine is constructed from its own configuration. `NAME` names the
 /// engine in stored profiles and errors; `Config` carries whatever it needs
 /// to load.

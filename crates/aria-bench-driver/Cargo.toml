@@ -20,6 +20,7 @@ aria-indexer  = { workspace = true }
 aria-kit      = { workspace = true, features = [ "microphone", "silero" ] }
 aria-platform = { workspace = true }
 aria-settings = { workspace = true }
+aria-speaker  = { workspace = true }
 aria-stt      = { workspace = true, features = [ "cohere", "moonshine", "nemotron", "parakeet", "parakeet-mlx", "whisper", "whisper-candle" ] }
 aria-voice    = { workspace = true }
 

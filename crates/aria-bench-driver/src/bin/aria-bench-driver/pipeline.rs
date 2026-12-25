@@ -6,13 +6,16 @@ use aria_kit::audio::{
     AudioCapture, Inputs, PACED_CHUNK, ReplayPace, SilenceDuration, WavReplayCapture,
 };
 use aria_kit::primitives::error_chain;
+use aria_kit::speaker::{Diarizer, Engine as SpeakerEngine, NoSegmenter};
 use aria_kit::transcription::Writing as ProductWriting;
-use aria_kit::voice_activity::{SileroVad, VoiceActivityError};
+use aria_kit::voice_activity::{LeveledVad, SileroVad, VoiceActivityError};
 use aria_platform::delivery::{
     Application, DeliveryError, DeliveryOutcome, Finished, OutputMode, TargetPolicy, TextDelivery,
 };
 use aria_settings::DeliveryMode;
 use aria_settings::config::DEFAULT_OVERALL_TIMEOUT;
+use aria_speaker::wespeaker::{self, WeSpeaker};
+use aria_voice::config::SpeakerConfig;
 use aria_voice::dictation::{
     Cleanup, Cursor, DictationError, DictationEventEmitter, DictationPipeline, DictationPolicy,
     DictationSettings, ExecutionControl, FixedNames, PressAudio, PressNames, ProjectLookup,
@@ -71,30 +74,50 @@ impl NameSource {
     }
 }
 
+pub(crate) struct PressOptions<'a> {
+    pub(crate) stream: Option<Stream>,
+    pub(crate) language: Language,
+    pub(crate) delivery: Delivery,
+    pub(crate) cleanup: Cleanup,
+    pub(crate) names: NameSource,
+    pub(crate) application: Option<&'a str>,
+    pub(crate) speaker_home: Option<&'a Path>,
+}
+
 pub(crate) struct Presser {
     recognizer: Arc<dyn Recognizer>,
     stream: Option<Stream>,
     settings: DictationSettings,
-    vad: SileroVad,
+    vad: LeveledVad<SileroVad>,
+    embedder: Option<WeSpeaker>,
     names: NameSource,
 }
 
 impl Presser {
     pub(crate) fn load(
         recognizer: Box<dyn Recognizer>,
-        stream: Option<Stream>,
-        language: Language,
-        delivery: Delivery,
-        cleanup: Cleanup,
-        names: NameSource,
-        application: Option<&str>,
+        options: PressOptions<'_>,
     ) -> Result<Self, VoiceActivityError> {
+        let embedder = options.speaker_home.and_then(|home| {
+            let config = SpeakerConfig::load(&aria_settings::Speaker::default(), home);
+            let settings = wespeaker::Config {
+                model: config.model,
+            };
+            WeSpeaker::check_from(&settings).ok()?;
+            WeSpeaker::load_from(settings).ok()
+        });
         Ok(Self {
             recognizer: Arc::from(recognizer),
-            stream,
-            settings: settings(language, delivery, cleanup, application),
-            vad: SileroVad::load()?,
-            names,
+            stream: options.stream,
+            settings: settings(
+                options.language,
+                options.delivery,
+                options.cleanup,
+                options.application,
+            ),
+            vad: LeveledVad::new(SileroVad::load()?),
+            embedder,
+            names: options.names,
         })
     }
 
@@ -149,6 +172,7 @@ impl Presser {
             audio,
             settings: &self.settings,
             vad: &mut self.vad,
+            embedder: self.embedder.as_mut(),
         };
         let recognizer = Arc::clone(&self.recognizer);
         match &mut self.names {
@@ -178,7 +202,8 @@ struct Press<'p, C, D: TextDelivery> {
     cursor: Cursor<D>,
     audio: PressAudio,
     settings: &'p DictationSettings,
-    vad: &'p mut SileroVad,
+    vad: &'p mut LeveledVad<SileroVad>,
+    embedder: Option<&'p mut WeSpeaker>,
 }
 
 impl<C, D> Press<'_, C, D>
@@ -207,8 +232,12 @@ where
         names: &mut N,
         starting: impl FnOnce() -> R,
     ) -> (R, Result<(), DictationError>) {
+        let diarizer = self
+            .embedder
+            .map(|embedder| Diarizer::new(embedder, Vec::new()));
         let pipeline = DictationPipeline::new(self.capture, transcription, self.cursor)
-            .hearing_speech(Some(self.vad));
+            .hearing_speech(Some(self.vad))
+            .tracking_voices(diarizer, None::<NoSegmenter>);
         let policy = DictationPolicy::new(DEFAULT_OVERALL_TIMEOUT)
             .expect("the product's default timeout is a valid limit");
         let control = ExecutionControl::unattended(policy);
@@ -343,12 +372,15 @@ mod tests {
     ) -> Presser {
         Presser::load(
             recognizer,
-            Some(plan().stream),
-            Language::Automatic,
-            delivery,
-            cleanup,
-            names,
-            None,
+            PressOptions {
+                stream: Some(plan().stream),
+                language: Language::Automatic,
+                delivery,
+                cleanup,
+                names,
+                application: None,
+                speaker_home: None,
+            },
         )
         .unwrap()
     }
@@ -389,12 +421,15 @@ mod tests {
             for stream in [Some(plan().stream), None] {
                 let mut presser = Presser::load(
                     Scripted::hearing(NAMED),
-                    stream,
-                    Language::Automatic,
-                    delivery,
-                    Cleanup::default(),
-                    NameSource::None,
-                    None,
+                    PressOptions {
+                        stream,
+                        language: Language::Automatic,
+                        delivery,
+                        cleanup: Cleanup::default(),
+                        names: NameSource::None,
+                        application: None,
+                        speaker_home: None,
+                    },
                 )
                 .unwrap();
 
@@ -539,12 +574,15 @@ mod tests {
             ] {
                 let mut presser = Presser::load(
                     Scripted::hearing(said),
-                    Some(plan().stream),
-                    language,
-                    delivery,
-                    cleanup,
-                    named(directory.path(), &["aria-kit"], &[]),
-                    None,
+                    PressOptions {
+                        stream: Some(plan().stream),
+                        language,
+                        delivery,
+                        cleanup,
+                        names: named(directory.path(), &["aria-kit"], &[]),
+                        application: None,
+                        speaker_home: None,
+                    },
                 )
                 .unwrap();
 

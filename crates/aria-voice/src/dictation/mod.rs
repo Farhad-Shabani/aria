@@ -20,6 +20,7 @@ mod output;
 mod own_voice_eval;
 mod pipeline;
 mod preview;
+mod primary_speaker;
 mod resolve;
 mod rewrites;
 pub mod subscribers;
@@ -27,6 +28,7 @@ pub mod subscribers;
 pub mod testing;
 mod transcripts;
 mod undo;
+mod unvoiced;
 
 pub use aria_platform::delivery::OutputMode;
 pub use cursor::Cursor;
