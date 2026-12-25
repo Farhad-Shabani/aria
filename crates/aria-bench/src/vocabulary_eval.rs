@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term, VocabularyMatcher};
-use aria_kit::transcription::{SegmentCorrector, Writing};
+use aria_kit::transcription::{HeardBoundary, SegmentCorrector, Writing};
 use aria_testkit::artifact::{Provenance, fingerprint, fingerprint_value, write_json};
 use aria_testkit::stats::bootstrap;
 use serde::{Deserialize, Serialize};
@@ -337,10 +337,12 @@ fn corrected_stream(
         .iter()
         .enumerate()
         .filter_map(|(index, input)| {
-            corrector.push(
-                input,
-                &sentence_ended_before.get(index).copied().flatten().into(),
-            )
+            let boundary = match sentence_ended_before.get(index).copied().flatten() {
+                None => HeardBoundary::Unknown,
+                Some(false) => HeardBoundary::GoesOn,
+                Some(true) => HeardBoundary::Ended,
+            };
+            corrector.push(input, &boundary)
         })
         .map(|typed| typed.text)
         .collect();

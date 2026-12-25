@@ -350,6 +350,13 @@ struct Claim {
     held: Vec<Event>,
 }
 
+#[cfg_attr(
+    feature = "latency-bench",
+    expect(
+        clippy::large_enum_variant,
+        reason = "word ordinals grow segments only in benchmark builds"
+    )
+)]
 enum Accepted {
     Forward(Event),
     Held,

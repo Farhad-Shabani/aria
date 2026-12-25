@@ -4,7 +4,7 @@ use std::time::Duration;
 use aria_kit::audio::canonical_samples;
 use aria_kit::cancel::CancelToken;
 use aria_kit::speaker::SpeakerError;
-use aria_kit::transcription::{ends_sentence as closes_sentence, unspaced_script};
+use aria_kit::transcription::ends_sentence as closes_sentence;
 
 const SPAN_GAP_SAMPLES: u64 = canonical_samples(Duration::from_millis(400));
 const SHORT_PAUSE_SAMPLES: u64 = canonical_samples(Duration::from_millis(300));
@@ -336,21 +336,6 @@ impl<'a> QuieterSpans<'a> {
             .sum();
         dropped_samples >= POSTURE_SHIFT_MIN_SAMPLES && dropped_samples > kept_samples * 2
     }
-}
-
-pub(super) fn join_words(words: &[(&str, Range<u64>)], kept: &[usize]) -> String {
-    let mut out = String::new();
-    for &idx in kept {
-        let word = words[idx].0;
-        if let (Some(last), Some(first)) = (out.chars().next_back(), word.chars().next())
-            && !unspaced_script(last)
-            && !unspaced_script(first)
-        {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    out
 }
 
 fn valid_spans(words: &[(&str, Range<u64>)]) -> bool {
@@ -987,17 +972,5 @@ mod tests {
                 .is_none()
         );
         assert_eq!(embedder.calls, 0);
-    }
-
-    #[test]
-    fn joining_kept_words_omits_spaces_between_unspaced_scripts() {
-        let words = sequential_words(&[
-            ("今日は。", 8_000),
-            ("明日も", 8_000),
-            ("hello", 8_000),
-            ("world", 8_000),
-        ]);
-        assert_eq!(join_words(&words, &[0, 1]), "今日は。明日も");
-        assert_eq!(join_words(&words, &[2, 3]), "hello world");
     }
 }

@@ -1,7 +1,8 @@
-use super::super::Sources;
-use super::super::sentences::{SentenceBoundary, goes_on, without_closing_mark};
+use super::super::sentences::{RepeatEnd, SentenceBoundary, goes_on, without_closing_mark};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
-use super::correction::{CorrectionMode, PhraseEdges, Preceding};
+use super::super::{DroppedWords, Sources};
+use super::correction::{CorrectionMode, CutContext, PhraseEdges, Preceding};
+use super::repeats::{AfterText, Scan, StreamedRepeats, Unscanned};
 use super::{VocabularyMatcher, letters, symbols};
 
 /// A segment that would defer more words than this types them, which bounds
@@ -13,8 +14,8 @@ pub(super) const MAX_DEFERRED_WORDS: usize = 8;
 /// them: a spoken symbol it may join, a number it may go on, a name it may
 /// complete, a fragment it may merge into a listed word, a quoted
 /// assignment its closing quote may complete, letters that may still spell
-/// an acronym or a suffix, or the parts of a name that may still reach a
-/// suffix.
+/// an acronym or a suffix, the parts of a name that may still reach a
+/// suffix, or words that may start over the ones before them.
 ///
 /// Streaming can split "user underscore id", "twenty one" or "aria hyphen
 /// kit" across segments. Correct what [`defer`](Self::defer) releases with
@@ -26,6 +27,8 @@ pub(super) const MAX_DEFERRED_WORDS: usize = 8;
 ///   which of its words more speech may still change, and which spans a cut
 ///   must not split. A step defers its words as it claims them or in
 ///   `Step::defer`, and the hold follows it.
+/// - [`StreamedRepeats`] drops words said again before any step reads them,
+///   and defers the ones more speech may show to repeat.
 /// - The vocabulary defers the start of a name typed in its own spelling.
 /// - `DeferredWords` holds the deferred words a segment ends on, at most
 ///   `MAX_DEFERRED_WORDS`, and releases them ahead of the next segment.
@@ -36,6 +39,7 @@ pub(super) const MAX_DEFERRED_WORDS: usize = 8;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct DeferredWords {
     deferred: Option<Deferred>,
+    repeats: StreamedRepeats,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +49,9 @@ struct Deferred {
     phrase_prefix: usize,
     /// How the decode heard the word before the first deferred word.
     boundary_before: SentenceBoundary,
+    /// Bytes at the start already scanned for repeats.
+    scanned: usize,
+    waits_through_pause: bool,
     sources: Sources,
 }
 
@@ -54,6 +61,7 @@ impl Deferred {
             text: self.words,
             phrase_edges: PhraseEdges::prefix(self.phrase_prefix),
             boundary_before: self.boundary_before,
+            repeat_end: None,
             sources: self.sources,
         }
     }
@@ -67,15 +75,23 @@ pub(super) struct Undeferred {
     /// How the decode heard the word before `text`. Words deferred from an
     /// earlier segment keep that segment's reading.
     pub(super) boundary_before: SentenceBoundary,
+    /// How a dropped repeat of the last word typed ended. That word now owes
+    /// the same ending.
+    pub(super) repeat_end: Option<RepeatEnd>,
     pub(super) sources: Sources,
 }
 
 impl DeferredWords {
+    pub(super) fn record_dropped(&mut self, dropped_words: DroppedWords) {
+        self.repeats.record_dropped(dropped_words);
+    }
+
     /// Releases the deferred words and `text`, minus the words at its end that
     /// the next segment may still change. The steps of
-    /// [`VocabularyMatcher::correct_spoken`] say which those are: each defers its
-    /// own words. The deferred words keep their closing mark unless
-    /// `boundary_before` says the sentence goes on.
+    /// [`VocabularyMatcher::correct_spoken`] and [`StreamedRepeats`] say which
+    /// those are: each defers its own words. Repeats drop first. The deferred
+    /// words keep their closing mark unless `boundary_before` says the
+    /// sentence goes on.
     ///
     /// `before` gives what the released text is typed after, from whether
     /// a sentence ended before it. The steps read the text after it, as
@@ -90,24 +106,59 @@ impl DeferredWords {
         vocabulary: &VocabularyMatcher,
         before: impl FnOnce(SentenceBoundary) -> Preceding<'t>,
     ) -> Undeferred {
+        if mode.drops_repeats() {
+            self.repeats
+                .record_boundary(boundary_before, self.is_deferring());
+        }
         // A segment with no words, as when it was all fillers, changes nothing deferred.
         if text.trim().is_empty() {
             return Undeferred {
                 text: String::new(),
                 phrase_edges: PhraseEdges::default(),
                 boundary_before,
+                repeat_end: None,
                 sources: Sources::default(),
             };
         }
-        let mut undeferred = self.release(text, sources, boundary_before, vocabulary);
+        let from = self
+            .deferred
+            .as_ref()
+            .map_or(0, |deferred| deferred.scanned);
+        let (mut undeferred, joined_at) = self.release(text, sources, boundary_before, vocabulary);
+        let unscanned = Unscanned {
+            from,
+            joined_at: Some(joined_at),
+        };
+        let scan = self.drop_repeats(&mut undeferred, unscanned, AfterText::MoreSpeech, mode);
+        let undeferred = self.keep_back(undeferred, scan, mode, vocabulary, before);
+        if mode.drops_repeats() {
+            self.repeats.record(&undeferred.text);
+        }
+        undeferred
+    }
+
+    fn keep_back<'t>(
+        &mut self,
+        mut undeferred: Undeferred,
+        scan: Option<Scan>,
+        mode: &CorrectionMode,
+        vocabulary: &VocabularyMatcher,
+        before: impl FnOnce(SentenceBoundary) -> Preceding<'t>,
+    ) -> Undeferred {
+        if undeferred.text.is_empty() {
+            return undeferred;
+        }
         let unmarked = without_closing_mark(&undeferred.text);
-        let before = before(undeferred.boundary_before);
+        let waits_from = scan.and_then(|scan| scan.waits_from);
         let from = vocabulary.spoken_deferred_from(
             unmarked,
-            before,
-            MAX_DEFERRED_WORDS,
-            mode,
-            undeferred.phrase_edges,
+            CutContext {
+                before: before(undeferred.boundary_before),
+                max_words: MAX_DEFERRED_WORDS,
+                mode,
+                edges: undeferred.phrase_edges,
+                waits_from,
+            },
         );
         let (rest, deferred) = undeferred.text.split_at(from);
         if from == unmarked.len() || deferred.split_whitespace().count() > MAX_DEFERRED_WORDS {
@@ -135,6 +186,8 @@ impl DeferredWords {
                 "" => undeferred.boundary_before,
                 rest => SentenceBoundary::after(rest),
             },
+            scanned: waits_from.map_or(deferred.len(), |waits_from| waits_from - from),
+            waits_through_pause: scan.is_some_and(|scan| scan.waits_through_pause),
             sources: deferred_sources,
         });
         undeferred.text.truncate(rest.len());
@@ -154,16 +207,30 @@ impl DeferredWords {
     }
 
     /// Releases the deferred words after a pause, unless they end on a named
-    /// slash or backslash, letters, or a filename whose case still depends
-    /// on whether the next word joins it.
+    /// slash or backslash, letters, a filename whose case still depends
+    /// on whether the next word joins it, or a word said twice that may be meant.
     /// Those wait for the next word, as "dot dot forward slash" waits to
-    /// type `../src` and "C I" waits to see if "think" follows.
+    /// type `../src`, "C I" waits to see if "think" follows, and "I know that
+    /// that" waits for "is".
+    ///
+    /// Unless a word said twice waits, nothing said after the pause counts as a
+    /// repeat of the words before it. By then the person may have moved the
+    /// caret or taken words back.
     #[must_use = "deferred words are owed to the transcript"]
     pub(super) fn release_paused(
         &mut self,
+        mode: &CorrectionMode,
         vocabulary: &VocabularyMatcher,
         typed: &str,
     ) -> Option<Undeferred> {
+        if self
+            .deferred
+            .as_ref()
+            .is_some_and(|deferred| deferred.waits_through_pause)
+        {
+            return None;
+        }
+        self.repeats.record_break();
         let waits = self.deferred.as_ref().is_some_and(|deferred| {
             let words = without_closing_mark(&deferred.words);
             symbols::ends_on_named_slash(words)
@@ -173,36 +240,73 @@ impl DeferredWords {
         if waits {
             return None;
         }
-        self.finish()
+        self.finish(mode)
     }
 
     /// Releases the deferred words once nothing follows.
     #[must_use = "deferred words are owed to the transcript"]
-    pub(super) fn finish(&mut self) -> Option<Undeferred> {
-        self.deferred.take().map(Deferred::into_undeferred)
+    pub(super) fn finish(&mut self, mode: &CorrectionMode) -> Option<Undeferred> {
+        let deferred = self.deferred.take()?;
+        let unscanned = Unscanned {
+            from: deferred.scanned,
+            joined_at: None,
+        };
+        let mut undeferred = deferred.into_undeferred();
+        self.drop_repeats(&mut undeferred, unscanned, AfterText::Nothing, mode);
+        if mode.drops_repeats() {
+            self.repeats.record(&undeferred.text);
+        }
+        Some(undeferred)
     }
 
-    pub(super) fn peek_finish(&self) -> Option<Undeferred> {
-        self.deferred.clone().map(Deferred::into_undeferred)
+    pub(super) fn peek_finish(&self, mode: &CorrectionMode) -> Option<Undeferred> {
+        self.is_deferring()
+            .then(|| self.clone().finish(mode))
+            .flatten()
+    }
+
+    fn drop_repeats(
+        &mut self,
+        undeferred: &mut Undeferred,
+        unscanned: Unscanned,
+        after: AfterText,
+        mode: &CorrectionMode,
+    ) -> Option<Scan> {
+        if !mode.drops_repeats() {
+            return None;
+        }
+        let scan = self.repeats.scan(&mut undeferred.text, unscanned, after);
+        if let Some(dropped) = scan.dropped {
+            undeferred.phrase_edges = undeferred.phrase_edges.after_drop(dropped.at);
+            undeferred.sources.merge();
+            undeferred.repeat_end = dropped.end;
+            if let Some(RepeatEnd::Mark(_)) = dropped.end {
+                undeferred.boundary_before = SentenceBoundary::Ended;
+            }
+        }
+        Some(scan)
     }
 
     /// The deferred words, then `text`. The result keeps the deferred words'
     /// sentence reading. The deferred words drop their closing mark when `text`
-    /// goes on with their sentence.
+    /// goes on with their sentence. Also returns the byte where `text` joined
+    /// them.
     fn release(
         &mut self,
         text: &str,
         sources: Sources,
         boundary_before: SentenceBoundary,
         vocabulary: &VocabularyMatcher,
-    ) -> Undeferred {
+    ) -> (Undeferred, usize) {
         let Some(deferred) = self.deferred.take() else {
-            return Undeferred {
+            let undeferred = Undeferred {
                 text: text.to_owned(),
                 phrase_edges: PhraseEdges::default(),
                 boundary_before,
+                repeat_end: None,
                 sources,
             };
+            return (undeferred, 0);
         };
         let words = if goes_on(boundary_before) {
             without_closing_mark(&deferred.words)
@@ -211,12 +315,14 @@ impl DeferredWords {
         };
         let mut joined_sources = deferred.sources;
         joined_sources.join(&sources);
-        Undeferred {
+        let undeferred = Undeferred {
             text: joined(words, text, vocabulary),
             phrase_edges: PhraseEdges::prefix(deferred.phrase_prefix.min(words.len())),
             boundary_before: deferred.boundary_before,
+            repeat_end: None,
             sources: joined_sources,
-        }
+        };
+        (undeferred, words.len())
     }
 }
 
@@ -265,6 +371,17 @@ mod tests {
         )
     }
 
+    fn cut(text: &str, max_words: usize, vocabulary: &VocabularyMatcher) -> usize {
+        let context = CutContext {
+            before: Preceding::Start,
+            max_words,
+            mode: &CorrectionMode::ENGLISH_COMMANDS,
+            edges: PhraseEdges::default(),
+            waits_from: None,
+        };
+        vocabulary.spoken_deferred_from(text, context)
+    }
+
     #[test]
     fn a_deferred_symbol_joins_the_word_typed_before_it() {
         let vocabulary = VocabularyMatcher::default();
@@ -301,7 +418,7 @@ mod tests {
         assert_eq!(corrected.text, "_id");
         // Type it with no space after "user".
         assert_eq!(corrected.attachment, Attachment::Joined);
-        assert!(words.finish().is_none());
+        assert!(words.finish(&CorrectionMode::ENGLISH_COMMANDS).is_none());
     }
 
     #[test]
@@ -362,7 +479,7 @@ mod tests {
             .text,
             "run d b two"
         );
-        assert!(words.finish().is_none());
+        assert!(words.finish(&CorrectionMode::ENGLISH_COMMANDS).is_none());
     }
 
     #[test]
@@ -374,7 +491,7 @@ mod tests {
             hold(&mut words, heard, SentenceBoundary::Unknown, &vocabulary).text,
             heard
         );
-        assert!(words.finish().is_none());
+        assert!(words.finish(&CorrectionMode::ENGLISH_COMMANDS).is_none());
     }
 
     #[test]
@@ -395,7 +512,13 @@ mod tests {
             hold(&mut words, "", SentenceBoundary::GoesOn, &vocabulary).text,
             ""
         );
-        assert_eq!(words.finish().unwrap().text, "twenty.");
+        assert_eq!(
+            words
+                .finish(&CorrectionMode::ENGLISH_COMMANDS)
+                .unwrap()
+                .text,
+            "twenty."
+        );
     }
 
     #[test]
@@ -468,12 +591,10 @@ mod tests {
     #[case::letters_that_spell_an_acronym("say T L D R", "say ")]
     #[case::a_lone_capital("so do I", "so do I")]
     fn each_step_says_which_words_it_defers(#[case] heard: &str, #[case] typed: &str) {
-        let from = VocabularyMatcher::default().spoken_deferred_from(
+        let from = cut(
             without_closing_mark(heard),
-            Preceding::Start,
             MAX_DEFERRED_WORDS,
-            &CorrectionMode::ENGLISH_COMMANDS,
-            PhraseEdges::default(),
+            &VocabularyMatcher::default(),
         );
         assert_eq!(&heard[..from.min(heard.len())], typed);
     }
@@ -489,7 +610,11 @@ mod tests {
             &vocabulary,
         );
         assert_eq!(typed.text, "open src");
-        assert!(words.release_paused(&vocabulary, &typed.text).is_none());
+        assert!(
+            words
+                .release_paused(&CorrectionMode::ENGLISH_COMMANDS, &vocabulary, &typed.text)
+                .is_none()
+        );
         let next = hold(&mut words, "main", SentenceBoundary::Unknown, &vocabulary);
         assert_eq!(next.text, "forward slash main");
 
@@ -502,7 +627,7 @@ mod tests {
         );
         assert_eq!(typed.text, "version");
         let released = words
-            .release_paused(&vocabulary, &typed.text)
+            .release_paused(&CorrectionMode::ENGLISH_COMMANDS, &vocabulary, &typed.text)
             .map(|undeferred| undeferred.text);
         assert_eq!(released.as_deref(), Some("two dot"));
         assert!(!words.is_deferring());
@@ -538,7 +663,11 @@ mod tests {
         let mut words = DeferredWords::default();
         let first = hold(&mut words, said, SentenceBoundary::Unknown, &vocabulary);
         assert_eq!(first.text, typed);
-        assert!(words.release_paused(&vocabulary, &first.text).is_none());
+        assert!(
+            words
+                .release_paused(&CorrectionMode::ENGLISH_COMMANDS, &vocabulary, &first.text)
+                .is_none()
+        );
         let next = hold(
             &mut words,
             after_the_pause,
@@ -552,13 +681,7 @@ mod tests {
     fn a_name_start_past_the_word_bound_is_typed_and_a_shorter_one_deferred() {
         let vocabulary = VocabularyMatcher::new(["a-b-c-d-e-f", "b-c", "d-e-g"]).unwrap();
         let heard = "x a dash b dash c dash d dash e";
-        let from = vocabulary.spoken_deferred_from(
-            heard,
-            Preceding::Start,
-            MAX_DEFERRED_WORDS,
-            &CorrectionMode::ENGLISH_COMMANDS,
-            PhraseEdges::default(),
-        );
+        let from = cut(heard, MAX_DEFERRED_WORDS, &vocabulary);
         assert_eq!(&heard[..from], "x a dash b dash c dash ");
     }
 
@@ -572,13 +695,7 @@ mod tests {
     #[case::ends_on_a_multibyte_letter("open café", "open café")]
     fn a_segment_holds_the_start_of_a_spelled_name(#[case] heard: &str, #[case] typed: &str) {
         let vocabulary = names();
-        let from = vocabulary.spoken_deferred_from(
-            heard,
-            Preceding::Start,
-            MAX_DEFERRED_WORDS,
-            &CorrectionMode::ENGLISH_COMMANDS,
-            PhraseEdges::default(),
-        );
+        let from = cut(heard, MAX_DEFERRED_WORDS, &vocabulary);
         assert_eq!(&heard[..from], typed);
     }
 
@@ -596,7 +713,7 @@ mod tests {
             .text,
             "visit new york"
         );
-        assert!(words.finish().is_none());
+        assert!(words.finish(&CorrectionMode::ENGLISH_COMMANDS).is_none());
     }
 
     #[test]
@@ -608,7 +725,7 @@ mod tests {
             hold(&mut words, nine, SentenceBoundary::Unknown, &vocabulary).text,
             nine
         );
-        assert!(words.finish().is_none());
+        assert!(words.finish(&CorrectionMode::ENGLISH_COMMANDS).is_none());
         let eight = "one two three four five six seven eight";
         assert_eq!(
             hold(&mut words, eight, SentenceBoundary::Unknown, &vocabulary).text,
@@ -620,23 +737,8 @@ mod tests {
     fn deferring_stops_once_a_hold_would_type_the_words() {
         let vocabulary = crowded();
         let forms = "cd tilde dot tilde dot tilde dot tilde dot tilde dot tilde";
-        assert_eq!(
-            vocabulary.spoken_deferred_from(
-                forms,
-                Preceding::Start,
-                usize::MAX,
-                &CorrectionMode::ENGLISH_COMMANDS,
-                PhraseEdges::default()
-            ),
-            "cd ".len()
-        );
-        let from = vocabulary.spoken_deferred_from(
-            forms,
-            Preceding::Start,
-            2,
-            &CorrectionMode::ENGLISH_COMMANDS,
-            PhraseEdges::default(),
-        );
+        assert_eq!(cut(forms, usize::MAX, &vocabulary), "cd ".len());
+        let from = cut(forms, 2, &vocabulary);
         assert!(from > "cd ".len() && forms[from..].split_whitespace().count() > 2);
     }
 }

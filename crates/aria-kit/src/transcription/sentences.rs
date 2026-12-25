@@ -47,6 +47,9 @@ pub enum HeardBoundary {
     Unknown,
     /// The sentence before goes on into the segment.
     GoesOn,
+    /// As [`GoesOn`](Self::GoesOn), after a comma. It names no word, since a
+    /// comma read on the wrong word only keeps a repeat.
+    GoesOnAfterComma,
     /// A sentence ended, and the decode wrote no mark there, or none known
     /// to be on a word that went out.
     Ended,
@@ -63,6 +66,9 @@ pub enum SentenceBoundary {
     Unknown,
     /// The sentence before goes on into the text.
     GoesOn,
+    /// As [`GoesOn`](Self::GoesOn), after a comma, so words said again there
+    /// may be meant: "if you do, do it today".
+    GoesOnAfterComma,
     /// A sentence ended, with no mark to type there.
     Ended,
     /// A sentence ended on the last word typed, which this mark closes.
@@ -134,16 +140,6 @@ impl std::fmt::Debug for MarkedWord {
     }
 }
 
-impl From<Option<bool>> for HeardBoundary {
-    fn from(ended: Option<bool>) -> Self {
-        match ended {
-            None => Self::Unknown,
-            Some(false) => Self::GoesOn,
-            Some(true) => Self::Ended,
-        }
-    }
-}
-
 impl HeardBoundary {
     /// How a decode that wrote `text` before a segment heard the boundary:
     /// ended by the one mark that closes `text`, and going on after a mark
@@ -151,6 +147,7 @@ impl HeardBoundary {
     pub(crate) fn after(text: &str) -> Self {
         match closing(text) {
             Some((word, mark)) => Self::Marked(MarkedWord::new(word, mark)),
+            None if text.ends_with(',') => Self::GoesOnAfterComma,
             None => Self::GoesOn,
         }
     }
@@ -160,7 +157,7 @@ impl HeardBoundary {
     pub fn ended(&self) -> Option<bool> {
         match self {
             Self::Unknown => None,
-            Self::GoesOn => Some(false),
+            Self::GoesOn | Self::GoesOnAfterComma => Some(false),
             Self::Ended | Self::Marked(_) => Some(true),
         }
     }
@@ -168,7 +165,7 @@ impl HeardBoundary {
     pub fn marked_word(&self) -> Option<&MarkedWord> {
         match self {
             Self::Marked(marked) => Some(marked),
-            Self::Unknown | Self::GoesOn | Self::Ended => None,
+            Self::Unknown | Self::GoesOn | Self::GoesOnAfterComma | Self::Ended => None,
         }
     }
 
@@ -186,6 +183,7 @@ impl HeardBoundary {
         match self {
             Self::Unknown => SentenceBoundary::Unknown,
             Self::GoesOn => SentenceBoundary::GoesOn,
+            Self::GoesOnAfterComma => SentenceBoundary::GoesOnAfterComma,
             Self::Marked(marked) if marked.is(last_word) => SentenceBoundary::Marked(marked.mark),
             Self::Ended | Self::Marked(_) => SentenceBoundary::Ended,
         }
@@ -196,6 +194,7 @@ impl SentenceBoundary {
     pub(crate) fn after(text: &str) -> Self {
         match closing(text) {
             Some((_, mark)) => Self::Marked(mark),
+            None if text.ends_with(',') => Self::GoesOnAfterComma,
             None => Self::GoesOn,
         }
     }
@@ -216,6 +215,35 @@ fn closing(text: &str) -> Option<(&str, ClosingMark)> {
     closes.then_some((word, mark))
 }
 
+/// How a dropped repeat of the last word typed ended: "it." after "send it".
+/// A hyphen counts as bare. Any other mark, as in "it...", can't move to a
+/// word already typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepeatEnd {
+    Bare,
+    Comma,
+    Mark(ClosingMark),
+}
+
+impl RepeatEnd {
+    pub(crate) fn of(word: &str) -> Option<Self> {
+        match closing(word) {
+            Some((_, mark)) => Some(Self::Mark(mark)),
+            None if word.ends_with(',') => Some(Self::Comma),
+            None if word.ends_with(|c: char| c.is_ascii_punctuation() && c != '-') => None,
+            None => Some(Self::Bare),
+        }
+    }
+
+    pub(crate) fn as_char(self) -> Option<char> {
+        match self {
+            Self::Bare => None,
+            Self::Comma => Some(','),
+            Self::Mark(mark) => Some(mark.as_char()),
+        }
+    }
+}
+
 /// What the last segment's end owes the next segment.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Owed {
@@ -227,12 +255,14 @@ enum Owed {
     /// It ended on a bare word, so a mark the recognizer adds after that
     /// word was typed belongs here.
     LateMark,
+    /// The comma of a dropped repeat of its last word.
+    Comma,
 }
 
 /// One segment's text, ready to type after the text before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Punctuated {
-    /// Opens with the mark the segment before held back.
+    /// Opens with the mark owed to the text before it, if any.
     pub text: String,
     /// Type `text` with this. With [`Ending::MarkDeferred`], type nothing
     /// after `text`, so the deferred mark can still attach.
@@ -244,9 +274,10 @@ const ABBREVIATIONS: [&str; 2] = ["etc", "vs"];
 
 impl SentenceEnds {
     /// Returns `text` to type after the segment before, its own closing
-    /// mark held back. [`SentenceBoundary::GoesOn`] drops the mark that
-    /// segment owes; anything else opens `text` with it. A segment that
-    /// ended on a bare word owes the mark an ended reading carries.
+    /// mark held back. A sentence that goes on drops the mark that segment
+    /// owes. Otherwise, the mark opens `text`. A segment that ended on a bare
+    /// word owes the mark an ended reading carries. The comma of a dropped
+    /// repeat opens `text` unless that mark replaces it.
     /// `attachment` is `text`'s own, as [`Corrected`](super::Corrected)
     /// gives it. It drops when a mark opens `text`.
     #[must_use = "the deferred ending is owed to the previous segment"]
@@ -257,16 +288,17 @@ impl SentenceEnds {
         before: SentenceBoundary,
     ) -> Punctuated {
         let mark = match (std::mem::take(&mut self.owed), before) {
-            (Owed::Mark(mark), before) if !goes_on(before) => Some(mark),
-            (Owed::LateMark, SentenceBoundary::Marked(mark))
+            (Owed::Mark(mark), before) if !goes_on(before) => Some(mark.as_char()),
+            (Owed::LateMark | Owed::Comma, SentenceBoundary::Marked(mark))
                 if text.starts_with(spaced_word_char) =>
             {
-                Some(mark)
+                Some(mark.as_char())
             }
+            (Owed::Comma, _) => Some(','),
             _ => None,
         };
         let (mut text, lead) = match mark {
-            Some(mark) => (format!("{} {text}", mark.as_char()), Lead::DeferredEnding),
+            Some(mark) => (format!("{mark} {text}"), Lead::DeferredEnding),
             None => (text.to_owned(), Lead::Own),
         };
         let ending = match closing(&text) {
@@ -292,6 +324,19 @@ impl SentenceEnds {
         }
     }
 
+    /// Makes the last word typed owe the end of its dropped repeat, unless it
+    /// ended on a mark or symbol of its own. The repeat was heard later, so its
+    /// end replaces a mark still owed: "send it.", then "it?".
+    pub(crate) fn end_last_word(&mut self, end: RepeatEnd) {
+        if self.owed != Owed::Nothing {
+            self.owed = match end {
+                RepeatEnd::Bare => Owed::LateMark,
+                RepeatEnd::Comma => Owed::Comma,
+                RepeatEnd::Mark(mark) => Owed::Mark(mark),
+            };
+        }
+    }
+
     fn is_deferring(&self) -> bool {
         matches!(self.owed, Owed::Mark(_))
     }
@@ -301,16 +346,16 @@ impl SentenceEnds {
     pub(crate) fn reads_on(&self, before: SentenceBoundary) -> bool {
         match before {
             SentenceBoundary::Unknown => !self.is_deferring(),
-            SentenceBoundary::GoesOn => true,
+            SentenceBoundary::GoesOn | SentenceBoundary::GoesOnAfterComma => true,
             SentenceBoundary::Ended | SentenceBoundary::Marked(_) => false,
         }
     }
 
-    /// The mark the last segment owes, once nothing follows it.
+    /// The closing mark the last segment owes, once nothing follows it.
     pub fn finish(&mut self) -> Option<String> {
         match std::mem::take(&mut self.owed) {
             Owed::Mark(mark) => Some(mark.as_char().into()),
-            Owed::Nothing | Owed::LateMark => None,
+            Owed::Nothing | Owed::LateMark | Owed::Comma => None,
         }
     }
 }
@@ -319,7 +364,10 @@ impl SentenceEnds {
 /// so that sentence's closing mark drops. Only a reading says so: without
 /// one, the mark stays as the recognizer wrote it.
 pub(crate) fn goes_on(before: SentenceBoundary) -> bool {
-    before == SentenceBoundary::GoesOn
+    matches!(
+        before,
+        SentenceBoundary::GoesOn | SentenceBoundary::GoesOnAfterComma
+    )
 }
 
 /// A letter or digit of a script written with spaces between words, the
@@ -349,7 +397,7 @@ pub fn without_owed_mark(text: &str, lead: Lead) -> &str {
     match lead {
         Lead::Own => text,
         Lead::DeferredEnding => text
-            .strip_prefix(['.', '?', '!'])
+            .strip_prefix(['.', '?', '!', ','])
             .map_or(text, str::trim_start),
     }
 }

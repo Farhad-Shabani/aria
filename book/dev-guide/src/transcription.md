@@ -72,7 +72,7 @@ Now “aria dash stt” comes out as `aria-stt`, and “cargo dot toml” as
 | Layer | Does |
 |---|---|
 | [`RemoveHesitations`](https://docs.rs/aria-kit/latest/aria_kit/transcription/layer/struct.RemoveHesitations.html) | Drops English fillers, such as “um” and “uh” |
-| [`RemoveRepeats`](https://docs.rs/aria-kit/latest/aria_kit/transcription/layer/struct.RemoveRepeats.html) | Drops consecutive repeats in English. Add after `RemoveHesitations` |
+| [`RemoveRepeats`](https://docs.rs/aria-kit/latest/aria_kit/transcription/layer/struct.RemoveRepeats.html) | Drops accidental repeats in English. Add after `RemoveHesitations` |
 | [`Backtrack`](https://docs.rs/aria-kit/latest/aria_kit/transcription/layer/struct.Backtrack.html) | Applies English self-corrections: “at 3, actually 4” → “at 4” |
 | `VocabularyMatcher` | Writes your names, as you list them |
 

@@ -139,7 +139,8 @@ message Settings {
   bool return_sends = 25;
   // Runs the cleanups turned on below. Off, none of them runs.
   bool cleanup_enabled = 22;
-  // With cleanup on and English selected, drops "um", "uh" and repeated words.
+  // With cleanup on and English selected, drops "um", "uh" and words
+  // repeated by accident.
   bool cleanup_fillers = 23;
   // With cleanup on and English selected, applies a spoken self-correction
   // when delivery waits for recording to stop.

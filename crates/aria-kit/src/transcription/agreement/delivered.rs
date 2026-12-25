@@ -89,7 +89,7 @@ impl Delivered {
         let Some(last) = words.last() else {
             return;
         };
-        if *before == HeardBoundary::GoesOn
+        if before.ended() == Some(false)
             && let Some(prior) = self.words.last_mut()
         {
             prior.text.truncate(without_closing_mark(&prior.text).len());
@@ -157,7 +157,7 @@ impl Delivered {
     /// matches this buffer's delivered words in place.
     pub(super) fn boundary_before(&self, before: &[Word]) -> Option<HeardBoundary> {
         let boundary = HeardBoundary::after(&before.last()?.text);
-        if boundary == HeardBoundary::GoesOn {
+        if boundary.ended() == Some(false) {
             return Some(boundary);
         }
         let own = self.own();

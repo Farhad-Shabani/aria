@@ -163,6 +163,7 @@ fn a_short_similarity_peak_cannot_promote_a_continuing_other_voice() {
         voices
             .timeline
             .admitted_audio(&audio(&[(OTHER_LEVEL, 6.0)]), 0)
+            .samples
             .is_empty()
     );
 }
@@ -316,6 +317,7 @@ fn verifier_failure_is_an_error_instead_of_terminal_optimism() {
         voices
             .timeline
             .admitted_audio(&audio(&[(OTHER_LEVEL, 5.0)]), 0)
+            .samples
             .is_empty()
     );
 }
@@ -338,7 +340,7 @@ fn terminal_weak_scores_admit_short_speech_without_owner_provenance() {
             voices.finish();
         }
         assert_eq!(voices.timeline.speaking(), Some(Speaker::Unverified));
-        assert_eq!(voices.timeline.admitted_audio(&stream, 0), stream);
+        assert_eq!(voices.timeline.admitted_audio(&stream, 0).samples, stream);
         assert_eq!(voices.timeline.owner_name(), None);
         assert!(!voices.timeline.admitted_is_owner());
         assert!(voices.open.is_none());
@@ -356,7 +358,13 @@ fn terminal_weak_scores_do_not_erase_an_earlier_low_score() {
     voices.push(&audio(&[(OWN_LEVEL, 0.5)])).unwrap();
     voices.finish();
     assert_eq!(voices.timeline.speaking(), Some(Speaker::Other(None)));
-    assert!(voices.timeline.admitted_audio(&stream, 0).is_empty());
+    assert!(
+        voices
+            .timeline
+            .admitted_audio(&stream, 0)
+            .samples
+            .is_empty()
+    );
 }
 
 #[test]
@@ -453,7 +461,13 @@ fn terminal_weak_scores_do_not_admit_an_enrolled_guest() {
         voices.timeline.speaking(),
         Some(Speaker::Other(_))
     ));
-    assert!(voices.timeline.admitted_audio(&stream, 0).is_empty());
+    assert!(
+        voices
+            .timeline
+            .admitted_audio(&stream, 0)
+            .samples
+            .is_empty()
+    );
 }
 
 #[test]
@@ -465,7 +479,13 @@ fn terminal_weak_scores_do_not_include_a_nonfinite_cosine() {
     voices.push(&stream).unwrap();
     voices.finish();
     assert_eq!(voices.timeline.speaking(), Some(Speaker::Other(None)));
-    assert!(voices.timeline.admitted_audio(&stream, 0).is_empty());
+    assert!(
+        voices
+            .timeline
+            .admitted_audio(&stream, 0)
+            .samples
+            .is_empty()
+    );
 }
 
 #[test]
@@ -479,7 +499,7 @@ fn unscorable_speech_is_admitted_without_claiming_a_name() {
         voices.finish();
         assert_eq!(judgments(&voices), [Judgment::Unverified]);
         assert_eq!(
-            voices.timeline.admitted_audio(&stream, 0).len(),
+            voices.timeline.admitted_audio(&stream, 0).samples.len(),
             stream.len()
         );
         assert_eq!(voices.timeline.admission(&seconds(0.0, 0.25)), Some(true));
@@ -617,10 +637,22 @@ fn a_late_detector_failure_invalidates_owner_audio() {
     let mut voices = models.listen(FailsAfterOwner(0), 0);
     let stream = audio(&[(OWN_LEVEL, 1.0)]);
     voices.push(&stream).unwrap();
-    assert!(!voices.timeline.admitted_audio(&stream, 0).is_empty());
+    assert!(
+        !voices
+            .timeline
+            .admitted_audio(&stream, 0)
+            .samples
+            .is_empty()
+    );
     assert!(voices.push(&[OWN_LEVEL; 160]).is_err());
     voices.finish();
-    assert!(voices.timeline.admitted_audio(&stream, 0).is_empty());
+    assert!(
+        voices
+            .timeline
+            .admitted_audio(&stream, 0)
+            .samples
+            .is_empty()
+    );
 }
 
 #[test]
@@ -646,11 +678,23 @@ fn embedding_failures_invalidate_admission_after_an_owner_passes() {
     let mut voices = models.listen(Loud, 0);
     let stream = audio(&[(OWN_LEVEL, 1.0), (OTHER_LEVEL, 2.0)]);
     voices.push(&stream[..SECOND]).unwrap();
-    assert!(!voices.timeline.admitted_audio(&stream, 0).is_empty());
+    assert!(
+        !voices
+            .timeline
+            .admitted_audio(&stream, 0)
+            .samples
+            .is_empty()
+    );
     voices.push(&stream[SECOND..]).unwrap();
     voices.finish();
     assert!(voices.timeline.is_broken());
-    assert!(voices.timeline.admitted_audio(&stream, 0).is_empty());
+    assert!(
+        voices
+            .timeline
+            .admitted_audio(&stream, 0)
+            .samples
+            .is_empty()
+    );
     assert_eq!(voices.timeline.speaker(&seconds(0.0, 1.0)), None);
     assert_eq!(voices.timeline.speaking(), None);
     assert_eq!(voices.timeline.owner_name(), None);

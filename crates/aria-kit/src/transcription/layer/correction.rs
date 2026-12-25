@@ -4,7 +4,10 @@ use crate::cancel::CancelToken;
 
 use super::super::{Attachment, Language};
 use super::claim::{Claimed, Place};
-use super::{Layer, TranscriptionError, VocabularyMatcher, check_cancelled, check_size, numbers};
+use super::{
+    Layer, RemoveRepeats, TranscriptionError, VocabularyMatcher, check_cancelled, check_size,
+    numbers,
+};
 use super::{built_in_words, letters, symbols};
 
 /// Joins the words around a spoken symbol, as in "user underscore id" →
@@ -61,13 +64,23 @@ pub enum Writing {
 pub(super) struct CorrectionMode {
     pub(super) writing: Writing,
     pub(super) language: Language,
+    asked_to_drop_repeats: bool,
 }
 
 impl CorrectionMode {
     pub(super) const ENGLISH_COMMANDS: Self = Self {
         writing: Writing::Commands,
         language: Language::ENGLISH,
+        asked_to_drop_repeats: false,
     };
+
+    pub(super) fn drop_repeats(&mut self) {
+        self.asked_to_drop_repeats = true;
+    }
+
+    pub(super) fn drops_repeats(&self) -> bool {
+        self.asked_to_drop_repeats && RemoveRepeats.understands(&self.language)
+    }
 }
 
 /// Dictated text as corrected.
@@ -130,6 +143,10 @@ impl PhraseEdges {
         }
     }
 
+    pub(super) fn after_drop(self, at: usize) -> Self {
+        Self::prefix(self.prefix_end.min(at))
+    }
+
     fn spans(
         self,
         text: &str,
@@ -167,6 +184,18 @@ impl PhraseEdges {
         }
         (left, right_end)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CutContext<'a> {
+    /// What the text is typed after, so the cut reads a symbol that opens it
+    /// as [`VocabularyMatcher::correct_spoken_after`] will.
+    pub(super) before: Preceding<'a>,
+    /// The cut stops moving once more words than this are deferred.
+    pub(super) max_words: usize,
+    pub(super) mode: &'a CorrectionMode,
+    pub(super) edges: PhraseEdges,
+    pub(super) waits_from: Option<usize>,
 }
 
 /// The steps of [`VocabularyMatcher::correct_spoken`], in order.
@@ -441,46 +470,39 @@ impl VocabularyMatcher {
     }
 
     /// Where the words at the end of dictated `text` that more speech may
-    /// still change begin: the text's length when none may. This is what
-    /// [`DeferredWords`](super::DeferredWords) holds.
-    ///
-    /// `before` is what [`Self::correct_spoken_after`] will type the words
-    /// after, so the hold reads a symbol that opens them as that correction
-    /// will.
+    /// still change begin: the text's length when none may.
+    /// [`DeferredWords`](super::deferred::DeferredWords) keeps them.
     ///
     /// Only the steps before the first join claim, because more speech may
     /// still undo a join. Next, the vocabulary defers a name the text ends
     /// partway through. Then every step defers more words until the cut
-    /// stays put, or until more than `max_words` are deferred, which a hold
-    /// types rather than holds.
-    pub(super) fn spoken_deferred_from(
-        &self,
-        text: &str,
-        before: Preceding<'_>,
-        max_words: usize,
-        mode: &CorrectionMode,
-        edges: PhraseEdges,
-    ) -> usize {
-        let (typed, _) = before.read();
+    /// stays put, or until more than `max_words` are deferred.
+    pub(super) fn spoken_deferred_from(&self, text: &str, context: CutContext<'_>) -> usize {
+        let (typed, _) = context.before.read();
         let Some(typed) = typed else {
-            return self.deferred_from(text, 0, before, max_words, mode, edges);
+            return self.deferred_from(text, 0, context);
         };
         let read = format!("{typed} {text}");
-        let from = self.deferred_from(&read, typed.len(), before, max_words, mode, edges);
-        from.saturating_sub(typed.len() + 1)
+        let offset = typed.len() + 1;
+        let waits_from = context.waits_from.map(|at| offset + at);
+        let context = CutContext {
+            waits_from,
+            ..context
+        };
+        self.deferred_from(&read, typed.len(), context)
+            .saturating_sub(offset)
     }
 
     /// [`Self::spoken_deferred_from`] for `text` whose first
     /// `typed_len` bytes are a word already typed.
-    fn deferred_from(
-        &self,
-        text: &str,
-        typed_len: usize,
-        before: Preceding<'_>,
-        max_words: usize,
-        mode: &CorrectionMode,
-        edges: PhraseEdges,
-    ) -> usize {
+    fn deferred_from(&self, text: &str, typed_len: usize, context: CutContext<'_>) -> usize {
+        let CutContext {
+            before,
+            max_words,
+            mode,
+            edges,
+            waits_from,
+        } = context;
         let unjoined = || steps(&mode.language).take_while(|step| !step.joins());
         let phrases = edges.spans(text, typed_len, self);
         let reading = JoinContext {
@@ -494,9 +516,13 @@ impl VocabularyMatcher {
         let mut claimed = self.claimed_spoken(text, typed_len, |claimed| {
             claim_each(unjoined(), text, reading, claimed);
         });
-        // Outside the loop: where a name starts doesn't move with the cut.
+        // Outside the loop: where a name or a repeat starts doesn't move with
+        // the cut.
         super::vocabulary::defer_unclosed_assignment(text, typed_len, max_words, &mut claimed);
         self.defer_waiting_names(text, typed_len, max_words, &mut claimed);
+        if let Some(waits_from) = waits_from {
+            claimed.defer_claims_at(waits_from);
+        }
         loop {
             let from = claimed.deferred_from();
             // The words before the cut type as their own text, so a step may

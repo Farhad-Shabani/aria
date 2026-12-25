@@ -499,7 +499,8 @@ public nonisolated struct Aria_Daemon_V1_Settings: @unchecked Sendable {
     set {_uniqueStorage()._cleanupEnabled = newValue}
   }
 
-  /// With cleanup on and English selected, drops "um", "uh" and repeated words.
+  /// With cleanup on and English selected, drops "um", "uh" and words
+  /// repeated by accident.
   public var cleanupFillers: Bool {
     get {_storage._cleanupFillers}
     set {_uniqueStorage()._cleanupFillers = newValue}

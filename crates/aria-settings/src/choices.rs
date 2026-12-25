@@ -30,7 +30,7 @@ pub struct Settings {
     pub own_voice_only: bool,
     /// Lets the cleanups below run.
     pub cleanup_enabled: bool,
-    /// Drops fillers and doubled words with cleanup on and English selected.
+    /// With cleanup on and English selected, drops hesitations and words repeated by accident.
     pub cleanup_fillers: bool,
     /// Applies a spoken self-correction with cleanup on and English selected.
     pub cleanup_backtrack: bool,

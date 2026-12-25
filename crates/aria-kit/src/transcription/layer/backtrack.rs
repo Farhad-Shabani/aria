@@ -352,6 +352,7 @@ mod tests {
             "at 3, actually 4 tomorrow",
             "to Ali actually Sara",
             "to Ali actually from Sara",
+            "we moved on, actually on Monday",
             "to Ali Reza actually to Sara",
             "to Ali actually to Sara Khan",
             "at three actually four",

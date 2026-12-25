@@ -8,7 +8,7 @@ use crate::primitives::error_chain;
 use super::layer::{
     SpokenParts, SpokenWords, WrittenNumber, split_number_start, trailing_number_start,
 };
-use super::sentences::{HeardBoundary, ends_sentence, without_closing_mark};
+use super::sentences::{HeardBoundary, without_closing_mark};
 use super::{
     ChunkStep, Horizon, Hypothesis, Ordinals, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
     TranscriptSegment, TranscriptUpdate, TranscriptionError, check_cancelled,
@@ -1454,9 +1454,9 @@ impl Agreement {
         if let Some(lookback) = &mut self.lookback {
             // The word before the cut went out in an earlier decode, so a
             // mark written on it here is not known to be on that word.
-            lookback.boundary_at_cut = buffer_words.checked_sub(1).map(|before| {
-                HeardBoundary::from(Some(ends_sentence(&decoded.words()[before].text)))
-            });
+            lookback.boundary_at_cut = buffer_words
+                .checked_sub(1)
+                .map(|before| HeardBoundary::after(&decoded.words()[before].text).unmarked());
         }
         decoded.drain_prefix(buffer_words);
         Ok(decoded)

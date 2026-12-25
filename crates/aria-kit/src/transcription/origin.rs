@@ -127,6 +127,16 @@ impl Sources {
     #[inline]
     pub(crate) fn join(&mut self, _: &Self) {}
 
+    /// Words dropped from the text, so no source pairs with one word.
+    #[cfg(feature = "latency-bench")]
+    pub(crate) fn merge(&mut self) {
+        self.pairing = Pairing::Merged;
+    }
+
+    #[cfg(not(feature = "latency-bench"))]
+    #[inline]
+    pub(crate) fn merge(&mut self) {}
+
     /// Without a one-to-one mapping, either side can depend on any source. Keep
     /// all sources on both sides.
     #[cfg(feature = "latency-bench")]

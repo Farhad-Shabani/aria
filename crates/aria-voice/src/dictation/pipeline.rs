@@ -7,12 +7,14 @@ use aria_kit::cancel::CancelToken;
 #[cfg(feature = "latency-bench")]
 use aria_kit::marks;
 use aria_kit::segmentation::Segmenter;
-use aria_kit::speaker::{Admission, Embedder, Gate, Released, Speaker, Timeline, TurnFeed};
+use aria_kit::speaker::{
+    Admission, Embedder, Gate, KeptAudio, Released, Speaker, Timeline, TurnFeed,
+};
 use aria_kit::transcription::Heard;
 use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::{
-    Attachment, FavoredWords, SegmentCorrector, Sourced, SourcedEnd, Spacing, Writing,
-    check_cancelled,
+    Attachment, DroppedWords, FavoredWords, SegmentCorrector, Sourced, SourcedEnd, Spacing,
+    Writing, check_cancelled,
 };
 use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
 
@@ -37,8 +39,8 @@ use aria_settings::StreamingSupport;
 use aria_speaker::wespeaker::WeSpeaker;
 
 use super::preview::{Ghost, Preview, caption_suffix};
-use super::primary_speaker::{self, QuieterSpans};
-use super::rewrites::{self, CorrectedTranscript, CorrectionSettings};
+use super::primary_speaker::QuieterSpans;
+use super::rewrites::{self, CorrectedTranscript, CorrectionSettings, KeptText};
 use super::unvoiced::has_unvoiced_speech;
 use super::{
     Backlog, CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
@@ -231,7 +233,7 @@ impl<V: VoiceActivityDetector, E: Embedder, G: Segmenter> Listening<V, E, G> {
 
 struct CompleteDecode {
     segments: Vec<Heard>,
-    transcript: Transcript,
+    text: KeptText,
     served_by: Option<&'static str>,
 }
 
@@ -462,24 +464,21 @@ where
         }
         self.transcription.favor(favored, cancel)?;
         let mut operation = self.transcription.start_with(language, cancel)?;
-        let (transcript, served_by) = match heard {
+        let (text, served_by) = match heard {
             Some((Some(timeline), utterances)) => {
                 let decoded = self.filtered_complete(
                     recording, &timeline, utterances, operation, language, cancel,
                 )?;
-                (decoded.transcript, decoded.served_by)
+                (decoded.text, decoded.served_by)
             }
             unfiltered => {
                 let served_by = operation.served_by();
                 let utterances = unfiltered.map(|(_, utterances)| utterances);
                 let transcript = decode_saved(&mut operation, recording, utterances, |_| Ok(()))?;
-                (transcript, served_by)
+                (transcript.into(), served_by)
             }
         };
-        Ok((
-            self.rewrites.finish(transcript, correction, cancel)?,
-            served_by,
-        ))
+        Ok((self.rewrites.finish(text, correction, cancel)?, served_by))
     }
 
     fn collect_completed(
@@ -514,7 +513,7 @@ where
         }
         Ok(CompleteDecode {
             segments,
-            transcript,
+            text: transcript.into(),
             served_by,
         })
     }
@@ -536,7 +535,7 @@ where
             .wholly_admitted(&source)
             .ok_or(DictationError::Speaker(TrackingError::Failed))?;
         let kept = timeline.admitted_audio(retained.samples(), source.start);
-        if kept.is_empty() {
+        if kept.samples.is_empty() {
             return Err(DictationError::NoSpeech);
         }
         // A delegated engine runs off this computer. The privacy guide promises
@@ -548,8 +547,7 @@ where
                 .ok_or(DictationError::Speaker(TrackingError::Failed))?;
             if !wholly_owner {
                 let owner = timeline.owner_audio(retained.samples(), source.start);
-                let mut gated = kept_recording(&owner)?;
-                return self.decode_admitted(operation, &mut gated, source);
+                return self.decode_kept(operation, &owner, source);
             }
         }
         let decoded = self.collect_completed(operation, recording, Some(utterances))?;
@@ -564,29 +562,35 @@ where
             return Ok(decoded);
         }
         check_cancelled(cancel)?;
-        let mut gated = kept_recording(&kept)?;
         let operation = self.transcription.start_whole(language, cancel)?;
-        self.decode_admitted(operation, &mut gated, source)
+        self.decode_kept(operation, &kept, source)
     }
 
-    /// Decodes audio already cut to the owner's turns. Its timing is relative
+    /// Decodes audio already cut to the turns kept. Its timing is relative
     /// to the cut, so only the original source bounds survive.
-    fn decode_admitted(
+    fn decode_kept(
         &self,
         operation: Operation<'_, T>,
-        gated: &mut RecordingReader,
+        kept: &KeptAudio,
         source: std::ops::Range<u64>,
     ) -> Result<CompleteDecode, DictationError> {
-        let decoded = self.collect_completed(operation, gated, None)?;
-        let segment = TranscriptSegment::new(decoded.transcript.as_str(), None)?
-            .with_source_window(source.clone())?;
+        let mut recording = kept_recording(&kept.samples)?;
+        let decoded = self.collect_completed(operation, &mut recording, None)?;
+        let dropped_words = if kept.is_spliced {
+            DroppedWords::Inside
+        } else {
+            DroppedWords::Nowhere
+        };
+        let segment = TranscriptSegment::new(decoded.text.into_text(), None)?
+            .with_source_window(source.clone())?
+            .with_dropped_words(dropped_words);
         Ok(CompleteDecode {
+            text: KeptText::from_segments([&segment]),
             segments: vec![Heard {
                 segment,
                 span: None,
                 window: source,
             }],
-            transcript: decoded.transcript,
             served_by: decoded.served_by,
         })
     }
@@ -1035,17 +1039,12 @@ where
                     .unwrap_or((ended.transcript, released_segments));
                 check_cancelled(&cancel).map_err(started)?;
                 let filter_cancel = bounded_cancel(&cancel, PRIMARY_SPEAKER_BUDGET);
-                let transcript = filter_primary_speaker(
-                    &mut listening,
-                    whole,
-                    &segments,
-                    transcript,
-                    &filter_cancel,
-                );
+                let kept = filter_primary_speaker(&mut listening, whole, &segments, &filter_cancel)
+                    .unwrap_or_else(|| transcript.into());
                 check_cancelled(&cancel).map_err(started)?;
                 self.rewrites
                     .finish(
-                        transcript,
+                        kept,
                         settings.correction(Some(published.ends.vocabulary())),
                         &cancel,
                     )
@@ -1180,7 +1179,7 @@ where
         let finished = self
             .rewrites
             .finish(
-                decoded.transcript,
+                decoded.text,
                 settings.correction(Some(published.ends.vocabulary())),
                 cancel,
             )
@@ -1215,8 +1214,12 @@ where
         cancel: &CancelToken,
     ) -> Result<Option<Sourced>, TranscriptionError> {
         let mut text = heard.segment.as_str().to_owned();
-        self.rewrites
-            .clean(&mut text, &settings.cleanup, &settings.stt_language, cancel)?;
+        self.rewrites.drop_hesitations(
+            &mut text,
+            &settings.cleanup,
+            &settings.stt_language,
+            cancel,
+        )?;
         // Nothing fails after this check: the words `push` takes back would
         // be lost.
         check_cancelled(cancel)?;
@@ -1395,6 +1398,13 @@ impl<'a, N: PressNames> Published<'a, N> {
         }
         .with_writing(settings.writing())
         .with_language(settings.stt_language.clone());
+        // The corrector drops repeats, since a stream can split one across
+        // two segments.
+        let corrector = if settings.cleanup.drops_fillers() {
+            corrector.without_repeats()
+        } else {
+            corrector
+        };
         Self {
             ends: SegmentEnds::new(corrector, names),
             delivery: Delivery {
@@ -1931,17 +1941,14 @@ fn filter_primary_speaker<V, E: Embedder, G>(
     listening: &mut Listening<V, E, G>,
     whole: &mut RecordingReader,
     segments: &[TranscriptSegment],
-    transcript: Transcript,
     cancel: &CancelToken,
-) -> Transcript {
+) -> Option<KeptText> {
     let mut words: Vec<(&str, std::ops::Range<u64>)> = Vec::new();
     for segment in segments {
-        let Some(spans) = segment.word_spans() else {
-            return transcript;
-        };
+        let spans = segment.word_spans()?;
         let tokens: Vec<&str> = segment.as_str().split_whitespace().collect();
         if tokens.len() != spans.len() {
-            return transcript;
+            return None;
         }
         for (token, span) in tokens.into_iter().zip(spans.iter().cloned()) {
             words.push((token, span));
@@ -1950,20 +1957,13 @@ fn filter_primary_speaker<V, E: Embedder, G>(
     let _ = whole.fill();
     let samples = whole.samples();
     let origin = whole.held_from();
-    let Some(quieter) = QuieterSpans::find(samples, origin, &words) else {
-        return transcript;
-    };
+    let quieter = QuieterSpans::find(samples, origin, &words)?;
     if cancel.is_cancelled() {
-        return transcript;
+        return None;
     }
-    let Some(diarizer) = listening.voices.diarizer() else {
-        return transcript;
-    };
-    let Some(kept) = quieter.filter(|window| diarizer.embed(window), cancel) else {
-        return transcript;
-    };
-    let joined = primary_speaker::join_words(&words, &kept);
-    Transcript::new(joined).unwrap_or(transcript)
+    let diarizer = listening.voices.diarizer()?;
+    let kept = quieter.filter(|window| diarizer.embed(window), cancel)?;
+    Some(KeptText::from_words(&words, &kept))
 }
 
 fn log_transcription_error(
@@ -2090,14 +2090,12 @@ fn gate_timed(
         .into_iter()
         .map(|released| released.heard)
         .collect();
-    let text = segments
-        .iter()
-        .map(|heard| heard.segment.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
+    if segments.is_empty() {
+        return Err(TranscriptionError::NoSpeech.into());
+    }
     Ok(CompleteDecode {
+        text: KeptText::from_segments(segments.iter().map(|heard| &heard.segment)),
         segments,
-        transcript: Transcript::new(text)?,
         served_by: decoded.served_by,
     })
 }
@@ -6534,7 +6532,7 @@ mod tests {
         );
 
         assert_eq!(openings.load(Ordering::Relaxed), 1);
-        assert_eq!(decoded.transcript.as_str(), "own");
+        assert_eq!(decoded.text.into_text(), "own");
         assert_eq!(decoded.segments[0].window, 8_000..48_000);
         assert_eq!(
             decoded.segments[0].segment.source_window(),
@@ -6553,7 +6551,7 @@ mod tests {
             8_000,
         );
 
-        assert_eq!(decoded.transcript.as_str(), "own");
+        assert_eq!(decoded.text.into_text(), "own");
         assert_eq!(decoded.segments.len(), 1);
         let heard = &decoded.segments[0];
         assert_eq!(heard.window, 8_000..source.len() as u64);
@@ -6564,6 +6562,105 @@ mod tests {
             heard.segment.source_window(),
             Some(8_000..source.len() as u64)
         );
+    }
+
+    #[test]
+    fn a_whole_decode_repeats_nothing_across_another_voice() {
+        let timed_words: fn() -> Hypothesis = || {
+            timed(
+                "fix the report really the report is is late",
+                &[
+                    (0.2, 0.6),
+                    (0.6, 1.0),
+                    (1.0, 2.0),
+                    (4.2, 5.8),
+                    (7.2, 7.6),
+                    (7.6, 8.0),
+                    (8.0, 8.4),
+                    (8.4, 8.8),
+                    (8.8, 9.6),
+                ],
+            )
+        };
+        let meant: fn() -> Hypothesis = || {
+            timed(
+                "I know really that that is true",
+                &[
+                    (0.2, 0.6),
+                    (0.6, 2.0),
+                    (4.2, 5.8),
+                    (7.2, 7.6),
+                    (7.6, 8.0),
+                    (8.0, 8.4),
+                    (8.4, 9.6),
+                ],
+            )
+        };
+        let untimed: fn() -> Hypothesis =
+            || Hypothesis::new("fix the report the report is is late");
+        let between = [OWN_SPEECH, PAUSE, OTHER_SPEECH, PAUSE, OWN_SPEECH].concat();
+        let before = [OTHER_SPEECH, PAUSE, OWN_SPEECH].concat();
+        for (heard, audio, typed) in [
+            (timed_words, &between, "fix the report the report is late"),
+            (meant, &between, "I know that that is true"),
+            (untimed, &between, "fix the report the report is is late"),
+            (untimed, &before, "fix the report is late"),
+        ] {
+            let log = CallLog::default();
+            let (events, stages) = stage_events();
+            let pipeline = filtered_pipeline(
+                Finished(audio.clone()),
+                diarizer(VoiceByLevel),
+                Transcription::complete(Hypotheses(move |_| Ok(heard()))),
+                (log.history(), log.cursor()),
+            );
+            let mut settings = own_voice_only(settings(DeliveryMode::Complete, OutputMode::Insert));
+            settings.cleanup.enabled = true;
+            settings.cleanup.fillers = true;
+
+            let result = pipeline.run_observed(settings, &events).unwrap();
+            assert_eq!(result.text, typed);
+            let shown: Vec<_> = stages
+                .try_iter()
+                .filter_map(|stage| match stage {
+                    DictationStage::SegmentTranscribed { text, .. } => Some(text.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shown.join(" "), typed);
+        }
+    }
+
+    #[test]
+    fn a_quieter_voice_left_out_leaves_no_repeat() {
+        const QUIETER_SPEECH: &[f32] = &[0.1; 32_000];
+        let audio = [OWN_SPEECH, PAUSE, QUIETER_SPEECH, PAUSE, OWN_SPEECH].concat();
+        let engine = Transcription::complete(Hypotheses(|_: &[f32]| {
+            Ok(timed(
+                "fix the report really the report is is late",
+                &[
+                    (0.2, 0.6),
+                    (0.6, 1.0),
+                    (1.0, 2.0),
+                    (4.2, 5.8),
+                    (7.2, 7.6),
+                    (7.6, 8.0),
+                    (8.0, 8.4),
+                    (8.4, 8.8),
+                    (8.8, 9.6),
+                ],
+            ))
+        }));
+        let log = CallLog::default();
+        let sinks = (log.history(), log.cursor());
+        let pipeline = filtered_pipeline(Finished(audio), diarizer(VoiceByLevel), engine, sinks);
+        let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
+        settings.cleanup.enabled = true;
+        settings.cleanup.fillers = true;
+
+        let result = pipeline.run(settings).unwrap();
+
+        assert_eq!(result.text, "fix the report the report is late");
     }
 
     #[test]

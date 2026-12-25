@@ -103,6 +103,14 @@ pub struct Timeline {
     progress: Progress,
 }
 
+#[derive(Default, Clone, PartialEq)]
+pub struct KeptAudio {
+    pub samples: Vec<f32>,
+    /// A turn was left out between two kept ones, so words said apart now
+    /// follow each other.
+    pub is_spliced: bool,
+}
+
 /// How much of a span lies in admitted turns and how much in rejected ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Tally {
@@ -313,7 +321,7 @@ impl Timeline {
 
     /// The audio of turns that may be typed: the owner's, and those too
     /// short to tell.
-    pub fn admitted_audio(&self, samples: &[f32], from: u64) -> Vec<f32> {
+    pub fn admitted_audio(&self, samples: &[f32], from: u64) -> KeptAudio {
         self.audio_judged(samples, from, |judgment| {
             matches!(judgment, Judgment::Owner | Judgment::Unverified)
         })
@@ -321,7 +329,7 @@ impl Timeline {
 
     /// The audio of turns judged the owner's, and nothing else: what may
     /// leave this computer.
-    pub fn owner_audio(&self, samples: &[f32], from: u64) -> Vec<f32> {
+    pub fn owner_audio(&self, samples: &[f32], from: u64) -> KeptAudio {
         self.audio_judged(samples, from, |judgment| judgment == Judgment::Owner)
     }
 
@@ -343,20 +351,27 @@ impl Timeline {
         samples: &[f32],
         from: u64,
         keep: impl Fn(Judgment) -> bool,
-    ) -> Vec<f32> {
+    ) -> KeptAudio {
+        let mut kept = KeptAudio::default();
         if self.is_broken() {
-            return Vec::new();
+            return kept;
         }
-        self.turns
-            .iter()
-            .filter(|turn| keep(turn.judgment))
-            .flat_map(|turn| {
-                let index =
-                    |position: u64| (position.saturating_sub(from) as usize).min(samples.len());
-                &samples[index(turn.span.start)..index(turn.span.end)]
-            })
-            .copied()
-            .collect()
+        let index = |position: u64| (position.saturating_sub(from) as usize).min(samples.len());
+        let mut left_out = false;
+        for turn in &self.turns {
+            let audio = &samples[index(turn.span.start)..index(turn.span.end)];
+            if audio.is_empty() {
+                continue;
+            }
+            if !keep(turn.judgment) {
+                left_out = true;
+                continue;
+            }
+            kept.is_spliced |= left_out && !kept.samples.is_empty();
+            left_out = false;
+            kept.samples.extend_from_slice(audio);
+        }
+        kept
     }
 }
 
@@ -429,12 +444,45 @@ mod tests {
         let samples = [1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0];
 
         assert_eq!(
-            timeline.admitted_audio(&samples, 0),
+            timeline.admitted_audio(&samples, 0).samples,
             [1.0, 1.0, 1.0, 1.0, 2.0, 2.0]
         );
-        assert_eq!(timeline.owner_audio(&samples, 0), [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(
+            timeline.owner_audio(&samples, 0).samples,
+            [1.0, 1.0, 1.0, 1.0]
+        );
         assert_eq!(timeline.wholly_owner(&(0..4)), Some(true));
         assert_eq!(timeline.wholly_owner(&(0..6)), Some(false));
+    }
+
+    #[test]
+    fn audio_is_spliced_only_where_a_turn_was_left_out_between_two_kept() {
+        use Judgment::{Other, Owner, Unverified};
+
+        let samples = [1.0; 12];
+        for (judgments, from, admitted, owner) in [
+            ([Other, Owner, Owner], 0, false, false),
+            ([Owner, Owner, Other], 0, false, false),
+            ([Owner, Other, Owner], 0, true, true),
+            ([Owner, Unverified, Owner], 0, false, true),
+            // The first turn ended before the audio starts.
+            ([Owner, Other, Owner], 4, false, false),
+        ] {
+            let [first, second, third] = judgments;
+            let timeline = finished_timeline(&[(0..4, first), (4..8, second), (8..12, third)], 12);
+            let samples = &samples[from..];
+            let from = from as u64;
+            assert_eq!(
+                timeline.admitted_audio(samples, from).is_spliced,
+                admitted,
+                "{judgments:?} from {from}"
+            );
+            assert_eq!(
+                timeline.owner_audio(samples, from).is_spliced,
+                owner,
+                "{judgments:?} from {from}"
+            );
+        }
     }
 
     #[test]
