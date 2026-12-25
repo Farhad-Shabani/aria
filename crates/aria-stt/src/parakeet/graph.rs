@@ -4,27 +4,22 @@ use sha2::{Digest, Sha256};
 
 use super::{ENCODER_FILE, ENCODER_WEIGHTS_FILE};
 
-/// The encoder graph with its constants folded and no shapes on its inputs,
-/// made by `scripts/parakeet-graph.py`. It reads the same weights.
-///
-/// From the input shapes, ONNX Runtime works out a shape for every tensor, then
-/// compares each one with every freed buffer to find one to reuse. In a graph
-/// this large, that takes much of the load.
+// `scripts/parakeet-graph.py` removes input shapes so ONNX Runtime spends
+// less time searching for reusable buffers during loading.
 const SIMPLIFIED: &[u8] = include_bytes!("encoder-graph.onnx");
 
-/// SHA-256 of the graph [`SIMPLIFIED`] was made from. Any other graph may lay
-/// its weights out differently.
+// Other encoder graphs may store their weights in a different order.
 const SIMPLIFIED_FROM: &str = "4f04458dbde6d477c578de713e378243434b5ec86b17685a286228ce135a030f";
 const SIMPLIFIED_FROM_BYTES: u64 = 879_150;
 
 pub(super) fn simplified(directory: &Path) -> Option<&'static [u8]> {
     let path = directory.join(ENCODER_FILE);
-    // The size rules out most other graphs, which can be large, without a read.
+    // Check the size first to avoid reading large custom graphs.
     let bytes = path.metadata().ok()?.len();
     if bytes != SIMPLIFIED_FROM_BYTES || !loads_from_memory(directory) {
         return None;
     }
-    // A graph that can't be read fails the load itself, with a better error.
+    // Let the model loader report file errors.
     let installed = std::fs::read(path).ok()?;
     let digest: String = Sha256::digest(&installed)
         .iter()
@@ -33,9 +28,8 @@ pub(super) fn simplified(directory: &Path) -> Option<&'static [u8]> {
     (digest == SIMPLIFIED_FROM).then_some(SIMPLIFIED)
 }
 
-/// Whether ONNX Runtime can read the weights in `directory` for a graph given
-/// in memory. It takes the folder as UTF-8, and refuses weights that a link
-/// leads out of it, as in Hugging Face's cache. A graph file has neither limit.
+// For an in-memory graph, ONNX Runtime needs a UTF-8 folder path and rejects
+// weights linked outside that folder, as in Hugging Face's cache.
 fn loads_from_memory(directory: &Path) -> bool {
     directory.to_str().is_some()
         && directory.canonicalize().is_ok_and(|folder| {
@@ -65,7 +59,6 @@ mod tests {
 
         assert_eq!(encoder.sha256, SIMPLIFIED_FROM);
         assert_eq!(encoder.bytes, SIMPLIFIED_FROM_BYTES);
-        // The script writes its source's digest into the graph it makes.
         assert!(
             SIMPLIFIED
                 .windows(SIMPLIFIED_FROM.len())

@@ -301,9 +301,8 @@ notices:
     cargo about generate --locked -m crates/aria/Cargo.toml \
         -c licenses/about.toml -o "$out" licenses/about.hbs
     full_text() { printf '\n### %s\n\n```text\n' "$1"; cat "$2"; printf '```\n'; }
-    # Retitles one `## SECTION` of a crate's notices file as a section of this
-    # list. The file may also cover what the binary doesn't embed, such as test
-    # fixtures.
+    # Select individual sections to omit notices for files the binary doesn't
+    # embed, such as test fixtures.
     section() {
         printf '\n### %s\n' "$1"
         awk -v title="## $2" '$0 == title { on = 1; next } /^## / { on = 0 } !on { next }

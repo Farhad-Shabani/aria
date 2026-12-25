@@ -5,29 +5,23 @@ use std::path::Path;
 use memmap2::{MmapOptions, MmapRaw};
 use rustix::fs::fcntl_rdadvise;
 
-/// The most to ask for at once. `F_RDADVISE` counts bytes in a C `int`, which
-/// the full-precision encoder's weights overflow.
+// The full-precision encoder's weights exceed the C `int` limit on each
+// `F_RDADVISE` request.
 const LONGEST_READ: u64 = 1 << 30;
 
-/// Reads a model's weight files ahead and keeps them mapped while its GPU
-/// session loads.
-///
-/// ONNX Runtime touches the weights a page at a time, so a file that macOS has
-/// dropped from memory comes back in small reads. Asking for it ahead brings it
-/// back in large ones.
-///
-/// ONNX Runtime maps each tensor on its own, privately, and unmaps it once the
-/// GPU has a copy. macOS walks every cached page of the file for the first
-/// private map of it, so hundreds of tensors repeat that walk over the whole
-/// file. While another private map stays open, the later ones skip it.
+// Read ahead so macOS can fetch uncached weights in large blocks instead
+// of reading one page at a time.
+//
+// ONNX Runtime maps each tensor privately until the GPU has a copy.
+// macOS scans the file's cached pages on the first private mapping.
+// Keep one mapping alive throughout loading to avoid a scan per tensor.
 pub(super) struct HeldWeights {
     _maps: Vec<MmapRaw>,
 }
 
 impl HeldWeights {
     pub(super) fn map(directory: &Path) -> Self {
-        // This only saves time, so a file that can't be held is skipped. The
-        // load itself reports one it needs and can't read.
+        // The model loader reports unreadable files only if it needs them.
         let maps = directory
             .read_dir()
             .into_iter()
@@ -118,7 +112,7 @@ mod tests {
         file.write_all_at(&vec![1_u8; 64 << 20], END as u64)
             .unwrap();
         file.sync_all().unwrap();
-        // APFS copies by cloning, and none of a new clone is in memory yet.
+        // An APFS clone starts with a cold file cache.
         let path = directory.path().join(ENCODER_WEIGHTS_FILE);
         std::fs::copy(&written, &path).unwrap();
         let watched = map_privately(&File::open(&path).unwrap()).unwrap();
@@ -137,11 +131,10 @@ mod tests {
     fn held_weights_make_each_later_map_cheap() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(ENCODER_WEIGHTS_FILE);
-        // Written, so every page is cached, as a model's are after a load.
+        // Warm the file cache before timing the mappings.
         std::fs::write(&path, vec![1_u8; 128 << 20]).unwrap();
         let file = File::open(&path).unwrap();
 
-        // The quickest of a few rounds, so one slow moment doesn't decide it.
         let (alone, held) = (0..5)
             .map(|_| {
                 let alone = time_to_map_each_tensor(&file);
