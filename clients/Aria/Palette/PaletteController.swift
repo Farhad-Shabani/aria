@@ -212,9 +212,7 @@ final class PaletteController: ObservableObject {
         filterChange =
             $model
             .filter(\.searchesHistory)
-            .map { ($0.query, $0.section) }
-            .removeDuplicates(by: ==)
-            .sink { [weak self] query, section in self?.history.filter(query: query, section: section) }
+            .sink { [weak self] model in self?.history.filter(query: model.query, section: model.historySection) }
         commandSearchChange =
             $model
             .map(\.commandSearch.searchesCommandsOnly)
@@ -250,7 +248,7 @@ final class PaletteController: ObservableObject {
                 chats.keepsHistory = keepsHistory
                 guard panel.isVisible else { return }
                 if keepsHistory {
-                    history.open(query: model.searchesHistory ? model.query : "", section: model.section)
+                    history.open(query: model.searchesHistory ? model.query : "", section: model.historySection)
                 } else {
                     history.close()
                 }
@@ -346,7 +344,7 @@ final class PaletteController: ObservableObject {
         case .useGuide(let guide):
             model.use(guide)
         case .showHistory(let section):
-            model.show(section: section)
+            model.show(section: .history(section))
         case .clearHistory:
             model.isConfirmingClear = true
         case .newPrompt:

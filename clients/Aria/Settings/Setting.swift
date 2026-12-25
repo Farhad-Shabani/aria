@@ -7,9 +7,31 @@ struct Setting: Equatable, Identifiable, Searchable {
         case key(String)
     }
 
+    enum Section: Equatable {
+        case pane(SettingsPane)
+        case file
+
+        static let all = SettingsPane.sidebarGroups.flatMap { $0 }.filter(\.hasRows).map(Section.pane) + [.file]
+
+        var title: String {
+            switch self {
+            case .pane(let pane): pane.title
+            case .file: "Settings File"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .pane(let pane): pane.symbol
+            case .file: "doc.text"
+            }
+        }
+    }
+
     let id: ID
     let title: String
-    let group: String
+    /// Nil for a page itself, which no section holds.
+    let section: Section?
     let symbol: String
     let keywords: [String]
     let control: SettingControl
@@ -40,7 +62,7 @@ struct Setting: Equatable, Identifiable, Searchable {
     init(_ row: SettingsRow, control: SettingControl) {
         id = .row(row)
         title = row.title
-        group = row.pane.title
+        section = .pane(row.pane)
         symbol = row.pane.symbol
         keywords = row.keywords + [row.pane.title]
         self.control = control
@@ -49,7 +71,7 @@ struct Setting: Equatable, Identifiable, Searchable {
     init(_ pane: SettingsPane) {
         id = .pane(pane)
         title = pane.title
-        group = "Settings"
+        section = nil
         symbol = pane.symbol
         keywords = []
         control = SettingControl(kind: .page(value: nil))
@@ -58,8 +80,8 @@ struct Setting: Equatable, Identifiable, Searchable {
     init(_ key: SettingsKey) {
         id = .key(key.path)
         title = key.path
-        group = "Settings File"
-        symbol = "doc.text"
+        section = .file
+        symbol = Section.file.symbol
         // So “wake threshold” finds `wake.threshold`.
         keywords = [String(key.path.map { $0 == "." || $0 == "_" ? " " : $0 }), key.help]
         control = key.control
@@ -71,9 +93,7 @@ struct Setting: Equatable, Identifiable, Searchable {
         let rows = SettingsRow.allCases.compactMap { row in
             row.control(in: values).map { Setting(row, control: $0) }
         }
-        let panes = SettingsPane.sidebarGroups.flatMap { $0 }.filter { pane in
-            !SettingsRow.allCases.contains { $0.pane == pane }
-        }
+        let panes = SettingsPane.sidebarGroups.flatMap { $0 }.filter { !$0.hasRows }
         let shown = Set(SettingsRow.allCases.flatMap(\.fileKeys))
         return rows + panes.map(Setting.init) + keys.filter { !shown.contains($0.path) }.map(Setting.init)
     }

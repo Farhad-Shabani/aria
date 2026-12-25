@@ -83,7 +83,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(
             model.selected?.command?.action, .changeSetting(.daemon(\.microphone, "airpods"), title: "Use"))
         XCTAssertEqual(model.selected?.spokenTitle, "AirPods Pro, chosen")
-        XCTAssertFalse(model.showsSectionPills)
+        XCTAssertNil(model.sectionList)
         XCTAssertNil(model.command(forNumber: 1), "digits stay with the search")
         model.query = "system"
         XCTAssertEqual(model.items.compactMap(\.command?.title), ["System Default"])
@@ -93,12 +93,14 @@ final class PaletteTests: XCTestCase {
         var model = openModel(history: [Self.entry(1, at: 100)])
         model.replace(settings: [Setting(.prompts), Setting(.apps)])
         model.listSettings()
+        model.moveSelection(by: 1)
         model.attach(Self.entry(1, at: 100))
         model.query = "polish"
         XCTAssertFalse(model.escape())
         XCTAssertFalse(model.escape())
         XCTAssertEqual(model.listing, .settings)
         XCTAssertEqual(model.commands.map(\.title), ["Prompts", "Apps"])
+        XCTAssertEqual(model.selected?.command?.title, "Apps", "on the row it left")
     }
 
     @MainActor func testEscapeFromTheMicrophoneListBringsBackTheSearchBeforeClosing() throws {
@@ -138,7 +140,7 @@ final class PaletteTests: XCTestCase {
 
     func testASectionShowsOnlyItsEntriesAndEscapeWidensItBeforeClosing() {
         var model = openModel(isSystemTranscriptionRunning: true, history: [Self.entry(1, at: 100)])
-        model.show(section: .dictation)
+        model.show(section: .history(.dictation))
 
         XCTAssertNil(model.selected, "no selection from the previous section while loading")
         model.replace(history: .init(query: "", section: .dictation, items: [Self.entry(1, at: 100)]))
@@ -146,7 +148,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertNil(model.command(forNumber: 1))
         model.query = "x"
         XCTAssertFalse(model.escape(), "the search clears first")
-        XCTAssertEqual(model.section, .dictation)
+        XCTAssertEqual(model.section, .history(.dictation))
         XCTAssertFalse(model.escape(), "then the section widens")
         XCTAssertNil(model.section)
         XCTAssertTrue(model.escape())
@@ -183,7 +185,7 @@ final class PaletteTests: XCTestCase {
 
     func testAPromptInputListsOnlyPromptsAndLetsDigitsRunThem() {
         var model = openModel(history: [Self.entry(2, at: 200), Self.entry(1, at: 100)])
-        model.show(section: .dictation)
+        model.show(section: .history(.dictation))
 
         model.attach(Self.entry(1, at: 100))
 
@@ -195,7 +197,7 @@ final class PaletteTests: XCTestCase {
 
     func testEscapeDropsThePromptInputAndReselectsItsRowBeforeWideningTheSection() {
         var model = openModel(history: [])
-        model.show(section: .dictation)
+        model.show(section: .history(.dictation))
         let entries = [Self.entry(2, at: 200), Self.entry(1, at: 100)]
         model.replace(history: .init(query: "", section: .dictation, items: entries))
         model.attach(Self.entry(1, at: 100))
@@ -207,7 +209,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertFalse(model.escape())
         XCTAssertNil(model.input)
         XCTAssertEqual(model.selected?.entry?.id, 1)
-        XCTAssertEqual(model.section, .dictation)
+        XCTAssertEqual(model.section, .history(.dictation))
     }
 
     func testEscapeFromPromptInputRestoresTheFilteredEntryBeforeReturn() {
@@ -321,7 +323,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertNil(model.thread)
 
         model = modelWithThread()
-        model.show(section: .dictation)
+        model.show(section: .history(.dictation))
         XCTAssertNil(model.thread)
     }
 
@@ -342,9 +344,9 @@ final class PaletteTests: XCTestCase {
 
         model.keepsHistory = true
         XCTAssertTrue(model.cycleSection(by: 1))
-        XCTAssertEqual(model.section, .dictation)
+        XCTAssertEqual(model.section, .history(.dictation))
         XCTAssertTrue(model.cycleSection(by: -2))
-        XCTAssertEqual(model.section, .chat, "back past All wraps round")
+        XCTAssertEqual(model.section, .history(.chat), "back past All wraps round")
 
         model.startRenaming(Self.entry(1, at: 100))
         XCTAssertFalse(model.cycleSection(by: 1), "a rename keeps the key")
@@ -574,7 +576,7 @@ final class PaletteTests: XCTestCase {
         let entries = [3, 2, 1].map { Self.entry(UInt64($0), at: TimeInterval($0) * 100) }
         for section in [nil, HistorySection.dictation] {
             var model = openModel(history: entries)
-            model.show(section: section)
+            model.show(section: section.map(PaletteSection.history))
             model.replace(history: .init(query: "", section: section, items: entries))
             model.moveSelection(by: 2)
             XCTAssertEqual(model.selected?.entry?.id, 1)
@@ -761,7 +763,7 @@ final class PaletteTests: XCTestCase {
     func testAnAnnouncementStaysOutOfFocusedLists() {
         var model = openModel(history: [Self.entry(1, at: 100)])
         model.announcement = announcement
-        model.show(section: .dictation)
+        model.show(section: .history(.dictation))
         XCTAssertNil(model.headerAnnouncement)
         model.show(section: nil)
         model.attach(Self.entry(1, at: 100))
@@ -893,7 +895,7 @@ final class PaletteTests: XCTestCase {
         let titles = model.commands.map(\.title)
         model.query = "/"
         XCTAssertEqual(model.items.compactMap(\.command?.title), titles)
-        XCTAssertFalse(model.showsSectionPills)
+        XCTAssertNil(model.sectionList)
         XCTAssertFalse(model.cycleSection(by: 1))
         XCTAssertNil(addAction(model))
         model.moveSelection(by: 1)
@@ -901,7 +903,7 @@ final class PaletteTests: XCTestCase {
         model.replace(history: .init(query: "", section: nil, items: [Self.entry(2, at: 200)]))
         XCTAssertEqual(model.selected?.command?.action, .startDictation)
         XCTAssertFalse(model.escape())
-        XCTAssertTrue(model.showsSectionPills)
+        XCTAssertEqual(model.sectionList, .history)
         XCTAssertEqual(model.selected?.entry?.id, 2)
     }
 
@@ -1115,7 +1117,7 @@ final class PaletteTests: XCTestCase {
     func testSlashIsLiteralInsideHistorySectionsAndPromptInstructions() {
         let entry = Self.entry(1, at: 100)
         var model = openModel(history: [entry])
-        model.show(section: .dictation)
+        model.show(section: .history(.dictation))
         model.query = "/settings"
         model.replace(history: .init(query: "/settings", section: .dictation, items: [entry]))
         XCTAssertEqual(model.items, [.entry(entry)])
@@ -1268,6 +1270,41 @@ final class PaletteTests: XCTestCase {
         XCTAssertNil(controller.model.chatGuide)
         XCTAssertEqual(controller.model.query, "/dr")
         XCTAssertFalse(controller.isStartingChat)
+    }
+
+    @MainActor
+    func testSwitchingPillsSaysThePageThenTheRow() async throws {
+        var spoken: [String] = []
+        let announce: @MainActor (String) -> Void = { spoken.append($0) }
+        try await withSearchField(announce: announce) { controller, _, _ in
+            controller.model.replace(
+                settings: [.language, .phonePairing].map { Setting($0, control: .init(kind: .page(value: nil))) })
+            controller.model.listSettings()
+            try await waitForViews { spoken.last == "Language, Recognition" }
+            controller.model.show(section: .settings(.pane(.phone)))
+            try await waitForViews { spoken.last == "Phone, Phone pairing" }
+            controller.model.show(section: .settings(.pane(.about)))
+            try await waitForViews { spoken.last == "About" }
+        }
+    }
+
+    @MainActor
+    func testAHistoryPillIsSaidOnceItsRowsArrive() async throws {
+        var spoken: [String] = []
+        let announce: @MainActor (String) -> Void = { spoken.append($0) }
+        try await withSearchField(announce: announce) { controller, _, host in
+            let entry = Self.entry(2, at: 200)
+            controller.model.show(section: .history(.dictation))
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            controller.model.replace(history: .init(query: "", section: .dictation, items: [entry]))
+            try await waitForViews { !spoken.isEmpty }
+            XCTAssertEqual(spoken, ["Dictations, \(entry.name)"])
+
+            controller.model.show(section: .history(.chat))
+            controller.model.replace(history: .init(query: "", section: .chat, items: []))
+            try await waitForViews { spoken.last == "Chats" }
+        }
     }
 
     @MainActor
@@ -1455,7 +1492,7 @@ final class PaletteTests: XCTestCase {
             model.query = query
             XCTAssertNil(model.sendCommand, query)
         }
-        model.show(section: .dictation)
+        model.show(section: .history(.dictation))
         XCTAssertFalse(model.canDictate)
         model.query = "lunch"
         XCTAssertNil(model.sendCommand)
@@ -1842,7 +1879,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertNil(addAction(model))
 
         model = openModel(history: [Self.entry(1, at: 100)])
-        model.show(section: .dictation)
+        model.show(section: .history(.dictation))
         model.query = "Adzviser"
         XCTAssertNil(addAction(model))
 

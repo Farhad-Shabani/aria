@@ -9,6 +9,8 @@ struct PaletteCommandsPage: View {
     @ObservedObject var microphones: Microphones
     var announce: @MainActor (String) -> Void = NSAccessibility.announce
     @State private var announcedID: String?
+    /// A section picked but not yet said.
+    @State private var unspokenSection: String?
     private static let skillLoadFailure = "Couldn’t load skills. Retype / to try again."
 
     var body: some View {
@@ -21,9 +23,9 @@ struct PaletteCommandsPage: View {
                 }
             }
         } subheader: {
-            if controller.model.showsSectionPills {
+            if let list = controller.model.sectionList {
                 HStack {
-                    PaletteSectionPills(selected: controller.model.section) { section in
+                    PaletteSectionPills(list: list, selected: controller.model.section) { section in
                         controller.model.show(section: section)
                     }
                     Spacer(minLength: 0)
@@ -191,7 +193,7 @@ struct PaletteCommandsPage: View {
                     .help("Esc shows everything again.")
             }
             PaletteSearchField(controller: controller, placeholder: placeholder)
-            if !controller.model.showsSectionPills { announcement }
+            if controller.model.sectionList == nil { announcement }
         }
         .padding(.horizontal, PaletteBarMetrics.leading)
     }
@@ -252,11 +254,20 @@ struct PaletteCommandsPage: View {
                     }
                 }
             }
-            .onChange(of: controller.model.selected?.id) { _, id in
+            .onChange(of: Place(controller.model)) { previous, place in
                 history.forgetCopied()
-                guard let id else { return }
-                proxy.scrollTo(id)
-                if let title = controller.model.selected?.spokenTitle { announce(title) }
+                if let id = place.rowID { proxy.scrollTo(id) }
+                if previous.list != place.list {
+                    unspokenSection = nil
+                } else if previous.section != place.section {
+                    unspokenSection = place.list?.title(of: place.section)
+                }
+                guard previous.rowID != place.rowID || unspokenSection != nil else { return }
+                // Said with its first row, since a second announcement cuts off the first.
+                if unspokenSection != nil, place.awaitsHistory { return }
+                let spoken = [unspokenSection, controller.model.selected?.spokenTitle].compactMap(\.self)
+                unspokenSection = nil
+                if !spoken.isEmpty { announce(spoken.joined(separator: ", ")) }
             }
         }
     }
@@ -444,6 +455,21 @@ private struct DictionaryNoticeText: View {
         case .done(let edit): Text(edit.message)
         case .failed(let message): NoticeText(notice: message)
         }
+    }
+}
+
+/// Where the selection is, which VoiceOver can't follow while focus stays in the field.
+private struct Place: Equatable {
+    let list: PaletteSectionList?
+    let section: PaletteSection?
+    let rowID: PaletteItem.ID?
+    let awaitsHistory: Bool
+
+    init(_ model: PaletteModel) {
+        list = model.sectionList
+        section = model.section
+        rowID = model.selected?.id
+        awaitsHistory = model.awaitsHistory
     }
 }
 

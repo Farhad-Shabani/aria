@@ -93,11 +93,13 @@ To change a setting without opening a window:
 
 <aria-window view="settings" label="Searching settings for mute finds Mute while recording, which is on. Return turns it off."></aria-window>
 
+**All** shows every setting. Each button after it shows one page of settings, and
+the last shows the [settings file](./settings.md#edit-the-file)'s own keys. Press
+**⌃⇥** for the next button. Your search stays.
+
 For a number or a file path, type the new value and press **Return**. Some
 settings, such as shortcuts and your speech model, open in the **Settings**
-window instead. To open the window at any setting it shows, press **⌘,**. The
-list ends with the keys that only the
-[settings file](./settings.md#edit-the-file) holds.
+window instead. To open the window at any setting it shows, press **⌘,**.
 
 ## Choose an assistant model
 

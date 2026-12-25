@@ -230,6 +230,68 @@ final class PaletteSettingsTests: XCTestCase {
         XCTAssertEqual(controller.model.selected?.command, language)
     }
 
+    func testAPillKeepsTheSettingsToItsPageAndTheSearchGoesOn() async throws {
+        let store = SettingsStore.stub(keys: {
+            [.stub("wake.enabled", .toggle), .stub("phone.port", .integer, defaultValue: .number(9850))]
+        })
+        let (controller, _) = try await openSettings(store, daemon: .init())
+        try await waitForViews { controller.model.items.last?.command?.title == "phone.port" }
+        let sections = try XCTUnwrap(controller.model.sectionList?.sections)
+        XCTAssertEqual(sections.first, .settings(.pane(.general)))
+        XCTAssertEqual(sections.last, .settings(.file))
+        XCTAssertFalse(sections.contains(.settings(.pane(.prompts))), "Prompts holds only a list")
+
+        controller.model.query = "phone"
+        controller.model.moveSelection(by: 2)
+        controller.model.show(section: .settings(.pane(.phone)))
+        XCTAssertEqual(controller.model.commands.map(\.title), ["Phone pairing", "Allow your iPhone to press Return"])
+        XCTAssertEqual(controller.model.selected?.command?.title, "Phone pairing", "the first match again")
+        XCTAssertNil(controller.model.commands.first?.detail, "the pill names the page")
+
+        controller.model.show(section: .settings(.file))
+        XCTAssertEqual(controller.model.query, "phone")
+        XCTAssertEqual(controller.model.commands.map(\.title), ["phone.port"])
+    }
+
+    func testLeavingTheSettingsSearchesHistoryAgainForTheTextLeftBehind() {
+        let history = AppDelegate().history
+        let controller = PaletteController.stub(history: history)
+        controller.model.query = "sett"
+        controller.chooseSelected()
+        XCTAssertEqual(controller.model.listing, .settings)
+
+        // Turning Save history on there reads history from the start.
+        history.filter(query: "", section: nil)
+        controller.escape()
+
+        XCTAssertEqual(controller.model.query, "sett")
+        XCTAssertEqual(history.query, "sett")
+    }
+
+    func testThePillKeysAndEscWorkAsInHistory() async throws {
+        let (controller, _) = try await openSettings(.stub(), daemon: .with { $0.sttLanguage = "en" })
+        let next = PaletteTests.key("\t", .control, code: 48)
+        for page in [SettingsPane.general, .dictation, .recognition] {
+            XCTAssertTrue(controller.press(next))
+            XCTAssertEqual(controller.model.section, .settings(.pane(page)))
+        }
+        _ = select("language", in: controller)
+        controller.chooseSelected()
+        XCTAssertNil(controller.model.sectionList, "options have no sections")
+        controller.escape()
+        XCTAssertEqual(controller.model.section, .settings(.pane(.recognition)), "back to the same page")
+        XCTAssertEqual(controller.model.selected?.command?.title, "Language")
+
+        controller.escape()
+        XCTAssertEqual(controller.model.query, "")
+        controller.escape()
+        XCTAssertNil(controller.model.section, "then every setting")
+        XCTAssertEqual(controller.model.listing, .settings)
+        controller.escape()
+        XCTAssertNil(controller.model.listing)
+        XCTAssertEqual(controller.model.query, "/settings")
+    }
+
     func testCommandCommaOpensTheWindowAtTheSetting() async throws {
         var opened: [SettingsPaneRequest.Destination?] = []
         let (controller, _) = try await openSettings(

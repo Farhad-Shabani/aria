@@ -1,40 +1,47 @@
 import SwiftUI
 
-/// Picks the history section the list keeps to.
+/// Picks the section the list keeps to.
 struct PaletteSectionPills: View {
-    let selected: HistorySection?
-    let choose: (HistorySection?) -> Void
+    let list: PaletteSectionList
+    let selected: PaletteSection?
+    let choose: (PaletteSection?) -> Void
 
     var body: some View {
         HStack(spacing: 6) {
             pill(nil)
-            ForEach(HistorySection.allCases, id: \.self) { pill($0) }
+            ForEach(list.sections, id: \.title) { pill($0) }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("History Sections")
+        .accessibilityLabel("\(list.title) Sections")
     }
 
-    private func pill(_ section: HistorySection?) -> some View {
+    private func pill(_ section: PaletteSection?) -> some View {
         let isSelected = section == selected
+        let title = list.title(of: section)
         return Button {
             choose(section)
         } label: {
-            Group {
+            HStack(spacing: 6) {
                 if let section {
                     Image(systemName: section.symbol)
+                    if isSelected, list.namesSelected { Text(section.title).padding(.trailing, 4) }
                 } else {
                     Text("All")
                 }
             }
             .foregroundStyle(isSelected ? AnyShapeStyle(.background) : AnyShapeStyle(PaneInk.onChip))
             .font(.callout)
-            .frame(width: 40, height: PaletteBarMetrics.pillHeight)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .frame(minWidth: 40)
+            .frame(height: PaletteBarMetrics.pillHeight)
             .background(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(PaneInk.chip), in: Capsule())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(section?.title ?? "All History")
-        .accessibilityLabel(section?.title ?? "All History")
+        .help(title)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

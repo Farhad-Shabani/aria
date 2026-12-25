@@ -102,12 +102,23 @@ struct PaletteModel: Equatable {
         if case .entry(let id) = renaming { id } else { nil }
     }
     var renamingTitle = ""
-    /// The one history section the list keeps to. `nil` shows every section.
-    private(set) var section: HistorySection?
+    private(set) var historySection: HistorySection?
+    /// The one section the list keeps to. `nil` shows every section.
+    private(set) var section: PaletteSection? {
+        get { openLists.isEmpty ? historySection.map(PaletteSection.history) : openLists.last?.section }
+        set {
+            if openLists.isEmpty {
+                if case .history(let section) = newValue { historySection = section } else { historySection = nil }
+            } else {
+                openLists[openLists.count - 1].section = newValue
+            }
+        }
+    }
     private struct Attachment: Equatable {
         let entry: HistoryItem
         let query: String
         let openLists: [OpenList]
+        let selectedID: PaletteItem.ID?
     }
     private var attachment: Attachment?
     /// The entry a prompt runs on, shown as a chip in the search field. The
@@ -126,6 +137,7 @@ struct PaletteModel: Equatable {
         /// Esc brings it back.
         let replacedSearch: String
         let setting: Setting.ID?
+        var section: PaletteSection?
     }
     private var openLists: [OpenList] = []
     /// The one list the page holds in place of the commands and history.
@@ -220,9 +232,11 @@ struct PaletteModel: Equatable {
     private var skills: [PaletteCommand] = []
     private var history: HistoryState.Results?
     private var entries: [HistoryItem] {
-        guard keepsHistory, let history, history.query == query, history.section == section else { return [] }
+        guard keepsHistory, let history, isHistoryCurrent else { return [] }
         return history.items
     }
+    private var isHistoryCurrent: Bool { history?.query == query && history?.section == historySection }
+    var awaitsHistory: Bool { sectionList == .history && !isHistoryCurrent }
 
     private struct EditFailure: Equatable {
         let failure: PromptDraft.Failure
@@ -240,7 +254,7 @@ struct PaletteModel: Equatable {
         clearModels()
         query = ""
         selectedIndex = 0
-        section = nil
+        historySection = nil
         isConfirmingClear = false
         isConfirmingDiscard = false
         isConfirmingTranscriptDiscard = false
@@ -290,7 +304,12 @@ struct PaletteModel: Equatable {
     private mutating func matchRows() {
         matchingWords =
             listing == .dictionary ? commandSearch.results(in: (dictionaryWords ?? []).map(PaletteCommand.word)) : []
-        matchingSettings = listing == .settings ? commandSearch.results(in: settings.map(PaletteCommand.setting)) : []
+        matchingSettings = listing == .settings ? commandSearch.results(in: sectionSettings) : []
+    }
+
+    private var sectionSettings: [PaletteCommand] {
+        guard case .settings(let section) = section else { return settings.map { .setting($0) } }
+        return settings.filter { $0.section == section }.map { .setting($0, showsSection: false) }
     }
 
     /// A resting selection rests again after `change`. Any other stays on its
@@ -552,7 +571,7 @@ struct PaletteModel: Equatable {
 
     mutating func attach(_ entry: HistoryItem) {
         guard canAttach else { return }
-        attachment = Attachment(entry: entry, query: query, openLists: openLists)
+        attachment = Attachment(entry: entry, query: query, openLists: openLists, selectedID: selected?.id)
         openLists = []
         dropThread()
         page = .commands
@@ -567,7 +586,9 @@ struct PaletteModel: Equatable {
         query = attachment.query
         matchRows()
         let row = Self.historyRow(attachment.entry).id
-        selectedIndex = items.firstIndex { $0.id == row } ?? restingIndex
+        let items = items
+        selectedIndex =
+            items.firstIndex { $0.id == row } ?? items.firstIndex { $0.id == attachment.selectedID } ?? restingIndex
     }
 
     func promptName(_ id: String) -> String? {
@@ -958,26 +979,27 @@ struct PaletteModel: Equatable {
         page == .commands && !isRenaming && input == nil && (listing == nil || isInSettings)
     }
 
-    /// The pills pick a section while history shows and no prompt input does.
-    var showsSectionPills: Bool {
-        keepsHistory && searchesHistory
+    var sectionList: PaletteSectionList? {
+        if listing == .settings { return .settings }
+        return keepsHistory && searchesHistory ? .history : nil
     }
 
     /// Moves to the next section pill, or the previous one, wrapping round
     /// past All. Returns whether the pills could move.
     mutating func cycleSection(by step: Int) -> Bool {
-        guard page == .commands, !isRenaming, showsSectionPills else { return false }
-        let order: [HistorySection?] = [nil] + HistorySection.allCases
+        guard page == .commands, !isRenaming, let sectionList else { return false }
+        let order: [PaletteSection?] = [nil] + sectionList.sections
         let index = order.firstIndex(of: section) ?? 0
         show(section: order[(index + step + order.count) % order.count])
         return true
     }
 
-    /// Keeps the list to one section, or to none, and clears the search.
-    mutating func show(section: HistorySection?) {
+    /// Keeps the list to one section, or to none.
+    mutating func show(section: PaletteSection?) {
         self.section = section
         dropThread()
-        query = ""
+        if sectionList?.keepsSearch != true { query = "" }
+        matchRows()
         selectedIndex = restingIndex
         menuIndex = nil
     }
@@ -1085,17 +1107,17 @@ struct PaletteModel: Equatable {
             query = ""
             return false
         }
-        if !openLists.isEmpty {
-            leaveList()
-            return false
-        }
         if input != nil {
             detach()
             if returnsToChat { page = .chat }
             return false
         }
-        guard section == nil else {
+        if section != nil {
             show(section: nil)
+            return false
+        }
+        if !openLists.isEmpty {
+            leaveList()
             return false
         }
         return true

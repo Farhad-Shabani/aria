@@ -136,10 +136,12 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
     static let settings = PaletteCommand(
         id: "settings", title: "Settings…", symbol: "gearshape", number: nil, chord: nil,
         action: .listSettings)
-    static func setting(_ setting: Setting) -> PaletteCommand {
+    /// `showsSection` where rows from several sections mix.
+    static func setting(_ setting: Setting, showsSection: Bool = true) -> PaletteCommand {
         PaletteCommand(
             id: settingID(setting.id), title: setting.title, symbol: setting.symbol, number: nil, chord: nil,
-            keywords: setting.keywords, detail: setting.group, value: setting.control.value ?? "",
+            keywords: setting.keywords, detail: showsSection ? setting.section?.title ?? "Settings" : nil,
+            value: setting.control.value ?? "",
             offReason: setting.offReason, action: action(for: setting))
     }
     static func settingID(_ id: Setting.ID) -> String { "setting-\(id)" }
