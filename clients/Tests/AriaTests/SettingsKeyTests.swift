@@ -45,34 +45,36 @@ final class SettingsKeyTests: XCTestCase {
         XCTAssertNil(keys["gone.key"])
         XCTAssertNil(keys["capture.pace"], "it does nothing on this Mac")
         XCTAssertEqual(
-            keys.mapValues(\.control.value),
+            keys.mapValues { key in FileSetting(rawValue: key.path).flatMap { key.control(of: $0).value } },
             [
                 "wake.enabled": "Off", "wake.threshold": "0.6", "phone.port": "Default (9850)",
-                "tts.fallback": "Default", "wake.backend": "livekit", "assistant.project_roots": "~/a, ~/b",
+                "tts.fallback": "Default", "wake.backend": "LiveKit", "assistant.project_roots": "~/a, ~/b",
             ])
     }
 
     func testASwitchFlips() throws {
         XCTAssertEqual(
-            try keys()["wake.enabled"]?.control.kind,
-            .toggle(isOn: false, edit: .file(key: "wake.enabled", .bool(true))))
+            try keys()["wake.enabled"]?.control(of: .wakeWord).kind,
+            .toggle(isOn: false, edit: .file(.wakeWord, .bool(true))))
     }
 
     func testAChoiceMarksOneOptionAndOffersTheDefault() throws {
-        guard case .options(let options) = try keys()["wake.backend"]?.control.kind else { return XCTFail() }
-        XCTAssertEqual(options.map(\.title), ["Default (openwakeword)", "openwakeword", "livekit"])
+        guard case .options(let options) = try keys()["wake.backend"]?.control(of: .wakeWordEngine).kind else {
+            return XCTFail()
+        }
+        XCTAssertEqual(options.map(\.title), ["Default (openWakeWord)", "openWakeWord", "LiveKit"])
         XCTAssertEqual(options.filter(\.isChosen).map(\.id), ["livekit"])
-        XCTAssertEqual(options.first?.edit, .file(key: "wake.backend", nil))
+        XCTAssertEqual(options.first?.edit, .file(.wakeWordEngine, nil))
     }
 
     func testTypedTextStaysTextAndANumberMustBeOne() {
-        let text = SettingEntry(target: .text(key: "stt.device"), value: "", options: [])
-        XCTAssertEqual(text.option(typing: "123")?.edit, .file(key: "stt.device", .text("123")))
+        let text = SettingEntry(target: .text(.wakeWordModel), value: "", options: [])
+        XCTAssertEqual(text.option(typing: "123")?.edit, .file(.wakeWordModel, .text("123")))
         XCTAssertEqual(
-            text.option(typing: "~/a \"b\"/c")?.edit, .file(key: "stt.device", .text("~/a \"b\"/c")))
+            text.option(typing: "~/a \"b\"/c")?.edit, .file(.wakeWordModel, .text("~/a \"b\"/c")))
 
-        let port = SettingEntry(target: .integer(key: "phone.port"), value: "", options: [])
-        XCTAssertEqual(port.option(typing: "9851")?.edit, .file(key: "phone.port", .number(9851)))
+        let port = SettingEntry(target: .integer(.pairingPort), value: "", options: [])
+        XCTAssertEqual(port.option(typing: "9851")?.edit, .file(.pairingPort, .number(9851)))
         XCTAssertNil(port.option(typing: "1.5"))
     }
 
@@ -95,17 +97,17 @@ final class SettingsKeyTests: XCTestCase {
         func notice(_ error: String, to value: SettingsKeyValue? = .number(2)) throws -> String {
             let report = Data(#"{"applied":false,"error":{"message":"raw words","column":1,\#(error)}}"#.utf8)
             return try XCTUnwrap(SettingsRefusal(report: report))
-                .notice(changing: "wake.threshold", to: value, help: "From 0 to 1.")
+                .notice(changing: .wakeWordStrictness, to: value)
         }
         XCTAssertEqual(
             try notice(#""reason":"value","depends_on":null,"line":6"#),
-            "Aria can’t use “2” for wake.threshold. From 0 to 1.")
+            "“2” doesn’t work for “Wake word strictness”. Use a number above 0, up to 1.")
         XCTAssertEqual(
             try notice(#""reason":"value","depends_on":"wake.model","line":6"#),
-            "wake.threshold and wake.model go together. Change both in your settings file.")
+            "`wake.threshold` and `wake.model` go together. Change both in your settings file.")
         XCTAssertEqual(
             try notice(#""reason":"value","depends_on":null,"line":null"#, to: nil),
-            "Aria needs a value for wake.threshold. From 0 to 1.")
+            "“Wake word strictness” needs a value. Use a number above 0, up to 1.")
         XCTAssertEqual(
             try notice(#""reason":"file_invalid","depends_on":null,"line":4"#),
             "Your settings file isn’t valid. Fix line 4, then try again.")

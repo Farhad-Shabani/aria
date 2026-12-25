@@ -431,7 +431,7 @@ struct PaletteModel: Equatable {
         switch list.listing {
         case .chat(let guide): selectCommand { $0.adds(guide) }
         case .models: selectCommand { $0.action == .listModels }
-        case .settings: selectCommand { $0.action == .listSettings }
+        case .settings: selectCommand { $0.action == .openSettings(nil) }
         case .options(let id): selectCommand { $0.action == .listOptions(id) }
         case .dictionary: selectCommand { $0.action == .listDictionary }
         }

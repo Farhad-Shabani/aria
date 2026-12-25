@@ -117,13 +117,29 @@ final class SettingControlTests: XCTestCase {
         for text in ["", "fast", "0.1", "5", "nan"] { XCTAssertNil(entry.option(typing: text), text) }
     }
 
-    /// A renamed key would show up a second time, under its new name.
-    func testEveryKeyARowOwnsIsInTheDaemonsTable() throws {
+    /// The app leaves out a key it has no words for, so a new or renamed one has to be placed here.
+    func testEveryKeyHasARowAPageOrWordsOfItsOwn() throws {
         let table = URL(filePath: #filePath).deletingLastPathComponent()
             .appending(path: "../../../crates/aria-settings/src/keys.rs").standardizedFileURL
         let declarations = try String(contentsOf: table, encoding: .utf8)
-        for key in SettingsRow.allCases.flatMap(\.fileKeys) {
-            XCTAssertTrue(declarations.contains(": \"\(key)\","), key)
+        let offered = declarations.matches(of: /: "([a-z_.]+)", (?:Live|Restart), (?:Mac|Phone), Everyone,/)
+            .map { String($0.1) }
+        let shownOnAPage = [
+            "assistant.id", "assistant.models", "provider.endpoint", "tts.rate", "stt.backend", "stt.model",
+            "dictation.delivery_mode", "dictation.output_mode", "dictation.cleanup.enabled", "dictation.microphone",
+            "dictation.mute_sound", "dictation.hold_microphone", "dictation.return_sends", "dictation.auto_stop_ms",
+            "stt.language", "dictation.own_voice_only", "dictation.vocabulary.enabled", "dictation.vocabulary.dir",
+            "stt.runs_on", "shortcuts.aria_key", "shortcuts.prompt_list", "shortcuts.ask", "history.enabled",
+            "history.keep_audio", "memory.enabled", SettingsKey.phoneEnabled, "phone.submits", "prompts",
+            "application_overrides",
+        ]
+        XCTAssertEqual(offered.sorted(), (FileSetting.allCases.map(\.rawValue) + shownOnAPage).sorted())
+    }
+
+    func testWhatASettingSaysIsAtMostTwoSentences() {
+        for setting in FileSetting.allCases {
+            let said = [setting.help, setting.accepts].compactMap(\.self).joined(separator: " ")
+            XCTAssertLessThanOrEqual(said.matches(of: /[.!?](?= |$)/).count, 2, "\(setting): \(said)")
         }
     }
 
@@ -133,8 +149,8 @@ final class SettingControlTests: XCTestCase {
             keys: [.stub("tts.rate", .number), .stub("wake.enabled", .toggle)])
 
         XCTAssertEqual(settings.count, Set(settings.map(\.id)).count)
-        XCTAssertFalse(settings.contains { $0.id == .key("tts.rate") }, "Speaking rate changes it")
-        XCTAssertEqual(settings.last?.id, .key("wake.enabled"))
+        XCTAssertEqual(settings.filter { $0.section == .file }.map(\.title), ["Wake word"])
+        XCTAssertEqual(settings.last?.id, .file(.wakeWord))
         XCTAssertTrue(settings.contains { $0.id == .pane(.prompts) }, "a page without rows is found too")
         XCTAssertFalse(settings.contains { $0.id == .row(.transcriptsFolder) }, "an old daemon sends no folder")
     }

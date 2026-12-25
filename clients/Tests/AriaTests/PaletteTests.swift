@@ -675,8 +675,8 @@ final class PaletteTests: XCTestCase {
 
         model.query = "sett"
 
-        XCTAssertEqual(model.commands.map(\.action), [.listSettings])
-        XCTAssertEqual(model.selected?.command?.action, .listSettings)
+        XCTAssertEqual(model.commands.map(\.action), [.openSettings(nil)])
+        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
     }
 
     func testTypingSettingsStillSelectsSettingsWhileSetupStepsAreLeft() {
@@ -685,7 +685,7 @@ final class PaletteTests: XCTestCase {
 
         for query in ["set", "/set", "sett"] {
             model.query = query
-            XCTAssertEqual(model.selected?.command?.action, .listSettings, query)
+            XCTAssertEqual(model.selected?.command?.action, .openSettings(nil), query)
         }
         for query in ["set up", "/setup"] {
             model.query = query
@@ -1392,7 +1392,7 @@ final class PaletteTests: XCTestCase {
         let chips = model.commands.filter(\.action.addsChip).map(\.title)
         XCTAssertEqual(
             chips,
-            prompts.map(\.name) + ["Choose Microphone…", "Choose Assistant Model…", "Dictionary…", "Settings…"]
+            prompts.map(\.name) + ["Choose Microphone…", "Choose Assistant Model…", "Dictionary…"]
                 + HistorySection.allCases.map(\.title))
         model.select(PaletteCommand.chooseMicrophone.id)
         XCTAssertTrue(PaletteActions(model: model).tabChoosesSelected)
@@ -1462,7 +1462,7 @@ final class PaletteTests: XCTestCase {
         model.replace(prompts: [prompt])
         let row = try XCTUnwrap(model.command(forNumber: 1))
         model.select(PaletteCommand.settings.id)
-        XCTAssertEqual(model.selected?.command?.action, .listSettings)
+        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
         model.select(row.id)
         XCTAssertEqual(model.selected?.command?.action, .runPrompt(id: prompt.id))
         XCTAssertEqual(PaletteActions(model: model).all.first?.kind, .editPrompt(id: prompt.id))
@@ -1470,7 +1470,7 @@ final class PaletteTests: XCTestCase {
         model.query = "/settings"
         XCTAssertEqual(model.selected?.command?.action, .useGuide(.prompt(id: prompt.id, name: prompt.name)))
         model.select(PaletteCommand.settings.id)
-        XCTAssertEqual(model.selected?.command?.action, .listSettings)
+        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
     }
 
     func testSendStartsAChatWhileReturnStillPrefersTheSelectedMatch() {
@@ -1478,7 +1478,7 @@ final class PaletteTests: XCTestCase {
         model.assistantName = "Codex"
 
         XCTAssertEqual(model.sendCommand?.action, .startChat("sett"))
-        XCTAssertEqual(model.selected?.command?.action, .listSettings)
+        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
         model.moveSelection(by: 1)
         XCTAssertEqual(model.selected?.entry?.id, 1)
         model.moveSelection(by: 1)
@@ -1514,7 +1514,7 @@ final class PaletteTests: XCTestCase {
         model.replace(history: nil)
 
         XCTAssertNil(model.menuIndex)
-        XCTAssertEqual(model.selected?.command?.action, .listSettings)
+        XCTAssertEqual(model.selected?.command?.action, .openSettings(nil))
     }
 
     func testAnEmptyHistoryStillShowsTheCommands() {

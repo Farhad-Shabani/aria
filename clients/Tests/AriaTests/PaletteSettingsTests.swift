@@ -35,7 +35,7 @@ final class PaletteSettingsTests: XCTestCase {
         let controller = PaletteController.stub(allSettings: store, openSettings: openSettings)
         controller.track(settings)
         controller.model.query = "/settings"
-        controller.chooseSelected()
+        XCTAssertTrue(controller.press(Self.tab))
         XCTAssertEqual(controller.model.listing, .settings)
         try await waitForViews { controller.model.items.count > 10 }
         return (controller, transport)
@@ -58,6 +58,19 @@ final class PaletteSettingsTests: XCTestCase {
         _ = controller.press(Self.tab)
         XCTAssertEqual(changes, [])
         XCTAssertEqual(controller.model.query, "captions")
+    }
+
+    func testReturnOnSettingsOpensTheWindowWithOrWithoutASlash() {
+        for query in ["settings", "/settings"] {
+            var opened: [SettingsPaneRequest.Destination?] = []
+            let controller = PaletteController.stub(openSettings: { opened.append($0) })
+            controller.model.query = query
+            XCTAssertEqual(controller.returnTitle, "Open")
+            XCTAssertEqual(controller.actions.first { $0.key == .tab }?.title, "Search Settings", query)
+            controller.chooseSelected()
+            XCTAssertEqual(opened, [nil], query)
+            XCTAssertNil(controller.model.listing)
+        }
     }
 
     func testReturnFlipsASwitchInPlace() async throws {
@@ -139,6 +152,8 @@ final class PaletteSettingsTests: XCTestCase {
             window.orderBack(nil)
             try await waitForViews { window.attachedSheet != nil }
             let sheet = try XCTUnwrap(window.attachedSheet)
+            XCTAssertTrue(
+                sheet.contentView?.texts.contains { $0.contains("Command-Return") } == true, "it says which key agrees")
 
             sheet.sendEvent(Self.key(characters, [], code: key))
 
@@ -166,9 +181,9 @@ final class PaletteSettingsTests: XCTestCase {
                 threshold = .number(0.7)
             })
         let (controller, _) = try await openSettings(store)
-        try await waitForViews { controller.model.items.last?.command?.title == "wake.threshold" }
+        try await waitForViews { controller.model.items.last?.command?.title == "Wake word strictness" }
         for (typed, value) in [("0.7", "0.7"), ("2", "0.7")] {
-            XCTAssertEqual(select("wake threshold", in: controller)?.title, "wake.threshold")
+            XCTAssertEqual(select("wake threshold", in: controller)?.title, "Wake word strictness")
             controller.chooseSelected()
             XCTAssertEqual(select(typed, in: controller)?.title, "Set to “\(typed)”")
             controller.chooseSelected()
@@ -177,7 +192,7 @@ final class PaletteSettingsTests: XCTestCase {
         }
         XCTAssertEqual(written, ["0.7", "2"])
         XCTAssertEqual(
-            controller.settingFailure, "Aria can’t use “2” for wake.threshold. About wake.threshold.")
+            controller.settingFailure, "“2” doesn’t work for “Wake word strictness”. Use a number above 0, up to 1.")
         await store.refresh()
         XCTAssertNil(controller.settingFailure, "opening the settings again starts clean")
     }
@@ -188,7 +203,7 @@ final class PaletteSettingsTests: XCTestCase {
             keys: { [.stub("wake.threshold", .number, value: .number(0.6), defaultValue: .number(0.5), isSet: true)] },
             setKey: { _, _ in writes += 1 })
         let (controller, _) = try await openSettings(store)
-        try await waitForViews { controller.model.items.last?.command?.title == "wake.threshold" }
+        try await waitForViews { controller.model.items.last?.command?.title == "Wake word strictness" }
         _ = select("threshold", in: controller)
         controller.chooseSelected()
         XCTAssertEqual(controller.model.selected?.command?.title, "0.6")
@@ -275,7 +290,7 @@ final class PaletteSettingsTests: XCTestCase {
             [.stub("wake.enabled", .toggle), .stub("phone.port", .integer, defaultValue: .number(9850))]
         })
         let (controller, _) = try await openSettings(store, daemon: .init())
-        try await waitForViews { controller.model.items.last?.command?.title == "phone.port" }
+        try await waitForViews { controller.model.items.last?.command?.title == "Phone pairing port" }
         let sections = try XCTUnwrap(controller.model.sectionList?.sections)
         XCTAssertEqual(sections.first, .settings(.pane(.general)))
         XCTAssertEqual(sections.last, .settings(.file))
@@ -290,14 +305,14 @@ final class PaletteSettingsTests: XCTestCase {
 
         controller.model.show(section: .settings(.file))
         XCTAssertEqual(controller.model.query, "phone")
-        XCTAssertEqual(controller.model.commands.map(\.title), ["phone.port"])
+        XCTAssertEqual(controller.model.commands.map(\.title), ["Phone pairing port"])
     }
 
     func testLeavingTheSettingsSearchesHistoryAgainForTheTextLeftBehind() {
         let history = AppDelegate().history
         let controller = PaletteController.stub(history: history)
         controller.model.query = "sett"
-        controller.chooseSelected()
+        XCTAssertTrue(controller.press(Self.tab))
         XCTAssertEqual(controller.model.listing, .settings)
 
         // Turning Save history on there reads history from the start.
@@ -345,7 +360,7 @@ final class PaletteSettingsTests: XCTestCase {
         var opened = 0
         let store = AllSettings.stub(keys: { [.stub("wake.enabled", .toggle)] })
         let (controller, _) = try await openSettings(store, daemon: .init(), openSettings: { _ in opened += 1 })
-        try await waitForViews { controller.model.items.last?.command?.title == "wake.enabled" }
+        try await waitForViews { controller.model.items.last?.command?.title == "Wake word" }
         _ = select("wake", in: controller)
         XCTAssertFalse(controller.actions.contains { $0.key == .settings })
         _ = controller.press(PaletteTests.key(",", .command))

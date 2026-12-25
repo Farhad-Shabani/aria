@@ -85,21 +85,17 @@ For example, `/mic` finds **Choose Microphone…**.
 
 ## Change a setting
 
-To change a setting without opening a window:
+1. Type `/settings`.
+2. Press **⇥** to list settings. **Return** opens the **Settings** window.
+3. Type “mute” to find **Mute while recording**.
+4. Press **Return** to turn it on or off.
 
-1. Type `/settings` and press **⇥**.
-2. Type part of the setting's name, such as “mute”.
-3. Press **Return** to turn it on or off, or to see its choices.
+<aria-window view="settings"
+  label="Mute while recording is on. Return turns it off."></aria-window>
 
-<aria-window view="settings" label="Searching settings for mute finds Mute while recording, which is on. Return turns it off."></aria-window>
-
-**All** shows every setting. Each button after it shows one page of settings, and
-the last shows the [settings file](./settings.md#edit-the-file)'s own keys. Press
-**⌃⇥** for the next button. Your search stays.
-
-For a number or a file path, type the new value and press **Return**. Some
-settings, such as shortcuts and your speech model, open in the **Settings**
-window instead. To open the window at any setting it shows, press **⌘,**.
+For other settings, **Return** shows choices, lets you type a value, or opens
+the **Settings** window. Click the file icon to see settings the window doesn't
+show.
 
 ## Choose an assistant model
 

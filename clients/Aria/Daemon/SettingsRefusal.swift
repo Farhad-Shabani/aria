@@ -19,19 +19,26 @@ struct SettingsRefusal: LocalizedError, Equatable {
 
     var errorDescription: String? { message }
 
-    func notice(changing key: String, to value: SettingsKeyValue?, help: String) -> String {
+    static func unexplained(changing setting: FileSetting) -> String {
+        "Aria couldn’t change “\(setting.title)”. Try again."
+    }
+
+    func notice(changing setting: FileSetting, to value: SettingsKeyValue?) -> String {
         switch reason {
         case .value:
-            // Some pairs are only valid together, so neither can go first.
-            if let dependsOn { return "\(key) and \(dependsOn) go together. Change both in your settings file." }
-            guard let value else { return "Aria needs a value for \(key). \(help)" }
-            return "Aria can’t use “\(value.text)” for \(key). \(help)"
+            // Some pairs are only valid together, so neither can go first. The file needs their exact names.
+            if let dependsOn {
+                return "`\(setting.rawValue)` and `\(dependsOn)` go together. Change both in your settings file."
+            }
+            let advice = setting.accepts ?? "Choose another value."
+            guard let value else { return "“\(setting.title)” needs a value. \(advice)" }
+            return "“\(value.text)” doesn’t work for “\(setting.title)”. \(advice)"
         case .fileInvalid:
             let fix = line.map { "Fix line \($0)" } ?? "Fix it"
             return "Your settings file isn’t valid. \(fix), then try again."
         case .fileReadOnly: return SettingsAttention.readOnly.message
         case .fileBusy: return "Another app is changing your settings file. Try again."
-        case .arguments: return "Aria couldn’t change \(key). Try again."
+        case .arguments: return Self.unexplained(changing: setting)
         }
     }
 }

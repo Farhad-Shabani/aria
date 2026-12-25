@@ -41,7 +41,6 @@ extension SettingsKey {
         isSet: Bool = false
     ) -> SettingsKey {
         SettingsKey(
-            path: path, kind: kind, value: value ?? defaultValue, defaultValue: defaultValue, isSet: isSet,
-            help: "About \(path).")
+            path: path, kind: kind, value: value ?? defaultValue, defaultValue: defaultValue, isSet: isSet)
     }
 }

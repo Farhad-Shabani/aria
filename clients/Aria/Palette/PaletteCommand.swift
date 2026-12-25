@@ -11,7 +11,6 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
         /// `nil` opens the pane Settings last showed.
         case openSettings(SettingsPaneRequest.Destination?)
         case openSettingsFile
-        case listSettings
         case listOptions(Setting.ID)
         case changeSetting(SettingEdit, title: String)
         case openSetup
@@ -32,7 +31,7 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
         /// these, so none may send, record, save, or close the palette.
         var addsChip: Bool {
             switch self {
-            case .useGuide, .showHistory, .listSettings, .listOptions, .listModels, .listDictionary: true
+            case .useGuide, .showHistory, .listOptions, .listModels, .listDictionary: true
             case .showLiveTranscript, .startTranscription, .startDictation, .startAsk, .startChat, .runPrompt,
                 .openSettings, .openSettingsFile, .changeSetting, .openSetup, .showPhonePairing, .chooseModel,
                 .clearHistory, .newPrompt, .runOneOff, .addWord, .listedWord:
@@ -137,7 +136,7 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
     }
     static let settings = PaletteCommand(
         id: "settings", title: "Settings…", symbol: "gearshape", number: nil, chord: nil,
-        action: .listSettings)
+        action: .openSettings(nil))
     /// `showsSection` where rows from several sections mix.
     static func setting(_ setting: Setting, showsSection: Bool = true) -> PaletteCommand {
         PaletteCommand(

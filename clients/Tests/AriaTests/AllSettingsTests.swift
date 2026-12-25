@@ -5,11 +5,15 @@ import XCTest
 @MainActor
 final class AllSettingsTests: XCTestCase {
     private func value(_ key: String, in store: AllSettings) -> String? {
-        store.list.first { $0.id == .key(key) }?.control.value
+        store.list.first { $0.id == FileSetting(rawValue: key).map(Setting.ID.file) }?.control.value
     }
 
     private func flip(_ key: String, in store: AllSettings) {
-        guard case .toggle(_, let edit)? = store.list.first(where: { $0.id == .key(key) })?.control.kind else {
+        guard
+            case .toggle(_, let edit)? = store.list.first(where: {
+                $0.id == FileSetting(rawValue: key).map(Setting.ID.file)
+            })?.control.kind
+        else {
             return XCTFail("\(key) isn't a switch")
         }
         XCTAssertNil(store.apply(edit))
@@ -100,8 +104,8 @@ final class AllSettingsTests: XCTestCase {
                 threshold = value
             })
         await store.refresh()
-        XCTAssertNil(store.apply(.file(key: "wake.threshold", .number(2))))
-        XCTAssertNil(store.apply(.file(key: "wake.threshold", .number(0.7))))
+        XCTAssertNil(store.apply(.file(.wakeWordStrictness, .number(2))))
+        XCTAssertNil(store.apply(.file(.wakeWordStrictness, .number(0.7))))
         await store.refreshKeys()
         XCTAssertNil(store.failure)
         XCTAssertEqual(value("wake.threshold", in: store), "0.7")

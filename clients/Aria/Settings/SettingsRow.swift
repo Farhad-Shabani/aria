@@ -148,39 +148,6 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         }
     }
 
-    /// The settings file's keys this row changes, so no list shows them a second time.
-    var fileKeys: [String] {
-        switch self {
-        case .assistant: ["assistant.id", "assistant.models", "provider.endpoint"]
-        case .speakingRate: ["tts.rate"]
-        case .speechModel: ["stt.backend", "stt.model"]
-        case .deliver: ["dictation.delivery_mode"]
-        case .output: ["dictation.output_mode"]
-        case .cleanUpText: ["dictation.cleanup.enabled"]
-        case .microphone: ["dictation.microphone"]
-        case .muteWhileRecording: ["dictation.mute_sound"]
-        case .keepMicrophoneOpen: ["dictation.hold_microphone"]
-        case .returnSends: ["dictation.return_sends"]
-        case .autoStop: ["dictation.auto_stop_ms"]
-        case .language: ["stt.language"]
-        case .onlyTypeMyVoice: ["dictation.own_voice_only"]
-        case .useProjectVocabulary: ["dictation.vocabulary.enabled"]
-        case .vocabularyFolder: ["dictation.vocabulary.dir"]
-        case .serverRecognition: ["stt.runs_on"]
-        case .ariaKey: ["shortcuts.aria_key"]
-        case .openAria: ["shortcuts.prompt_list"]
-        case .ask: ["shortcuts.ask"]
-        case .saveHistory: ["history.enabled"]
-        case .keepAudio: ["history.keep_audio"]
-        case .memory: ["memory.enabled"]
-        case .phonePairing: [SettingsKey.phoneEnabled]
-        case .phoneReturn: ["phone.submits"]
-        case .openAtLogin, .showStatusPill, .glass, .showInlinePreview, .showCaptions, .storage, .ariaSetup,
-            .transcriptsFolder, .checkForUpdates, .installUpdates:
-            []
-        }
-    }
-
     var picker: Setting.Picker? {
         switch self {
         case .assistant: .assistantModels

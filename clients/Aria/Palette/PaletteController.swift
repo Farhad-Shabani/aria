@@ -369,10 +369,6 @@ final class PaletteController: ObservableObject {
             model.show(.phonePairing)
         case .openSettingsFile:
             openSettingsFile()
-        case .listSettings:
-            followSettings()
-            model.listSettings()
-            Task { await allSettings.refresh() }
         case .listOptions(let id):
             followSettings()
             model.listOptions(of: id)
@@ -405,6 +401,12 @@ final class PaletteController: ObservableObject {
             // ⌘⌫ removes it, so a click only selects it.
             break
         }
+    }
+
+    private func listSettings() {
+        followSettings()
+        model.listSettings()
+        Task { await allSettings.refresh() }
     }
 
     var settingFailure: String? { allSettings.failure ?? allSettings.notices.first(where: \.isProblem)?.message }
@@ -711,6 +713,7 @@ final class PaletteController: ObservableObject {
         case .copyTranscript: history.copy(text: systemTranscription.transcript.text)
         case .runPrompt(let entry): model.attach(entry)
         case .useInChat(let guide): model.use(guide)
+        case .listSettings: listSettings()
         case .transcribeAgain: history.regenerate()
         case .rename(let entry): model.startRenaming(entry)
         case .renameChat(let key): model.startRenaming(key)

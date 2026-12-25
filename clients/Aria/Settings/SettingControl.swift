@@ -5,7 +5,7 @@ enum SettingEdit: Equatable {
     case local(LocalSetting, Bool)
     case phonePairing(Bool)
     /// A key only the settings file holds. Nil goes back to the default.
-    case file(key: String, SettingsKeyValue?)
+    case file(FileSetting, SettingsKeyValue?)
 
     static func daemon<Value>(
         _ field: WritableKeyPath<Aria_Daemon_V1_SettingsPatch, Value>, _ value: Value
@@ -100,9 +100,9 @@ struct SettingControl: Equatable {
 struct SettingEntry: Equatable {
     enum Target: Equatable {
         case speakingRate
-        case integer(key: String)
-        case number(key: String)
-        case text(key: String)
+        case integer(FileSetting)
+        case number(FileSetting)
+        case text(FileSetting)
     }
 
     let target: Target
@@ -128,17 +128,17 @@ struct SettingEntry: Equatable {
             guard let rate = Double(text), DictationEdits.speakingRateRange.contains(rate) else { return nil }
             title = DictationEdits.speakingRateTitle(DictationEdits.roundedSpeakingRate(rate))
             edit = .speakingRate(rate)
-        case .integer(let key):
+        case .integer(let setting):
             guard let number = Int(text) else { return nil }
             title = text
-            edit = .file(key: key, .number(Double(number)))
-        case .number(let key):
+            edit = .file(setting, .number(Double(number)))
+        case .number(let setting):
             guard let number = Double(text), number.isFinite else { return nil }
             title = text
-            edit = .file(key: key, .number(number))
-        case .text(let key):
+            edit = .file(setting, .number(number))
+        case .text(let setting):
             title = text
-            edit = .file(key: key, .text(text))
+            edit = .file(setting, .text(text))
         }
         return SettingOption(id: "typed", title: "Set to “\(title)”", isChosen: false, edit: edit)
     }

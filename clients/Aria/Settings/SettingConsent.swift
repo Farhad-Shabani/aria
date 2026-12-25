@@ -38,12 +38,12 @@ extension View {
             titleVisibility: .visible, presenting: asked.wrappedValue
         ) { subject in
             // Return opens this from the search bar, so a second Return must not agree. Giving Cancel
-            // the Return key instead would take away its Esc.
+            // the Return key instead would take away its Esc. The message says which key does agree.
             Button(consent(subject).action) { agree(subject) }
                 .keyboardShortcut(.return, modifiers: .command)
             Button("Cancel", role: .cancel) {}
         } message: { subject in
-            Text(consent(subject).message)
+            Text("\(consent(subject).message)\n\nPress Command-Return to agree.")
         }
     }
 

@@ -115,7 +115,7 @@ struct PaletteActions {
                 ]
             case .useGuide(.prompt(let id, _)):
                 return [PaletteAction(kind: .editPrompt(id: id), isInFooter: true)]
-            case .listSettings: return [PaletteAction(kind: .openSettings(nil), isInFooter: true)]
+            case .openSettings(nil): return [PaletteAction(kind: .listSettings, isInFooter: true)]
             case .listedWord(let word):
                 return [PaletteAction(kind: .removeWord(word), isInFooter: true, isEnabled: !isEditingDictionary)]
             default: return []
@@ -330,7 +330,7 @@ struct PaletteActions {
             case .openSettings, .openSettingsFile, .openSetup, .newPrompt: "Open"
             case .changeSetting(_, let title): title
             case .clearHistory: "Clear…"
-            case .showHistory, .showPhonePairing, .listSettings, .listOptions, .listModels: "Show"
+            case .showHistory, .showPhonePairing, .listOptions, .listModels: "Show"
             case .chooseModel: "Set as Default"
             case .addWord: "Add"
             case .listDictionary: "Show"

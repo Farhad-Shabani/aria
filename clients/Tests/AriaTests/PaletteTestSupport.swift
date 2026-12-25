@@ -40,6 +40,10 @@ extension XCTestCase {
 }
 
 extension NSView {
+    var texts: [String] {
+        ((self as? NSTextField).map { [$0.stringValue] } ?? []) + subviews.flatMap(\.texts)
+    }
+
     func firstDescendant<Found: NSView>(_ type: Found.Type) -> Found? {
         (self as? Found) ?? subviews.lazy.compactMap { $0.firstDescendant(type) }.first
     }

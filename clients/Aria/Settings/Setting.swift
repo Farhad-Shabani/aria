@@ -3,8 +3,7 @@ struct Setting: Equatable, Identifiable, Searchable {
         case row(SettingsRow)
         /// A page that holds a list, such as Prompts.
         case pane(SettingsPane)
-        /// A key only the settings file holds.
-        case key(String)
+        case file(FileSetting)
     }
 
     enum Section: Equatable {
@@ -40,12 +39,12 @@ struct Setting: Equatable, Identifiable, Searchable {
         if case .row(let row) = id { row } else { nil }
     }
 
-    /// Nil for a key the Settings window doesn't show.
+    /// Nil where the Settings window doesn't show it.
     var destination: SettingsPaneRequest.Destination? {
         switch id {
         case .row(let row): .row(row)
         case .pane(let pane): .pane(pane)
-        case .key: nil
+        case .file: nil
         }
     }
 
@@ -74,24 +73,24 @@ struct Setting: Equatable, Identifiable, Searchable {
         control = SettingControl(kind: .changesElsewhere(value: nil))
     }
 
-    init(_ key: SettingsKey) {
-        id = .key(key.path)
-        title = key.path
+    init(_ setting: FileSetting, key: SettingsKey) {
+        id = .file(setting)
+        title = setting.title
         section = .file
         symbol = Section.file.symbol
-        // So “wake threshold” finds `wake.threshold`.
-        keywords = [String(key.path.map { $0 == "." || $0 == "_" ? " " : $0 }), key.help]
-        control = key.control
+        // The guide and the file call it by its key, so `wake.threshold` and “wake threshold” find it.
+        keywords = [key.path, String(key.path.map { $0 == "." || $0 == "_" ? " " : $0 })]
+        control = key.control(of: setting)
     }
 
     /// Every setting once: the Settings window's rows in its order, its pages without rows, then
-    /// the keys no row changes.
+    /// what only the settings file holds.
     @MainActor static func all(values: SettingValues, keys: [SettingsKey]) -> [Setting] {
         let rows = SettingsRow.allCases.compactMap { row in
             row.control(in: values).map { Setting(row, control: $0) }
         }
         let panes = SettingsPane.sidebarGroups.flatMap { $0 }.filter { !$0.hasRows }
-        let shown = Set(SettingsRow.allCases.flatMap(\.fileKeys))
-        return rows + panes.map(Setting.init) + keys.filter { !shown.contains($0.path) }.map(Setting.init)
+        let inFile = keys.compactMap { key in FileSetting(rawValue: key.path).map { Setting($0, key: key) } }
+        return rows + panes.map { Setting($0) } + inFile
     }
 }

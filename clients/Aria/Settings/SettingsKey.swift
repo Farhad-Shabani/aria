@@ -23,7 +23,6 @@ struct SettingsKey: Equatable {
     var isSet: Bool
     /// Whether the running daemon started with another value, which it uses until a restart.
     var awaitsRestart = false
-    let help: String
 
     /// The key as it reads once `value` is stored. Nil goes back to the default.
     func holding(_ value: SettingsKeyValue?) -> SettingsKey {
@@ -36,42 +35,46 @@ struct SettingsKey: Equatable {
     /// Whether the running daemon has a switch on, whatever the file says it will use next.
     var isOnNow: Bool { (value == .bool(true)) != awaitsRestart }
 
-    var control: SettingControl {
-        SettingControl(kind: controlKind, note: help)
+    /// How `setting`, which this key holds, reads and changes.
+    func control(of setting: FileSetting) -> SettingControl {
+        let note = [setting.help, setting.accepts].compactMap(\.self).joined(separator: " ")
+        return SettingControl(kind: controlKind(of: setting), note: note)
     }
 
-    private var controlKind: SettingControl.Kind {
+    private func controlKind(of setting: FileSetting) -> SettingControl.Kind {
         switch kind {
         case .toggle:
             let isOn = value == .bool(true)
-            return .toggle(isOn: isOn, edit: .file(key: path, .bool(!isOn)))
+            return .toggle(isOn: isOn, edit: .file(setting, .bool(!isOn)))
         case .choice(let words):
             return .options(
-                [defaultOption]
+                [defaultOption(of: setting)]
                     + words.map { word in
                         SettingOption(
-                            id: word, title: word, isChosen: isSet && value == .text(word),
-                            edit: .file(key: path, .text(word)))
+                            id: word, title: FileSetting.title(ofChoice: word),
+                            isChosen: isSet && value == .text(word), edit: .file(setting, .text(word)))
                     })
-        case .integer: return .entry(entry(.integer(key: path)))
-        case .number: return .entry(entry(.number(key: path)))
-        case .text: return .entry(entry(.text(key: path)))
+        case .integer: return .entry(entry(.integer(setting), of: setting))
+        case .number: return .entry(entry(.number(setting), of: setting))
+        case .text: return .entry(entry(.text(setting), of: setting))
         case .list: return .changesElsewhere(value: value?.text)
         }
     }
 
-    private var defaultOption: SettingOption {
-        SettingOption(
-            id: "default", title: defaultValue.map { "Default (\($0.text))" } ?? "Default", isChosen: !isSet,
-            edit: .file(key: path, nil))
+    private func defaultOption(of setting: FileSetting) -> SettingOption {
+        var name = defaultValue?.text
+        if case .choice = kind { name = name.map(FileSetting.title(ofChoice:)) }
+        return SettingOption(
+            id: "default", title: name.map { "Default (\($0))" } ?? "Default", isChosen: !isSet,
+            edit: .file(setting, nil))
     }
 
-    private func entry(_ target: SettingEntry.Target) -> SettingEntry {
+    private func entry(_ target: SettingEntry.Target, of setting: FileSetting) -> SettingEntry {
+        let defaultOption = defaultOption(of: setting)
         guard isSet, let value else {
             return SettingEntry(target: target, value: defaultOption.title, options: [defaultOption])
         }
-        let current = SettingOption(
-            id: "current", title: value.text, isChosen: true, edit: .file(key: path, value))
+        let current = SettingOption(id: "current", title: value.text, isChosen: true, edit: .file(setting, value))
         return SettingEntry(target: target, value: value.text, options: [current, defaultOption])
     }
 }
@@ -132,12 +135,11 @@ extension SettingsKey {
         let key: String
         let value: SettingsKeyValue?
         let state: String
-        let description: String
         let awaitsRestart: Bool
         let isOffered: Bool
 
         enum CodingKeys: String, CodingKey {
-            case key, value, state, description
+            case key, value, state
             case awaitsRestart = "restart_required"
             case isOffered = "offered"
         }
@@ -182,7 +184,7 @@ extension SettingsKey {
             guard let property, let kind = property.kind else { return nil }
             return SettingsKey(
                 path: row.key, kind: kind, value: row.value, defaultValue: property.defaultValue,
-                isSet: row.state == "set", awaitsRestart: row.awaitsRestart, help: row.description)
+                isSet: row.state == "set", awaitsRestart: row.awaitsRestart)
         }
     }
 }

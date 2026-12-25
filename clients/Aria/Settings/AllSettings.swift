@@ -19,7 +19,7 @@ final class AllSettings: ObservableObject {
         var setKey: (_ path: String, _ literal: String?) async throws -> Void
     }
 
-    static let keysFailure = "Aria couldn’t read the settings file’s other keys."
+    static let keysFailure = "Aria couldn’t read your settings file. Try again."
 
     let microphones: Microphones
     let health: SettingsHealth
@@ -31,7 +31,7 @@ final class AllSettings: ObservableObject {
     private var pairing: PhonePairing?
     @Published private var file: [SettingsKey] = []
     private struct KeyWrite {
-        let key: String
+        let setting: FileSetting
         let value: SettingsKeyValue?
     }
     /// Changes the file doesn't hold yet, oldest first.
@@ -39,7 +39,7 @@ final class AllSettings: ObservableObject {
     private var needsRead = false
     /// The one loop that runs `writes` and reads the keys, so a read never spans one of them.
     private var syncing: Task<Void, Never>?
-    @Published private var refusal: (key: String, message: String)?
+    @Published private var refusal: (setting: FileSetting, message: String)?
     @Published private var isFileUnreadable = false
     private var changes: Set<AnyCancellable> = []
 
@@ -132,7 +132,7 @@ final class AllSettings: ObservableObject {
     /// The file's keys, with the changes on their way to it.
     private var keys: [SettingsKey] {
         file.map { key in
-            writes.last { $0.key == key.path }.map { key.holding($0.value) } ?? key
+            writes.last { $0.setting.rawValue == key.path }.map { key.holding($0.value) } ?? key
         }
     }
 
@@ -184,16 +184,15 @@ final class AllSettings: ObservableObject {
 
     private func write(_ change: KeyWrite) async {
         do {
-            try await effects.setKey(change.key, change.value?.literal)
-            file = file.map { $0.path == change.key ? $0.holding(change.value) : $0 }
-            if refusal?.key == change.key { refusal = nil }
+            try await effects.setKey(change.setting.rawValue, change.value?.literal)
+            file = file.map { $0.path == change.setting.rawValue ? $0.holding(change.value) : $0 }
+            if refusal?.setting == change.setting { refusal = nil }
         } catch let error as SettingsRefusal {
             log.error("A settings key was refused: \(error.message, privacy: .private)")
-            let help = file.first { $0.path == change.key }?.help ?? ""
-            refusal = (change.key, error.notice(changing: change.key, to: change.value, help: help))
+            refusal = (change.setting, error.notice(changing: change.setting, to: change.value))
         } catch {
             log.error("Changing a settings key failed: \(String(describing: error), privacy: .private)")
-            refusal = (change.key, "Aria couldn’t change \(change.key). Try again.")
+            refusal = (change.setting, SettingsRefusal.unexplained(changing: change.setting))
         }
         writes.removeFirst()
         needsRead = true
@@ -236,8 +235,8 @@ final class AllSettings: ObservableObject {
             Task { await daemon?.set { patch.apply(to: &$0) } }
         case .phonePairing(let isOn):
             Task { await pairing?.turn(on: isOn) }
-        case .file(let key, let value):
-            writes.append(KeyWrite(key: key, value: value))
+        case .file(let setting, let value):
+            writes.append(KeyWrite(setting: setting, value: value))
             syncFile()
         }
         return nil
