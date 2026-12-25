@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use aria_primitives::cancel::CancelToken;
@@ -9,16 +10,45 @@ use objc2::rc::autoreleasepool;
 use super::{caret, element, insertable, observe};
 use crate::delivery::{MAX_TEXT_BYTES, UndoOutcome};
 
+mod deselect;
 mod tmux;
 mod watch;
+pub use deselect::Deselect;
+use deselect::LeftSelection;
 use tmux::TmuxInsertion;
 use watch::Watch;
 
 const EDIT_BUDGET: Duration = Duration::from_millis(100);
+// VS Code can take 10–21 ms per selection check.
+const VERIFY_BUDGET: Duration = Duration::from_millis(300);
+// A posted key can't be taken back, and a busy editor can apply it late.
+const KEY_BUDGET: Duration = Duration::from_secs(1);
+// VS Code ignores a selection set within this long of its own redraw, yet
+// Accessibility reports it as set.
+const SELECTION_IGNORED: Duration = Duration::from_millis(100);
+const SETTLE: Duration = SELECTION_IGNORED.saturating_add(Duration::from_millis(30));
+const RESTORE_BUDGET: Duration = Duration::from_millis(300);
+const ATTEMPTS: usize = 3;
 const SELECTION_WAIT_SLICE: Duration = Duration::from_millis(10);
 
 fn in_front(process: u32) -> bool {
     super::frontmost_process().ok() == Some(process) && !super::secure_input_enabled()
+}
+
+fn field_focus(
+    application: &ax::UiElement,
+    field: &ax::UiElement,
+    process: u32,
+    until: Instant,
+) -> Option<bool> {
+    let current = element::focused_element(application, until);
+    if super::frontmost_process().ok()? != process {
+        return Some(false);
+    }
+    if super::secure_input_enabled() {
+        return None;
+    }
+    Some(current.ok()?.equal(field))
 }
 
 #[derive(Clone, Default)]
@@ -36,6 +66,12 @@ struct UndoState {
     refusal: OnceLock<&'static str>,
     candidate: Mutex<Candidate>,
     selection_changed: Condvar,
+    left_selection: Mutex<Option<LeftSelection>>,
+}
+
+enum Ineligible {
+    Field(&'static str),
+    FocusMoved(&'static str),
 }
 
 #[derive(Default)]
@@ -62,8 +98,31 @@ struct Insertion {
     _watch: Watch,
     process: u32,
     field: arc::R<ax::UiElement>,
+    deletion: Deletion,
     range: cf::Range,
     text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Deletion {
+    SelectedText,
+    // Web editors can acknowledge a selected-text write and ignore it.
+    Backspace,
+}
+
+impl Deletion {
+    fn check_field(self, field: &ax::UiElement, until: Instant) -> Result<(), &'static str> {
+        let writable = element::is_selection_settable(field, until)?
+            && (self == Self::Backspace || element::is_selected_text_settable(field, until)?);
+        writable.then_some(()).ok_or("selection not writable")
+    }
+
+    fn confirm_budget(self) -> Duration {
+        match self {
+            Self::SelectedText => EDIT_BUDGET,
+            Self::Backspace => KEY_BUDGET,
+        }
+    }
 }
 
 impl DictationUndo {
@@ -111,10 +170,12 @@ impl DictationUndo {
             if self.is_discarded() {
                 return false;
             }
-            let Candidate::Verifying { field } = candidate else {
-                return false;
+            let field = match candidate {
+                Candidate::Verifying { field } | Candidate::Removing { field, .. } => {
+                    field.as_ref().map(|tracked| tracked.retained())
+                }
+                _ => return false,
             };
-            let field = field.as_ref().map(|tracked| tracked.retained());
             // A focus change must not give the phone its Return offer back.
             *candidate = Candidate::Removing {
                 field,
@@ -163,7 +224,7 @@ impl DictationUndo {
 
     // Editors can capitalize the first word or curl quotes after the caret
     // lands. Only a change observed while typing can update the receipt.
-    fn value_changed(&self, field: &ax::UiElement) {
+    fn value_changed(&self, field: &ax::UiElement, deadline: Instant) {
         let Some((process, (caret, range, offset))) = self.update(|candidate| match candidate {
             Candidate::Tracking(insertion) if insertion.field.equal(field) => {
                 Some((insertion.process, insertion.formatting_range()?))
@@ -172,7 +233,6 @@ impl DictationUndo {
         }) else {
             return;
         };
-        let deadline = Instant::now() + EDIT_BUDGET;
         if self.is_discarded()
             || !in_front(process)
             || element::selection(field, deadline) != Ok(caret)
@@ -206,9 +266,12 @@ impl DictationUndo {
         &self,
         deadline: Instant,
         previous: cf::Range,
+        edit: Edit,
         read: impl Fn() -> Option<cf::Range>,
     ) -> Option<cf::Range> {
-        while !self.is_discarded() && Instant::now() < deadline {
+        // A new press can prevent the next edit, not recall a deletion in flight.
+        let waiting = || matches!(edit, Edit::Delete) || !self.is_discarded();
+        while waiting() && Instant::now() < deadline {
             let selection = read()?;
             if selection != previous {
                 return Some(selection);
@@ -230,7 +293,7 @@ impl DictationUndo {
                             notified: false,
                             ..
                         }
-                    ) && !self.is_discarded()
+                    ) && waiting()
                 })
                 .ok()?;
             let Candidate::Removing { notified, .. } = &mut *candidate else {
@@ -245,13 +308,7 @@ impl DictationUndo {
 
     pub fn discard(&self) {
         self.0.cancel.cancel();
-        if let Ok(mut candidate) = self.0.candidate.try_lock() {
-            if !matches!(*candidate, Candidate::Removing { .. }) {
-                *candidate = Candidate::Discarded;
-            }
-            self.0.selection_changed.notify_one();
-            return;
-        }
+        self.clear();
         self.0.selection_changed.notify_one();
     }
 
@@ -280,36 +337,58 @@ impl DictationUndo {
     pub(super) fn before_post(
         &self,
         process: u32,
-        focus: &caret::Focus,
+        focus: &mut caret::Focus,
         deadline: Instant,
     ) -> Result<(), caret::Refusal> {
+        let until = deadline.min(Instant::now() + EDIT_BUDGET);
+        if self.update(|candidate| matches!(candidate, Candidate::Tracking(_))) {
+            if let Some(caret) = self.lagging_caret(focus.selection())
+                && await_caret(&focus.element, caret, until)
+            {
+                focus.shown = caret::ShownCaret::Selection(caret);
+            }
+            // WebKit can curl quotes without sending a value notification.
+            self.value_changed(&focus.element, until);
+            focus
+                .check_focus(deadline)
+                .inspect_err(|error| self.discard_for(error.reason()))?;
+        }
         self.before_post_with(process, focus, || {
             let until = deadline.min(Instant::now() + EDIT_BUDGET);
-            // Web editors can report writable selected text yet ignore the replacement.
             let web = element::has_ancestor(
                 &focus.element,
                 &focus.application,
                 |role| role == "AXWebArea",
                 until,
-            );
-            let eligible = match web {
-                Ok(true) => self.refused("web editor"),
-                Err(reason) => self.refused(reason),
-                Ok(false) => {
-                    element::can_replace_selection(&focus.element, until)
-                        || self.refused("selection not writable before typing")
-                }
+            )
+            .map_err(Ineligible::Field)?;
+            let deletion = if web {
+                Deletion::Backspace
+            } else {
+                Deletion::SelectedText
             };
-            if !eligible {
-                return Ok(false);
-            }
+            deletion
+                .check_field(&focus.element, until)
+                .map_err(Ineligible::Field)?;
             if element::selection(&focus.element, deadline).ok() != focus.selection() {
-                return Err(caret::Refusal::Unreadable(
-                    "selection changed during the read",
-                ));
+                return Err(Ineligible::FocusMoved("selection changed during the read"));
             }
-            focus.check_focus(deadline)?;
-            Ok(true)
+            focus
+                .check_focus(deadline)
+                .map_err(|refusal| Ineligible::FocusMoved(refusal.reason()))?;
+            Ok(deletion)
+        })
+        .map_err(caret::Refusal::Unreadable)
+    }
+
+    // Safari can show the new text before moving the caret.
+    fn lagging_caret(&self, selection: Option<cf::Range>) -> Option<cf::Range> {
+        let shown = selection.filter(|selection| selection.len == 0)?;
+        self.update(|candidate| match candidate {
+            Candidate::Tracking(insertion) => insertion
+                .caret()
+                .filter(|caret| (insertion.range.loc..caret.loc).contains(&shown.loc)),
+            _ => None,
         })
     }
 
@@ -317,8 +396,8 @@ impl DictationUndo {
         &self,
         process: u32,
         focus: &caret::Focus,
-        eligible: impl FnOnce() -> Result<bool, caret::Refusal>,
-    ) -> Result<(), caret::Refusal> {
+        choose_deletion: impl FnOnce() -> Result<Deletion, Ineligible>,
+    ) -> Result<(), &'static str> {
         if self.is_discarded() {
             return Ok(());
         }
@@ -331,22 +410,34 @@ impl DictationUndo {
             return Ok(());
         };
         // Don't hold the observer's lock while waiting for the application.
-        if self.update(|candidate| !matches!(candidate, Candidate::Tracking(_))) && !eligible()? {
-            self.discard_for("unsupported field");
-            return Ok(());
-        }
+        let deletion = if self.update(|candidate| matches!(candidate, Candidate::Tracking(_))) {
+            None
+        } else {
+            match choose_deletion() {
+                Ok(deletion) => Some(deletion),
+                Err(Ineligible::Field(reason)) => {
+                    self.discard_for(reason);
+                    return Ok(());
+                }
+                Err(Ineligible::FocusMoved(reason)) => {
+                    self.discard_for(reason);
+                    return Err(reason);
+                }
+            }
+        };
         self.update(|candidate| {
-            match std::mem::replace(candidate, Candidate::Discarded) {
-                Candidate::Watching(watch) => {
+            match (std::mem::replace(candidate, Candidate::Discarded), deletion) {
+                (Candidate::Watching(watch), Some(deletion)) => {
                     *candidate = Candidate::Tracking(Insertion {
                         _watch: watch,
                         process,
                         field: focus.element.retained(),
+                        deletion,
                         range: selection,
                         text: String::new(),
                     });
                 }
-                Candidate::Tracking(insertion) => {
+                (Candidate::Tracking(insertion), _) => {
                     if insertion.process != process || !insertion.field.equal(&focus.element) {
                         self.discard_for("field changed between posts");
                     } else if insertion.caret() != Some(selection) {
@@ -355,7 +446,7 @@ impl DictationUndo {
                         *candidate = Candidate::Tracking(insertion);
                     }
                 }
-                removing @ Candidate::Removing { .. } => *candidate = removing,
+                (removing @ Candidate::Removing { .. }, _) => *candidate = removing,
                 // A late observer cannot vouch for the first post.
                 _ => self.discard_for("observer not ready at first post"),
             }
@@ -441,7 +532,7 @@ impl DictationUndo {
     }
 
     pub fn undo(&self) -> UndoOutcome {
-        let removed = match self.take() {
+        let outcome = match self.take() {
             Some(Candidate::Tracking(insertion)) => autoreleasepool(|_| insertion.remove(self)),
             Some(Candidate::TrackingTmux(insertion)) => autoreleasepool(|_| insertion.remove(self)),
             #[cfg(feature = "test-util")]
@@ -452,18 +543,40 @@ impl DictationUndo {
                 }
                 let start = value.len() - text.len();
                 value.truncate(start);
-                true
+                UndoOutcome::Removed
             }
-            _ => self.refused("no tracked insertion or interrupted by input"),
+            _ => {
+                self.refused("no tracked insertion or interrupted by input");
+                UndoOutcome::Refused
+            }
         };
-        if removed {
-            tracing::info!("dictation undo removed text");
-            UndoOutcome::Removed
-        } else {
-            let reason = self.0.refusal.get().copied().unwrap_or("edit interrupted");
-            tracing::info!(reason, "dictation undo kept text");
-            UndoOutcome::Refused
+        let reason = self.0.refusal.get().copied().unwrap_or("edit interrupted");
+        match outcome {
+            UndoOutcome::Removed => tracing::info!("dictation undo removed text"),
+            UndoOutcome::Unconfirmed => {
+                tracing::info!(reason, "dictation undo may have removed text");
+            }
+            UndoOutcome::Refused => tracing::info!(reason, "dictation undo kept text"),
         }
+        outcome
+    }
+
+    /// `admit` must exclude other deliveries until the caret write finishes.
+    pub fn deselect_on_refocus<G>(
+        &self,
+        worker: &mut Option<Deselect>,
+        admit: impl Fn() -> Option<G> + Send + 'static,
+    ) {
+        if let Some(left) = self.left_selection().take() {
+            left.schedule(worker, admit);
+        }
+    }
+
+    fn left_selection(&self) -> std::sync::MutexGuard<'_, Option<LeftSelection>> {
+        self.0
+            .left_selection
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     #[cfg(feature = "test-util")]
@@ -478,6 +591,7 @@ const UNITS_PER_READ: cf::Index = 256;
 enum Read {
     Focus,
     Selection(cf::Range),
+    SettledSelection(cf::Range),
     Text,
 }
 
@@ -488,10 +602,23 @@ enum Edit {
     Restore(cf::Range),
 }
 
-enum Write {
+enum EditOutcome {
     Refused,
     Failed,
+    /// The deletion went out, so the field may still apply it.
+    Unconfirmed,
+    /// Backspace removed only the suffix after this caret.
+    Shortened(cf::Range),
     Applied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Removal {
+    Removed,
+    Refused,
+    MaybeSelected,
+    Unconfirmed,
+    Shortened(cf::Range),
 }
 
 impl Insertion {
@@ -557,46 +684,98 @@ impl Insertion {
         })
     }
 
-    fn remove(&self, undo: &DictationUndo) -> bool {
+    fn remove(mut self, undo: &DictationUndo) -> UndoOutcome {
+        let mut kept = UndoOutcome::Refused;
+        for _ in 0..ATTEMPTS {
+            match self.attempt_removal(undo) {
+                Removal::Removed => return UndoOutcome::Removed,
+                Removal::Refused | Removal::MaybeSelected => return kept,
+                Removal::Unconfirmed => return UndoOutcome::Unconfirmed,
+                Removal::Shortened(caret) => {
+                    kept = UndoOutcome::Unconfirmed;
+                    if !self.shorten(caret) {
+                        undo.refused("unexpected caret after deletion");
+                        return kept;
+                    }
+                    thread::sleep(SETTLE);
+                }
+            }
+        }
+        undo.refused("editor kept ignoring the selection");
+        kept
+    }
+
+    fn shorten(&mut self, caret: cf::Range) -> bool {
+        let kept = caret.loc - self.range.loc;
+        let mut units = 0;
+        let end = self.text.char_indices().find_map(|(offset, character)| {
+            if units == kept {
+                return Some(offset);
+            }
+            units += character.len_utf16() as cf::Index;
+            None
+        });
+        let Some(end) = end else { return false };
+        self.text.truncate(end);
+        self.range.len = kept;
+        true
+    }
+
+    fn attempt_removal(&self, undo: &DictationUndo) -> Removal {
+        let refused = |reason| {
+            undo.refused(reason);
+            Removal::Refused
+        };
         // Refreshing trust can wait on a helper. Never do it between an AX
         // selection check and the write that depends on it.
         if insertable(observe()).ok() != Some(self.process) {
-            return undo.refused("target not available at undo");
+            return refused("target not available at undo");
         }
-        let deadline = Instant::now() + EDIT_BUDGET;
+        let deadline = Instant::now() + VERIFY_BUDGET;
         let mut focus = match caret::read_focus(self.process, deadline) {
             Ok(focus) => focus,
-            Err(error) => return undo.refused(error.reason()),
+            Err(error) => return refused(error.reason()),
         };
         let Some(caret) = focus.selection() else {
-            return undo.refused("caret unreadable at undo");
+            return refused("caret unreadable at undo");
         };
         if !focus.element.equal(&self.field) {
-            return undo.refused("field changed at undo");
+            return refused("field changed at undo");
         }
         if Some(caret) != self.caret() {
-            return undo.refused("caret mismatch at undo");
+            return refused("caret mismatch at undo");
         }
-        if !element::can_replace_selection(&self.field, deadline) {
-            return undo.refused("selection not writable at undo");
+        if let Err(reason) = self.deletion.check_field(&self.field, deadline) {
+            return refused(reason);
         }
-        self.remove_with(
+        let focused = |until| field_focus(&focus.application, &self.field, self.process, until);
+        let is_focused = |until| focused(until) == Some(true);
+        let before = match self.deletion {
+            Deletion::Backspace => match element::field_length(&self.field, deadline) {
+                Ok(length) if length >= caret.loc as i64 => Some(length),
+                _ => return refused("field length unreadable before deletion"),
+            },
+            Deletion::SelectedText => None,
+        };
+        let removal = self.remove_with(
             undo,
             deadline,
             Instant::now,
             |read, until| match read {
-                Read::Focus => {
-                    in_front(self.process)
-                        && element::focused_element(&focus.application, until)
-                            .is_ok_and(|field| field.equal(&self.field))
+                Read::Focus => is_focused(until),
+                Read::Selection(range) => single_selection(&self.field, range, until) == Some(true),
+                Read::SettledSelection(range) => {
+                    let ready = self.deletion == Deletion::SelectedText || is_focused(until);
+                    thread::sleep(SETTLE);
+                    ready && single_selection(&self.field, range, until) == Some(true)
                 }
-                Read::Selection(range) => single_selection(&self.field, range, until),
                 Read::Text => self.matches(|range, expected| {
+                    let unread = |reason| Instant::now() < until && undo.refused(reason);
                     if undo.is_discarded()
                         || !in_front(self.process)
                         || element::limit(&self.field, until).is_err()
                     {
-                        return undo.refused("field unavailable during range read");
+                        return unread("field unavailable during range read");
                     }
                     let value = element::parameterized(
                         &self.field,
@@ -604,7 +783,7 @@ impl Insertion {
                         &ax::Value::with_cf_range(&range),
                     );
                     let Some(text) = value.as_ref().and_then(|value| value.try_as_string()) else {
-                        return undo.refused("range unreadable");
+                        return unread("range unreadable");
                     };
                     matches_units(text, range.len, expected)
                 }),
@@ -615,24 +794,44 @@ impl Insertion {
                         && (!in_front(self.process) || undo.is_discarded()))
                     || Instant::now() >= until
                 {
-                    return Write::Refused;
+                    return EditOutcome::Refused;
                 }
-                let result = match edit {
-                    Edit::Select(range) | Edit::Restore(range) => focus.element.set_attr(
-                        ax::attr::selected_text_range(),
-                        &ax::Value::with_cf_range(&range),
-                    ),
-                    Edit::Delete => focus
+                let sent = match (edit, self.deletion) {
+                    // Setting a selection can pull focus back to a web field
+                    // the person has left.
+                    (Edit::Restore(_), Deletion::Backspace) if !is_focused(until) => false,
+                    (Edit::Select(range) | Edit::Restore(range), _) => focus
                         .element
-                        .set_attr(ax::attr::selected_text(), cf::str!(c"")),
+                        .set_attr(
+                            ax::attr::selected_text_range(),
+                            &ax::Value::with_cf_range(&range),
+                        )
+                        .is_ok(),
+                    (Edit::Delete, Deletion::SelectedText) => match focus
+                        .element
+                        .set_attr(ax::attr::selected_text(), cf::str!(c""))
+                    {
+                        Ok(()) => true,
+                        Err(ax::err::CANNOT_COMPLETE | ax::err::FAILURE) => {
+                            undo.refused("no acknowledgement of deletion");
+                            return EditOutcome::Unconfirmed;
+                        }
+                        Err(_) => false,
+                    },
+                    // The key goes to whatever has focus, so check that last.
+                    (Edit::Delete, Deletion::Backspace) => {
+                        is_focused(until)
+                            && !undo.is_discarded()
+                            && super::post_key(super::DELETE_VIRTUAL_KEY).is_ok()
+                    }
                 };
-                if result.is_err() {
+                if !sent {
                     undo.refused(match edit {
                         Edit::Select(_) => "selection write failed",
-                        Edit::Delete => "deletion write failed",
+                        Edit::Delete => "deletion not sent",
                         Edit::Restore(_) => "caret restoration failed",
                     });
-                    return Write::Failed;
+                    return EditOutcome::Failed;
                 }
                 let (previous, expected) = match edit {
                     Edit::Select(range) => (caret, range),
@@ -643,23 +842,48 @@ impl Insertion {
                             len: 0,
                         },
                     ),
-                    Edit::Restore(_) => return Write::Applied,
+                    Edit::Restore(_) => return EditOutcome::Applied,
                 };
-                if undo.await_selection(until, previous, || {
+                let selection = undo.await_selection(until, previous, edit, || {
                     element::selection(&self.field, until).ok()
-                }) == Some(expected)
-                {
-                    Write::Applied
+                });
+                if let (Edit::Delete, Some(before)) = (edit, before) {
+                    let Some(now) = selection.filter(|&now| {
+                        self.deleted_suffix(now, before, remaining_length(&self.field, now, until))
+                    }) else {
+                        undo.refused("backspace did not confirm the expected length change");
+                        return EditOutcome::Unconfirmed;
+                    };
+                    if now != expected {
+                        return EditOutcome::Shortened(now);
+                    }
+                }
+                if selection == Some(expected) {
+                    EditOutcome::Applied
+                } else if matches!(edit, Edit::Delete) {
+                    undo.refused("deletion not confirmed");
+                    EditOutcome::Unconfirmed
                 } else {
-                    undo.refused(match edit {
-                        Edit::Select(_) => "selection not confirmed",
-                        Edit::Delete => "deletion not confirmed",
-                        Edit::Restore(_) => unreachable!(),
-                    });
-                    Write::Failed
+                    undo.refused("selection not confirmed");
+                    EditOutcome::Failed
                 }
             },
-        )
+        );
+        if self.deletion == Deletion::Backspace
+            && (removal == Removal::MaybeSelected
+                || (removal == Removal::Unconfirmed
+                    && focused(Instant::now() + EDIT_BUDGET) == Some(false)))
+        {
+            *undo.left_selection() = Some(LeftSelection::new(self));
+        }
+        removal
+    }
+
+    fn deleted_suffix(&self, now: cf::Range, before: i64, after: Option<i64>) -> bool {
+        let end = self.range.loc + self.range.len;
+        now.len == 0
+            && (self.range.loc..end).contains(&now.loc)
+            && after == Some(before - (end - now.loc) as i64)
     }
 
     fn remove_with(
@@ -668,49 +892,59 @@ impl Insertion {
         deadline: Instant,
         now: impl Fn() -> Instant,
         read: impl Fn(Read, Instant) -> bool,
-        mut edit: impl FnMut(Edit, Instant) -> Write,
-    ) -> bool {
+        mut edit: impl FnMut(Edit, Instant) -> EditOutcome,
+    ) -> Removal {
         let Some(caret) = self.caret() else {
-            return false;
+            return Removal::Refused;
         };
         let active = || {
             (!undo.is_discarded() || undo.refused("interrupted during verification"))
                 && (now() < deadline || undo.refused("verification deadline expired"))
         };
+        // A read cut short by the deadline must name the deadline.
+        let failed = |reason| active() && undo.refused(reason);
         let current = |range| {
             active()
-                && (read(Read::Focus, deadline) || undo.refused("focus lost during verification"))
+                && (read(Read::Focus, deadline) || failed("focus lost during verification"))
                 && (read(Read::Selection(range), deadline)
-                    || undo.refused("selection mismatch during verification"))
+                    || failed("selection mismatch during verification"))
                 && active()
         };
         let verified = |range| {
             current(range)
-                && (read(Read::Text, deadline) || undo.refused("text mismatch"))
+                && (read(Read::Text, deadline) || failed("text mismatch"))
                 && current(range)
         };
         if !verified(caret) || !undo.reserve_edit() || !current(caret) {
-            return false;
+            return Removal::Refused;
         }
         let selected = match edit(Edit::Select(self.range), deadline) {
-            Write::Refused => return undo.refused("selection no longer safe"),
-            Write::Failed => false,
-            Write::Applied => true,
+            EditOutcome::Refused => {
+                undo.refused("selection no longer safe");
+                return Removal::Refused;
+            }
+            outcome => matches!(outcome, EditOutcome::Applied),
         };
-        if selected
-            && verified(self.range)
-            && matches!(edit(Edit::Delete, deadline), Write::Applied)
-        {
-            return true;
+        let mut outcome = Removal::MaybeSelected;
+        if selected && verified(self.range) {
+            match edit(Edit::Delete, now() + self.deletion.confirm_budget()) {
+                EditOutcome::Applied => return Removal::Removed,
+                EditOutcome::Shortened(caret) => return Removal::Shortened(caret),
+                // A late Backspace would delete at the restored caret.
+                EditOutcome::Unconfirmed if self.deletion == Deletion::Backspace => {
+                    return Removal::Unconfirmed;
+                }
+                EditOutcome::Unconfirmed => outcome = Removal::Unconfirmed,
+                EditOutcome::Refused | EditOutcome::Failed => {}
+            }
         }
         undo.refused("deletion no longer safe");
-        // A failed AX write may still have selected our range. The retained
-        // field can keep that selection even after another app takes focus.
-        let restore_by = now() + EDIT_BUDGET;
-        if read(Read::Selection(self.range), restore_by) && now() < restore_by {
+        // The field can apply the selection after the write times out.
+        let restore_by = now() + RESTORE_BUDGET;
+        if read(Read::SettledSelection(self.range), restore_by) && now() < restore_by {
             edit(Edit::Restore(caret), restore_by);
         }
-        false
+        outcome
     }
 
     fn matches(&self, mut compare: impl FnMut(cf::Range, &str) -> bool) -> bool {
@@ -738,6 +972,29 @@ impl Insertion {
     }
 }
 
+fn remaining_length(field: &ax::UiElement, caret: cf::Range, until: Instant) -> Option<i64> {
+    let length = element::field_length(field, until).ok()?;
+    // An empty VS Code editor exposes a newline instead of an empty range.
+    if length == 1 && caret.loc == 0 && caret.len == 0 {
+        element::limit(field, until).ok()?;
+        if element::string_for_range(field, 0, 1)? == "\n" {
+            return Some(0);
+        }
+    }
+    Some(length)
+}
+
+fn await_caret(field: &ax::UiElement, caret: cf::Range, until: Instant) -> bool {
+    while Instant::now() < until {
+        match element::selection(field, until) {
+            Ok(selection) if selection == caret => return true,
+            Ok(_) => thread::sleep(SELECTION_WAIT_SLICE),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 fn matches_units(text: &cf::String, units: cf::Index, expected: &str) -> bool {
     text.len() == units
         && (0..units)
@@ -745,30 +1002,21 @@ fn matches_units(text: &cf::String, units: cf::Index, expected: &str) -> bool {
             .eq(expected.encode_utf16())
 }
 
-fn single_selection(field: &ax::UiElement, expected: cf::Range, deadline: Instant) -> bool {
-    if element::limit(field, deadline).is_err() {
-        return false;
-    }
+fn single_selection(field: &ax::UiElement, expected: cf::Range, deadline: Instant) -> Option<bool> {
+    element::limit(field, deadline).ok()?;
     // AXSelectedTextRange alone can describe only the primary selection.
     match field.attr_value(ax::attr::selected_text_ranges()) {
         Ok(ranges) => {
-            let Some(mut ranges) = element::items(&ranges) else {
-                return false;
-            };
-            if ranges
-                .next()
-                .and_then(element::ax_value)
-                .and_then(ax::Value::cf_range)
-                != Some(expected)
-                || ranges.next().is_some()
+            let mut ranges = element::items(&ranges)?;
+            if element::ax_value(ranges.next()?)?.cf_range()? != expected || ranges.next().is_some()
             {
-                return false;
+                return Some(false);
             }
         }
-        Err(error) if error == ax::err::ATTR_UNSUPPORTED => {}
-        Err(_) => return false,
+        Err(error) if element::is_absent(error) => {}
+        Err(_) => return None,
     }
-    element::selection(field, deadline) == Ok(expected)
+    Some(element::selection(field, deadline).ok()? == expected)
 }
 
 #[cfg(test)]
@@ -785,9 +1033,9 @@ mod tests {
     }
 
     pub(super) fn posted() -> DictationUndo {
-        let undo = DictationUndo::default();
-        undo.watching(Watch::for_test());
-        undo.before_post_with(1, &focus(1, 7), || Ok(true)).unwrap();
+        let undo = watching();
+        undo.before_post_with(1, &focus(1, 7), || Ok(Deletion::SelectedText))
+            .unwrap();
         undo.posted("At 𝄞");
         undo
     }
@@ -811,11 +1059,11 @@ mod tests {
     #[test]
     fn an_unsupported_field_never_claims_undo_even_for_a_later_segment() {
         let undo = watching();
-        undo.before_post_with(1, &focus(1, 7), || Ok(false))
+        undo.before_post_with(1, &focus(1, 7), || Err(Ineligible::Field("no")))
             .unwrap();
         assert!(undo.is_discarded());
         undo.posted("At ");
-        undo.before_post_with(1, &focus(1, 10), || Ok(true))
+        undo.before_post_with(1, &focus(1, 10), || Ok(Deletion::SelectedText))
             .unwrap();
         undo.posted("noon");
         assert_eq!(undo.undo(), UndoOutcome::Refused);
@@ -840,10 +1088,11 @@ mod tests {
     #[test]
     fn an_observer_that_starts_after_typing_cannot_undo_a_suffix() {
         let undo = DictationUndo::default();
-        undo.before_post_with(1, &focus(1, 7), || Ok(true)).unwrap();
+        undo.before_post_with(1, &focus(1, 7), || Ok(Deletion::SelectedText))
+            .unwrap();
         undo.posted("At ");
         assert!(!undo.watching(Watch::for_test()));
-        undo.before_post_with(1, &focus(1, 10), || Ok(true))
+        undo.before_post_with(1, &focus(1, 10), || Ok(Deletion::SelectedText))
             .unwrap();
         undo.posted("noon");
         assert!(undo.take().is_none());
@@ -896,7 +1145,9 @@ mod tests {
             || now,
             |read, _| match read {
                 Read::Focus => true,
-                Read::Selection(expected) => expected == selection.get(),
+                Read::Selection(expected) | Read::SettledSelection(expected) => {
+                    expected == selection.get()
+                }
                 Read::Text => insertion.matches(|actual, expected| {
                     assert_eq!(actual, range);
                     checked.set(true);
@@ -910,16 +1161,17 @@ mod tests {
                     Edit::Delete => assert_eq!(selection.get(), range),
                     Edit::Restore(_) => panic!("the deletion succeeded"),
                 }
-                Write::Applied
+                EditOutcome::Applied
             },
         );
-        assert!(removed);
+        assert_eq!(removed, Removal::Removed);
     }
 
     #[test]
     fn undo_requires_the_exact_formatting_seen_while_typing() {
         let undo = watching();
-        undo.before_post_with(1, &focus(1, 7), || Ok(true)).unwrap();
+        undo.before_post_with(1, &focus(1, 7), || Ok(Deletion::SelectedText))
+            .unwrap();
         undo.posted("it");
         undo.posted("'s ");
         let mut insertion = take_insertion(&undo);
@@ -1011,26 +1263,40 @@ mod tests {
     }
 
     #[test]
+    fn only_a_caret_still_inside_the_typed_text_is_waited_for() {
+        let undo = posted();
+        let at = |loc, len| Some(cf::Range { loc, len });
+        for lagging in [7, 11] {
+            assert_eq!(undo.lagging_caret(at(lagging, 0)), at(12, 0));
+        }
+        for settled in [at(6, 0), at(12, 0), at(13, 0), at(8, 2), None] {
+            assert_eq!(undo.lagging_caret(settled), None);
+        }
+    }
+
+    #[test]
     fn a_same_length_edit_or_lost_focus_prevents_selection() {
         let now = Instant::now();
         for focused in [true, false] {
             let undo = posted();
             let insertion = take_insertion(&undo);
-            assert!(!insertion.remove_with(
+            let result = insertion.remove_with(
                 &undo,
                 now + EDIT_BUDGET,
                 || now,
                 |read, _| match read {
                     Read::Focus => focused,
-                    Read::Selection(_) => true,
-                    Read::Text =>
+                    Read::Selection(_) | Read::SettledSelection(_) => true,
+                    Read::Text => {
                         !focused
                             || insertion.matches(|range, expected| {
                                 matches_units(&cf::String::from_str("It 𝄞"), range.len, expected)
-                            }),
+                            })
+                    }
                 },
                 |_, _| panic!("the original words are no longer verified"),
-            ));
+            );
+            assert_eq!(result, Removal::Refused);
             let reason = if focused {
                 "text mismatch"
             } else {
@@ -1048,7 +1314,7 @@ mod tests {
             let undo = posted();
             let insertion = take_insertion(&undo);
             let now = Cell::new(start);
-            assert!(!insertion.remove_with(
+            let result = insertion.remove_with(
                 &undo,
                 deadline,
                 || now.get(),
@@ -1064,8 +1330,33 @@ mod tests {
                     true
                 },
                 |_, _| panic!("the edit is no longer valid"),
-            ));
+            );
+            assert_eq!(result, Removal::Refused);
         }
+    }
+
+    #[test]
+    fn a_read_cut_short_by_the_deadline_names_the_deadline() {
+        let start = Instant::now();
+        let deadline = start + VERIFY_BUDGET;
+        let undo = posted();
+        let insertion = take_insertion(&undo);
+        let now = Cell::new(start);
+        let result = insertion.remove_with(
+            &undo,
+            deadline,
+            || now.get(),
+            |read, _| match read {
+                Read::Selection(_) | Read::SettledSelection(_) => {
+                    now.set(deadline);
+                    false
+                }
+                Read::Focus | Read::Text => true,
+            },
+            |_, _| panic!("verification never finished"),
+        );
+        assert_eq!(result, Removal::Refused);
+        assert_eq!(undo.0.refusal.get(), Some(&"verification deadline expired"));
     }
 
     #[test]
@@ -1075,13 +1366,18 @@ mod tests {
         assert!(undo.reserve_edit());
         let caret = insertion.caret().unwrap();
         let selection = Cell::new(caret);
-        let observed = undo.await_selection(Instant::now() + EDIT_BUDGET, caret, || {
-            let current = selection.replace(insertion.range);
-            if current == caret {
-                undo.selection_changed();
-            }
-            Some(current)
-        });
+        let observed = undo.await_selection(
+            Instant::now() + EDIT_BUDGET,
+            caret,
+            Edit::Select(insertion.range),
+            || {
+                let current = selection.replace(insertion.range);
+                if current == caret {
+                    undo.selection_changed();
+                }
+                Some(current)
+            },
+        );
         assert_eq!(observed, Some(insertion.range));
     }
 
@@ -1110,13 +1406,15 @@ mod tests {
             let manual = cf::Range { loc: 1, len: 2 };
             let selection = Cell::new(caret);
             let now = Instant::now();
-            assert!(!insertion.remove_with(
+            let result = insertion.remove_with(
                 &undo,
                 now + EDIT_BUDGET,
                 || now,
                 |read, _| match read {
                     Read::Focus => selection.get() == caret || !matches!(change, LostFocus),
-                    Read::Selection(expected) => selection.get() == expected,
+                    Read::Selection(expected) | Read::SettledSelection(expected) => {
+                        selection.get() == expected
+                    }
                     Read::Text if selection.get() == caret => true,
                     Read::Text if matches!(change, Discarded) => {
                         undo.discard();
@@ -1133,16 +1431,19 @@ mod tests {
                                 range
                             });
                             if matches!(change, SelectionFailed) {
-                                return Write::Failed;
+                                return EditOutcome::Failed;
                             }
                         }
                         Edit::Restore(range) => selection.set(range),
-                        Edit::Delete if matches!(change, DeletionFailed) => return Write::Failed,
+                        Edit::Delete if matches!(change, DeletionFailed) => {
+                            return EditOutcome::Failed;
+                        }
                         Edit::Delete => panic!("the original text is no longer verified"),
                     }
-                    Write::Applied
+                    EditOutcome::Applied
                 },
-            ));
+            );
+            assert_eq!(result, Removal::MaybeSelected);
             assert_eq!(
                 selection.get(),
                 if matches!(change, ManualSelection) {
@@ -1163,8 +1464,8 @@ mod tests {
             let selection = Cell::new(caret);
             let now = Cell::new(Instant::now());
             let deadline = now.get() + EDIT_BUDGET;
-            let restore_by = deadline + EDIT_BUDGET;
-            assert!(!insertion.remove_with(
+            let restore_by = deadline + RESTORE_BUDGET;
+            let result = insertion.remove_with(
                 &undo,
                 deadline,
                 || now.get(),
@@ -1180,7 +1481,9 @@ mod tests {
                         assert_eq!(until, deadline);
                     }
                     match read {
-                        Read::Selection(expected) => selection.get() == expected,
+                        Read::Selection(expected) | Read::SettledSelection(expected) => {
+                            selection.get() == expected
+                        }
                         Read::Focus | Read::Text => true,
                     }
                 },
@@ -1197,13 +1500,180 @@ mod tests {
                         }
                         Edit::Delete => panic!("editing deadline expired"),
                     }
-                    Write::Applied
+                    EditOutcome::Applied
                 },
-            ));
+            );
+            assert_eq!(result, Removal::MaybeSelected);
             assert_eq!(
                 selection.get(),
                 if expired { insertion.range } else { caret }
             );
         }
+    }
+
+    #[test]
+    fn a_sent_deletion_has_its_own_budget_to_confirm() {
+        let undo = posted();
+        let insertion = take_insertion(&undo);
+        let selection = Cell::new(insertion.caret().unwrap());
+        let now = Cell::new(Instant::now());
+        let deadline = now.get() + EDIT_BUDGET;
+        let result = insertion.remove_with(
+            &undo,
+            deadline,
+            || now.get(),
+            |read, _| match read {
+                Read::Selection(expected) | Read::SettledSelection(expected) => {
+                    selection.get() == expected
+                }
+                Read::Focus | Read::Text => true,
+            },
+            |edit, until| {
+                match edit {
+                    Edit::Select(range) => {
+                        selection.set(range);
+                        now.set(deadline - Duration::from_millis(1));
+                    }
+                    Edit::Delete => assert_eq!(until, now.get() + EDIT_BUDGET),
+                    Edit::Restore(_) => panic!("the deletion was confirmed"),
+                }
+                EditOutcome::Applied
+            },
+        );
+        assert_eq!(result, Removal::Removed);
+    }
+
+    #[test]
+    fn a_backspace_that_may_still_land_never_moves_the_caret() {
+        let undo = posted();
+        let mut insertion = take_insertion(&undo);
+        insertion.deletion = Deletion::Backspace;
+        let selection = Cell::new(insertion.caret().unwrap());
+        let now = Instant::now();
+        let removal = insertion.remove_with(
+            &undo,
+            now + VERIFY_BUDGET,
+            || now,
+            |read, _| match read {
+                Read::Selection(expected) | Read::SettledSelection(expected) => {
+                    selection.get() == expected
+                }
+                Read::Focus | Read::Text => true,
+            },
+            |edit, until| match edit {
+                Edit::Select(range) => {
+                    selection.set(range);
+                    EditOutcome::Applied
+                }
+                Edit::Delete => {
+                    assert_eq!(until, now + KEY_BUDGET);
+                    EditOutcome::Unconfirmed
+                }
+                Edit::Restore(_) => panic!("a late Backspace would delete elsewhere"),
+            },
+        );
+        assert_eq!(removal, Removal::Unconfirmed);
+    }
+
+    #[test]
+    fn an_ignored_selection_leaves_the_rest_of_the_text_to_remove() {
+        let mut insertion = take_insertion(&posted());
+        let caret = |loc| cf::Range { loc, len: 0 };
+        for unexpected in [6, 11, 12] {
+            assert!(!insertion.shorten(caret(unexpected)));
+            assert_eq!(insertion.text, "At 𝄞");
+        }
+        assert!(insertion.shorten(caret(10)));
+        assert_eq!(insertion.text, "At ");
+        assert_eq!(insertion.caret(), Some(caret(10)));
+    }
+
+    #[test]
+    fn changed_focus_refuses_the_post_not_just_undo() {
+        let undo = watching();
+        assert_eq!(
+            undo.before_post_with(1, &focus(1, 0), || Err(Ineligible::FocusMoved("moved"))),
+            Err("moved")
+        );
+        assert!(undo.is_discarded());
+    }
+
+    #[test]
+    fn interrupt_stops_selection_but_still_observes_a_dispatched_deletion() {
+        let undo = posted();
+        let insertion = take_insertion(&undo);
+        assert!(undo.reserve_edit());
+        undo.discard();
+        let until = Instant::now() + EDIT_BUDGET;
+        let caret = cf::Range { loc: 7, len: 0 };
+        assert_eq!(
+            undo.await_selection(until, insertion.range, Edit::Delete, || Some(caret)),
+            Some(caret)
+        );
+        assert_eq!(
+            undo.await_selection(until, caret, Edit::Select(insertion.range), || Some(
+                insertion.range
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn a_moved_caret_alone_does_not_prove_a_full_or_partial_deletion() {
+        let insertion = take_insertion(&posted());
+        for (loc, after) in [(7, 15), (10, 18)] {
+            let caret = cf::Range { loc, len: 0 };
+            assert!(insertion.deleted_suffix(caret, 20, Some(after)));
+            assert!(!insertion.deleted_suffix(caret, 20, Some(20)));
+            assert!(!insertion.deleted_suffix(caret, 20, None));
+        }
+    }
+
+    /// Set `ARIA_LIVE_PID` to the frontmost app's PID. Focus an empty scratch field.
+    #[test]
+    #[ignore = "types into the app in ARIA_LIVE_PID"]
+    fn live_undo_removes_a_dictation_from_a_real_field() {
+        use crate::delivery::{OutputMode, TextDelivery};
+
+        let process: u32 = std::env::var("ARIA_LIVE_PID").unwrap().parse().unwrap();
+        let in_front = || assert!(in_front(process), "the app must stay in front");
+        in_front();
+        let app = ax::UiElement::with_app_pid(process as i32);
+        let field = element::focused_element(&app, Instant::now() + VERIFY_BUDGET).unwrap();
+        let length = || {
+            let until = Instant::now() + VERIFY_BUDGET;
+            remaining_length(&field, element::selection(&field, until).unwrap(), until).unwrap()
+        };
+        assert_eq!(length(), 0, "use an empty scratch field");
+        let delivery = super::super::MacOsTextDelivery::new(Duration::from_secs(2)).unwrap();
+        let mut prepared = delivery.prepare(OutputMode::Insert, || false).unwrap();
+        let undo = DictationUndo::default();
+        delivery.track_undo(&mut prepared, &undo);
+        thread::sleep(watch::START_BUDGET);
+        for words in ["it's ", "a ", "live test"] {
+            in_front();
+            assert!(
+                element::focused_element(&app, Instant::now() + VERIFY_BUDGET)
+                    .unwrap()
+                    .equal(&field)
+            );
+            delivery
+                .deliver_segment(&prepared, words, || false)
+                .unwrap();
+            let landed = Instant::now() + Duration::from_secs(2);
+            while delivery.insertion_pending(&prepared) && Instant::now() < landed {
+                thread::sleep(SELECTION_WAIT_SLICE);
+            }
+        }
+        assert_eq!(length(), 16);
+        thread::sleep(Duration::from_millis(600));
+        in_front();
+        assert_eq!(
+            undo.undo(),
+            UndoOutcome::Removed,
+            "{:?}",
+            undo.0.refusal.get()
+        );
+        assert_eq!(length(), 0);
     }
 }

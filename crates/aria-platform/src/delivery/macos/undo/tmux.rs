@@ -6,9 +6,10 @@ use cidre::{arc, ax};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
-use super::super::{element, insertable, observe, paste::TmuxPane};
+use super::super::paste::{BackspaceError, TmuxPane};
+use super::super::{element, insertable, observe};
 use super::{DictationUndo, Watch, in_front};
-use crate::delivery::MAX_TEXT_BYTES;
+use crate::delivery::{MAX_TEXT_BYTES, UndoOutcome};
 
 pub(super) const INITIAL_CAPTURE_BUDGET: Duration = Duration::from_millis(200);
 const SETTLE_BUDGET: Duration = Duration::from_millis(250);
@@ -158,13 +159,15 @@ impl TmuxInsertion {
         Ok(())
     }
 
-    pub(super) fn remove(&self, undo: &DictationUndo) -> bool {
+    pub(super) fn remove(&self, undo: &DictationUndo) -> UndoOutcome {
         if insertable(observe()).ok() != Some(self.process) {
-            return undo.refused("target not available at undo");
+            undo.refused("target not available at undo");
+            return UndoOutcome::Refused;
         }
         let cancel = undo.cancel();
         if self.pane.check_pin_with_cancel(cancel).is_err() {
-            return undo.refused("tmux pane no longer focused at undo");
+            undo.refused("tmux pane no longer focused at undo");
+            return UndoOutcome::Refused;
         }
         let format = capture_format();
         let mut remover = Remover {
@@ -178,10 +181,12 @@ impl TmuxInsertion {
             },
             send_backspaces: |guard: &str, count, timeout| {
                 if !in_front(self.process) {
-                    return Err("focus lost before tmux backspace");
+                    return Err(BackspaceError::Refused("focus lost before tmux backspace"));
                 }
                 if self.pane.check_pin_with_cancel(cancel).is_err() {
-                    return Err("tmux pane no longer focused before backspace");
+                    return Err(BackspaceError::Refused(
+                        "tmux pane no longer focused before backspace",
+                    ));
                 }
                 self.pane.send_backspaces(guard, count, timeout, cancel)
             },
@@ -196,16 +201,17 @@ where
     S: Fn(Duration),
     F: Fn() -> bool,
     C: FnMut(Duration) -> Result<PaneSnapshot, &'static str>,
-    B: FnMut(&str, usize, Duration) -> Result<(), &'static str>,
+    B: FnMut(&str, usize, Duration) -> Result<(), BackspaceError>,
 {
-    fn remove(&mut self, initial: &InitialAnchor, text: &str) -> bool {
+    fn remove(&mut self, initial: &InitialAnchor, text: &str) -> UndoOutcome {
         let Some(probe) = probe_count(text) else {
-            return self.undo.refused("insertion cannot be probed safely");
+            self.undo.refused("insertion cannot be probed safely");
+            return UndoOutcome::Refused;
         };
         if !UnicodeSegmentation::graphemes(text, true).all(|g| g.chars().count() == 1) {
-            return self
-                .undo
+            self.undo
                 .refused("multi-scalar grapheme in terminal insertion");
+            return UndoOutcome::Refused;
         }
         let total = text.chars().count();
         let after_probe_text = text
@@ -224,7 +230,7 @@ where
                 Err(reason) => Poll::Retry(reason),
             }
         }) else {
-            return false;
+            return UndoOutcome::Refused;
         };
 
         if self.undo.is_discarded()
@@ -233,12 +239,17 @@ where
             || self.undo.is_discarded()
             || !(self.in_front)()
         {
-            return self.undo.refused("interrupted before tmux deletion");
+            self.undo.refused("interrupted before tmux deletion");
+            return UndoOutcome::Refused;
         }
 
         let probe_guard = initial.backspace_guard(pre_snapshot.cursor_x, pre_snapshot.cursor_y);
-        if let Err(reason) = (self.send_backspaces)(&probe_guard, probe, TMUX_CALL_TIMEOUT) {
-            return self.undo.refused(reason);
+        if let Err(error) = (self.send_backspaces)(&probe_guard, probe, TMUX_CALL_TIMEOUT) {
+            self.undo.refused(error.reason());
+            return match error {
+                BackspaceError::Refused(_) => UndoOutcome::Refused,
+                BackspaceError::Unconfirmed(_) => UndoOutcome::Unconfirmed,
+            };
         }
 
         let probe_deadline = (self.now)() + PROBE_BUDGET;
@@ -266,28 +277,30 @@ where
                 Poll::Retry("terminal probe did not delete text")
             }
         }) else {
-            return false;
+            return UndoOutcome::Unconfirmed;
         };
 
         let remaining = total - probe;
         if remaining == 0 {
-            return true;
+            return UndoOutcome::Removed;
         }
 
         if self.undo.is_discarded() || !(self.in_front)() {
-            return self.undo.refused("interrupted after tmux probe");
+            self.undo.refused("interrupted after tmux probe");
+            return UndoOutcome::Unconfirmed;
         }
 
         let bulk_guard = initial.backspace_guard(post_probe.cursor_x, post_probe.cursor_y);
-        if let Err(reason) = (self.send_backspaces)(&bulk_guard, remaining, TMUX_CALL_TIMEOUT) {
-            return self.undo.refused(reason);
+        if let Err(error) = (self.send_backspaces)(&bulk_guard, remaining, TMUX_CALL_TIMEOUT) {
+            self.undo.refused(error.reason());
+            return UndoOutcome::Unconfirmed;
         }
 
         let confirm_budget = CONFIRM_BASE_BUDGET
             .saturating_add(Duration::from_millis((remaining as u64).saturating_mul(2)))
             .min(CONFIRM_MAX_BUDGET);
         let confirm_deadline = (self.now)() + confirm_budget;
-        self.poll_until(confirm_deadline, |snapshot| {
+        let confirmed = self.poll_until(confirm_deadline, |snapshot| {
             if let Err(reason) = initial.check_stable(snapshot) {
                 return Poll::Fatal(reason);
             }
@@ -298,8 +311,11 @@ where
                 Ok(_) => Poll::Retry("tmux trailing text did not match after deletion"),
                 Err(reason) => Poll::Retry(reason),
             }
-        })
-        .is_some()
+        });
+        match confirmed {
+            Some(()) => UndoOutcome::Removed,
+            None => UndoOutcome::Unconfirmed,
+        }
     }
 
     fn poll_until<T>(
@@ -838,8 +854,8 @@ mod tests {
         text: &str,
         undo: &DictationUndo,
         capture: impl FnMut(Duration) -> Result<PaneSnapshot, &'static str>,
-        send_backspaces: impl FnMut(&str, usize, Duration) -> Result<(), &'static str>,
-    ) -> bool {
+        send_backspaces: impl FnMut(&str, usize, Duration) -> Result<(), BackspaceError>,
+    ) -> UndoOutcome {
         let clock = Cell::new(Instant::now());
         let mut remover = Remover {
             undo,
@@ -895,7 +911,7 @@ mod tests {
         let sent = RefCell::new(Vec::new());
         let undo = undo_taken();
 
-        let removed = run_remover(
+        let outcome = run_remover(
             &initial,
             text,
             &undo,
@@ -916,7 +932,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(removed);
+        assert_eq!(outcome, UndoOutcome::Removed);
         assert_eq!(*sent.borrow(), vec![2, 5]);
     }
 
@@ -947,7 +963,7 @@ mod tests {
         let sent = RefCell::new(Vec::new());
         let undo = undo_taken();
 
-        let removed = run_remover(
+        let outcome = run_remover(
             &initial,
             text,
             &undo,
@@ -969,7 +985,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(removed);
+        assert_eq!(outcome, UndoOutcome::Removed);
         assert_eq!(*sent.borrow(), vec![2, text.chars().count() - 2]);
 
         let blank_below = snapshot_with(
@@ -1024,7 +1040,7 @@ mod tests {
             0,
         ));
         let undo = undo_taken();
-        let removed = run_remover(
+        let outcome = run_remover(
             &initial,
             text,
             &undo,
@@ -1042,7 +1058,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(removed);
+        assert_eq!(outcome, UndoOutcome::Removed);
     }
 
     #[test]
@@ -1059,7 +1075,7 @@ mod tests {
             let sent = RefCell::new(Vec::new());
             let undo = undo_taken();
 
-            let removed = run_remover(
+            let outcome = run_remover(
                 &initial,
                 text,
                 &undo,
@@ -1070,7 +1086,7 @@ mod tests {
                     Ok(())
                 },
             );
-            assert!(!removed, "text {text:?}");
+            assert_eq!(outcome, UndoOutcome::Unconfirmed, "text {text:?}");
             assert_eq!(*sent.borrow(), vec![expected_probe], "text {text:?}");
             assert_eq!(
                 undo.0.refusal.get(),
@@ -1083,7 +1099,7 @@ mod tests {
         let initial = anchor_with(width, vec![padded("$ keep: ", width)], 8, 0);
         let step = Cell::new(0usize);
         let undo = undo_taken();
-        let removed = run_remover(
+        let outcome = run_remover(
             &initial,
             "hi",
             &undo,
@@ -1118,7 +1134,41 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(removed);
+        assert_eq!(outcome, UndoOutcome::Removed);
+    }
+
+    #[test]
+    fn only_a_refusal_before_the_probe_leaves_the_insertion_untouched() {
+        let width = 30;
+        let initial = anchor_with(width, vec![padded("$ ", width)], 2, 0);
+        let moved = BackspaceError::Refused("tmux pane changed before backspace");
+        let timeout = BackspaceError::Unconfirmed("tmux did not answer");
+        for (probe_sent, error, expected) in [
+            (false, moved, UndoOutcome::Refused),
+            (false, timeout, UndoOutcome::Unconfirmed),
+            (true, moved, UndoOutcome::Unconfirmed),
+        ] {
+            let undo = undo_taken();
+            let probed = Cell::new(false);
+            let outcome = run_remover(
+                &initial,
+                "hi",
+                &undo,
+                |_| {
+                    let row = if probed.get() { "$ h" } else { "$ hi" };
+                    Ok(snapshot_with(width, vec![padded(row, width)], row.len(), 0))
+                },
+                |_, _, _| {
+                    if probe_sent && !probed.replace(true) {
+                        Ok(())
+                    } else {
+                        Err(error)
+                    }
+                },
+            );
+            assert_eq!(outcome, expected);
+            assert_eq!(undo.0.refusal.get(), Some(&error.reason()));
+        }
     }
 
     #[test]
@@ -1144,14 +1194,14 @@ mod tests {
             let mut snap = base.clone();
             mutate(&mut snap);
             let undo = undo_taken();
-            let removed = run_remover(
+            let outcome = run_remover(
                 &initial,
                 "hello",
                 &undo,
                 |_| Ok(snap.clone()),
                 |_, _, _| panic!("must not send backspace on {expected_reason}"),
             );
-            assert!(!removed);
+            assert_eq!(outcome, UndoOutcome::Refused);
             assert_eq!(undo.0.refusal.get(), Some(&expected_reason));
         }
     }
@@ -1164,7 +1214,7 @@ mod tests {
         let state = RefCell::new(snapshot_with(width, vec![padded("╰─ hi", width)], 5, 0));
         let undo = undo_taken();
 
-        let removed = run_remover(
+        let outcome = run_remover(
             &initial,
             "hi",
             &undo,
@@ -1181,7 +1231,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(removed);
+        assert_eq!(outcome, UndoOutcome::Removed);
     }
 
     #[test]
@@ -1191,20 +1241,20 @@ mod tests {
 
         for bad in ["   ", "e\u{0301}", "👨\u{200d}👩\u{200d}👧"] {
             let undo = undo_taken();
-            let removed = run_remover(
+            let outcome = run_remover(
                 &initial,
                 bad,
                 &undo,
                 |_| panic!("must reject {bad:?} before capture"),
                 |_, _, _| panic!("must reject {bad:?} before send"),
             );
-            assert!(!removed);
+            assert_eq!(outcome, UndoOutcome::Refused);
         }
 
         let undo = undo_taken();
         let snap = snapshot_with(width, vec![padded("╰─ hi", width)], 5, 0);
         let saw_capture = Cell::new(false);
-        let removed = run_remover(
+        let outcome = run_remover(
             &initial,
             "hi",
             &undo,
@@ -1216,7 +1266,7 @@ mod tests {
             },
             |_, _, _| panic!("reserved return must prevent deletion"),
         );
-        assert!(!removed);
+        assert_eq!(outcome, UndoOutcome::Refused);
     }
 
     #[test]
@@ -1335,7 +1385,10 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         let undo = undo_taken();
-        assert!(run_live(&initial, "hello world ", &undo));
+        assert_eq!(
+            run_live(&initial, "hello world ", &undo),
+            UndoOutcome::Removed
+        );
         let after = capture(&CancelToken::never()).unwrap();
         assert_eq!(after.cursor_x, initial.cursor_x);
         assert_eq!(
@@ -1350,7 +1403,7 @@ mod tests {
         paste("sync ");
         thread::sleep(Duration::from_millis(100));
         let undo = undo_taken();
-        assert!(!run_live(&initial, "sync ", &undo));
+        assert_eq!(run_live(&initial, "sync ", &undo), UndoOutcome::Refused);
         assert_eq!(undo.0.refusal.get(), Some(&"tmux pane synchronized"));
         test.run(&["set-window-option", "synchronize-panes", "off"]);
         test.run(&["kill-pane", "-t", "%1"]);
@@ -1364,7 +1417,10 @@ mod tests {
         paste("hello");
         thread::sleep(Duration::from_millis(150));
         let undo = undo_taken();
-        assert!(!run_live(&vi_initial, "hello", &undo));
+        assert_eq!(
+            run_live(&vi_initial, "hello", &undo),
+            UndoOutcome::Unconfirmed
+        );
         assert_eq!(
             undo.0.refusal.get(),
             Some(&"terminal probe did not delete text")

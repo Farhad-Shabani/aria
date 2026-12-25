@@ -253,7 +253,8 @@ public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift
   /// words. UNDONE means Aria removed the entire insertion.
   case undone // = 15
 
-  /// Aria couldn't safely undo the insertion after CANCELLED and left it in place.
+  /// After CANCELLED, Aria couldn't confirm full removal. Some or all of the
+  /// text may already be gone.
   case undoRefused // = 16
   case UNRECOGNIZED(Int)
 

@@ -16,7 +16,7 @@ use super::super::terminal::{
 use super::super::{Undelivered, time_left};
 use super::focus::{self, LOOKUP_TIMEOUT, Lookup};
 use super::scripting::{self, CORE_SUITE, GET_DATA, code};
-use super::{Cursor, PaneFocus, PinnedTab, key_window};
+use super::{BackspaceError, Cursor, PaneFocus, PinnedTab, key_window};
 use crate::delivery::DeliveryError;
 
 /// A terminal that can name its focused tab's tty but can't paste from a
@@ -264,15 +264,17 @@ impl Pane {
         count: usize,
         timeout: Duration,
         cancel: &CancelToken,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), BackspaceError> {
         if count == 0 {
             return Ok(());
         }
         if cancel.is_cancelled() {
-            return Err("tmux undo cancelled");
+            return Err(BackspaceError::Refused("tmux undo cancelled"));
         }
         if !is_private_socket(&self.socket, rustix::process::getuid().as_raw()) {
-            return Err("the tmux socket is no longer private");
+            return Err(BackspaceError::Refused(
+                "the tmux socket is no longer private",
+            ));
         }
         let pane = &self.pane;
         let command = format!("send-keys -N {count} -t {pane} BSpace");
@@ -292,12 +294,17 @@ impl Pane {
             timeout,
             cancel,
         )
-        .map_err(|_| "tmux did not answer")?;
+        .map_err(|error| match error {
+            RunError::Spawn(_) => BackspaceError::Refused("tmux did not answer"),
+            _ => BackspaceError::Unconfirmed("tmux did not answer"),
+        })?;
         if !output.status.success() {
-            return Err("tmux refused backspace");
+            return Err(BackspaceError::Unconfirmed("tmux refused backspace"));
         }
         if output.stdout == b"moved\n" {
-            return Err("tmux pane changed before backspace");
+            return Err(BackspaceError::Refused(
+                "tmux pane changed before backspace",
+            ));
         }
         Ok(())
     }

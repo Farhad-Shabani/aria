@@ -15,6 +15,9 @@ pub struct DictationUndo {
     test_field: Arc<Mutex<Option<TestInsertion>>>,
 }
 
+#[derive(Debug)]
+pub enum Deselect {}
+
 impl std::fmt::Debug for DictationUndo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DictationUndo").finish_non_exhaustive()
@@ -58,6 +61,13 @@ impl DictationUndo {
         {
             UndoOutcome::Refused
         }
+    }
+
+    pub fn deselect_on_refocus<G>(
+        &self,
+        _worker: &mut Option<Deselect>,
+        _admit: impl Fn() -> Option<G> + Send + 'static,
+    ) {
     }
 
     #[cfg(feature = "test-util")]

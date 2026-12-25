@@ -25,11 +25,11 @@ pub use linux::LinuxTextDelivery as PlatformTextDelivery;
 #[cfg(target_os = "macos")]
 pub use macos::Destination;
 #[cfg(target_os = "macos")]
-pub use macos::DictationUndo;
-#[cfg(target_os = "macos")]
 pub use macos::MacOsTextDelivery as PlatformTextDelivery;
+#[cfg(target_os = "macos")]
+pub use macos::{Deselect, DictationUndo};
 #[cfg(not(target_os = "macos"))]
-pub use no_undo::DictationUndo;
+pub use no_undo::{Deselect, DictationUndo};
 
 #[cfg(not(any(target_os = "ios", target_os = "linux", target_os = "macos")))]
 compile_error!("no text-delivery adapter exists for this target");
@@ -106,6 +106,9 @@ pub enum DeliveryOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UndoOutcome {
     Removed,
+    /// Some or all of the text can be gone.
+    Unconfirmed,
+    /// Aria didn't delete any text.
     Refused,
 }
 

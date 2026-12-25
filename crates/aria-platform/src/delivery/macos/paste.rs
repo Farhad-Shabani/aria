@@ -18,6 +18,20 @@ mod scripting;
 mod tmux;
 pub(super) use tmux::Pane as TmuxPane;
 
+#[derive(Clone, Copy)]
+pub(super) enum BackspaceError {
+    Refused(&'static str),
+    Unconfirmed(&'static str),
+}
+
+impl BackspaceError {
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Refused(reason) | Self::Unconfirmed(reason) => reason,
+        }
+    }
+}
+
 pub(super) fn is_terminal(bundle_id: &str) -> bool {
     tmux::Host::of(bundle_id).is_some()
         || matches!(

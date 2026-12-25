@@ -965,6 +965,11 @@ where
         self.undo.current()
     }
 
+    /// Drop the handle off the async runtime. It joins the cleanup thread.
+    pub fn take_deselect(&self) -> Option<aria_platform::delivery::Deselect> {
+        self.undo.take_deselect()
+    }
+
     fn run(
         &self,
         settings: DictationSettings,
@@ -1061,6 +1066,7 @@ where
             self.policy.deadline(),
             SoundMuting::Never,
         ));
+        self.undo.cut_short();
         let _claim = match self.microphone.admit_pushed(Arc::clone(&control)) {
             PushedAdmitted::Claimed(claim) => claim,
             PushedAdmitted::Cancelled => return Err(DictationError::Cancelled),
@@ -1124,6 +1130,7 @@ where
                 SoundMuting::Never
             },
         ));
+        self.undo.cut_short();
         match self
             .microphone
             .admit_dictation(settings.stop_mode, Arc::clone(&control))

@@ -35,10 +35,28 @@ enum Holder {
     /// has nothing to end.
     ReturnPress,
     TextEdit,
+    Undo,
     HistoryRetry,
     /// Held only while the old speech model drops. A press meanwhile waits for
     /// the drop to finish.
     EngineSwap,
+}
+
+impl Holder {
+    fn cancelled_dictation(&self) -> Option<Arc<ExecutionControl>> {
+        match self {
+            Self::Dictation(running) if running.is_cancelled() => Some(Arc::clone(running)),
+            _ => None,
+        }
+    }
+
+    fn keeps_press_waiting(&self, cancelled: Option<&Arc<ExecutionControl>>) -> bool {
+        match self {
+            Self::EngineSwap | Self::Undo => true,
+            Self::Dictation(running) => cancelled.is_some_and(|first| Arc::ptr_eq(running, first)),
+            _ => false,
+        }
+    }
 }
 
 /// What asking for the microphone on behalf of a dictation did.
@@ -79,10 +97,7 @@ impl Gate {
         control: Arc<ExecutionControl>,
     ) -> Admitted {
         let mut holder = self.hold();
-        let cancelled = match holder.as_ref() {
-            Some(Holder::Dictation(running)) if running.is_cancelled() => Some(Arc::clone(running)),
-            _ => None,
-        };
+        let cancelled = holder.as_ref().and_then(Holder::cancelled_dictation);
         let mut waited = false;
         loop {
             if control.is_cancelled() {
@@ -91,13 +106,10 @@ impl Gate {
             if control.deadline_expired() {
                 return Admitted::TimedOut;
             }
-            let waiting_for_cleanup = matches!(
-                (holder.as_ref(), cancelled.as_ref()),
-                (Some(Holder::Dictation(running)), Some(cancelled))
-                    if Arc::ptr_eq(running, cancelled)
-            );
-            let waiting_for_swap = matches!(holder.as_ref(), Some(Holder::EngineSwap));
-            if !waiting_for_cleanup && !waiting_for_swap {
+            if !holder
+                .as_ref()
+                .is_some_and(|held| held.keeps_press_waiting(cancelled.as_ref()))
+            {
                 break;
             }
             waited = true;
@@ -127,11 +139,11 @@ impl Gate {
     }
 
     /// Admits a press whose audio a phone or watch pushes in as it records.
-    /// Waits for an engine swap to finish, and refuses when anything else holds
-    /// the microphone: the phone never stops a press at the keyboard. Held as a
-    /// dictation, so a press or Escape at the keyboard stops it.
+    /// Waits for engine swaps, undo and cancelled recordings to finish.
+    /// A phone press never stops a keyboard recording. The reverse is allowed.
     pub(crate) fn admit_pushed(self: &Arc<Self>, control: Arc<ExecutionControl>) -> PushedAdmitted {
         let mut holder = self.hold();
+        let cancelled = holder.as_ref().and_then(Holder::cancelled_dictation);
         loop {
             if control.is_cancelled() {
                 return PushedAdmitted::Cancelled;
@@ -139,7 +151,10 @@ impl Gate {
             if control.deadline_expired() {
                 return PushedAdmitted::TimedOut;
             }
-            if !matches!(holder.as_ref(), Some(Holder::EngineSwap)) {
+            if !holder
+                .as_ref()
+                .is_some_and(|held| held.keeps_press_waiting(cancelled.as_ref()))
+            {
                 break;
             }
             holder = self.wait_release(holder);
@@ -163,7 +178,7 @@ impl Gate {
     }
 
     pub(crate) fn admit_undo(self: &Arc<Self>) -> Option<Claim> {
-        self.try_admit(Holder::TextEdit)
+        self.try_admit(Holder::Undo)
     }
 
     /// Waits for whatever records to finish, then holds the gate, so a
@@ -205,6 +220,7 @@ impl Gate {
                 | Holder::Enrollment
                 | Holder::ReturnPress
                 | Holder::TextEdit
+                | Holder::Undo
                 | Holder::HistoryRetry
                 | Holder::EngineSwap,
             )
@@ -227,6 +243,7 @@ impl Gate {
                 Holder::Enrollment
                 | Holder::ReturnPress
                 | Holder::TextEdit
+                | Holder::Undo
                 | Holder::HistoryRetry
                 | Holder::EngineSwap,
             )
@@ -462,6 +479,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pushed_press_waits_for_the_cancelled_dictation_to_release_its_claim() {
+        let gate = Gate::new();
+        let (first, checking) = cancelling(&gate);
+        thread::scope(|scope| {
+            let pushed = scope.spawn(|| gate.admit_pushed(control()));
+            checking.recv_timeout(EDGE_WAIT).unwrap();
+            drop(first);
+            assert!(matches!(pushed.join().unwrap(), PushedAdmitted::Claimed(_)));
+        });
+    }
+
+    #[test]
     fn competing_waiters_do_not_stop_the_recording_that_wins() {
         let gate = Gate::new();
         let (first, checking) = cancelling(&gate);
@@ -694,12 +723,22 @@ mod tests {
         let removing = gate.admit_undo().unwrap();
         assert!(gate.admit_phone_text().is_none());
         assert!(gate.admit_return_press().is_none());
-        assert!(matches!(
-            gate.admit_dictation(StopMode::Manual, control()),
-            Admitted::Busy
-        ));
-        assert!(matches!(gate.admit_pushed(control()), PushedAdmitted::Busy));
-        drop(removing);
+        thread::scope(|scope| {
+            let press = scope.spawn(|| gate.admit_dictation(StopMode::Manual, control()));
+            thread::sleep(Duration::from_millis(50));
+            assert!(!press.is_finished(), "a press waits for the removal");
+            drop(removing);
+            assert!(matches!(press.join().unwrap(), Admitted::Claimed(_)));
+        });
+
+        let removing = gate.admit_undo().unwrap();
+        thread::scope(|scope| {
+            let press = scope.spawn(|| gate.admit_pushed(control()));
+            thread::sleep(Duration::from_millis(50));
+            assert!(!press.is_finished(), "a phone's press waits too");
+            drop(removing);
+            assert!(matches!(press.join().unwrap(), PushedAdmitted::Claimed(_)));
+        });
 
         assert!(gate.admit_phone_text().is_some());
     }

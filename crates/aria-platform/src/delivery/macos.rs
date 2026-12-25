@@ -31,7 +31,7 @@ mod window;
 use anchor::{Anchoring, FocusLoss, LastLook, Observation, Post, RecordingField, Spot};
 use paste::{Front, Paste, Tab};
 use terminal::web::WebCursor;
-pub use undo::DictationUndo;
+pub use undo::{Deselect, DictationUndo};
 
 /// Typing waits on the text field read. An app's first answer took over
 /// 400 ms.
@@ -54,6 +54,7 @@ const UNITS_PER_EVENT: usize = 20;
 const CARRIER_VIRTUAL_KEY: u16 = 0x00;
 /// kVK_Return, the main Return key. The hotkey tap watches for it too.
 pub(crate) const RETURN_VIRTUAL_KEY: u16 = 0x24;
+const DELETE_VIRTUAL_KEY: u16 = 0x33;
 
 /// Carbon's `noErr`.
 const NO_ERR: i32 = 0;
@@ -551,7 +552,7 @@ impl TextDelivery for MacOsTextDelivery {
                 undo.prepare(destination.process);
             }
             Route::Paste(_) | Route::Terminal(_) => {
-                undo.discard_for("not a native field or tmux pane");
+                undo.discard_for("terminal without a pinned tmux pane");
             }
         }
     }
@@ -584,7 +585,7 @@ impl TextDelivery for MacOsTextDelivery {
                     .check_submission(Instant::now() + FIELD_BUDGET)?;
                 check_return(destination, anchoring, &should_cancel)?;
                 submission.set(Submission::Spent);
-                post_return().map(|()| Finished::Submitted)
+                post_key(RETURN_VIRTUAL_KEY).map(|()| Finished::Submitted)
             }),
         }
     }
@@ -601,13 +602,13 @@ impl TextDelivery for MacOsTextDelivery {
             } => {
                 destination.reserve_return()?;
                 check_return(destination, anchoring, &should_cancel)?;
-                post_return()
+                post_key(RETURN_VIRTUAL_KEY)
             }
             MacOsDeliveryTarget::ApplicationAndSubmit { .. } => Err(DeliveryError::SubmissionSpent),
             MacOsDeliveryTarget::ApplicationOrClipboard(destination) => {
                 destination.reserve_return()?;
                 guard(destination, None, &should_cancel, observe)?;
-                post_return()
+                post_key(RETURN_VIRTUAL_KEY)
             }
             MacOsDeliveryTarget::Clipboard => Err(DeliveryError::TargetUnavailable),
         })
@@ -843,9 +844,9 @@ fn check_text_field(
 ) -> Result<Option<LastLook>, DeliveryError> {
     let deadline = Instant::now() + FIELD_BUDGET;
     let focus = caret::read_focus(process, deadline)
-        .and_then(|focus| {
+        .and_then(|mut focus| {
             if let Some(undo) = undo {
-                undo.before_post(process, &focus, deadline)?;
+                undo.before_post(process, &mut focus, deadline)?;
             }
             Ok(focus)
         })
@@ -1251,11 +1252,11 @@ fn post_chunk(units: &[u16]) -> Result<(), DeliveryError> {
     Ok(())
 }
 
-fn post_return() -> Result<(), DeliveryError> {
-    let down = CGEvent::new_keyboard_event(None, RETURN_VIRTUAL_KEY, true)
-        .ok_or(DeliveryError::TargetUnavailable)?;
-    let up = CGEvent::new_keyboard_event(None, RETURN_VIRTUAL_KEY, false)
-        .ok_or(DeliveryError::TargetUnavailable)?;
+fn post_key(key: u16) -> Result<(), DeliveryError> {
+    let down =
+        CGEvent::new_keyboard_event(None, key, true).ok_or(DeliveryError::TargetUnavailable)?;
+    let up =
+        CGEvent::new_keyboard_event(None, key, false).ok_or(DeliveryError::TargetUnavailable)?;
     for event in [down, up] {
         CGEvent::set_flags(Some(&event), CGEventFlags(0));
         CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&event));
@@ -1801,8 +1802,10 @@ mod tests {
 
     #[test]
     fn an_app_that_never_answers_accessibility_takes_no_keys() {
-        // The test process runs no accessibility server, so reads can't
-        // complete.
+        // Secure input blocks the request before the Accessibility read.
+        if secure_input_enabled() {
+            return;
+        }
         let result = keys().route.check_focus(std::process::id(), None);
 
         assert!(matches!(result, Err(DeliveryError::FocusUnreadable)));
