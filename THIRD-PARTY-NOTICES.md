@@ -4,6 +4,20 @@ Third-party files copied into this repository. A file in a published crate has
 its notice in that crate's `THIRD-PARTY-NOTICES.md`, linked below. Any other
 file has its full notice here. Cargo dependency licenses aren't listed.
 
+## Assistant icons
+
+The Mac model picker and user guide use three unmodified SVGs from the
+[Agent Client Protocol Registry](https://github.com/agentclientprotocol/registry/tree/5d05ab0e3f8ea5607161424d0658c1bbfb545e42)
+under the [Apache License 2.0](LICENSE-APACHE).
+
+| Registry file | Trademark owner |
+| --- | --- |
+| `claude-acp/icon.svg` | Anthropic |
+| `codex-acp/icon.svg` | OpenAI |
+| `antigravity-acp/icon.svg` | Google |
+
+The marks identify the assistants Aria works with. They don't imply endorsement.
+
 ## livekit-wakeword
 
 `crates/aria-wake/tests/fixtures/negative.wav` and

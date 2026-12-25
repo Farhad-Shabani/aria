@@ -3,9 +3,9 @@ name: Books
 on:
   push:
     branches: [main]
-    paths: [book/**, .github/workflows/books.yml]
+    paths: [book/**, clients/Aria/Assets.xcassets/*Mark.imageset/**, LICENSE-APACHE, .github/workflows/books.yml]
   pull_request:
-    paths: [book/**, .github/workflows/books.yml]
+    paths: [book/**, clients/Aria/Assets.xcassets/*Mark.imageset/**, LICENSE-APACHE, .github/workflows/books.yml]
 
 permissions:
   contents: read

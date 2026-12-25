@@ -1,5 +1,21 @@
 import SwiftUI
 
+extension PaletteSection {
+    var pillTitle: String { assistantID == .localModel ? "Local" : title }
+
+    var icon: Image? {
+        switch self {
+        case .history(let section): Image(systemName: section.symbol)
+        case .settings(let section): Image(systemName: section.symbol)
+        case .models(.claudeCode, _): Image(.claudeMark)
+        case .models(.codex, _): Image(.codexMark)
+        case .models(.localModel, _): Image(systemName: "desktopcomputer")
+        case .models(.antigravity, _): Image(.antigravityMark)
+        case .models(.unspecified, _), .models(.UNRECOGNIZED, _): nil
+        }
+    }
+}
+
 /// Picks the section the list keeps to.
 struct PaletteSectionPills: View {
     let list: PaletteSectionList
@@ -22,9 +38,9 @@ struct PaletteSectionPills: View {
             choose(section)
         } label: {
             HStack(spacing: 6) {
-                if let section, let symbol = section.symbol {
-                    Image(systemName: symbol).accessibilityHidden(true)
-                    if isSelected, list.namesSelected { Text(section.title).padding(.trailing, 4) }
+                if let section, let icon = section.icon {
+                    icon.accessibilityHidden(true)
+                    if isSelected, list.namesSelected { Text(section.pillTitle).padding(.trailing, 4) }
                 } else {
                     Text(section?.title ?? "All")
                 }

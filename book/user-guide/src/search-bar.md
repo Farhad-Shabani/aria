@@ -105,7 +105,8 @@ To change the model for new chats and prompts:
 2. Search by name or click an assistant to see only its models.
 3. Select a model and press **Return**.
 
-<aria-window view="models" label="A checkmark shows the current model, Sonnet from Claude Code"></aria-window>
+<aria-window view="models"
+  label="Filter by Claude Code, Codex, Antigravity, or Local. A checkmark shows the current model, Sonnet from Claude Code."></aria-window>
 
 To let the assistant pick the model, choose **Assistant Default**. Existing
 chats keep their assistant.

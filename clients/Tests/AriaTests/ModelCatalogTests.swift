@@ -348,6 +348,12 @@ final class ModelCatalogTests: XCTestCase {
             try group(.localModel, "Local Provider", [source(first, "qwen"), source(second, "qwen")]), from: visit)
         controller.model.receive(try group(.antigravity, "Antigravity", [], status: .unchecked), from: visit)
         controller.model.finishModels(from: visit)
+        let sections = try XCTUnwrap(controller.model.sectionList?.sections)
+        let icons = try sections.map { section in
+            let icon = try XCTUnwrap(section.icon, section.title)
+            return try XCTUnwrap(ImageRenderer(content: icon).nsImage?.tiffRepresentation, section.title)
+        }
+        XCTAssertEqual(Set(icons).count, 4, "Each assistant must be recognizable without a label.")
         var spoken: [String] = []
         let host = NSHostingView(
             rootView: PaletteCommandsPage(
@@ -393,7 +399,11 @@ final class ModelCatalogTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(spoken.last, "Claude Code, Assistant Default")
         XCTAssertTrue(controller.model.cycleSection(by: 2))
+        XCTAssertEqual(controller.model.section?.pillTitle, "Antigravity")
+        XCTAssertTrue(controller.model.cycleSection(by: 1))
         host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(controller.model.section?.pillTitle, "Local")
+        XCTAssertEqual(controller.model.sectionList?.title(of: controller.model.section), "Local Provider")
         XCTAssertEqual(
             controller.model.items.map(\.spokenTitle),
             ["qwen, Local Provider · 127.0.0.1:9876, chosen", "qwen, Local Provider · [::1]:9876"])

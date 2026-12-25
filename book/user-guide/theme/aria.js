@@ -121,6 +121,7 @@
   // Icons on a 16 pt grid.
   const P = 'fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"';
   const ICON = {
+    mac: `<rect ${P} x="1.4" y="2.5" width="13.2" height="9" rx="1.2"/><path ${P} d="M1.4 9.5h13.2M8 11.5V14M5.8 14h4.4"/>`,
     checkmark: `<g transform="scale(1.333)">${GLYPH.checkmark}</g>`,
     sparkles: `<g transform="scale(1.333)">${GLYPH.sparkles}</g>`,
     newPrompt: `<path ${P} d="M8 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8M6 10l.5-2L13 1.5l1.5 1.5L8 9.5z"/>`,
@@ -755,6 +756,7 @@
       background: var(--tag); color: rgba(var(--ink),.92); }
     .pills span.on { background: rgb(var(--ink)); color: #111214; }
     .pills .icon { width: 14px; height: 14px; }
+    .pills .assistant { width: 16px; height: 16px; background: currentColor; mask: var(--mark) center / contain no-repeat; }
     .list { flex: 1; min-height: 0; overflow: hidden; padding: 10px;
       --fade: linear-gradient(transparent 5px, #000 10px calc(100% - 10px), transparent); -webkit-mask: var(--fade); mask: var(--fade); }
     .day:first-child { padding-top: 0; }
@@ -834,7 +836,8 @@
   const SECTION_ICONS = ["mic", "waveform", "bubble"];
   // Setting.Section: the pages with settings of their own, then the file.
   const SETTING_ICONS = [...SETTINGS_GROUPS.flat().filter(([, , holds]) => holds !== "list").map(([, symbol]) => symbol), "doc"];
-  const pills = (sections, label = icon) => `<div class="pills"><span class="on">All</span>${sections.map((name) => `<span>${label(name)}</span>`).join("")}</div>`;
+  const pills = (labels) => `<div class="pills"><span class="on">All</span>${labels.map((label) => `<span>${label}</span>`).join("")}</div>`;
+  const assistantMark = (name) => `<i class="assistant" aria-hidden="true" style="--mark:url(assets/assistants/${name}.svg)"></i>`;
   // A dictation row's actions: the order from PaletteActions, the keys from PaletteKey.
   const ROW_ACTIONS = [["Copy", "⌘C"], ["Run Prompt", "⇥"], ["Rename", "⌘E"], ["Delete…", "⌘⌫"], ["Open", "⌘↩"]];
   const QUESTION = "What changed since the last release?";
@@ -869,7 +872,7 @@
       actions.push(RULE, [step === "recording" ? "Stop Dictation" : rows.length ? `Type into ${esc(app)}` : "Send to Claude Code", "↩"]);
       return `
       <div class="search">${icon("search")}${field}${control(term ? "send" : step === "recording" ? "stop" : "mic")}</div>
-      ${pills(SECTION_ICONS)}
+      ${pills(SECTION_ICONS.map(icon))}
       <div class="list">${list}${chat}</div>
       ${footer(actions)}
       ${menu ? `<div class="menu">${ROW_ACTIONS.map(([t, k], i) => `<div class="item${i ? "" : " sel"}"><span>${t}</span>${cap(k)}</div>`).join("")}<div class="note">⌘1–9 runs that prompt on this.</div></div>` : ""}`;
@@ -906,7 +909,7 @@
     },
     models: () => `
       <div class="search">${icon("search")}<span class="chip">${icon("sparkles")}Model</span><span class="placeholder">Search models or assistants</span></div>
-      ${pills(["Claude Code", "Codex", "Local Provider"], esc)}
+      ${pills([assistantMark("claude"), assistantMark("codex"), assistantMark("antigravity"), icon("mac")])}
       <div class="list">
         ${row("sparkles", "Assistant Default", "Claude Code")}
         ${row("checkmark", "Sonnet", "Claude Code", true)}
@@ -914,11 +917,12 @@
         ${row("sparkles", "Assistant Default", "Codex")}
         ${row("sparkles", "GPT-5.5", "Codex")}
         ${row("sparkles", "qwen:latest", "Local Provider · 127.0.0.1:11434")}
+        ${row("gear", "Antigravity", "Signed out")}
       </div>
       ${footer([["Set as Default", "↩"]], '<span class="note">Assistant Settings…</span>')}`,
     settings: () => `
       <div class="search">${icon("search")}<span class="chip">${icon("gear")}Settings</span><span>mute</span><i class="caret"></i></div>
-      ${pills(SETTING_ICONS)}
+      ${pills(SETTING_ICONS.map(icon))}
       <div class="list">
         ${row("mic", "Mute while recording", 'Dictation<span class="value">On</span>', true)}
       </div>
