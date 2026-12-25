@@ -222,10 +222,10 @@ final class ModelCatalogTests: XCTestCase {
         XCTAssertEqual(notice.command?.action, .openSettings(.row(.assistant)))
         palette.receive(try group(.localModel, "Local", [source(first, "qwen")]), from: visit)
         XCTAssertEqual(palette.selected, notice)
-        palette.isSystemTranscriptionRunning = true
+        palette.replace(isSystemTranscriptionRunning: true)
         XCTAssertEqual(palette.selected, notice)
         palette.moveSelection(by: -1)
-        palette.isSystemTranscriptionRunning = false
+        palette.replace(isSystemTranscriptionRunning: false)
         XCTAssertEqual(palette.selected?.command?.title, "qwen")
     }
 

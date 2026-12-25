@@ -65,13 +65,7 @@ struct PaletteModel: Equatable {
         }
     }
     /// A running session pins its row first, where the selection starts.
-    var isSystemTranscriptionRunning = false {
-        didSet {
-            guard listing == nil else { return }
-            selectedIndex = 0
-            menuIndex = nil
-        }
-    }
+    private(set) var isSystemTranscriptionRunning = false
     /// The running session's file, or the last one's.
     var transcriptFile: URL?
     /// While off, no saved entry or history command shows.
@@ -274,6 +268,11 @@ struct PaletteModel: Equatable {
         } else {
             reselect(selectedID)
         }
+    }
+
+    mutating func replace(isSystemTranscriptionRunning isRunning: Bool) {
+        keepingSelection { $0.isSystemTranscriptionRunning = isRunning }
+        if listing == nil { menuIndex = nil }
     }
 
     /// Follows settings while the palette is open. The selection stays on its row.
@@ -747,8 +746,10 @@ struct PaletteModel: Equatable {
         let previous = selected
         let isResting = selectedIndex == restingIndex
         self.history = history
+        // An open entry's page shows its thread, whether or not the list holds the entry.
+        let dropsThread = page != .entry
         if history == nil {
-            dropThread()
+            if dropsThread { dropThread() }
             if previous?.historyItem != nil || previous?.result != nil {
                 if page == .commands {
                     renaming = nil
@@ -757,7 +758,7 @@ struct PaletteModel: Equatable {
                 selectedIndex = restingIndex
                 return
             }
-        } else if let thread, !entries.contains(where: { $0.id == thread.entryID }) {
+        } else if dropsThread, let thread, !entries.contains(where: { $0.id == thread.entryID }) {
             dropThread()
         }
         if isResting {
@@ -901,12 +902,6 @@ struct PaletteModel: Equatable {
         show(.entry)
         focusedResultID = nil
         requestThread(of: entry, opens: false)
-    }
-
-    /// The entry page shows the selection, which a deletion moves to a neighbor.
-    mutating func selectedEntryDeleted() {
-        guard page == .entry else { return }
-        show(.commands)
     }
 
     mutating func openChat() {

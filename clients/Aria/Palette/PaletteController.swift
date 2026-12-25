@@ -58,6 +58,7 @@ final class PaletteController: ObservableObject {
     private var transcriptChange: AnyCancellable?
     private var unsavedChange: AnyCancellable?
     private var entriesChange: AnyCancellable?
+    private var openedEntryChange: AnyCancellable?
     private var filterChange: AnyCancellable?
     private var pageChange: AnyCancellable?
     private var replyChange: AnyCancellable?
@@ -134,7 +135,10 @@ final class PaletteController: ObservableObject {
             $model
             .map(\.page)
             .removeDuplicates()
-            .sink { [weak self] _ in self?.history.forgetCopied() }
+            .sink { [weak self] page in
+                self?.history.forgetCopied()
+                if page != .entry { self?.history.closeEntry() }
+            }
         visitChange =
             $model
             .map { ($0.visit, $0.query) }
@@ -147,7 +151,7 @@ final class PaletteController: ObservableObject {
             .sink { [weak self] _ in self?.dictation.cancel() }
         systemTranscriptionChange = systemTranscription.$isRunning
             .removeDuplicates()
-            .sink { [weak self] isRunning in self?.model.isSystemTranscriptionRunning = isRunning }
+            .sink { [weak self] isRunning in self?.model.replace(isSystemTranscriptionRunning: isRunning) }
         transcriptFileChange = systemTranscription.$transcriptFile
             .removeDuplicates()
             .sink { [weak self] file in self?.model.transcriptFile = file }
@@ -167,6 +171,15 @@ final class PaletteController: ObservableObject {
             .sink { [weak self] transcripts in self?.model.replace(unsaved: transcripts) }
         entriesChange = history.$results
             .sink { [weak self] results in self?.model.replace(history: results?.byDay) }
+        // A page whose entry is gone closes. The hop lets the page and the history settle first,
+        // since each follows the other.
+        openedEntryChange = history.$openedID
+            .filter { $0 == nil }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.history.openedID == nil, model.page == .entry else { return }
+                model.show(.commands)
+            }
         // The model owns what the list is narrowed to. History only follows.
         filterChange =
             $model
@@ -394,7 +407,8 @@ final class PaletteController: ObservableObject {
     }
 
     private func openEntry(_ id: UInt64) {
-        history.select(id)
+        guard !history.isClearing else { return }
+        history.openEntry(id)
         model.open(entry: id)
         loadThread()
     }
@@ -498,9 +512,7 @@ final class PaletteController: ObservableObject {
     }
 
     func delete(_ entry: HistoryItem) {
-        history.delete(entry.id) { [weak self] wasSelected in
-            if wasSelected { self?.model.selectedEntryDeleted() }
-        }
+        history.delete(entry.id)
     }
 
     func deleteChat(_ chat: ChatKey) {

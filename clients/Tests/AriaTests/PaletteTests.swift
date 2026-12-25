@@ -547,11 +547,43 @@ final class PaletteTests: XCTestCase {
         var model = openModel()
         XCTAssertEqual(model.commands.first?.action, .startTranscription)
 
-        model.moveSelection(by: 2)
-        model.isSystemTranscriptionRunning = true
+        model.replace(isSystemTranscriptionRunning: true)
 
         XCTAssertEqual(model.selected?.command?.action, .showLiveTranscript)
         XCTAssertFalse(model.commands.contains { $0.action == .startTranscription })
+    }
+
+    func testASessionThatStartsOrEndsLeavesTheSelectionOnItsRow() {
+        let entries = [3, 2, 1].map { Self.entry(UInt64($0), at: TimeInterval($0) * 100) }
+        for section in [nil, HistorySection.dictation] {
+            var model = openModel(history: entries)
+            model.show(section: section)
+            model.replace(history: .init(query: "", section: section, items: entries))
+            model.moveSelection(by: 2)
+            XCTAssertEqual(model.selected?.entry?.id, 1)
+
+            for isRunning in [true, false] {
+                model.replace(isSystemTranscriptionRunning: isRunning)
+                XCTAssertEqual(model.selected?.entry?.id, 1)
+            }
+        }
+    }
+
+    func testARefreshKeepsTheResultsOnAnOpenPageTheListLeavesOut() {
+        let result = PromptResult(id: 9, created: .now, promptName: "Summarize", text: "Short")
+        let listed = HistoryState.Results(query: "", section: nil, items: [Self.entry(2, at: 200)])
+        var model = openModel(history: [Self.entry(2, at: 200)])
+        model.open(entry: 1)
+        model.replace(results: [result], of: 1)
+
+        model.replace(history: listed)
+        XCTAssertEqual(model.threadResults(of: 1), [result])
+        model.replace(history: nil)
+        XCTAssertEqual(model.threadResults(of: 1), [result])
+
+        model.show(.commands)
+        model.replace(history: listed)
+        XCTAssertEqual(model.threadResults(of: 1), [])
     }
 
     func testShowingAnyPageStartsANewVisitButSearchingDoesNot() {
@@ -1397,17 +1429,6 @@ final class PaletteTests: XCTestCase {
 
         XCTAssertNil(model.draft)
         XCTAssertEqual(model.page, .commands, "the prompt page never shows without a draft")
-    }
-
-    func testDeletingTheSelectedEntryLeavesOnlyTheEntryPage() {
-        var model = openModel(history: [Self.entry(1, at: 1)])
-        let visit = model.visit
-        model.selectedEntryDeleted()
-        XCTAssertEqual(model.visit, visit, "the commands page stays as it is")
-
-        model.open(entry: 1)
-        model.selectedEntryDeleted()
-        XCTAssertEqual(model.page, .commands)
     }
 
     func testOpeningAnotherDraftOverAChangedOneAsksFirst() {
