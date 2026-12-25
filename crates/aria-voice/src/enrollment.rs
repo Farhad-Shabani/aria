@@ -380,20 +380,30 @@ impl<C: AudioCapture> Enroller<C> {
 
         // A placeholder: the role is settled as the voice is saved.
         let enrolled = enrollment.finish(request.name.clone(), Role::Guest)?;
-        let replace = if request.replace {
-            Replace::Allowed
-        } else {
-            Replace::Never
-        };
-        let role = self
-            .speakers
-            .save_recorded(enrolled.profile, request.role, replace)?;
+        let role = self.save_unless_cancelled(enrolled.profile, &request, &giving_up)?;
         tracing::info!(%role, samples = request.samples, "a speaker profile was enrolled");
         Ok(EnrollmentResult {
             name: request.name,
             role,
             consistency: enrolled.consistency,
         })
+    }
+
+    /// The voice is computed after the last sample's check, and someone can
+    /// cancel meanwhile.
+    fn save_unless_cancelled(
+        &self,
+        profile: Profile,
+        request: &EnrollmentRequest,
+        giving_up: &Ending,
+    ) -> Result<Role, EnrollError> {
+        giving_up.check()?;
+        let replace = if request.replace {
+            Replace::Allowed
+        } else {
+            Replace::Never
+        };
+        self.speakers.save_recorded(profile, request.role, replace)
     }
 
     /// One utterance, as 16 kHz samples.
@@ -725,6 +735,24 @@ mod tests {
             .into_iter()
             .map(|speaker| (speaker.name.to_string(), speaker.role))
             .collect()
+    }
+
+    #[test]
+    fn a_voice_cancelled_while_it_was_computed_is_not_saved() {
+        let (_home, enroller) = enroller();
+        let cancellation = CancelToken::new();
+        let giving_up = Ending {
+            cancellation: cancellation.clone(),
+            stop: CancelToken::new(),
+            deadline: Deadline::after(ENROLLMENT_TIMEOUT),
+        };
+        let voice = enrolled_voice("ada", Role::Guest, vec![1.0, 0.0]);
+        cancellation.cancel();
+
+        let saved = enroller.save_unless_cancelled(voice, &request("ada", 5, false), &giving_up);
+
+        assert!(matches!(saved, Err(EnrollError::Cancelled)), "{saved:?}");
+        assert!(roles(&enroller.speakers).is_empty());
     }
 
     #[test]

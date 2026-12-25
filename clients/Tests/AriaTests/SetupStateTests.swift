@@ -14,11 +14,13 @@ final class SetupStateTests: XCTestCase {
         var applyError: Error?
         var applyContinuation: CheckedContinuation<Aria_Setup_V1_Summary, Error>?
         var ariaKey = AriaKeyState.needsAccessibility
+        var ariaKeyChecks = 0
         var openedFor = [AriaKeyState]()
         var speakers = [EnrolledSpeaker]()
         var enrolledNames = [String]()
         var enrollError: Error?
         var holdsEnrollment = false
+        var enrollsDespiteCancel = false
         var enrollment: CheckedContinuation<Void, Never>?
         var launchAtLogin = 0
         var installedCommandLineTool = 0
@@ -38,12 +40,22 @@ final class SetupStateTests: XCTestCase {
                     if let error = self.applyError { throw error }
                     return try await withCheckedThrowingContinuation { self.applyContinuation = $0 }
                 },
-                ariaKeyState: { self.ariaKey },
+                ariaKeyState: {
+                    self.ariaKeyChecks += 1
+                    return self.ariaKey
+                },
                 openPrivacySettings: { self.openedFor.append($0) },
                 speakers: { self.speakers },
                 enroll: { name in
                     self.enrolledNames.append(name)
-                    if self.holdsEnrollment { await withCheckedContinuation { self.enrollment = $0 } }
+                    if self.holdsEnrollment {
+                        await withTaskCancellationHandler {
+                            await withCheckedContinuation { self.enrollment = $0 }
+                        } onCancel: {
+                            Task { @MainActor in self.enrollment?.resume() }
+                        }
+                        if !self.enrollsDespiteCancel { try Task.checkCancellation() }
+                    }
                     if let error = self.enrollError { throw error }
                 },
                 launchAtLogin: {
@@ -842,5 +854,46 @@ final class SetupStateTests: XCTestCase {
 
         harness.enrollment?.resume()
         await waitUntil { state.step == .tryOut }
+    }
+
+    func testClosingTheWindowOrCancelEndsTheRecording() async {
+        let harness = Harness()
+        harness.holdsEnrollment = true
+        let state = await walkToVoice(harness)
+        state.voiceName = "Ada"
+
+        for end in [state.stop, state.cancelRecording] {
+            harness.enrollment = nil
+            state.recordVoice()
+            await waitUntil { harness.enrollment != nil }
+            end()
+            await waitUntil { !state.isBusy }
+            XCTAssertEqual(state.step, .voice)
+            XCTAssertNil(state.voiceSampling)
+            XCTAssertNil(state.notice)
+            XCTAssertNil(state.enrolled)
+        }
+    }
+
+    func testAVoiceSavedAsTheWindowClosesLeavesNoCheckRunning() async {
+        let harness = Harness()
+        harness.holdsEnrollment = true
+        harness.enrollsDespiteCancel = true
+        let state = await walkToGrant(harness)
+        state.next()
+        await waitUntil { state.step == .voice }
+        state.voiceName = "Ada"
+        state.recordVoice()
+        await waitUntil { harness.enrollment != nil }
+
+        state.stop()
+        await waitUntil { state.step == .tryOut }
+        let checks = harness.ariaKeyChecks
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(harness.ariaKeyChecks, checks, "no window shows the answer")
+
+        harness.ariaKey = .armed
+        state.start()
+        await waitUntil { state.isHotkeyReady }
     }
 }

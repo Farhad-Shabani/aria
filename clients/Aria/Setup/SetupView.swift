@@ -270,7 +270,11 @@ struct SetupView: View {
                 Button("Skip") { state.next() }.setupQuiet()
             }
         case .voice:
-            Button("Skip") { state.next() }.setupQuiet().disabled(state.isBusy)
+            if state.isBusy {
+                Button("Cancel") { state.cancelRecording() }.setupQuiet()
+            } else {
+                Button("Skip") { state.next() }.setupQuiet()
+            }
         case .tryOut:
             if state.typedWordCount == nil {
                 Button("Skip") { state.next() }.setupQuiet()

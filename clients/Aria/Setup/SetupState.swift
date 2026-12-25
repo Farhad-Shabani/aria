@@ -131,6 +131,8 @@ final class SetupState: ObservableObject {
     private let runner: SetupRunner
     private var applyTask: Task<Void, Never>?
     private var grantTask: Task<Void, Never>?
+    private var voiceTask: Task<Void, Never>?
+    private var isWindowOpen = false
 
     init(effects: Effects, runner: SetupRunner) {
         self.effects = effects
@@ -293,6 +295,7 @@ final class SetupState: ObservableObject {
     }
 
     func start() {
+        isWindowOpen = true
         switch step {
         case .inspecting, .intro, .welcome, .done, .failed:
             step = .inspecting
@@ -308,7 +311,9 @@ final class SetupState: ObservableObject {
 
     /// Closing the window on the last page ends setup, so reopening starts a new walk.
     func stop() {
+        isWindowOpen = false
         grantTask?.cancel()
+        cancelRecording()
         if step == .openAria { step = .done }
     }
 
@@ -432,17 +437,22 @@ final class SetupState: ObservableObject {
         isBusy = true
         notice = nil
         voiceSampling = VoiceSampling()
-        Task {
+        voiceTask = Task {
             do {
                 try await effects.enroll(name)
                 enrolled = "Voice saved for \(name)."
                 step = .tryOut
             } catch {
-                notice = Self.notice(for: error, during: "enroll")
+                notice = Task.isCancelled ? nil : Self.notice(for: error, during: "enroll")
             }
             isBusy = false
             voiceSampling = nil
         }
+    }
+
+    /// Dropping the call ends the recording in the daemon.
+    func cancelRecording() {
+        voiceTask?.cancel()
     }
 
     func speakerEvent(_ event: Aria_Daemon_V1_SpeakerEvent) {
@@ -544,8 +554,11 @@ final class SetupState: ObservableObject {
         }
     }
 
+    /// An install or a recording can end after the window closed. Opening it
+    /// again starts the check.
     private func watchGrant() {
         grantTask?.cancel()
+        guard isWindowOpen else { return }
         grantTask = Task {
             while !Task.isCancelled {
                 let state = await effects.ariaKeyState()
