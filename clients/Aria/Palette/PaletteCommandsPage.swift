@@ -156,13 +156,13 @@ struct PaletteCommandsPage: View {
                     .accessibilityLabel("Prompt input: \(input.name)")
             } else if controller.model.isListingMicrophones {
                 PaletteTag(title: SettingsRow.microphone.title, symbol: PaletteCommand.chooseMicrophone.symbol)
-                    .help("Esc shows everything again.")
+                    .help("Esc goes back.")
             } else if controller.model.listing == .models {
                 PaletteTag(title: "Model", symbol: PaletteCommand.chooseAssistantModel.symbol)
-                    .help("Esc shows everything again.")
+                    .help("Esc goes back.")
             } else if controller.model.listing == .dictionary {
                 PaletteTag(title: "Dictionary", symbol: PaletteCommand.dictionary.symbol)
-                    .help("Esc shows everything again.")
+                    .help("Esc goes back.")
             } else if let section = controller.model.section {
                 PaletteTag(title: section.title, symbol: nil)
                     .help("Esc shows everything again.")

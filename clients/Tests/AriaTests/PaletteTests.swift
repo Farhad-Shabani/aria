@@ -90,8 +90,8 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.items.compactMap(\.command?.action), [.useMicrophone(id: Microphones.systemDefault)])
     }
 
-    @MainActor func testEscapeDropsTheMicrophoneListAndReselectsItsCommandBeforeClosing() {
-        var model = openModel()
+    @MainActor func testEscapeFromTheMicrophoneListBringsBackTheSearchBeforeClosing() {
+        var model = openModel(history: [Self.entry(1, at: 100)], query: "/mic")
         model.replace(microphones: Self.microphoneChoices, chosen: Microphones.automatic)
         model.listMicrophones()
         model.query = "air"
@@ -100,7 +100,9 @@ final class PaletteTests: XCTestCase {
         XCTAssertTrue(model.isListingMicrophones, "the search clears first")
         XCTAssertFalse(model.escape())
         XCTAssertFalse(model.isListingMicrophones)
+        XCTAssertEqual(model.query, "/mic")
         XCTAssertEqual(model.selected?.command?.action, .listMicrophones)
+        XCTAssertFalse(model.escape())
         XCTAssertTrue(model.escape())
     }
 
@@ -1089,6 +1091,9 @@ final class PaletteTests: XCTestCase {
         XCTAssertTrue(controller.model.isListingMicrophones)
         XCTAssertEqual(controller.model.query, "")
         XCTAssertFalse(controller.model.escape())
+        XCTAssertEqual(controller.model.query, "/microphone")
+        XCTAssertEqual(app.history.query, "model")
+        XCTAssertFalse(controller.model.escape())
         XCTAssertEqual(app.history.query, "")
     }
 
@@ -1168,11 +1173,13 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(controller.model.chatGuide, .prompt(id: prompt.id, name: "draft"))
         XCTAssertNil(controller.returnTitle)
         XCTAssertFalse(controller.model.escape())
-        XCTAssertEqual(controller.model.query, "/")
+        XCTAssertEqual(controller.model.query, "/dra")
 
-        controller.model.replace(skills: [skill])
-        controller.model.query = "/draft"
-        controller.model.moveSelection(by: 1)
+        let unselected = controller.model.items[1]
+        controller.choose(unselected)
+        XCTAssertEqual(controller.model.chatGuide, skill)
+        XCTAssertFalse(controller.model.escape())
+        XCTAssertEqual(controller.model.selected, unselected, "a click picks a row the keys aren't on")
         controller.chooseSelected()
         XCTAssertEqual(controller.model.chatGuide, skill)
         controller.model.query = "settings"
@@ -1806,7 +1813,7 @@ final class PaletteTests: XCTestCase {
     }
 
     func testEscapeClearsTheSearchThenLeavesTheDictionaryOnItsCommand() {
-        var model = openModel()
+        var model = openModel(history: [Self.entry(1, at: 100)], query: "/dict")
         model.read(dictionary: ["db2"], request: model.beginDictionaryRead())
         model.listDictionary()
         model.query = "db"
@@ -1814,6 +1821,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.query, "")
         XCTAssertFalse(model.escape())
         XCTAssertNil(model.listing)
+        XCTAssertEqual(model.query, "/dict")
         XCTAssertEqual(model.selected?.command?.action, .listDictionary)
     }
 

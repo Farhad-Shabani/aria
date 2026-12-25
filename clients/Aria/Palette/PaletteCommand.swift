@@ -85,6 +85,10 @@ struct PaletteCommand: Equatable, Identifiable {
             id: id, title: guide.name, symbol: guide.symbol, number: nil, chord: nil,
             detail: detail, action: .useGuide(guide))
     }
+    func adds(_ guide: ChatGuide) -> Bool {
+        if case .prompt(let promptID, _) = guide, action == .runPrompt(id: promptID) { return true }
+        return id == Self.useGuide(guide).id
+    }
     static func history(_ section: HistorySection) -> PaletteCommand {
         PaletteCommand(
             id: "history-\(section)", title: section.title, symbol: section.symbol, number: nil, chord: nil,
