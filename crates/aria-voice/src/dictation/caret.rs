@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
-use aria_platform::delivery::{CaretUpdate, Rect};
+use aria_platform::delivery::{CaretSample, CaretUpdate, CaretWatch, Rect, TargetFocus};
 
 use super::cursor::PACER_POLL;
 use super::{ActiveDictation, DictationEvent, DictationEventEmitter, ExecutionControl};
@@ -91,36 +91,77 @@ impl Tracking {
 impl Feedback {
     pub(super) fn start(
         &self,
-        sample: Option<impl FnMut(&CancelToken) -> CaretUpdate + Send + 'static>,
+        sample: Option<
+            impl FnMut(&CancelToken, CaretWatch) -> Option<CaretSample> + Send + 'static,
+        >,
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
     ) -> Option<Tracking> {
         let mut sample = sample?;
         let worker = self.0.get_or_init(Worker::spawn).as_ref()?;
-        let active = ActiveDictation::new(Arc::clone(control));
+        let control = Arc::clone(control);
+        let active = ActiveDictation::new(Arc::clone(&control));
         let recording = control.recording_id();
         let events = events.clone();
         let (posts, posted) = mpsc::sync_channel(1);
         worker.submit(Box::new(move || {
-            let cancel = CancelToken::from_fn(move || !active.is_recording() || active.is_ending());
+            let cancel_control = Arc::clone(&control);
+            let cancel_active = active.clone();
+            let cancel =
+                CancelToken::from_fn(move || watch_mode(&cancel_active, &cancel_control).is_none());
             let mut overlay = Overlay::default();
-            while !cancel.is_cancelled() {
+            while let Some(watch) = watch_mode(&active, &control) {
                 let before = posted.try_recv();
                 if before == Err(mpsc::TryRecvError::Disconnected) {
                     break;
                 }
+                if watch == CaretWatch::FocusOnly
+                    && overlay.observe(None, Instant::now(), Duration::ZERO)
+                {
+                    events.emit(DictationEvent::RecordingCaret {
+                        recording,
+                        caret: None,
+                    });
+                }
+                let epoch = control.focus_epoch();
                 let start = Instant::now();
-                let update = sample(&cancel);
+                let update = sample(&cancel, watch);
                 let pending = posted.try_recv();
                 if cancel.is_cancelled() || pending == Err(mpsc::TryRecvError::Disconnected) {
                     break;
                 }
+                let Some(CaretSample { caret, focus }) = update else {
+                    break;
+                };
                 let now = Instant::now();
-                let mut until = match update {
-                    CaretUpdate::Unavailable => break,
-                    CaretUpdate::Native => now + NATIVE_REFRESH,
+                if watch != CaretWatch::RecordingOnly {
+                    control.update_focus(epoch, focus);
+                }
+                let mut until = match caret {
+                    CaretUpdate::Unavailable => {
+                        if watch == CaretWatch::RecordingOnly {
+                            break;
+                        }
+                        let delay =
+                            if focus == TargetFocus::Blocked || watch == CaretWatch::FocusOnly {
+                                REFRESH
+                            } else {
+                                NATIVE_REFRESH
+                            };
+                        now + delay
+                    }
+                    CaretUpdate::Native => {
+                        let delay = if focus == TargetFocus::Blocked {
+                            REFRESH
+                        } else {
+                            NATIVE_REFRESH
+                        };
+                        now + delay
+                    }
                     CaretUpdate::Overlay(caret) => {
-                        if overlay.observe(caret, now, now - start) {
+                        if watch != CaretWatch::FocusOnly
+                            && overlay.observe(caret, now, now - start)
+                        {
                             events.emit(DictationEvent::RecordingCaret { recording, caret });
                         }
                         now + overlay.delay
@@ -136,13 +177,25 @@ impl Feedback {
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
-                    if cancel.is_cancelled() {
-                        return;
+                    if cancel.is_cancelled() || watch_mode(&active, &control) != Some(watch) {
+                        break;
                     }
                 }
             }
         }));
         Some(Tracking(posts))
+    }
+}
+
+fn watch_mode(active: &ActiveDictation, control: &ExecutionControl) -> Option<CaretWatch> {
+    if active.is_ending() {
+        return None;
+    }
+    match (active.is_recording(), control.is_return_armed()) {
+        (true, true) => Some(CaretWatch::RecordingAndFocus),
+        (true, false) => Some(CaretWatch::RecordingOnly),
+        (false, true) => Some(CaretWatch::FocusOnly),
+        (false, false) => None,
     }
 }
 
@@ -233,9 +286,12 @@ mod tests {
         let (control, guard) = press(&events);
         let (send, reads) = mpsc::channel();
         let (started, pending) = mpsc::channel();
-        let read = move |_: &CancelToken| {
+        let read = move |_: &CancelToken, _: CaretWatch| {
             started.send(()).unwrap();
-            CaretUpdate::Overlay(reads.recv_timeout(TIMEOUT).unwrap())
+            Some(CaretSample {
+                caret: CaretUpdate::Overlay(reads.recv_timeout(TIMEOUT).unwrap()),
+                focus: TargetFocus::Ready,
+            })
         };
         {
             let _tracking = feedback.start(Some(read), &control, &events).unwrap();
@@ -282,10 +338,13 @@ mod tests {
             restored: send,
         };
         let (shown, visible) = mpsc::channel();
-        let first = move |_: &CancelToken| {
+        let first = move |_: &CancelToken, _: CaretWatch| {
             let _held = &restore;
             shown.send(()).unwrap();
-            CaretUpdate::Native
+            Some(CaretSample {
+                caret: CaretUpdate::Native,
+                focus: TargetFocus::Ready,
+            })
         };
         let (control, guard) = press(&events);
         {
@@ -296,7 +355,7 @@ mod tests {
         drop(guard);
 
         let (control, guard) = press(&events);
-        let second = |_: &CancelToken| CaretUpdate::Unavailable;
+        let second = |_: &CancelToken, _: CaretWatch| None;
         {
             let _tracking = feedback.start(Some(second), &control, &events).unwrap();
             control.request_recording_stop();
@@ -304,9 +363,12 @@ mod tests {
         drop(guard);
 
         let (send, order) = mpsc::channel();
-        let latest = move |_: &CancelToken| {
+        let latest = move |_: &CancelToken, _: CaretWatch| {
             send.send(restored.try_recv()).unwrap();
-            CaretUpdate::Native
+            Some(CaretSample {
+                caret: CaretUpdate::Native,
+                focus: TargetFocus::Ready,
+            })
         };
         let (control, _guard) = press(&events);
         {
@@ -328,10 +390,13 @@ mod tests {
         });
         let (entered, reading) = mpsc::channel();
         let (release, stalled) = mpsc::channel();
-        let read = move |_: &CancelToken| {
+        let read = move |_: &CancelToken, _: CaretWatch| {
             entered.send(()).unwrap();
             stalled.recv_timeout(TIMEOUT).unwrap();
-            CaretUpdate::Overlay(Some(CARET))
+            Some(CaretSample {
+                caret: CaretUpdate::Overlay(Some(CARET)),
+                focus: TargetFocus::Ready,
+            })
         };
         let (control, guard) = press(&events);
         {
@@ -347,9 +412,9 @@ mod tests {
         for _ in 0..2 {
             let (control, _guard) = press(&events);
             let sampled = sampled.clone();
-            let sample = move |_: &CancelToken| {
+            let sample = move |_: &CancelToken, _: CaretWatch| {
                 sampled.send(()).unwrap();
-                CaretUpdate::Unavailable
+                None
             };
             let _tracking = feedback.start(Some(sample), &control, &events).unwrap();
             control.request_recording_stop();
@@ -421,5 +486,89 @@ mod tests {
             now += overlay.delay;
         }
         assert_eq!(overlay.delay, REFRESH);
+    }
+
+    #[test]
+    fn focus_updates_block_and_unblock_return_including_after_recording_stops() {
+        let feedback = Feedback::default();
+        let events = DictationEventEmitter::unsubscribed();
+        let (control, _guard) = press(&events);
+        let armed =
+            control.arm_return(crate::dictation::testing::TYPED_PROCESS, TargetFocus::Ready);
+        let active = ActiveDictation::new(Arc::clone(&control));
+
+        let (send, updates) = mpsc::channel();
+        let (entered, ready) = mpsc::channel();
+        let sample = move |_: &CancelToken, watch: CaretWatch| {
+            entered.send(watch).unwrap();
+            updates.recv_timeout(TIMEOUT).unwrap()
+        };
+        let _tracking = feedback.start(Some(sample), &control, &events).unwrap();
+
+        let deliver = |caret, focus| {
+            send.send(Some(CaretSample { caret, focus })).unwrap();
+            ready.recv_timeout(TIMEOUT).unwrap()
+        };
+
+        assert_eq!(
+            ready.recv_timeout(TIMEOUT).unwrap(),
+            CaretWatch::RecordingAndFocus
+        );
+        assert_eq!(
+            deliver(CaretUpdate::Native, TargetFocus::Blocked),
+            CaretWatch::RecordingAndFocus
+        );
+        assert_eq!(active.target_process(), None);
+        assert!(!active.take_return());
+
+        assert_eq!(
+            deliver(CaretUpdate::Native, TargetFocus::Unknown),
+            CaretWatch::RecordingAndFocus
+        );
+        assert_eq!(active.target_process(), None);
+
+        assert_eq!(
+            deliver(CaretUpdate::Native, TargetFocus::Ready),
+            CaretWatch::RecordingAndFocus
+        );
+        assert_eq!(
+            active.target_process(),
+            Some(crate::dictation::testing::TYPED_PROCESS)
+        );
+
+        armed.resume();
+        assert_eq!(
+            deliver(CaretUpdate::Native, TargetFocus::Blocked),
+            CaretWatch::RecordingAndFocus
+        );
+        assert_eq!(
+            active.target_process(),
+            Some(crate::dictation::testing::TYPED_PROCESS)
+        );
+
+        assert_eq!(
+            deliver(CaretUpdate::Overlay(None), TargetFocus::Blocked),
+            CaretWatch::RecordingAndFocus
+        );
+        assert_eq!(active.target_process(), None);
+
+        control.request_recording_stop();
+        assert_eq!(
+            deliver(CaretUpdate::Unavailable, TargetFocus::Ready),
+            CaretWatch::FocusOnly
+        );
+        assert_eq!(
+            active.target_process(),
+            Some(crate::dictation::testing::TYPED_PROCESS)
+        );
+
+        assert_eq!(
+            deliver(CaretUpdate::Unavailable, TargetFocus::Blocked),
+            CaretWatch::FocusOnly
+        );
+        assert_eq!(active.target_process(), None);
+
+        drop(armed);
+        send.send(None).unwrap();
     }
 }

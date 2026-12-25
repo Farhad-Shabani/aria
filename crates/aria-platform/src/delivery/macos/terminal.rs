@@ -71,7 +71,7 @@ impl Client {
         &self,
         timeout: impl Fn() -> Result<Duration, &'static str>,
         cancel: &CancelToken,
-    ) -> Result<(PathBuf, i32, Shown), &'static str> {
+    ) -> Result<(PathBuf, i32, Shown, String), &'static str> {
         let uid = rustix::process::getuid().as_raw();
         let mut listening: Vec<(PathBuf, i32)> = proc_info::of_user(uid)
             .into_iter()
@@ -89,7 +89,7 @@ impl Client {
                 continue;
             };
             if let Some(shown) = pane_of(&listing, self.pid) {
-                return shown.map(|shown| (socket, server, shown));
+                return shown.map(|shown| (socket, server, shown, listing));
             }
         }
         Err("no tmux server lists the client")
@@ -244,7 +244,7 @@ pub(super) fn shell_folder(
         return process_folder(leader, rustix::process::getuid().as_raw());
     }
     let client = Client::trusted(leader, executable).ok_or("the tmux executable isn't trusted")?;
-    let (socket, server, shown) = client.server(|| super::time_left(deadline), cancel)?;
+    let (socket, server, shown, _) = client.server(|| super::time_left(deadline), cancel)?;
     if cancel.is_cancelled() {
         return Err("cancelled");
     }

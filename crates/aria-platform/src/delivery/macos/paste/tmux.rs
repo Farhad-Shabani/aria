@@ -16,7 +16,7 @@ use super::super::terminal::{
 use super::super::{Undelivered, time_left};
 use super::focus::{self, LOOKUP_TIMEOUT, Lookup};
 use super::scripting::{self, CORE_SUITE, GET_DATA, code};
-use super::{BackspaceError, Cursor, PaneFocus, PinnedTab, key_window};
+use super::{BackspaceError, PaneFocus, PinnedTab, key_window};
 use crate::delivery::DeliveryError;
 
 /// A terminal that can name its focused tab's tty but can't paste from a
@@ -72,6 +72,7 @@ pub(in crate::delivery::macos) struct Pane {
     socket: PathBuf,
     server: i32,
     pane: String,
+    initially_blocked: bool,
 }
 
 impl Pane {
@@ -96,7 +97,14 @@ impl Pane {
             socket,
             server,
             pane,
+            initially_blocked: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::delivery::macos) fn with_initially_blocked(mut self, blocked: bool) -> Self {
+        self.initially_blocked = blocked;
+        self
     }
 
     pub(super) fn focused(host: Host, process: u32) -> Result<Self, Unpinned> {
@@ -118,15 +126,21 @@ impl Pane {
         let Some(client) = Client::in_front(&focus.tty) else {
             return Err(Unpinned::NoTmux { tty: focus.tty });
         };
-        let (socket, server, shown) = client
+        let (socket, server, shown, listing) = client
             .server(|| time_left(deadline), &CancelToken::never())
             .map_err(Unpinned::PaneUnknown)?;
+        let child_terminals = std::iter::once_with(|| proc_info::children(server))
+            .flatten()
+            .filter_map(proc_info::terminal);
         Ok(Self {
             focus,
             client,
             socket,
             server,
             pane: shown.pane,
+            initially_blocked: shown.in_mode
+                || shown.input_off
+                || has_popup(&listing, child_terminals),
         })
     }
 
@@ -140,6 +154,10 @@ impl Pane {
 
     pub(in crate::delivery::macos) fn pane_id(&self) -> &str {
         &self.pane
+    }
+
+    pub(in crate::delivery::macos) fn initially_blocked(&self) -> bool {
+        self.initially_blocked
     }
 
     pub(in crate::delivery::macos) fn check_pin(&self) -> Result<(), DeliveryError> {
@@ -318,14 +336,14 @@ impl Pane {
             .pane_folder(&self.socket, self.server, &self.pane, deadline, cancel)
     }
 
-    pub(super) fn into_cursor(self) -> Cursor {
+    pub(super) fn into_cursor(self) -> super::TmuxCursor {
         let target = Target {
             client: self.client,
             socket: self.socket,
             server: self.server,
             pane: self.pane,
         };
-        Cursor::Pending(self.focus, target)
+        super::TmuxCursor::new(self.focus, target)
     }
 
     pub(in crate::delivery::macos) fn paste(
@@ -418,7 +436,7 @@ fn eligible_pane(
         .map_err(Lookup::Elsewhere)?;
     // tmux skips a paste into a pane with input off, and still succeeds.
     if shown.input_off {
-        return Err(Lookup::Unanswered("the tmux pane takes no input"));
+        return Err(Lookup::Refused("the tmux pane takes no input"));
     }
     if shown.in_mode {
         return Err(Lookup::Elsewhere(
@@ -477,7 +495,7 @@ pub(super) fn confirmed_tty(
         .ok_or(Lookup::Unanswered("focused tab unaddressable"))?;
     let timeout = time_left(deadline()).map_err(Lookup::Unanswered)?;
     let tty = scripting::get_text(target, &tty, timeout)?;
-    key_window::confirm(process, deadline()).map_err(Lookup::Elsewhere)?;
+    key_window::confirm(process, deadline())?;
     Ok(tty)
 }
 
@@ -510,12 +528,33 @@ mod tests {
     fn missing_initial_terminal_focus_keeps_the_pinned_pane_eligible() {
         let mut pane = Pane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2);
         pane.focus.process = u32::MAX;
-        let mut refresh = super::super::Paste::Tmux(pane).recording_cursor();
+        let mut refresh = super::super::Paste::Tmux(pane).recording_cursor(u32::MAX);
         let cancel = CancelToken::new();
-        assert!(refresh(true, &cancel));
-        assert!(refresh(false, &cancel));
+        let sample = refresh(
+            &|| true,
+            &cancel,
+            crate::delivery::CaretWatch::RecordingAndFocus,
+        )
+        .expect("recording cursor stays active");
+        assert!(matches!(sample.caret, crate::delivery::CaretUpdate::Native));
+        assert_eq!(sample.focus, crate::delivery::TargetFocus::Unknown);
+        let behind = refresh(
+            &|| false,
+            &cancel,
+            crate::delivery::CaretWatch::RecordingAndFocus,
+        )
+        .expect("recording cursor stays active while behind");
+        assert!(matches!(behind.caret, crate::delivery::CaretUpdate::Native));
+        assert_eq!(behind.focus, crate::delivery::TargetFocus::Unknown);
         cancel.cancel();
-        assert!(!refresh(true, &cancel));
+        assert!(
+            refresh(
+                &|| true,
+                &cancel,
+                crate::delivery::CaretWatch::RecordingAndFocus
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -552,6 +591,7 @@ mod tests {
                 .parse()
                 .unwrap(),
             pane: "%0".into(),
+            initially_blocked: false,
         };
         let route = Route::Tmux(pane.clone());
         assert_eq!(route.paces(), Some(Input::Shell));
@@ -581,12 +621,20 @@ mod tests {
         test.run(&["select-pane", "-t", "%0"]);
         test.run(&["copy-mode"]);
         assert!(current().is_none());
+        let blocked = Pane::pin(pane.focus.clone(), Instant::now() + LOOKUP_TIMEOUT)
+            .ok()
+            .expect("pinned pane in copy mode");
+        assert!(blocked.initially_blocked());
         assert!(matches!(
             pane.paste("x", LOOKUP_TIMEOUT),
             Err(Undelivered::Refused(DeliveryError::TargetChanged))
         ));
         test.run(&["send-keys", "-X", "cancel"]);
         assert_eq!(current().as_deref(), Some("%0"));
+        let ready = Pane::pin(pane.focus.clone(), Instant::now() + LOOKUP_TIMEOUT)
+            .ok()
+            .expect("pinned pane after copy mode");
+        assert!(!ready.initially_blocked());
         assert!(pane.paste("c", LOOKUP_TIMEOUT).is_ok());
         pane.server += 1;
         assert!(matches!(

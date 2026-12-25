@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,6 +8,7 @@ use aria_kit::cancel::{CancelToken, Deadline};
 use crate::microphone::{Admitted, Claim, Gate, PushedAdmitted};
 use crate::stt::{Language, Transcript, TranscriptionError};
 use aria_kit::audio::{CaptureError, Inputs, PushedFeed, RecordingReader, Source};
+use aria_platform::delivery::TargetFocus;
 use aria_primitives::error_chain;
 use aria_settings::rpc::RpcErrorCode;
 use aria_settings::{DeliveryMode, MAX_DICTATION_TIMEOUT};
@@ -344,7 +345,7 @@ enum RecordingState {
 enum ReturnState {
     /// Nothing is typing into an app, so Return reaches it.
     Unarmed,
-    /// Text is still coming, so a Return would cut it short.
+    /// Text is still coming. Holds Return unless a blocker lets it pass.
     Armed,
     /// The person pressed Return; it goes to the app after the text.
     Taken,
@@ -354,6 +355,67 @@ enum ReturnState {
     /// the person's taken Return, or the one insert and press Return sends.
     /// The person hears of it.
     Dropped,
+}
+
+const RETURN_PHASE_MASK: u64 = 0b111;
+const RETURN_DELIVERY_BLOCKED: u64 = 1 << 3;
+const RETURN_FOCUS_BLOCKED: u64 = 1 << 4;
+const RETURN_EPOCH_SHIFT: u32 = 8;
+
+/// The epoch rejects stale focus reads started before arming or a confirming post.
+#[derive(Clone, Copy)]
+struct ReturnWord(u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FocusEpoch(u64);
+
+impl ReturnWord {
+    fn phase(self) -> ReturnState {
+        match (self.0 & RETURN_PHASE_MASK) as u8 {
+            x if x == ReturnState::Armed as u8 => ReturnState::Armed,
+            x if x == ReturnState::Taken as u8 => ReturnState::Taken,
+            x if x == ReturnState::Pressed as u8 => ReturnState::Pressed,
+            x if x == ReturnState::Dropped as u8 => ReturnState::Dropped,
+            _ => ReturnState::Unarmed,
+        }
+    }
+
+    fn epoch(self) -> FocusEpoch {
+        FocusEpoch(self.0 >> RETURN_EPOCH_SHIFT)
+    }
+
+    fn is_taking(self) -> bool {
+        self.phase() == ReturnState::Armed
+            && self.0 & (RETURN_DELIVERY_BLOCKED | RETURN_FOCUS_BLOCKED) == 0
+    }
+
+    fn exposes_target(self) -> bool {
+        self.is_taking() || self.phase() == ReturnState::Taken
+    }
+
+    fn hold_for_person(self) -> Self {
+        Self(self.0 | RETURN_DELIVERY_BLOCKED)
+    }
+
+    fn with_focus_blocked(self, blocked: bool) -> Self {
+        if blocked {
+            Self(self.0 | RETURN_FOCUS_BLOCKED)
+        } else {
+            Self(self.0 & !RETURN_FOCUS_BLOCKED)
+        }
+    }
+
+    fn cleared(self, phase: ReturnState) -> Self {
+        Self(
+            (self.0 & !(RETURN_PHASE_MASK | RETURN_DELIVERY_BLOCKED | RETURN_FOCUS_BLOCKED))
+                | phase as u64,
+        )
+    }
+
+    fn next_epoch(self) -> Self {
+        let epoch = self.epoch().0.wrapping_add(1);
+        Self((epoch << RETURN_EPOCH_SHIFT) | (self.0 & ((1 << RETURN_EPOCH_SHIFT) - 1)))
+    }
 }
 
 /// Whether the person's Escape or the pipeline's result settled the
@@ -395,7 +457,7 @@ pub struct ExecutionControl {
     settlement: AtomicU8,
     deadline: Deadline,
     recording_state: AtomicU8,
-    return_state: AtomicU8,
+    return_state: AtomicU64,
     /// The process the armed text types into: only a Return pressed there
     /// would cut it short.
     target_process: AtomicU32,
@@ -432,7 +494,7 @@ impl ExecutionControl {
             settlement: AtomicU8::new(Settlement::Open as u8),
             deadline,
             recording_state: AtomicU8::new(RecordingState::NotStarted as u8),
-            return_state: AtomicU8::new(ReturnState::Unarmed as u8),
+            return_state: AtomicU64::new(ReturnState::Unarmed as u64),
             target_process: AtomicU32::new(0),
             capture_polled: AtomicBool::new(false),
             capture_abandoned: AtomicBool::new(false),
@@ -657,29 +719,63 @@ impl ExecutionControl {
 
     /// Holds Return back until the returned value disarms or drops, so
     /// every way a dictation ends lets Return through again.
-    pub(crate) fn arm_return(self: &Arc<Self>, process: u32) -> ArmedReturn {
+    pub(crate) fn arm_return(self: &Arc<Self>, process: u32, focus: TargetFocus) -> ArmedReturn {
         self.target_process.store(process, Ordering::Relaxed);
-        self.return_state
-            .store(ReturnState::Armed as u8, Ordering::Release);
+        let blocked = focus == TargetFocus::Blocked;
+        let _ = self
+            .return_state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                let next = ReturnWord(raw)
+                    .cleared(ReturnState::Armed)
+                    .with_focus_blocked(blocked)
+                    .next_epoch();
+                Some(next.0)
+            });
         ArmedReturn {
             control: Arc::clone(self),
         }
     }
 
+    pub(crate) fn is_return_armed(&self) -> bool {
+        ReturnWord(self.return_state.load(Ordering::Acquire)).phase() == ReturnState::Armed
+    }
+
+    pub(crate) fn focus_epoch(&self) -> FocusEpoch {
+        ReturnWord(self.return_state.load(Ordering::Acquire)).epoch()
+    }
+
+    pub(crate) fn update_focus(&self, expected: FocusEpoch, focus: TargetFocus) {
+        let blocked = match focus {
+            TargetFocus::Ready => false,
+            TargetFocus::Blocked => true,
+            TargetFocus::Unknown => return,
+        };
+        let _ = self
+            .return_state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                let word = ReturnWord(raw);
+                if word.phase() != ReturnState::Armed || word.epoch() != expected {
+                    return None;
+                }
+                Some(word.with_focus_blocked(blocked).0)
+            });
+    }
+
     /// The process the text still goes to, where a Return would cut it
-    /// short. `None` once typing ended, or when it types into no app. Kept
-    /// after the Return is taken, so a second one there joins it.
+    /// short. `None` once typing ended, while the target is blocked, or when
+    /// it types into no app. Kept after the Return is taken, so a second one
+    /// there joins it.
     fn target_process(&self) -> Option<u32> {
-        let state = self.return_state.load(Ordering::Acquire);
-        let armed = state == ReturnState::Armed as u8 || state == ReturnState::Taken as u8;
+        let word = ReturnWord(self.return_state.load(Ordering::Acquire));
         // Read after the state's Acquire, which the arming Release orders.
-        armed.then(|| self.target_process.load(Ordering::Relaxed))
+        word.exposes_target()
+            .then(|| self.target_process.load(Ordering::Relaxed))
     }
 
     /// A Return owed after the text went unpressed. Final once the sinks
     /// heard the dictation finish.
     pub(crate) fn return_dropped(&self) -> bool {
-        self.return_state.load(Ordering::Acquire) == ReturnState::Dropped as u8
+        ReturnWord(self.return_state.load(Ordering::Acquire)).phase() == ReturnState::Dropped
     }
 
     /// Only after typing ends. A drop while typing still holds Return would
@@ -687,35 +783,35 @@ impl ExecutionControl {
     pub(crate) fn drop_submitted_return(&self) {
         let before = self
             .return_state
-            .compare_exchange(
-                ReturnState::Unarmed as u8,
-                ReturnState::Dropped as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .unwrap_or_else(|state| state);
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                let word = ReturnWord(raw);
+                (word.phase() == ReturnState::Unarmed).then(|| word.cleared(ReturnState::Dropped).0)
+            })
+            .unwrap_or_else(|raw| raw);
+        let phase = ReturnWord(before).phase();
         // Dropped already when the person's taken Return went unpressed.
         debug_assert!(
-            before == ReturnState::Unarmed as u8 || before == ReturnState::Dropped as u8,
+            phase == ReturnState::Unarmed || phase == ReturnState::Dropped,
             "a Return was dropped while typing still held it"
         );
     }
 
     /// Takes a Return pressed where the text goes: it ends recording,
     /// whatever the stop mode, and waits to be pressed after the rest of
-    /// the text. False once typing ended.
+    /// the text. False once typing ended or while the target is blocked.
     pub(crate) fn take_return(&self) -> bool {
         // Taken before recording stops: typing that ends in between keeps
         // the recording and lets the key through.
-        let taken = match self.return_state.compare_exchange(
-            ReturnState::Armed as u8,
-            ReturnState::Taken as u8,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => true,
-            Err(state) => state == ReturnState::Taken as u8,
-        };
+        let taken =
+            match self
+                .return_state
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                    let word = ReturnWord(raw);
+                    word.is_taking().then(|| word.cleared(ReturnState::Taken).0)
+                }) {
+                Ok(_) => true,
+                Err(raw) => ReturnWord(raw).phase() == ReturnState::Taken,
+            };
         if taken {
             self.request_recording_stop();
         }
@@ -810,7 +906,8 @@ impl ActiveDictation {
     }
 
     /// Takes a Return pressed where the text goes, to press after it. Ends
-    /// recording. False once typing ended: the key belongs to the app.
+    /// recording. False once typing ended or while the target is blocked: the
+    /// key belongs to the app.
     pub fn take_return(&self) -> bool {
         self.control.take_return()
     }
@@ -836,6 +933,27 @@ pub(crate) struct ArmedReturn {
 }
 
 impl ArmedReturn {
+    pub(crate) fn hold_for_person(&self) {
+        let _ =
+            self.control
+                .return_state
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                    let word = ReturnWord(raw);
+                    (word.phase() == ReturnState::Armed).then(|| word.hold_for_person().0)
+                });
+    }
+
+    pub(crate) fn resume(&self) {
+        let _ =
+            self.control
+                .return_state
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                    let word = ReturnWord(raw);
+                    (word.phase() == ReturnState::Armed)
+                        .then(|| word.cleared(ReturnState::Armed).next_epoch().0)
+                });
+    }
+
     /// Lets Return through again. A Return the person pressed meanwhile
     /// counts as dropped until its token says it was pressed.
     pub(crate) fn finish(self) -> Option<TakenReturn> {
@@ -849,12 +967,15 @@ impl ArmedReturn {
         let released =
             self.control
                 .return_state
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| match state {
-                    s if s == ReturnState::Armed as u8 => Some(ReturnState::Unarmed as u8),
-                    s if s == ReturnState::Taken as u8 => Some(ReturnState::Dropped as u8),
-                    _ => None,
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                    let word = ReturnWord(raw);
+                    match word.phase() {
+                        ReturnState::Armed => Some(word.cleared(ReturnState::Unarmed).0),
+                        ReturnState::Taken => Some(word.cleared(ReturnState::Dropped).0),
+                        _ => None,
+                    }
                 });
-        released == Ok(ReturnState::Taken as u8)
+        released.is_ok_and(|raw| ReturnWord(raw).phase() == ReturnState::Taken)
     }
 }
 
@@ -873,9 +994,12 @@ pub(crate) struct TakenReturn {
 
 impl TakenReturn {
     pub(crate) fn mark_pressed(self) {
-        self.control
-            .return_state
-            .store(ReturnState::Pressed as u8, Ordering::Release);
+        let _ =
+            self.control
+                .return_state
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                    Some(ReturnWord(raw).cleared(ReturnState::Pressed).0)
+                });
     }
 }
 
@@ -2297,7 +2421,7 @@ mod tests {
     #[test]
     fn a_taken_return_dropped_before_its_press_stays_dropped() {
         let control = ExecutionControl::for_test();
-        let armed = control.arm_return(1);
+        let armed = control.arm_return(1, TargetFocus::Ready);
         assert!(control.take_return());
 
         drop(armed);
@@ -2309,7 +2433,7 @@ mod tests {
     #[test]
     fn a_refused_submission_drops_its_return_once_typing_ended() {
         let control = ExecutionControl::for_test();
-        drop(control.arm_return(1));
+        drop(control.arm_return(1, TargetFocus::Ready));
 
         control.drop_submitted_return();
 
@@ -2322,24 +2446,30 @@ mod tests {
     #[should_panic(expected = "a Return was dropped while typing still held it")]
     fn a_submitted_return_is_never_dropped_while_typing_holds_return() {
         let control = ExecutionControl::for_test();
-        let _armed = control.arm_return(1);
+        let _armed = control.arm_return(1, TargetFocus::Ready);
 
         control.drop_submitted_return();
     }
-    #[test]
-    fn a_dictation_types_into_its_app_until_typing_ends() {
+
+    fn streaming_recording() -> (Arc<ExecutionControl>, RecordingGuard) {
         let dictation = ExecutionControl::for_test();
-        let _recording = dictation
+        let recording = dictation
             .start_recording(
                 DeliveryMode::Streaming,
                 crate::dictation::TranscriptRoute::Deliver,
                 &DictationEventEmitter::unsubscribed(),
             )
             .expect("recording starts");
+        (dictation, recording)
+    }
+
+    #[test]
+    fn a_dictation_types_into_its_app_until_typing_ends() {
+        let (dictation, _recording) = streaming_recording();
         let active = ActiveDictation::new(Arc::clone(&dictation));
         assert_eq!(active.target_process(), None, "nothing is typing yet");
 
-        let armed = dictation.arm_return(TYPED_PROCESS);
+        let armed = dictation.arm_return(TYPED_PROCESS, TargetFocus::Ready);
         assert_eq!(active.target_process(), Some(TYPED_PROCESS));
         assert!(active.take_return());
         assert!(!active.is_recording(), "the Return ended recording");
@@ -2359,15 +2489,8 @@ mod tests {
 
     #[test]
     fn a_taken_return_ends_any_recording() {
-        let dictation = ExecutionControl::for_test();
-        let _recording = dictation
-            .start_recording(
-                DeliveryMode::Streaming,
-                crate::dictation::TranscriptRoute::Deliver,
-                &DictationEventEmitter::unsubscribed(),
-            )
-            .expect("recording starts");
-        let _armed = dictation.arm_return(TYPED_PROCESS);
+        let (dictation, _recording) = streaming_recording();
+        let _armed = dictation.arm_return(TYPED_PROCESS, TargetFocus::Ready);
 
         assert!(ActiveDictation::new(Arc::clone(&dictation)).take_return());
         assert!(
@@ -2379,11 +2502,72 @@ mod tests {
     #[test]
     fn a_dropped_dictation_lets_return_through() {
         let dictation = ExecutionControl::for_test();
-        drop(dictation.arm_return(TYPED_PROCESS));
+        drop(dictation.arm_return(TYPED_PROCESS, TargetFocus::Ready));
 
         let active = ActiveDictation::new(Arc::clone(&dictation));
         assert_eq!(active.target_process(), None);
         assert!(!active.take_return());
+    }
+
+    #[test]
+    fn a_blocked_return_passes_until_every_blocker_clears() {
+        let (dictation, _recording) = streaming_recording();
+        let active = ActiveDictation::new(Arc::clone(&dictation));
+
+        let armed = dictation.arm_return(TYPED_PROCESS, TargetFocus::Blocked);
+        assert_eq!(active.target_process(), None);
+        assert!(!active.take_return());
+        assert!(active.is_recording(), "a passed Return never stops capture");
+
+        let epoch = dictation.focus_epoch();
+        dictation.update_focus(epoch, TargetFocus::Ready);
+        assert_eq!(active.target_process(), Some(TYPED_PROCESS));
+
+        armed.hold_for_person();
+        assert_eq!(active.target_process(), None);
+        assert!(!active.take_return());
+
+        dictation.update_focus(epoch, TargetFocus::Ready);
+        assert_eq!(
+            active.target_process(),
+            None,
+            "a focus update cannot clear a delivery hold"
+        );
+
+        let stale_epoch = dictation.focus_epoch();
+        armed.resume();
+        assert_eq!(active.target_process(), Some(TYPED_PROCESS));
+
+        dictation.update_focus(stale_epoch, TargetFocus::Blocked);
+        assert_eq!(
+            active.target_process(),
+            Some(TYPED_PROCESS),
+            "a focus read from before a successful post is discarded"
+        );
+
+        let fresh_epoch = dictation.focus_epoch();
+        dictation.update_focus(fresh_epoch, TargetFocus::Blocked);
+        assert_eq!(active.target_process(), None);
+        assert!(!active.take_return());
+
+        drop(armed);
+        dictation.drop_submitted_return();
+        assert!(dictation.return_dropped());
+    }
+
+    #[test]
+    fn a_taken_return_stays_taken_when_the_target_blocks_afterward() {
+        let dictation = ExecutionControl::for_test();
+        let armed = dictation.arm_return(TYPED_PROCESS, TargetFocus::Ready);
+        let active = ActiveDictation::new(Arc::clone(&dictation));
+        let epoch = dictation.focus_epoch();
+
+        assert!(active.take_return());
+        armed.hold_for_person();
+        dictation.update_focus(epoch, TargetFocus::Blocked);
+
+        assert_eq!(active.target_process(), Some(TYPED_PROCESS));
+        assert!(armed.finish().is_some());
     }
 
     #[test]

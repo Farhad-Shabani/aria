@@ -870,9 +870,9 @@ impl ActiveDictationBuilder {
                 )
                 .expect("recording starts")
         });
-        let armed = self
-            .target_process
-            .map(|process| control.arm_return(process));
+        let armed = self.target_process.map(|process| {
+            control.arm_return(process, aria_platform::delivery::TargetFocus::Ready)
+        });
         if self.cancelled {
             cancellation.cancel();
         }

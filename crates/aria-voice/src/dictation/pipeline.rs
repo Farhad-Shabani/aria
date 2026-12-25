@@ -721,6 +721,7 @@ where
             let Dictated {
                 finished,
                 own_voice,
+                _caret,
             } = heard?;
             tracing::info!(
                 stage = "transcription",
@@ -1838,6 +1839,7 @@ impl Delivery<'_> {
             return Ok(Dictated {
                 finished,
                 own_voice,
+                _caret: self.caret.take(),
             });
         }
         let transcript = Transcript::new(typed)
@@ -1885,6 +1887,7 @@ impl Delivery<'_> {
                 attachment: Attachment::default(),
             },
             own_voice,
+            _caret: None,
         })
     }
 
@@ -2113,6 +2116,8 @@ struct Dictated {
     finished: CorrectedTranscript,
     /// Every word typed was the owner's, judged on the whole recording.
     own_voice: bool,
+    /// Keeps Return focus monitoring alive until Complete delivery disarms Return.
+    _caret: Option<super::caret::Tracking>,
 }
 
 /// Two sinks in order. A failure in the first hides that call from the
@@ -8223,7 +8228,7 @@ mod tests {
                 _settings: &DictationSettings,
                 control: &Arc<ExecutionControl>,
             ) -> Result<(), DictationError> {
-                let _armed = control.arm_return(1);
+                let _armed = control.arm_return(1, aria_platform::delivery::TargetFocus::Ready);
                 assert!(control.take_return());
                 assert!(control.cancel());
                 Ok(())
@@ -9330,7 +9335,7 @@ mod tests {
                 _settings: &DictationSettings,
                 control: &Arc<ExecutionControl>,
             ) -> Result<(), DictationError> {
-                let _armed = control.arm_return(1);
+                let _armed = control.arm_return(1, aria_platform::delivery::TargetFocus::Ready);
                 assert!(control.take_return());
                 Ok(())
             }

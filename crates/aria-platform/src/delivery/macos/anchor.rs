@@ -20,6 +20,7 @@
 //! selected.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -27,7 +28,7 @@ use cidre::{arc, ax, cf};
 
 use super::caret::{self, Focus, Refusal, ShownCaret};
 use super::{element, placement};
-use crate::delivery::{DeliveryError, Rect};
+use crate::delivery::{DeliveryError, Rect, TargetFocus};
 
 mod watch;
 use watch::{Evidence, FirstCheck, Seen, Watch};
@@ -44,7 +45,11 @@ const MIN_ENDING_UNITS: usize = 3;
 // UiElement is Send but not Sync. Only the overlay locks it so typing
 // never waits for a caret read.
 #[derive(Default)]
-pub(super) struct RecordingField(OnceLock<Mutex<arc::R<ax::UiElement>>>);
+pub(super) struct RecordingField {
+    element: OnceLock<Mutex<arc::R<ax::UiElement>>>,
+    chosen: OnceLock<cf::Range>,
+    chosen_active: AtomicBool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Spot {
@@ -52,31 +57,131 @@ pub(super) enum Spot {
     Element,
 }
 
+pub(super) struct FieldLook {
+    pub(super) position: Result<(Spot, Rect), Refusal>,
+    pub(super) focus: TargetFocus,
+}
+
 impl RecordingField {
-    pub(super) fn position(
+    pub(super) fn set_chosen(&self, selection: cf::Range) {
+        if self.chosen.set(selection).is_ok() {
+            self.chosen_active.store(true, Ordering::Release);
+        }
+    }
+
+    pub(super) fn clear_chosen(&self) {
+        self.chosen_active.store(false, Ordering::Release);
+    }
+
+    fn allows_selection(&self, selection: cf::Range) -> bool {
+        if !self.chosen_active.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.chosen.get() == Some(&selection) {
+            return true;
+        }
+        self.clear_chosen();
+        false
+    }
+
+    pub(super) fn look(
         &self,
         process: u32,
+        unsettable: caret::UnsettableSelection,
+        measure_overlay: bool,
         in_front: impl Fn() -> bool,
-    ) -> Result<(Spot, Rect), Refusal> {
+    ) -> FieldLook {
         const BEHIND: Refusal = Refusal::NoText("another app is in front");
         const UNMEASURED: Refusal = Refusal::Unreadable("caret position unreadable");
         if !in_front() {
-            return Err(BEHIND);
+            return FieldLook {
+                position: Err(BEHIND),
+                focus: TargetFocus::Unknown,
+            };
         }
         let deadline = Instant::now() + placement::READ_BUDGET;
-        let focus = caret::read_focus(process, deadline)?;
-        self.measure(&focus, |spot| {
+        let focus = match caret::read_focus_with(process, unsettable, deadline) {
+            Ok(focus) => focus,
+            Err(refusal @ Refusal::NoText(_)) => {
+                let target_focus = if in_front() {
+                    TargetFocus::Blocked
+                } else {
+                    TargetFocus::Unknown
+                };
+                return FieldLook {
+                    position: Err(refusal),
+                    focus: target_focus,
+                };
+            }
+            Err(refusal @ Refusal::Unreadable(_)) => {
+                return FieldLook {
+                    position: Err(refusal),
+                    focus: TargetFocus::Unknown,
+                };
+            }
+        };
+        if !measure_overlay {
+            let target_focus = self.target_focus(&focus, in_front());
+            return FieldLook {
+                position: Err(UNMEASURED),
+                focus: target_focus,
+            };
+        }
+        let mut focus_valid = true;
+        let position = self.measure(&focus, |spot| {
             let rect = match spot {
                 Spot::Offset(offset) => placement::caret(&focus.element, offset, deadline),
                 Spot::Element => placement::element_caret(&focus.element, deadline),
             }
             .ok_or(UNMEASURED)?;
-            focus.check_focus(deadline)?;
+            if let Err(refusal) = focus.check_focus(deadline) {
+                focus_valid = false;
+                return Err(refusal);
+            }
             if !in_front() {
                 return Err(BEHIND);
             }
             Ok(rect)
-        })
+        });
+        let target_focus = if focus_valid {
+            self.target_focus(&focus, in_front())
+        } else {
+            TargetFocus::Unknown
+        };
+        FieldLook {
+            position,
+            focus: target_focus,
+        }
+    }
+
+    fn target_focus(&self, focus: &Focus, in_front: bool) -> TargetFocus {
+        if !in_front {
+            return TargetFocus::Unknown;
+        }
+        if let Some(field) = self.element.get() {
+            let Ok(bound) = field.try_lock() else {
+                return TargetFocus::Unknown;
+            };
+            if !bound.equal(&focus.element) {
+                return TargetFocus::Blocked;
+            }
+        }
+        match focus.shown {
+            ShownCaret::Selection(selection) if selection.len > 0 => {
+                if self.allows_selection(selection) {
+                    TargetFocus::Ready
+                } else {
+                    TargetFocus::Blocked
+                }
+            }
+            ShownCaret::Selection(_) => {
+                self.clear_chosen();
+                TargetFocus::Ready
+            }
+            ShownCaret::Highlight(_) | ShownCaret::Element | ShownCaret::Unknown => {
+                TargetFocus::Ready
+            }
+        }
     }
 
     fn measure(
@@ -85,7 +190,7 @@ impl RecordingField {
         read: impl FnOnce(Spot) -> Result<Rect, Refusal>,
     ) -> Result<(Spot, Rect), Refusal> {
         const ELSEWHERE: Refusal = Refusal::NoText("no caret in the dictated field");
-        let was_bound = self.0.get().is_some();
+        let was_bound = self.element.get().is_some();
         let spot = self.spot(focus).ok_or(ELSEWHERE)?;
         let rect = read(spot)?;
         if !was_bound {
@@ -95,7 +200,7 @@ impl RecordingField {
     }
 
     pub(super) fn spot(&self, focus: &Focus) -> Option<Spot> {
-        if let Some(field) = self.0.get()
+        if let Some(field) = self.element.get()
             && !field.try_lock().ok()?.equal(&focus.element)
         {
             return None;
@@ -135,6 +240,9 @@ impl Anchoring {
             // selection made since.
             (Self::Pending, Ok(focus)) => {
                 let chosen = focus.selection().filter(|selection| selection.len > 0);
+                if let Some(selection) = chosen {
+                    field.set_chosen(selection);
+                }
                 *self = Self::Anchored(Anchor {
                     chosen: Cell::new(chosen),
                     ..Anchor::bind(focus, field)
@@ -634,7 +742,9 @@ impl CaretTrack {
 
 impl Anchor {
     fn bind(focus: Focus, field: &RecordingField) -> Self {
-        field.0.get_or_init(|| Mutex::new(focus.element.clone()));
+        field
+            .element
+            .get_or_init(|| Mutex::new(focus.element.clone()));
         let caret = CaretTrack::shown_by(&focus);
         Self {
             application: focus.application,
@@ -1810,6 +1920,47 @@ mod tests {
 
         assert_eq!(field.spot(&input(1)), Some(Spot::Element));
         assert_eq!(field.spot(&input(2)), None);
+    }
+
+    #[test]
+    fn recording_field_target_focus_tracks_bound_field_and_mid_dictation_selections() {
+        let field = RecordingField::default();
+        let initial = Focus {
+            shown: ShownCaret::Selection(cf::Range { loc: 0, len: 3 }),
+            ..focus(1, caret(0))
+        };
+        Anchoring::Pending.start(Ok(initial), &field);
+
+        assert_eq!(
+            field.target_focus(&focus(2, caret(0)), true),
+            TargetFocus::Blocked
+        );
+        assert_eq!(
+            field.target_focus(&focus(2, caret(0)), false),
+            TargetFocus::Unknown
+        );
+        let chosen = Focus {
+            shown: ShownCaret::Selection(cf::Range { loc: 0, len: 3 }),
+            ..focus(1, caret(0))
+        };
+        assert_eq!(field.target_focus(&chosen, true), TargetFocus::Ready);
+        let mid = Focus {
+            shown: ShownCaret::Selection(cf::Range { loc: 2, len: 4 }),
+            ..focus(1, caret(0))
+        };
+        assert_eq!(field.target_focus(&mid, true), TargetFocus::Blocked);
+        assert_eq!(field.target_focus(&chosen, true), TargetFocus::Blocked);
+        for shown in [
+            ShownCaret::Highlight(0),
+            ShownCaret::Unknown,
+            ShownCaret::Element,
+        ] {
+            let same = Focus {
+                shown,
+                ..focus(1, caret(0))
+            };
+            assert_eq!(field.target_focus(&same, true), TargetFocus::Ready);
+        }
     }
 
     #[test]

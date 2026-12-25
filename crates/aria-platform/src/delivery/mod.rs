@@ -239,6 +239,12 @@ pub trait TextDelivery: Send + Sync + 'static {
         None
     }
 
+    /// Returns `Blocked` only when a check confirms the target refuses text in its app.
+    /// Timeouts and other apps stay `Unknown`.
+    fn initial_focus(&self, _prepared: &Self::Prepared) -> TargetFocus {
+        TargetFocus::Ready
+    }
+
     /// The text beside the caret where `deliver` would type. Unknown unless
     /// the destination shows it.
     fn caret(&self, _prepared: &Self::Prepared) -> Caret {
@@ -289,6 +295,25 @@ pub struct Rect {
     pub height: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetFocus {
+    Ready,
+    Blocked,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaretWatch {
+    RecordingAndFocus,
+    RecordingOnly,
+    FocusOnly,
+}
+
+pub struct CaretSample {
+    pub caret: CaretUpdate,
+    pub focus: TargetFocus,
+}
+
 pub enum CaretUpdate {
     Overlay(Option<Rect>),
     Native,
@@ -326,7 +351,7 @@ pub fn frontmost_application() -> Option<Application> {
 impl Destination {
     pub fn recording_caret(
         &self,
-    ) -> Option<fn(&aria_primitives::cancel::CancelToken) -> CaretUpdate> {
+    ) -> Option<fn(&aria_primitives::cancel::CancelToken, CaretWatch) -> Option<CaretSample>> {
         None
     }
 }
