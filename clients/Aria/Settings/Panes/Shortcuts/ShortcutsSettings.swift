@@ -10,19 +10,7 @@ struct ShortcutsSettings: View {
         SettingsForm(settings: settings) { editor in
             let ariaKey = editor.snapshot.storedAriaKey ?? .default
             Section {
-                Picker(
-                    SettingsRow.ariaKey.title,
-                    selection: editor.binding(ariaKey) { key, edit in
-                        edit.ariaKey = key.wire
-                    }
-                ) {
-                    ForEach(AriaKey.allCases, id: \.self) { key in
-                        Text(key.title).tag(key)
-                    }
-                }
-                // An unknown stored key stays untouched rather than shown as Right Option.
-                .disabled(editor.snapshot.storedAriaKey == nil)
-                .settingsRow(.ariaKey)
+                SettingRow(.ariaKey)
             } footer: {
                 Text("Tap to dictate, or hold to talk. Requires permission in Privacy & Security.")
             }

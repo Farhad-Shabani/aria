@@ -16,19 +16,7 @@ struct PaletteCommandSearch {
             let chats = inlineChats(term, in: commands)
             if !chats.isEmpty { return chats }
         }
-
-        var exact: [PaletteCommand] = []
-        var atWordStart: [PaletteCommand] = []
-        var partial: [PaletteCommand] = []
-        for command in commands {
-            switch command.match(term) {
-            case .exact: exact.append(command)
-            case .wordStart: atWordStart.append(command)
-            case .partial: partial.append(command)
-            case nil: break
-            }
-        }
-        return exact + atWordStart + partial
+        return commands.matching(term)
     }
 
     private func inlineChats(_ term: String, in commands: [PaletteCommand]) -> [PaletteCommand] {
@@ -49,32 +37,5 @@ struct PaletteCommandSearch {
             matches.append(.useGuide(guide, message: String(message)))
         }
         return matches
-    }
-}
-
-extension PaletteCommand {
-    fileprivate enum Match {
-        case exact, wordStart, partial
-    }
-
-    fileprivate func match(_ term: String) -> Match? {
-        if hasKeyword(term) { return .exact }
-        var rest = title.startIndex..<title.endIndex
-        while let found = title.range(
-            of: term, options: [.caseInsensitive, .diacriticInsensitive], range: rest, locale: .current)
-        {
-            if found == title.startIndex..<title.endIndex { return .exact }
-            guard let before = title[..<found.lowerBound].last, before.isLetter || before.isNumber else {
-                return .wordStart
-            }
-            rest = title.index(after: found.lowerBound)..<title.endIndex
-        }
-        let isPartial =
-            title.localizedStandardContains(term) || keywords.contains { $0.localizedStandardContains(term) }
-        return isPartial ? .partial : nil
-    }
-
-    fileprivate func hasKeyword(_ term: String) -> Bool {
-        keywords.contains { $0.localizedCaseInsensitiveCompare(term) == .orderedSame }
     }
 }

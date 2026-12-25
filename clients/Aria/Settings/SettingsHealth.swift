@@ -12,6 +12,8 @@ enum SettingsAttention: Equatable, Hashable {
     case restartNeeded
     case reverted
 
+    static let restartTitle = "Restart to Apply"
+
     /// Problems first.
     static func all(
         status: Aria_Daemon_V1_SettingsStatus?,

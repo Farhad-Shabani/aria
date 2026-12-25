@@ -7,24 +7,12 @@ struct GeneralSettings: View {
     @ObservedObject var setup: SetupStatus
     let openAssistant: () -> Void
     let openStorage: () -> Void
-    @StateObject private var loginItem = LoginItem()
-    @AppStorage(StatusController.enabledKey)
-    private var statusPillEnabled = StatusController.isEnabledByDefault
-    @AppStorage(GlassSetting.enabledKey)
-    private var showsGlass = GlassSetting.isEnabledByDefault
-    @AppStorage(GhostController.enabledKey)
-    private var ghostTextEnabled = GhostController.isEnabledByDefault
-    @AppStorage(CaptionState.enabledKey)
-    private var captionsEnabled = CaptionState.isEnabledByDefault
+    @EnvironmentObject private var store: SettingsStore
 
     var body: some View {
         Form {
             Section("Startup") {
-                Toggle(
-                    SettingsRow.openAtLogin.title,
-                    isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.set(enabled: $0) })
-                )
-                .settingsRow(.openAtLogin)
+                SettingRow(.openAtLogin)
             }
             Section {
                 ItemLink(open: openAssistant) {
@@ -35,25 +23,10 @@ struct GeneralSettings: View {
                 .settingsRow(.assistant)
             }
             Section("On Screen") {
-                Toggle(SettingsRow.showStatusPill.title, isOn: $statusPillEnabled)
-                    .settingsRow(.showStatusPill)
-                if SettingsRow.glass.isAvailable {
-                    Toggle(isOn: $showsGlass) {
-                        Text(SettingsRow.glass.title)
-                        Text("What’s behind them shows through.")
-                    }
-                    .settingsRow(.glass)
-                }
-                Toggle(isOn: $ghostTextEnabled) {
-                    Text(SettingsRow.showInlinePreview.title)
-                    Text("Words Aria hasn’t typed yet appear faintly at the cursor.")
-                }
-                .settingsRow(.showInlinePreview)
-                Toggle(isOn: $captionsEnabled) {
-                    Text(SettingsRow.showCaptions.title)
-                    Text("What Aria hears appears in a panel while you speak.")
-                }
-                .settingsRow(.showCaptions)
+                SettingRow(.showStatusPill)
+                SettingRow(.glass)
+                SettingRow(.showInlinePreview)
+                SettingRow(.showCaptions)
             }
             if let snapshot = settings.snapshot {
                 Section {
@@ -80,7 +53,7 @@ struct GeneralSettings: View {
                 .settingsRow(.ariaSetup)
             }
         }
-        .onAppear { loginItem.refresh() }
+        .onAppear { store.refreshLocal() }
     }
 
     private var assistantName: String {
@@ -111,7 +84,7 @@ private struct SpeakingRateRow: View {
                     editor.set(\.ttsRate, to: rate)
                 }
                 .frame(maxWidth: 160)
-                Text("\(rate, format: .number.precision(.fractionLength(2)))×")
+                Text(DictationEdits.speakingRateTitle(rate))
                     .monospacedDigit()
             }
         } label: {

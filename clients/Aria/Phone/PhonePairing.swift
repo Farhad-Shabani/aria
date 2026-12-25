@@ -71,6 +71,11 @@ final class PhonePairing: ObservableObject {
         targetIsOn ?? isLive
     }
 
+    /// Nil until the daemon answers, which it's asked only while a view shows pairing.
+    var knownIsOn: Bool? {
+        targetIsOn != nil || isLive || status == .relayOff ? isOn : nil
+    }
+
     var canSwitch: Bool {
         targetIsOn == nil && poller.state != .working && (isLive || status == .relayOff)
     }

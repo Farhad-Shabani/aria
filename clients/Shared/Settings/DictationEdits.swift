@@ -5,6 +5,7 @@ enum DictationEdits {
     static let deliveryModes: [Aria_Daemon_V1_DeliveryMode] = [.streaming, .complete]
     static let speakingRateRange = 0.25...4.0
     static let speakingRateStep = 0.05
+    static let speakingRateChoices = [0.75, 1, 1.25, 1.5, 1.75, 2]
     /// Milliseconds; 0 is off.
     static let autoStopChoices: [UInt64] = [0, 3000, 5000, 10000, 15000, 20000, 30000, 45000, 60000]
 
@@ -25,6 +26,10 @@ enum DictationEdits {
     static func roundedSpeakingRate(_ rate: Double) -> Double {
         let rounded = (rate / speakingRateStep).rounded() * speakingRateStep
         return min(max(rounded, speakingRateRange.lowerBound), speakingRateRange.upperBound)
+    }
+
+    static func speakingRateTitle(_ rate: Double) -> String {
+        "\(rate.formatted(.number.precision(.fractionLength(2))))×"
     }
 
     /// The daemon accepts any whole millisecond in range, so a value set

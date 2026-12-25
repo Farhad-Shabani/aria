@@ -144,6 +144,7 @@ struct AriaApp: App {
                 paneRequest: appDelegate.settingsPaneRequest
             )
             .environmentObject(appDelegate.setupRunner)
+            .environmentObject(appDelegate.settingsStore)
         }
         .sidebarWindowScene()
         .commandsRemoved()
@@ -214,6 +215,7 @@ private struct MenuBarLabel: View {
                 poller.startPolling()
                 controller.trackHotkeys(settings)
                 controller.palette.track(poller, phonePairing: phonePairing)
+                controller.settingsStore.track(phonePairing)
                 controller.systemTranscriptionStatus.isAriaTurnedOff = { [poller] in poller.isTurnedOff }
                 Task { await settings.sync() }
                 let health = controller.settingsHealth

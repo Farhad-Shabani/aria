@@ -1,0 +1,110 @@
+import XCTest
+
+@testable import Aria
+
+@MainActor
+final class SettingControlTests: XCTestCase {
+    private let settings = Aria_Daemon_V1_Settings.with {
+        $0.outputMode = .insert
+        $0.deliveryMode = .streaming
+        $0.historyEnabled = true
+        $0.sttLanguage = "en"
+        $0.ttsRate = 1
+        $0.ariaKey = .rightOption
+    }
+
+    func testAChangeHereSetsTheOppositeOfWhatTheSwitchShows() throws {
+        var values = SettingValues(daemon: settings)
+        XCTAssertEqual(
+            SettingsRow.muteWhileRecording.control(in: values)?.kind,
+            .toggle(isOn: false, edit: .daemon(\.muteSound, true)))
+
+        values.daemon?.muteSound = true
+        XCTAssertEqual(
+            SettingsRow.muteWhileRecording.control(in: values)?.kind,
+            .toggle(isOn: true, edit: .daemon(\.muteSound, false)))
+    }
+
+    func testASettingThatNeedsAnotherSaysWhichToTurnOn() {
+        var values = SettingValues(daemon: settings)
+        values.daemon?.historyEnabled = false
+        XCTAssertEqual(SettingsRow.keepAudio.control(in: values)?.offReason, "Turn on “Save history” first.")
+        XCTAssertEqual(SettingsRow.phoneReturn.control(in: values)?.offReason, "Turn on “Phone pairing” first.")
+        XCTAssertEqual(
+            SettingsRow.installUpdates.control(in: values)?.offReason,
+            "Turn on “Automatically check for updates” first.")
+
+        values.daemon?.historyEnabled = true
+        values.isPhonePairingOn = true
+        values.local = [.checkForUpdates]
+        for row in [SettingsRow.keepAudio, .phoneReturn, .installUpdates] {
+            XCTAssertEqual(row.control(in: values)?.isEnabled, true, "\(row)")
+        }
+    }
+
+    func testOnlyTypeMyVoiceNeedsAnOwnerToTurnOnButAlwaysTurnsOff() {
+        var values = SettingValues(daemon: settings)
+        XCTAssertEqual(SettingsRow.onlyTypeMyVoice.control(in: values)?.isEnabled, false)
+        values.daemon?.ownVoiceOnly = true
+        XCTAssertEqual(SettingsRow.onlyTypeMyVoice.control(in: values)?.isEnabled, true)
+    }
+
+    func testDeliverShowsAfterRecordingAndWhyWhileStreamingIsUnavailable() {
+        var values = SettingValues(daemon: settings)
+        XCTAssertEqual(SettingsRow.deliver.control(in: values)?.value, "While speaking")
+
+        values.streamingUnavailable = [
+            .with {
+                $0.outputMode = .insert
+                $0.reason = .model
+            }
+        ]
+        values.speechModel = "Whisper"
+        let control = SettingsRow.deliver.control(in: values)
+        XCTAssertEqual(control?.value, "After recording stops")
+        XCTAssertEqual(control?.offReason, "Whisper can’t type while you speak.")
+    }
+
+    func testAnUnknownAriaKeyStaysUntouched() {
+        var values = SettingValues(daemon: settings)
+        values.daemon?.ariaKey = .unspecified
+        XCTAssertEqual(SettingsRow.ariaKey.control(in: values)?.isEnabled, false)
+    }
+
+    func testOnlyTurningMemoryOnNeedsConsent() {
+        XCTAssertTrue(SettingEdit.daemon(\.memoryEnabled, true).needsConsent)
+        XCTAssertFalse(SettingEdit.daemon(\.memoryEnabled, false).needsConsent)
+        XCTAssertFalse(SettingEdit.daemon(\.historyEnabled, true).needsConsent)
+    }
+
+    func testTheSpeakingRateTakesATypedNumberInRange() throws {
+        let control = try XCTUnwrap(SettingsRow.speakingRate.control(in: SettingValues(daemon: settings)))
+        guard case .entry(let entry) = control.kind else { return XCTFail("\(control.kind)") }
+
+        XCTAssertEqual(
+            entry.option(typing: " 1.52 ")?.edit, .daemon(\.ttsRate, DictationEdits.roundedSpeakingRate(1.52)))
+        for text in ["", "fast", "0.1", "5", "nan"] { XCTAssertNil(entry.option(typing: text), text) }
+    }
+
+    /// A renamed key would show up a second time, under its new name.
+    func testEveryKeyARowOwnsIsInTheDaemonsTable() throws {
+        let table = URL(filePath: #filePath).deletingLastPathComponent()
+            .appending(path: "../../../crates/aria-settings/src/keys.rs").standardizedFileURL
+        let declarations = try String(contentsOf: table, encoding: .utf8)
+        for key in SettingsRow.allCases.flatMap(\.fileKeys) {
+            XCTAssertTrue(declarations.contains(": \"\(key)\","), key)
+        }
+    }
+
+    func testTheListHoldsEachSettingOnce() {
+        let settings = Setting.all(
+            values: SettingValues(daemon: settings),
+            keys: [.stub("tts.rate", .number), .stub("wake.enabled", .toggle)])
+
+        XCTAssertEqual(settings.count, Set(settings.map(\.id)).count)
+        XCTAssertFalse(settings.contains { $0.id == .key("tts.rate") }, "Speaking rate changes it")
+        XCTAssertEqual(settings.last?.id, .key("wake.enabled"))
+        XCTAssertTrue(settings.contains { $0.id == .pane(.prompts) }, "a page without rows is found too")
+        XCTAssertFalse(settings.contains { $0.id == .row(.transcriptsFolder) }, "an old daemon sends no folder")
+    }
+}

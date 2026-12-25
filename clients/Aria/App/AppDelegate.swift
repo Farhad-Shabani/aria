@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var daemonSettings: DaemonSettings?
     private var askChordChange: AnyCancellable?
     private var systemTranscriptionFailure: AnyCancellable?
+    private(set) lazy var settingsStore = SettingsStore(
+        voices: voices, setup: setupStatus, effects: .live(loginItem: LoginItem(), updates: updates))
     private(set) lazy var palette = PaletteController(
         prompts: promptHotkeys, ask: askShortcut, systemTranscription: systemTranscriptionStatus, history: history,
         chats: chats, unsaved: unsavedTranscripts, events: events,
@@ -124,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task { @MainActor in self?.askShortcut.chord.bind(chord) }
             }
         promptHotkeys.track(settings)
+        settingsStore.track(settings)
         palette.track(settings)
     }
 

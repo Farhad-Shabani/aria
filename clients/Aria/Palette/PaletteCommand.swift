@@ -1,5 +1,5 @@
 /// One row on the palette's commands page.
-struct PaletteCommand: Equatable, Identifiable {
+struct PaletteCommand: Equatable, Identifiable, Searchable {
     enum Action: Equatable {
         case showLiveTranscript
         case startTranscription

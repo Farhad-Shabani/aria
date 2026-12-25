@@ -26,8 +26,8 @@ struct SettingsAttentionView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if item == .restartNeeded {
                     HStack {
-                        Button("Restart to Apply") {
-                            Task { await restart() }
+                        Button(SettingsAttention.restartTitle) {
+                            Task { await poller.restartToApply() }
                         }
                         .disabled(poller.state == .working)
                         if poller.state == .working {
@@ -41,10 +41,13 @@ struct SettingsAttentionView: View {
             NoticeText(notice: openFailure).font(.caption)
         }
     }
+}
 
-    private func restart() async {
+extension StatusPoller {
+    /// Restarts Aria so the settings it reads only at the start take effect. The poller shows a failure.
+    func restartToApply() async {
         do {
-            try await poller.restart()
+            try await restart()
         } catch {
             log.error("Restart to apply failed: \(String(describing: error), privacy: .private)")
         }
