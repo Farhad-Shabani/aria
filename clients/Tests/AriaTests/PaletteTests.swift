@@ -241,19 +241,13 @@ final class PaletteTests: XCTestCase {
         XCTAssertNil(model.prompt(forNumber: 10), "only nine prompts have a number")
     }
 
-    private static func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags, code: UInt16 = 0) -> NSEvent {
-        NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
-            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
-    }
-
     func testAnActionKeyMatchesItsChordWithCapsLockOnButNotWithAnotherModifier() {
         XCTAssertTrue(PaletteKey.copy.matches(Self.key("c", [.command, .capsLock])))
         XCTAssertTrue(PaletteKey.delete.matches(Self.key("\u{7F}", .command)))
-        XCTAssertTrue(PaletteKey.runPrompt.matches(Self.key("\t", [])))
+        XCTAssertTrue(PaletteKey.tab.matches(Self.key("\t", [])))
         XCTAssertFalse(PaletteKey.copy.matches(Self.key("c", [.command, .shift])))
         XCTAssertFalse(PaletteKey.copy.matches(Self.key("c", [])), "typing c searches")
-        XCTAssertFalse(PaletteKey.runPrompt.matches(Self.key("\t", .shift)))
+        XCTAssertFalse(PaletteKey.tab.matches(Self.key("\t", .shift)))
         XCTAssertTrue(PaletteKey.next.matches(Self.key("n", [.control, .capsLock])))
     }
 
@@ -1048,6 +1042,7 @@ final class PaletteTests: XCTestCase {
     @MainActor
     private func withSearchField(
         skills: [ChatGuide] = [], ground: PaletteGround = .frost,
+        announce: @escaping @MainActor (String) -> Void = { _ in },
         _ check: @MainActor (PaletteController, NSTextView, NSView) async throws -> Void
     ) async throws {
         let app = AppDelegate()
@@ -1060,7 +1055,7 @@ final class PaletteTests: XCTestCase {
             rootView: PaletteCommandsPage(
                 controller: controller, systemTranscription: app.systemTranscriptionStatus, history: app.history,
                 unsaved: app.unsavedTranscripts, chats: app.chats, microphones: controller.microphones,
-                announce: { _ in }
+                announce: announce
             ).paletteGround(ground))
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: PalettePanel.size),
@@ -1230,6 +1225,153 @@ final class PaletteTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(reads, 2)
         XCTAssertEqual(controller.model.skillLoad, .idle)
+    }
+
+    @MainActor
+    func testTabBeforeTheSkillsArriveNeverPicksOneLater() async throws {
+        let controller = AppDelegate().palette
+        let skill = ChatGuide.skill(name: "draft", assistantID: .codex)
+        let gate = Gate()
+        controller.listSkills = {
+            await gate.wait()
+            return [skill]
+        }
+        controller.tabMovesFocus = { true }
+        controller.model.failSkillLoad()
+        controller.model.query = "/dr"
+        await gate.reached()
+        XCTAssertEqual(controller.model.skillLoad, .loading)
+        XCTAssertTrue(controller.press(Self.key("\t", [])))
+        controller.chooseSelected()
+        gate.open()
+        try await waitForViews { controller.model.selected?.command?.action == .useGuide(skill) }
+        XCTAssertNil(controller.model.chatGuide)
+        XCTAssertEqual(controller.model.query, "/dr")
+        XCTAssertFalse(controller.isStartingChat)
+    }
+
+    @MainActor
+    func testTabPicksASkillAndKeepsTheKeysInTheField() async throws {
+        let skill = ChatGuide.skill(name: "draft", assistantID: .claudeCode)
+        var spoken: [String] = []
+        let announce: @MainActor (String) -> Void = { spoken.append($0) }
+        try await withSearchField(announce: announce) { controller, editor, host in
+            controller.model.assistantName = "Claude Code"
+            controller.model.replace(skills: [skill])
+            editor.insertText("/dr", replacementRange: editor.selectedRange())
+            controller.tabMovesFocus = { true }
+            XCTAssertTrue(controller.tabChoosesSelected)
+            XCTAssertTrue(controller.press(Self.key("\t", [])))
+            XCTAssertTrue(controller.press(Self.key("\t", [], isRepeat: true)))
+            XCTAssertTrue(controller.press(Self.key("\t", [])), "a second press stays in the field")
+            XCTAssertEqual(controller.model.chatGuide, skill)
+            try await waitForViews { editor.string.isEmpty && spoken.last == "draft, Skill. Message Claude Code" }
+            XCTAssertTrue(host.window?.firstResponder === editor)
+            // The field's own placeholder can differ from the one its editor shows.
+            let shownHint = "placeholderAttributedString"
+            if editor.responds(to: NSSelectorFromString(shownHint)) {
+                let hint = editor.value(forKey: shownHint) as? NSAttributedString
+                XCTAssertEqual(hint?.string, "Message Claude Code")
+            }
+            editor.insertText("Thank Sam", replacementRange: editor.selectedRange())
+            XCTAssertEqual(controller.model.selected?.command?.action, .startChat("Thank Sam", guide: skill))
+            XCTAssertFalse(controller.isStartingChat)
+        }
+    }
+
+    @MainActor
+    func testReturnSendsTheMessageWithTheSkillTabPicked() async throws {
+        let skill = ChatGuide.skill(name: "draft", assistantID: .claudeCode)
+        var sent: [(text: String, context: ChatContext?)] = []
+        var effects = Chats.Effects.live
+        effects.resolve = { ChatTarget(workdir: "/code", assistantID: .claudeCode) }
+        effects.start = { text, context, _, _, _ in
+            sent.append((text, context))
+            throw CancellationError()
+        }
+        let chats = Chats(effects: effects)
+        let controller = PaletteController.stub(chats: chats)
+        controller.model.replace(skills: [skill])
+        controller.model.query = "/dr"
+        XCTAssertTrue(controller.press(Self.key("\t", [])))
+        controller.model.query = "hello"
+        // An edit cancels opening the chat, which would show the palette on screen.
+        let edit = chats.$followed.dropFirst().sink { _ in controller.model.query = "" }
+        defer { edit.cancel() }
+        controller.chooseSelected()
+        try await waitForViews { !sent.isEmpty }
+        XCTAssertEqual(sent.map(\.text), ["hello"])
+        XCTAssertEqual(sent.first?.context, .guide(skill))
+    }
+
+    @MainActor
+    func testTabPutsAPlainPromptInChatAndEscBringsBackTheSearch() {
+        let controller = AppDelegate().palette
+        let drafts = ["/Draft.md", "/Redraft.md"].map { Aria_Daemon_V1_Prompt.stub(file: $0) }
+        controller.model.reset(prompts: drafts, isSystemTranscriptionRunning: false)
+        controller.model.query = "dr"
+        controller.model.moveSelection(by: 1)
+        let row = controller.model.selected
+        XCTAssertEqual(row?.command?.action, .runPrompt(id: drafts[1].id))
+        XCTAssertEqual(controller.returnTitle, "Run Prompt")
+        XCTAssertFalse(controller.tabChoosesSelected)
+
+        XCTAssertTrue(controller.press(Self.key("\t", [])))
+        XCTAssertEqual(controller.model.chatGuide, .prompt(id: drafts[1].id, name: "Redraft"))
+        controller.model.query = "Thank Sam"
+        XCTAssertFalse(controller.model.escape(), "the message clears first")
+        XCTAssertNotNil(controller.model.chatGuide)
+        XCTAssertFalse(controller.model.escape())
+        XCTAssertEqual(controller.model.query, "dr")
+        XCTAssertEqual(controller.model.selected, row)
+    }
+
+    func testTabRunsOnlyCommandsThatAddAChip() {
+        var model = openModel(history: [])
+        model.canAddPrompt = true
+        model.query = "/"
+        let chips = model.commands.filter(\.action.addsChip).map(\.title)
+        XCTAssertEqual(
+            chips,
+            prompts.map(\.name) + ["Choose Microphone…", "Choose Assistant Model…", "Dictionary…"]
+                + HistorySection.allCases.map(\.title))
+        model.select(PaletteCommand.chooseMicrophone.id)
+        XCTAssertTrue(PaletteActions(model: model).tabChoosesSelected)
+        XCTAssertFalse(
+            PaletteActions(model: model, dictation: .starting).tabChoosesSelected, "Return stops the recording")
+    }
+
+    @MainActor
+    func testTabAttachesAnEntryAndWithNothingToPickLeavesTheSearchAlone() {
+        let controller = AppDelegate().palette
+        controller.model.reset(prompts: prompts, isSystemTranscriptionRunning: false)
+        controller.model.keepsHistory = true
+        let entry = Self.entry(1, at: 100)
+        controller.model.replace(history: .init(query: "", section: nil, items: [entry]))
+        XCTAssertTrue(controller.press(Self.key("\t", [])))
+        XCTAssertEqual(controller.model.input, entry)
+        controller.tabMovesFocus = { true }
+        XCTAssertTrue(controller.press(Self.key("\t", [], isRepeat: true)), "a held Tab stays in the field")
+        // If Tab wrongly ran the pairing row, it would only show a page.
+        let searches: [(setUp: (inout PaletteModel) -> Void, movesFocus: Bool)] = [
+            ({ _ in }, true),
+            (
+                {
+                    XCTAssertFalse($0.escape())
+                    $0.query = "pair your"
+                }, true
+            ),
+            ({ $0.query = "/nothing" }, false),
+        ]
+        for search in searches {
+            search.setUp(&controller.model)
+            let before = controller.model
+            controller.tabMovesFocus = { false }
+            XCTAssertTrue(controller.press(Self.key("\t", [])))
+            controller.tabMovesFocus = { true }
+            XCTAssertEqual(controller.press(Self.key("\t", [])), !search.movesFocus)
+            XCTAssertEqual(controller.model, before)
+        }
     }
 
     func testAnUnrelatedChatKeepsTheGuidedDraftUntilItIsSent() {

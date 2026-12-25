@@ -11,6 +11,7 @@ struct PaletteAction: Identifiable, Equatable {
         case copyText(String)
         case copyTranscript
         case runPrompt(on: HistoryItem)
+        case useInChat(ChatGuide)
         case transcribeAgain
         case rename(HistoryItem)
         case delete(HistoryItem)
@@ -44,6 +45,7 @@ struct PaletteAction: Identifiable, Equatable {
         switch kind {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript, .copyPairingCode: "copy"
         case .runPrompt: "run-prompt"
+        case .useInChat: "use-in-chat"
         case .transcribeAgain: "transcribe-again"
         case .rename, .renameChat: "rename"
         case .delete: "delete"
@@ -67,6 +69,7 @@ struct PaletteAction: Identifiable, Equatable {
         switch kind {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript: "Copy"
         case .runPrompt: "Run Prompt"
+        case .useInChat: "Use in Chat"
         case .transcribeAgain: "Transcribe Again"
         case .rename, .renameChat: "Rename"
         case .delete: "Delete…"
@@ -90,7 +93,7 @@ struct PaletteAction: Identifiable, Equatable {
     var key: PaletteKey {
         switch kind {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript, .copyPairingCode: .copy
-        case .runPrompt: .runPrompt
+        case .runPrompt, .useInChat: .tab
         case .transcribeAgain: .transcribeAgain
         case .rename, .renameChat: .rename
         case .delete: .delete

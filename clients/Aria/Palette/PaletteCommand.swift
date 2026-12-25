@@ -26,6 +26,18 @@ struct PaletteCommand: Equatable, Identifiable {
         case listDictionary
         /// A word your dictionary lists. ⌘⌫ removes it.
         case listedWord(String)
+
+        /// Whether it only adds a chip to the search field and leaves the keys there. Tab runs
+        /// these, so none may send, record, save, or close the palette.
+        var addsChip: Bool {
+            switch self {
+            case .useGuide, .showHistory, .listMicrophones, .listModels, .listDictionary: true
+            case .showLiveTranscript, .startTranscription, .startDictation, .startAsk, .startChat, .runPrompt,
+                .openSettings, .openSetup, .showPhonePairing, .chooseModel, .useMicrophone, .clearHistory,
+                .newPrompt, .runOneOff, .addWord, .listedWord:
+                false
+            }
+        }
     }
 
     let id: String

@@ -65,8 +65,11 @@ struct PaletteCommandsPage: View {
                         if !actions.isEmpty {
                             BarDivider()
                         }
-                        PaletteFooterButton(title: primaryAction, key: .return) { controller.chooseSelected() }
-                            .disabled(!controller.canChooseSelected)
+                        PaletteFooterButton(
+                            title: primaryAction, key: .return,
+                            alternateKey: controller.tabChoosesSelected ? .tab : nil
+                        ) { controller.chooseSelected() }
+                        .disabled(!controller.canChooseSelected)
                     }
                 }
             }
@@ -118,6 +121,11 @@ struct PaletteCommandsPage: View {
         .onChange(of: controller.model.skillLoad) { _, load in
             guard load == .failed, controller.model.commandSearch.searchesCommandsOnly else { return }
             announce(Self.skillLoadFailure)
+        }
+        .onChange(of: controller.model.chatGuide) { _, guide in
+            // The list empties, so no selected row speaks for the chip.
+            guard let guide else { return }
+            announce("\(PaletteItem.command(.useGuide(guide)).spokenTitle). \(placeholder)")
         }
         .onChange(of: unsaved.listFailure) { _, failure in
             if let failure { announce(failure) }

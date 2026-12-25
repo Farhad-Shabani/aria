@@ -17,7 +17,7 @@ final class PaletteDictation: ObservableObject {
         /// It must not send them.
         case landed(by: Recorder)
 
-        /// Whether Return and Esc act on the recording instead of the page.
+        /// Whether Return and Esc act on the recording instead of the page, and Tab picks nothing.
         var takesKeys: Bool {
             switch self {
             case .starting, .recording(_, by: .palette), .transcribing(_, by: .palette), .landed(by: .palette): true

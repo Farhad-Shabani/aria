@@ -57,12 +57,16 @@ struct PaletteFooterButton: View {
 
     let title: String
     let key: PaletteKey
+    var alternateKey: PaletteKey?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Text(title)
+                if let alternateKey {
+                    PaletteKeyCap(alternateKey.label).accessibilityHidden(true)
+                }
                 PaletteKeyCap(key.label).accessibilityHidden(true)
             }
             .padding(.horizontal, Self.inset)

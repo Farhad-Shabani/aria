@@ -746,7 +746,7 @@
   const cap = (key) => `<b class="cap">${key}</b>`;
   const RULE = "rule";
   const footer = (items, note = "") =>
-    `<div class="footer">${note}${items.map((item) => (item === RULE ? '<i class="rule"></i>' : `<span>${item[0]} ${cap(item[1])}</span>`)).join("")}</div>`;
+    `<div class="footer">${note}${items.map((item) => (item === RULE ? '<i class="rule"></i>' : `<span>${item[0]} ${item.slice(1).map(cap).join(" ")}</span>`)).join("")}</div>`;
   const row = (symbol, text, trailing, selected) =>
     `<div class="row${selected ? " sel" : ""}">${icon(symbol)}<span class="text">${esc(text)}</span><span class="detail">${trailing}</span></div>`;
   const control = (symbol) => `<span class="control"><span class="${symbol}">${icon(symbol)}</span></span>`;
@@ -778,10 +778,13 @@
       <div class="body">${esc(POLISHED)}</div>
       ${footer([["Copy", "⌘C"], RULE, [`Type into ${esc(app)}`, "↩"]])}`,
     commands: ({ query = "" }) => {
-      if (/^\/\S+\s+\S/.test(query)) return `
-      <div class="search">${icon("search")}<span>${esc(query)}</span><i class="caret"></i>${control("send")}</div>
-      <div class="list">${row("sparkles", "Start New Chat", "Skill", true)}</div>
-      ${footer([["Send to Claude Code", "↩"]], '<span class="note">Esc to search everything</span>')}`;
+      if (query.length > 1) return `
+      <div class="search">${icon("search")}<span>${esc(query)}</span><i class="caret"></i></div>
+      <div class="list">
+        ${row("sparkles", "draft", "Skill", true)}
+        ${row("textBubble", "Draft a reply", "Prompt")}
+      </div>
+      ${footer([["Use in Chat", "⇥", "↩"]], '<span class="note">Esc to search everything</span>')}`;
       return `
       <div class="search">${icon("search")}<span>/</span><i class="caret"></i><span class="placeholder">Search commands, prompts, and skills</span></div>
       <div class="list">

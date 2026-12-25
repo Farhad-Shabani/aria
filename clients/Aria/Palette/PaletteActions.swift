@@ -29,6 +29,17 @@ struct PaletteActions {
     var dictation = PaletteDictation.Phase.idle
 
     var all: [PaletteAction] {
+        pageActions.map { action in
+            var action = action
+            if action.key == .tab { action.isEnabled = action.isEnabled && tabCanPick }
+            return action
+        }
+    }
+
+    /// A chip replaces the field a recording types into, which would drop the recording.
+    private var tabCanPick: Bool { !dictation.takesKeys }
+
+    private var pageActions: [PaletteAction] {
         guard !model.isRenaming else { return [] }
         switch model.page {
         case .commands:
@@ -85,7 +96,12 @@ struct PaletteActions {
         case .command(let command) where command.action == .showLiveTranscript: return [stop]
         case .command(let command):
             switch command.action {
-            case .runPrompt(let id), .useGuide(.prompt(let id, _)):
+            case .runPrompt(let id):
+                return [
+                    PaletteAction(kind: .editPrompt(id: id), isInFooter: true),
+                    PaletteAction(kind: .useInChat(.prompt(id: id, name: command.title)), isInFooter: true),
+                ]
+            case .useGuide(.prompt(let id, _)):
                 return [PaletteAction(kind: .editPrompt(id: id), isInFooter: true)]
             case .listedWord(let word):
                 return [PaletteAction(kind: .removeWord(word), isInFooter: true, isEnabled: !isEditingDictionary)]
@@ -273,6 +289,10 @@ struct PaletteActions {
 
     private func askField(quoting quote: Quote) -> AskField {
         quote.fits ? .on(hint: "Ask about this \(quote.source.rawValue)") : .off(hint: "Too long to ask about")
+    }
+
+    var tabChoosesSelected: Bool {
+        model.page == .commands && tabCanPick && model.selected?.command?.action.addsChip == true
     }
 
     func returnTitle(typingInto app: String?) -> String? {

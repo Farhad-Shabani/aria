@@ -31,6 +31,7 @@ final class PaletteController: ObservableObject {
     /// Lists the devices only while the palette lists the microphones.
     let microphones = Microphones()
     var listSkills: () async throws -> [ChatGuide] = ChatClient.listChatSkills
+    var tabMovesFocus: @MainActor () -> Bool = { NSApplication.shared.isFullKeyboardAccessEnabled }
 
     private let prompts: PromptHotkeys
     private let ask: PressController
@@ -576,6 +577,8 @@ final class PaletteController: ObservableObject {
 
     var returnTitle: String? { decisions.returnTitle(typingInto: frontApp?.localizedName) }
 
+    var tabChoosesSelected: Bool { decisions.tabChoosesSelected }
+
     /// Opens the selected entry's thread. Returns whether there was one to open.
     func expandThread() -> Bool {
         guard let entry = model.threadEntry, !model.isThreadOpen(of: entry.id) else { return false }
@@ -663,6 +666,7 @@ final class PaletteController: ObservableObject {
         case .copyText(let text): history.copy(text: text)
         case .copyTranscript: history.copy(text: systemTranscription.transcript.text)
         case .runPrompt(let entry): model.attach(entry)
+        case .useInChat(let guide): model.use(guide)
         case .transcribeAgain: history.regenerate()
         case .rename(let entry): model.startRenaming(entry)
         case .renameChat(let key): model.startRenaming(key)
@@ -800,10 +804,20 @@ final class PaletteController: ObservableObject {
             toggleMenu()
             return true
         }
-        guard let action = actions.first(where: { $0.key.matches(event) }) else { return false }
-        // Swallowed, not passed on: a held ⌘⌫ would remove the next listed word once an edit lands.
-        if action.isEnabled, !event.isARepeat { perform(action) }
-        return true
+        if let action = actions.first(where: { $0.key.matches(event) }) {
+            // Swallowed, not passed on: a held ⌘⌫ would remove the next listed word once an edit lands.
+            if action.isEnabled, !event.isARepeat { perform(action) }
+            return true
+        }
+        guard PaletteKey.tab.matches(event), model.page == .commands, !model.isRenaming else { return false }
+        // Else a held Tab would go on past the chip it added and move the focus out of the field.
+        if event.isARepeat || dictation.phase.takesKeys { return true }
+        if tabChoosesSelected {
+            chooseSelected()
+            return true
+        }
+        // Passed on, Tab selects what was typed, or leaves the field when Keyboard navigation is on.
+        return model.selected == nil || !tabMovesFocus()
     }
 
     private func pressMenu(_ event: NSEvent, at index: Int) -> Bool {
