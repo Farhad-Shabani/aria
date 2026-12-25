@@ -18,8 +18,8 @@ Start typing to see matching commands and history entries.
 Press **Esc** to clear your search or go back one step. If you expanded
 prompt results, **Esc** hides them first.
 
-Press **⌘Esc** to return to an empty main search. From there, **Esc** closes
-the search bar.
+Press **⌘Esc** to start a fresh search. From there, **Esc** closes the search
+bar.
 
 With **All** selected, click the microphone in the empty search field and speak.
 Pause or tap the Aria key to stop. Press **Esc** to cancel.
@@ -106,12 +106,12 @@ show.
 
 To change the model for new chats and prompts:
 
-1. Type “model” or “/model” and press **Return**.
-2. Search by name or click an assistant to see only its models.
+1. Type `/model` and press **Return**.
+2. Search by name or click an assistant's icon to see only its models.
 3. Select a model and press **Return**.
 
 <aria-window view="models"
-  label="Filter by Claude Code, Codex, Antigravity, or Local. A checkmark shows the current model, Sonnet from Claude Code."></aria-window>
+  label="A checkmark shows the current model, Sonnet."></aria-window>
 
 To let the assistant pick the model, choose **Assistant Default**. Existing
 chats keep their assistant.
