@@ -861,6 +861,59 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_is_heard_once_the_decoder_only_waits_for_more_speech() {
+        use aria_kit::transcription::Cadence;
+
+        use crate::dictation::testing::{Hypotheses, timed};
+
+        let (mut recording, mut writer) = Recording::open();
+        let feed = TurnFeed::start(
+            &mut recording,
+            SpeechDetector::new(Loud, 0),
+            None::<VoiceprintTracker<'_, Voice, LevelSegmenter>>,
+        );
+        let recognizer = Hypotheses(|_: &[f32]| Ok(timed("twenty", &[(0.1, 0.9)])));
+        let board = Board::new();
+        let cancel = board.token(|| false);
+        let transcription = Transcription::agreement(Cadence::from_millis(500, 20_000), recognizer);
+        let operation = transcription
+            .start_with(&Language::Automatic, &cancel)
+            .unwrap();
+
+        std::thread::scope(|scope| {
+            let decoding = Decoding {
+                operation,
+                recording: &mut recording,
+                previews: false,
+                leading: LeadingSilence::Skip,
+            };
+            let mut hearing = Hearing::start(
+                scope,
+                decoding,
+                Some(feed),
+                Admission::Everyone,
+                &board,
+                &cancel,
+            )
+            .unwrap();
+            writer.push(&[0.5; SECOND as usize]);
+            writer.push(&[0.0; 6 * SECOND as usize]);
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut said = Vec::new();
+            while hearing.pause(WAIT) != Pause::Heard {
+                assert!(Instant::now() < deadline, "no pause heard after {said:?}");
+                if let Some(Event::Released(released)) = hearing.next_until(Some(deadline)).unwrap()
+                {
+                    said.push(released.heard.segment.into_text());
+                }
+            }
+            assert_eq!(said, ["twenty"]);
+            writer.finish();
+        });
+    }
+
+    #[test]
     fn a_speech_map_behind_the_decoder_keeps_words_held() {
         let map = speech(&[true, false, false]);
         assert_eq!(

@@ -246,6 +246,7 @@ fn skip_to_speech<T: Recognizer>(
         if opens.is_some() || decode_now {
             return Ok(true);
         }
+        post(board, operation, None)?;
         match ending {
             Some(Ending::Heard) => {
                 // The walk heard a failed capture as its end. This reader
