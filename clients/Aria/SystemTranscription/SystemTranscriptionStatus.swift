@@ -11,10 +11,43 @@ final class SystemTranscriptionStatus: ObservableObject {
     static let startFailure = "Aria couldn’t start transcribing your Mac’s audio. Try again."
     static let stopFailure = "Aria couldn’t stop transcribing. Try again."
 
+    enum Failure: Equatable {
+        case permissionDenied
+        case lost
+        case other
+
+        init(_ code: Aria_Daemon_V1_ErrorCode) {
+            self = code == .systemTranscriptionPermissionDenied ? .permissionDenied : .other
+        }
+
+        var message: String {
+            switch self {
+            case .permissionDenied:
+                "Aria couldn’t hear your Mac’s audio. Allow access, then try again."
+            case .lost: "Aria stopped transcribing your Mac’s audio. Start a new transcription to continue."
+            case .other: "Aria couldn’t keep transcribing your Mac’s audio. Try again."
+            }
+        }
+
+        var opensSystemSettings: Bool { self == .permissionDenied }
+    }
+
+    /// How a session ended other than by a stop.
+    enum Ending: Equatable {
+        case autoStopped
+        /// The daemon keeps reporting a failed session, so a dismissed failure
+        /// stays here.
+        case failed(Failure, isDismissed: Bool = false)
+
+        var failure: Failure? {
+            if case .failed(let failure, isDismissed: false) = self { failure } else { nil }
+        }
+    }
+
     @Published private(set) var isRunning = false {
         didSet {
             if isRunning {
-                wasAutoStopped = false
+                ending = nil
             } else {
                 level.value = 0
             }
@@ -35,7 +68,11 @@ final class SystemTranscriptionStatus: ObservableObject {
     @Published private(set) var transcriptFile: URL?
     /// The running or last session started without the speaker model.
     @Published private(set) var isUnlabeled = false
-    @Published private(set) var wasAutoStopped = false
+    @Published private(set) var ending: Ending? {
+        didSet { isSessionUnaccounted = false }
+    }
+    var wasAutoStopped: Bool { ending == .autoStopped }
+    var failure: Failure? { ending?.failure }
 
     typealias ReadStatus = @Sendable () async throws -> SystemTranscriptionSnapshot
     typealias StartSession = @Sendable () async throws -> SystemTranscriptionStarted
@@ -49,6 +86,10 @@ final class SystemTranscriptionStatus: ObservableObject {
     /// A reply said no session runs before the stream did, so levels still
     /// queued belong to the session that ended. The next Started clears it.
     private var areLevelsStale = false
+    /// The stream dropped during a session, and nothing has said yet how it ended.
+    private var isSessionUnaccounted = false
+    /// Turning Aria off ends its session too, but the stream closes before the session can say so.
+    var isAriaTurnedOff: @MainActor () -> Bool = { false }
     private let reconcileInterval: Duration
     private var reconciling: Task<Void, Never>?
 
@@ -92,7 +133,9 @@ final class SystemTranscriptionStatus: ObservableObject {
     func handle(_ event: Aria_Daemon_V1_SystemTranscriptionEvent?, now: Date = Date()) {
         stagesSeen += 1
         guard let event else {
-            reconciling?.cancel()
+            if isRunning, !isStopping, !isAriaTurnedOff() { isSessionUnaccounted = true }
+            // Asks at once, since a daemon that stays down never opens another stream.
+            if isSessionUnaccounted { startReconciling() } else { reconciling?.cancel() }
             isRunning = false
             // A new stream replays no levels from before it.
             areLevelsStale = false
@@ -115,10 +158,11 @@ final class SystemTranscriptionStatus: ObservableObject {
             }
         case .stopped:
             isRunning = false
-            wasAutoStopped = event.stopReason == .autoStop
+            ending = event.stopReason == .autoStop ? .autoStopped : nil
             transcriptFile = SystemTranscriptionClient.transcriptFile(atPath: event.transcriptPath)
         case .failed:
             isRunning = false
+            ending = .failed(Failure(event.errorCode))
             transcriptFile = SystemTranscriptionClient.transcriptFile(atPath: event.transcriptPath)
         case .unspecified, .UNRECOGNIZED:
             break
@@ -140,18 +184,36 @@ final class SystemTranscriptionStatus: ObservableObject {
     }
 
     /// The stream doesn't replay a session that started before it connected.
-    /// A read that fails leaves the state alone; the transport logs why.
+    /// A read that fails leaves the state alone; the transport logs why. One
+    /// that finds no daemon loses the session the stream dropped.
     func catchUp() async {
         let stagesAtRead = stagesSeen
-        guard let snapshot = try? await readStatus(), stagesSeen == stagesAtRead else { return }
+        let snapshot: SystemTranscriptionSnapshot
+        do {
+            snapshot = try await readStatus()
+        } catch {
+            guard stagesSeen == stagesAtRead, case DaemonFailure.unavailable = error else { return }
+            if isSessionUnaccounted { ending = .failed(.lost) }
+            return
+        }
+        guard stagesSeen == stagesAtRead else { return }
         isRunning = snapshot.isRunning
         areLevelsStale = !snapshot.isRunning
-        // After Stop or a daemon restart, the read knows no session. So the last
-        // one's state stays.
-        if snapshot.isRunning || snapshot.ending != nil {
-            transcriptFile = snapshot.transcriptFile
-            isUnlabeled = snapshot.isUnlabeled
-            wasAutoStopped = snapshot.ending == .autoStopped
+        guard snapshot.isRunning || snapshot.ending != nil else {
+            // After Stop, the read knows no session either, and the last one's state stays.
+            if isSessionUnaccounted { ending = .failed(.lost) }
+            return
+        }
+        transcriptFile = snapshot.transcriptFile
+        isUnlabeled = snapshot.isUnlabeled
+        switch snapshot.ending {
+        case .autoStopped: ending = .autoStopped
+        case .failed(let code):
+            let failure = Failure(code)
+            // A repeated read of one failure, or a daemon that gives no code, tells nothing new.
+            if case .failed(let known, _) = ending, known == failure || code == .unspecified { break }
+            ending = .failed(failure)
+        case .stopped, nil: ending = nil
         }
     }
 
@@ -162,13 +224,21 @@ final class SystemTranscriptionStatus: ObservableObject {
         isStarting = true
         defer { isStarting = false }
         didFailToStart = false
+        let stagesAtStart = stagesSeen
         do {
             let started = try await startSession()
+            // The stream can bring the session's stages, even its end, before this reply.
+            guard stagesSeen == stagesAtStart else { return }
             isRunning = true
             isUnlabeled = started.isUnlabeled
         } catch {
             didFailToStart = true
         }
+    }
+
+    func dismissFailure() {
+        guard let failure else { return }
+        ending = .failed(failure, isDismissed: true)
     }
 
     /// A session that failed while stopping reports that failure from Stop, yet

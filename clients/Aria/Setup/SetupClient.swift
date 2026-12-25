@@ -200,13 +200,19 @@ enum SetupClient {
 
     static func openPrivacySettings(for ariaKey: AriaKeyState) {
         let list = ariaKey == .needsInputMonitoring ? "Privacy_ListenEvent" : "Privacy_Accessibility"
-        let pane = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?\(list)"
-        if let url = URL(string: pane) { NSWorkspace.shared.open(url) }
+        openSystemSettings("com.apple.settings.PrivacySecurity.extension?\(list)")
+    }
+
+    static func openSystemAudioSettings() {
+        openSystemSettings("com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture")
     }
 
     static func openKeyboard() {
-        let pane = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
-        if let url = URL(string: pane) { NSWorkspace.shared.open(url) }
+        openSystemSettings("com.apple.Keyboard-Settings.extension")
+    }
+
+    private static func openSystemSettings(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:\(pane)") { NSWorkspace.shared.open(url) }
     }
 
     private static func failure(status: Int32, stderr: Data) -> SetupClientError {

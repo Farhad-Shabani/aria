@@ -17,7 +17,7 @@ struct PaletteAnnouncementRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Opens \(item.destination.title) in Settings.")
-            DismissAnnouncementButton(dismiss: dismiss)
+            DismissButton(title: "Dismiss announcement", dismiss: dismiss)
         }
         .font(.callout)
         .lineLimit(1)

@@ -32,7 +32,7 @@ use aria_primitives::Cause;
 use std::path::PathBuf;
 
 use crate::stt::TranscriptionError;
-use aria_settings::rpc::RpcErrorCode;
+use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 
 pub struct SystemTranscriptionStarted {
     pub already_running: bool,
@@ -74,7 +74,7 @@ pub struct SystemTranscriptionSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ended {
     Stopped(StopReason),
-    Failed(String),
+    Failed(RpcFailure),
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -29,6 +29,7 @@ fix. Aria starts once you fix it.
 The menu can also show:
 
 - **Transcribing your Mac's audio**, with a button to stop it.
+- Why Aria couldn't transcribe your Mac's audio, with a button to dismiss it.
 - **Finish Setting Up Aria…**, with the number of steps left.
 
 Below are **Settings…** (**⌘,**), **Check for Updates…**, and **Quit Aria**

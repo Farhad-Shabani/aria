@@ -7,11 +7,11 @@ final class MenuBarStateTests: XCTestCase {
 
     private func state(
         _ daemon: DaemonState = .running, pill: PillState? = nil, isSystemTranscriptionRunning: Bool = false,
-        isUpdateAvailable: Bool = false
+        didSystemTranscriptionFail: Bool = false, isUpdateAvailable: Bool = false
     ) -> MenuBarState {
         MenuBarState(
             daemon: daemon, pill: pill, isSystemTranscriptionRunning: isSystemTranscriptionRunning,
-            isUpdateAvailable: isUpdateAvailable)
+            didSystemTranscriptionFail: didSystemTranscriptionFail, isUpdateAvailable: isUpdateAvailable)
     }
 
     func testTheDaemonComesFirst() {
@@ -34,6 +34,8 @@ final class MenuBarStateTests: XCTestCase {
         XCTAssertEqual(state(pill: .failed("couldn’t dictate")), .attention)
         XCTAssertEqual(state(pill: .noSpeech), .attention)
         XCTAssertEqual(state(pill: .noReply), .attention)
+        XCTAssertEqual(state(didSystemTranscriptionFail: true, isUpdateAvailable: true), .attention)
+        XCTAssertEqual(state(pill: .recording(since: epoch), didSystemTranscriptionFail: true), .listening)
     }
 
     func testIdleIsReady() {

@@ -1632,6 +1632,10 @@ impl From<wire::StopSystemTranscriptionResponse> for SystemTranscriptionStopped 
 
 impl From<SystemTranscriptionSnapshot> for wire::GetSystemTranscriptionStatusResponse {
     fn from(snapshot: SystemTranscriptionSnapshot) -> Self {
+        let error_code = match &snapshot.ended {
+            Some(Ended::Failed(failure)) => error_code_to_wire(failure.code),
+            Some(Ended::Stopped(_)) | None => wire::ErrorCode::Unspecified as i32,
+        };
         Self {
             running: snapshot.running,
             transcript_path: snapshot.transcript.display().to_string(),
@@ -1640,14 +1644,17 @@ impl From<SystemTranscriptionSnapshot> for wire::GetSystemTranscriptionStatusRes
                 Ended::Stopped(reason) => {
                     StatusEnding::StopReason(stop_reason_to_wire(reason) as i32)
                 }
-                Ended::Failed(message) => StatusEnding::ErrorMessage(message),
+                Ended::Failed(failure) => StatusEnding::ErrorMessage(failure.to_string()),
             }),
+            error_code,
         }
     }
 }
 
 impl From<wire::GetSystemTranscriptionStatusResponse> for SystemTranscriptionSnapshot {
     fn from(response: wire::GetSystemTranscriptionStatusResponse) -> Self {
+        let code = error_code_from_wire(response.error_code)
+            .unwrap_or(RpcErrorCode::Unknown(response.error_code));
         Self {
             running: response.running,
             transcript: response.transcript_path.into(),
@@ -1656,7 +1663,9 @@ impl From<wire::GetSystemTranscriptionStatusResponse> for SystemTranscriptionSna
                 StatusEnding::StopReason(reason) => {
                     stop_reason_from_wire(reason).map(Ended::Stopped)
                 }
-                StatusEnding::ErrorMessage(message) => Some(Ended::Failed(message)),
+                StatusEnding::ErrorMessage(message) => {
+                    Some(Ended::Failed(RpcFailure::new(code, message)))
+                }
             }),
         }
     }
@@ -5121,7 +5130,10 @@ mod tests {
             ))
             .ended
         };
-        let failed = Ended::Failed("screen recording is not allowed".to_owned());
+        let failed = Ended::Failed(RpcFailure::new(
+            RpcErrorCode::SystemTranscriptionPermissionDenied,
+            "screen recording is not allowed",
+        ));
 
         assert_eq!(ended(Some(failed.clone())), Some(failed));
         assert_eq!(
