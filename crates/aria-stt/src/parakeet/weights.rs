@@ -72,6 +72,7 @@ mod tests {
     use std::os::unix::fs::FileExt;
     use std::time::{Duration, Instant};
 
+    use super::super::ENCODER_WEIGHTS_FILE;
     use super::*;
 
     const TENSORS: usize = 200;
@@ -87,7 +88,7 @@ mod tests {
     #[test]
     fn a_file_that_cannot_be_held_is_skipped() {
         let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join("encoder-model.onnx.data"), b"weights").unwrap();
+        std::fs::write(directory.path().join(ENCODER_WEIGHTS_FILE), b"weights").unwrap();
         std::fs::create_dir(directory.path().join("cache.data")).unwrap();
         std::os::unix::fs::symlink("/missing", directory.path().join("gone.data")).unwrap();
 
@@ -118,7 +119,7 @@ mod tests {
             .unwrap();
         file.sync_all().unwrap();
         // APFS copies by cloning, and none of a new clone is in memory yet.
-        let path = directory.path().join("encoder-model.onnx.data");
+        let path = directory.path().join(ENCODER_WEIGHTS_FILE);
         std::fs::copy(&written, &path).unwrap();
         let watched = map_privately(&File::open(&path).unwrap()).unwrap();
         assert!(share_in_memory(&watched, END) < 0.1);
@@ -135,7 +136,7 @@ mod tests {
     #[test]
     fn held_weights_make_each_later_map_cheap() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("encoder-model.onnx.data");
+        let path = directory.path().join(ENCODER_WEIGHTS_FILE);
         // Written, so every page is cached, as a model's are after a load.
         std::fs::write(&path, vec![1_u8; 128 << 20]).unwrap();
         let file = File::open(&path).unwrap();

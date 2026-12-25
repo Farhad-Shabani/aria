@@ -149,9 +149,13 @@ mod tests {
 
         // Every file linked from another folder, as in Hugging Face's cache.
         let linked = tempfile::tempdir().unwrap();
+        let target = installed.canonicalize().unwrap();
         for file in MODEL {
-            let target = installed.canonicalize().unwrap().join(file.file_name);
-            std::os::unix::fs::symlink(target, linked.path().join(file.file_name)).unwrap();
+            std::os::unix::fs::symlink(
+                target.join(file.file_name),
+                linked.path().join(file.file_name),
+            )
+            .unwrap();
         }
         let linked = Parakeet::load(linked.path(), device).unwrap();
 
