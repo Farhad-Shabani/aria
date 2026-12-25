@@ -185,14 +185,17 @@ mod tests {
 
         fn wait_for(&mut self, expected: &str) -> String {
             let deadline = Instant::now() + TIMEOUT;
+            let mut searched = 0;
             loop {
-                let mut windows = self.shown.windows(expected.len());
+                let mut windows = self.shown[searched..].windows(expected.len());
                 if let Some(at) = windows.position(|window| window == expected.as_bytes()) {
+                    let at = searched + at;
                     let rest = self.shown.split_off(at + expected.len());
                     let mut before = std::mem::replace(&mut self.shown, rest);
                     before.truncate(at);
                     return String::from_utf8(before).expect("text");
                 }
+                searched = self.shown.len().saturating_sub(expected.len() - 1);
                 // Continuous output can keep recv_timeout from timing out.
                 let left = time_left(deadline).expect("the expected output in time");
                 let more = self.output.recv_timeout(left).expect("the expected output");
