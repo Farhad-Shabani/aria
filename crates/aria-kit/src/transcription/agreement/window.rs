@@ -34,14 +34,18 @@ pub enum WindowOpening {
     /// lead-in to its own speech only where a [`Horizon`] bounds the pull.
     /// A stream's closing decode, which releases its unconfirmed words,
     /// opens on the closing pad.
-    OnLeadIn,
+    OnLeadIn {
+        /// How early the first word can end relative to the start of real audio.
+        /// With `Duration::ZERO`, the word must end after the padding.
+        first_word_tolerance: Duration,
+    },
 }
 
 impl WindowOpening {
     pub(super) fn longest_lookback(self) -> u64 {
         match self {
             Self::Anywhere => LOOKBACK_MIN_SAMPLES,
-            Self::OnLeadIn => LOOKBACK_MAX_SAMPLES,
+            Self::OnLeadIn { .. } => LOOKBACK_MAX_SAMPLES,
         }
     }
 
@@ -51,7 +55,7 @@ impl WindowOpening {
         let least = before.len().saturating_sub(LOOKBACK_MIN_SAMPLES as usize);
         match self {
             Self::Anywhere => least,
-            Self::OnLeadIn => loudness
+            Self::OnLeadIn { .. } => loudness
                 .last_pause_end(&before[..least])
                 .map_or(least, lead_in_before),
         }
@@ -71,7 +75,7 @@ impl WindowOpening {
         horizon: Horizon,
         loudness: &Loudness,
     ) -> usize {
-        let leads_in = self == Self::OnLeadIn
+        let leads_in = matches!(self, Self::OnLeadIn { .. })
             && matches!(pause, BufferPause::BrokenAt(_))
             && horizon != Horizon::Unbounded;
         let speech = loudness.speech_start().filter(|_| leads_in);
@@ -84,8 +88,17 @@ impl WindowOpening {
     /// silence, not earlier audio, which may hold sound the model would name.
     pub(super) fn closing_pad(self) -> usize {
         match self {
-            Self::OnLeadIn => CLOSING_PAD_SAMPLES as usize,
+            Self::OnLeadIn { .. } => CLOSING_PAD_SAMPLES as usize,
             Self::Anywhere => 0,
+        }
+    }
+
+    pub(super) fn first_word_tolerance(self) -> Duration {
+        match self {
+            Self::OnLeadIn {
+                first_word_tolerance,
+            } => first_word_tolerance,
+            Self::Anywhere => Duration::ZERO,
         }
     }
 }

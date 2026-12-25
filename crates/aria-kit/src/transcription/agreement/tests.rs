@@ -9,6 +9,9 @@ use crate::audio::testing::{Pace, paced, recorded};
 use crate::transcription::TimedWord;
 
 const STRIDE_MS: usize = 100;
+const ON_LEAD_IN: WindowOpening = WindowOpening::OnLeadIn {
+    first_word_tolerance: Duration::ZERO,
+};
 const STRIDE: usize = STRIDE_MS * CANONICAL_SAMPLE_RATE as usize / 1000;
 
 fn cadence(max_buffer_ms: usize) -> Cadence {

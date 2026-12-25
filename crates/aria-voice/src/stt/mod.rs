@@ -13,7 +13,7 @@ use aria_stt::parakeet::ParakeetConfig;
 // Apple hardware.
 #[cfg(target_os = "macos")]
 use aria_stt::parakeet_mlx::ParakeetMlxConfig;
-use aria_stt::whisper::WhisperConfig;
+use aria_stt::whisper::{SpeechCheck, WhisperConfig};
 use aria_stt::whisper_candle::WhisperCandleConfig;
 
 pub use aria_kit::backend::ModelError;
@@ -52,6 +52,15 @@ impl TryFrom<SttConfig> for EngineConfig {
             }),
         }
     }
+}
+
+/// Use only when the pipeline checks for speech. Whisper skips its volume
+/// check so it won't reject quiet speech the detector found.
+pub fn behind_speech_gate(mut engine: EngineConfig) -> EngineConfig {
+    if let EngineConfig::Whisper(config) = &mut engine {
+        config.speech_check = SpeechCheck::Caller;
+    }
+    engine
 }
 
 /// Whether the engine decodes while audio arrives, as the engine declares.

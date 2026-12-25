@@ -194,10 +194,14 @@ impl SpeechMap {
     /// The first utterance still open, or closing after `at`. `None` when
     /// every utterance so far closed by `at`.
     pub fn utterance_after(&self, at: u64) -> Option<Utterance> {
-        self.utterances
-            .iter()
-            .find(|utterance| utterance.end.is_none_or(|end| end > at))
-            .cloned()
+        self.utterances_after(at).next().cloned()
+    }
+
+    pub fn utterances_after(&self, at: u64) -> impl Iterator<Item = &Utterance> {
+        let first = self
+            .utterances
+            .partition_point(|utterance| utterance.end.is_some_and(|end| end <= at));
+        self.utterances[first..].iter()
     }
 
     /// Where the first speech scored starts. `None` before any speech.
@@ -240,8 +244,10 @@ impl SpeechMap {
     /// Samples of speech scored inside `span`. Speech already forgotten does
     /// not count.
     pub fn speech(&self, span: &Range<u64>) -> u64 {
-        self.speech
+        let first = self.speech.partition_point(|run| run.end <= span.start);
+        self.speech[first..]
             .iter()
+            .take_while(|run| run.start < span.end)
             .map(|run| {
                 run.end
                     .min(span.end)

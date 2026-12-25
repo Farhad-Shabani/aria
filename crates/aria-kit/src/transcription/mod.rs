@@ -792,6 +792,13 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
 }
 
 impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
+    #[cfg(all(feature = "silero", not(target_family = "wasm")))]
+    pub fn set_speech_map(&mut self, speech: std::sync::Arc<crate::voice_activity::SpeechMap>) {
+        if let Strategy::Agreement(state) = &mut self.strategy {
+            state.speech = Some(speech);
+        }
+    }
+
     pub fn next_finalized(
         &mut self,
         recording: &mut RecordingReader,

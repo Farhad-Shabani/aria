@@ -178,6 +178,13 @@ impl Prepared {
         self.plan
     }
 
+    pub(crate) fn behind_speech_gate(self) -> Self {
+        Self {
+            config: aria_voice::stt::behind_speech_gate(self.config),
+            ..self
+        }
+    }
+
     pub(crate) fn load(self) -> Result<Box<dyn Recognizer>, TranscriptionError> {
         self.config.load(&CancelToken::never())
     }

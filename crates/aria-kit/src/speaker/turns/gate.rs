@@ -588,6 +588,19 @@ mod tests {
     }
 
     #[test]
+    fn a_word_clipped_to_the_opening_belongs_to_the_turn_starting_there() {
+        for (first, second, keep) in [
+            (Judgment::Owner, Judgment::Other, false),
+            (Judgment::Other, Judgment::Owner, true),
+        ] {
+            let timeline = finished_timeline(&[(0..8_000, first), (8_000..24_000, second)], 24_000);
+            let mut gate = Gate::new(Admission::OwnerOnly, 0);
+            gate.hold(timed_heard(8_000..8_000, Some(8_000..24_000)));
+            assert_eq!(release(&mut gate, &timeline).len(), usize::from(keep));
+        }
+    }
+
+    #[test]
     fn sentence_punctuation_does_not_move_an_owner_word_into_a_guest_turn() {
         use crate::transcription::{TimedWord, TranscriptSegment, word_timings};
 

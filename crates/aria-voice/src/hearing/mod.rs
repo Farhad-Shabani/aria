@@ -8,6 +8,7 @@
 
 mod board;
 mod decoder;
+mod saved;
 mod turns;
 
 use std::borrow::Borrow;
@@ -27,6 +28,7 @@ use crate::stt::{Operation, Recognizer, Transcript, TranscriptionError};
 pub(crate) use board::Board;
 use board::Wake;
 use decoder::DecodeThread;
+pub(crate) use saved::{Utterances, decode_saved};
 use turns::TurnThread;
 pub(crate) use turns::{Snapshot, TrackingError};
 
@@ -102,16 +104,47 @@ pub(crate) struct Decoding<'scope, T> {
     pub(crate) previews: bool,
 }
 
-/// Hears the whole of the recording `feed` reads on the turn thread while
-/// capture runs, with no decoder, for a press decoded only once it ends.
-/// Only the owner's words pass, so it returns the timeline to judge them by.
-/// `heard` may skip a timeline or see one twice. It sees the walk's last
-/// unless tracking fails first.
+fn lead_in<V: VoiceActivityDetector>() -> u64 {
+    (LEAD_IN_FRAMES * V::FRAME_SAMPLES) as u64
+}
+
+// Decoding across short pauses preserves context for the next utterance.
+const SKIPPED_GAP: u64 = canonical_samples(Duration::from_secs(3));
+
+struct Phrase {
+    start: u64,
+    end: Option<u64>,
+}
+
+fn phrases(speech: &SpeechMap, from: u64) -> impl Iterator<Item = Phrase> {
+    let mut utterances = speech.utterances_after(from).peekable();
+    std::iter::from_fn(move || {
+        let first = utterances.next()?;
+        let mut end = first.end();
+        while let Some(at) = end
+            && let Some(next) = utterances.next_if(|next| next.start() - at < SKIPPED_GAP)
+        {
+            end = next.end();
+        }
+        Some(Phrase {
+            start: first.start(),
+            end,
+        })
+    })
+}
+
+fn start_with_lead_in(start: u64, lead_in: u64, earliest: u64) -> u64 {
+    start.saturating_sub(lead_in).max(earliest)
+}
+
+/// Tracks speakers during capture so decoding can wait for the owner's turns.
+/// `heard` may miss intermediate timelines or see one twice.
+/// On success it always sees the final timeline.
 pub(crate) fn hear_to_end<V, K>(
     feed: TurnFeed<V, K>,
     cancel: &CancelToken,
     mut heard: impl FnMut(&Timeline),
-) -> Result<Arc<Timeline>, HearingError>
+) -> Result<(Arc<Timeline>, Utterances), HearingError>
 where
     V: VoiceActivityDetector + Send,
     K: SpeakerTracker + Send,
@@ -140,17 +173,16 @@ where
             snapshot.timeline,
             Admission::OwnerOnly,
         )?;
-        Ok(timeline.expect("an owner-only verdict keeps its timeline"))
+        let timeline = timeline.expect("an owner-only verdict keeps its timeline");
+        Ok((timeline, Utterances::heard_by::<V>(snapshot.speech)))
     })
 }
 
-/// Hears a saved recording on the caller's thread, start to end. Returns
-/// the timeline to judge the owner's words by, under owner-only admission.
 pub(crate) fn hear_saved<V: VoiceActivityDetector, K: SpeakerTracker>(
     mut feed: TurnFeed<V, K>,
     admission: Admission,
     cancel: &CancelToken,
-) -> Result<Option<Timeline>, HearingError> {
+) -> Result<(Option<Timeline>, Utterances), HearingError> {
     let stopped = || {
         cancel
             .is_cancelled()
@@ -173,7 +205,9 @@ pub(crate) fn hear_saved<V: VoiceActivityDetector, K: SpeakerTracker>(
         return Err(error);
     }
     feed.hear_rest();
-    Ok(verdict(Some(feed.speech()), feed.timeline(), admission)?.cloned())
+    let timeline = verdict(Some(feed.speech()), feed.timeline(), admission)?.cloned();
+    let speech = Arc::new(feed.speech().clone());
+    Ok((timeline, Utterances::heard_by::<V>(speech)))
 }
 
 /// How a hearing ends once all of it is heard. Under spoken admission it
@@ -312,9 +346,7 @@ impl<'scope> Hearing<'scope> {
             None => None,
         };
         // Only a walk can say where speech starts.
-        let lead_in = turns
-            .is_some()
-            .then_some((LEAD_IN_FRAMES * V::FRAME_SAMPLES) as u64);
+        let lead_in = turns.is_some().then_some(lead_in::<V>());
         let decoder = DecodeThread::spawn(
             scope,
             decoding.operation,
