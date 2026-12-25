@@ -32,7 +32,8 @@ impl HeldWeights {
             .read_dir()
             .into_iter()
             .flatten()
-            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
             .filter(|path| {
                 path.extension()
                     .is_some_and(|extension| extension == "data")

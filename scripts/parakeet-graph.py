@@ -29,11 +29,12 @@ model = onnx.load(source, load_external_data=False)
 for graph_input in model.graph.input:
     graph_input.type.tensor_type.ClearField("shape")
 
+weights = source.parent / "encoder-model.onnx.data"
 # ONNX Runtime reads external weights only from the graph's own folder.
 with tempfile.TemporaryDirectory(dir=source.parent) as folder:
     shapeless = Path(folder) / "shapeless.onnx"
     folded = Path(folder) / "folded.onnx"
-    (Path(folder) / "encoder-model.onnx.data").hardlink_to(source.parent / "encoder-model.onnx.data")
+    (Path(folder) / weights.name).hardlink_to(weights)
     onnx.save(model, shapeless)
 
     options = onnxruntime.SessionOptions()
