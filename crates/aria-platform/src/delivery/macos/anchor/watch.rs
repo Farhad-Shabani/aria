@@ -500,7 +500,7 @@ mod tests {
 
         for post in [Post::Segment, Post::ClosingSpace, Post::Return] {
             assert!(matches!(
-                anchor.check(post),
+                anchor.check(post, super::super::caret::UnsettableSelection::Editable),
                 Err(DeliveryError::TargetChanged)
             ));
         }
@@ -540,19 +540,41 @@ mod tests {
 
     #[test]
     fn the_closing_space_watches_its_own_ending_after_the_words() {
-        use super::super::{Anchoring, CaretTrack, tests::anchor_with};
+        use super::super::{Anchoring, CaretTrack, Tracking, tests::anchor_with};
 
-        let (watch, next_request) = posted_requests();
-        let mut track = CaretTrack::new(0);
-        track.after_typing("hello there");
-        let mut anchor = anchor_with(track);
+        for (tracking, first_check) in [
+            (Tracking::Caret, Some(FirstCheck::KeepsPolling)),
+            (Tracking::Untested(0), Some(FirstCheck::EndsUnsettable)),
+            (Tracking::FixedCaret(0), Some(FirstCheck::EndsUnsettable)),
+            (Tracking::Field, None),
+        ] {
+            let (watch, next_request) = posted_requests();
+            let mut track = CaretTrack::new(0);
+            track.after_typing("hello there");
+            track.tracking = tracking;
+            let mut anchor = anchor_with(track);
+            anchor.watch = Some(watch);
+            let mut anchoring = Anchoring::Anchored(anchor);
+            anchoring.after_closing_space(" ");
+            if let Some(first_check) = first_check {
+                let space = next_request();
+                assert_eq!(space.expected, 12);
+                assert_eq!(space.ending, " ");
+                assert_eq!(space.first_check, first_check);
+            } else {
+                assert!(!anchoring.insertion_pending());
+            }
+        }
+
+        let (watch, _) = posted_requests();
+        let mut anchor = anchor_with(CaretTrack::from_highlight(0));
         anchor.watch = Some(watch);
-        let mut anchoring = Anchoring::Anchored(anchor);
-        anchoring.after_closing_space(" ");
-        let space = next_request();
-        assert_eq!(space.expected, 12);
-        assert_eq!(space.ending, " ");
-        assert_eq!(space.first_check, FirstCheck::KeepsPolling);
+        anchor.after_typing(
+            "hello",
+            super::super::Observation::Background(FocusLoss::Recheck),
+        );
+        anchor.after_closing_space(" ");
+        assert!(!anchor.watch.as_mut().unwrap().poll_pending());
     }
 
     #[test]

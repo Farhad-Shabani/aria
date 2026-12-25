@@ -215,6 +215,53 @@ impl InsertionTarget {
             field: Arc::default(),
         }
     }
+
+    fn unsettable_selection(&self) -> caret::UnsettableSelection {
+        match self
+            .application
+            .as_ref()
+            .and_then(|app| app.bundle_id.as_deref())
+            .and_then(paste::screen_highlight_fixed_caret)
+        {
+            Some(fixed_caret) => caret::UnsettableSelection::Highlight { fixed_caret },
+            None => caret::UnsettableSelection::Editable,
+        }
+    }
+
+    /// The last look before text or a Return posts. `press` is absent for a
+    /// target that types once.
+    fn check_focus(
+        &self,
+        press: Option<(&Anchoring, Post)>,
+    ) -> Result<Option<LastLook>, DeliveryError> {
+        let process = self.process;
+        let undo = self.undo.as_ref();
+        match &self.route {
+            Route::Field(_) => {
+                check_text_field(process, caret::UnsettableSelection::Editable, press, undo)
+            }
+            Route::Terminal(_) => {
+                if let Some(undo) = undo {
+                    undo.before_screen_post(process, || Backspace::Posted);
+                }
+                check_text_field(process, self.unsettable_selection(), press, None)
+            }
+            Route::Tmux(pane) => {
+                pane.check_pin()?;
+                if let Some(undo) = undo {
+                    undo.before_tmux_post(process, pane);
+                }
+                Ok(None)
+            }
+            Route::Paste(paste) => {
+                if let (Paste::Ghostty(terminal), Some(undo)) = (paste, undo) {
+                    undo.before_screen_post(process, || Backspace::Ghostty(terminal.clone()));
+                }
+                paste.check_pin(process)?;
+                Ok(None)
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -370,39 +417,6 @@ impl Route {
             Self::Field(_) | Self::Terminal(_) => Ok(()),
             Self::Tmux(pane) => pane.check_pin(),
             Self::Paste(paste) => paste.check_pin(process),
-        }
-    }
-
-    /// The last look before text or a Return posts. `press` is absent for a
-    /// target that types once.
-    fn check_focus(
-        &self,
-        process: u32,
-        press: Option<(&Anchoring, Post)>,
-        undo: Option<&DictationUndo>,
-    ) -> Result<Option<LastLook>, DeliveryError> {
-        match self {
-            Self::Field(_) => check_text_field(process, press, undo),
-            Self::Terminal(_) => {
-                if let Some(undo) = undo {
-                    undo.before_screen_post(process, || Backspace::Posted);
-                }
-                check_text_field(process, press, None)
-            }
-            Self::Tmux(pane) => {
-                pane.check_pin()?;
-                if let Some(undo) = undo {
-                    undo.before_tmux_post(process, pane);
-                }
-                Ok(None)
-            }
-            Self::Paste(paste) => {
-                if let (Paste::Ghostty(terminal), Some(undo)) = (paste, undo) {
-                    undo.before_screen_post(process, || Backspace::Ghostty(terminal.clone()));
-                }
-                paste.check_pin(process)?;
-                Ok(None)
-            }
         }
     }
 
@@ -792,9 +806,9 @@ impl TextDelivery for MacOsTextDelivery {
             } => autoreleasepool(|_| {
                 read_caret_with(destination, &mut anchoring.borrow_mut(), observe)
             }),
-            MacOsDeliveryTarget::ApplicationOrClipboard(destination) => {
-                autoreleasepool(|_| caret::read(destination.process).0)
-            }
+            MacOsDeliveryTarget::ApplicationOrClipboard(destination) => autoreleasepool(|_| {
+                caret::read(destination.process, destination.unsettable_selection()).0
+            }),
             MacOsDeliveryTarget::Clipboard => Caret::default(),
         }
     }
@@ -823,7 +837,8 @@ impl TextDelivery for MacOsTextDelivery {
         };
         autoreleasepool(|_| {
             judge(destination, observe())?;
-            let (caret, focus) = caret::read(destination.process);
+            let (caret, focus) =
+                caret::read(destination.process, destination.unsettable_selection());
             let moved = anchoring.borrow_mut().follow_caret(focus)?;
             Ok(moved.then_some(caret))
         })
@@ -881,11 +896,12 @@ fn check_return(
 /// still takes them.
 fn check_text_field(
     process: u32,
+    unsettable: caret::UnsettableSelection,
     press: Option<(&Anchoring, Post)>,
     undo: Option<&DictationUndo>,
 ) -> Result<Option<LastLook>, DeliveryError> {
     let deadline = Instant::now() + FIELD_BUDGET;
-    let focus = caret::read_focus(process, deadline)
+    let focus = caret::read_focus_with(process, unsettable, deadline)
         .and_then(|mut focus| {
             match undo {
                 // xterm.js draws marked text without sending it to the shell.
@@ -920,7 +936,7 @@ fn read_caret_with(
     // An anchored field only updates its expected caret, so it skips the pin
     // check.
     let (caret, focus, pinned) = if matches!(anchoring, Anchoring::Anchored(_)) {
-        let (caret, focus) = caret::read(destination.process);
+        let (caret, focus) = caret::read(destination.process, destination.unsettable_selection());
         (caret, focus, true)
     } else {
         read_in_pin(destination)
@@ -942,7 +958,7 @@ fn read_in_pin(
 ) -> (Caret, Result<caret::Focus, caret::Refusal>, bool) {
     let pinned = || destination.route.check_pin(destination.process).is_ok();
     let before = pinned();
-    let (caret, focus) = caret::read(destination.process);
+    let (caret, focus) = caret::read(destination.process, destination.unsettable_selection());
     (caret, focus, before && pinned())
 }
 
@@ -1050,9 +1066,7 @@ fn guard(
     observe: impl Fn() -> Facts,
 ) -> Result<(), DeliveryError> {
     guard_with(destination, press, should_cancel, observe, |press| {
-        destination
-            .route
-            .check_focus(destination.process, press, destination.undo.as_ref())
+        destination.check_focus(press)
     })
     .inspect_err(|error| {
         if !matches!(error, DeliveryError::Cancelled)
@@ -1082,7 +1096,7 @@ fn guard_with(
     // that reports itself empty, and that is no moved caret. The check waits on the
     // app, so the app is judged again before its refusal counts.
     if let Some((anchoring, post)) = press.as_mut()
-        && let Err(error) = anchoring.check(*post)
+        && let Err(error) = anchoring.check(*post, destination.unsettable_selection())
     {
         judge(destination, observe())?;
         return Err(error);
@@ -1674,6 +1688,30 @@ mod tests {
     }
 
     #[test]
+    fn only_ghosttys_unsettable_selection_counts_as_a_highlight() {
+        for (bundle_id, expected) in [
+            (
+                Some("com.mitchellh.ghostty"),
+                caret::UnsettableSelection::Highlight { fixed_caret: 0 },
+            ),
+            (
+                Some("net.kovidgoyal.kitty"),
+                caret::UnsettableSelection::Editable,
+            ),
+            (None, caret::UnsettableSelection::Editable),
+        ] {
+            let target = InsertionTarget {
+                application: Some(Application {
+                    name: String::new(),
+                    bundle_id: bundle_id.map(str::to_owned),
+                }),
+                ..keys()
+            };
+            assert_eq!(target.unsettable_selection(), expected, "{bundle_id:?}");
+        }
+    }
+
+    #[test]
     fn a_terminal_takes_no_typed_line_break() {
         let terminal = Route::Terminal(None);
 
@@ -1758,7 +1796,7 @@ mod tests {
             DeliveryError::TargetChanged
         ));
         assert!(matches!(
-            anchoring.check(Post::Return),
+            anchoring.check(Post::Return, caret::UnsettableSelection::Editable),
             Err(DeliveryError::TargetUnverified)
         ));
     }
@@ -1927,7 +1965,11 @@ mod tests {
         if secure_input_enabled() {
             return;
         }
-        let result = keys().route.check_focus(std::process::id(), None, None);
+        let target = InsertionTarget {
+            process: std::process::id(),
+            ..keys()
+        };
+        let result = target.check_focus(None);
 
         assert!(matches!(result, Err(DeliveryError::FocusUnreadable)));
     }
