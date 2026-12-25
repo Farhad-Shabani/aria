@@ -43,6 +43,13 @@ struct ModelChoice: Identifiable, Equatable, Sendable {
         if case .local(let endpoint, _) = id { endpoint } else { nil }
     }
 
+    fileprivate var assistantID: Aria_Daemon_V1_AssistantId {
+        switch id {
+        case .commandLine(let assistant, _): assistant
+        case .local: .localModel
+        }
+    }
+
     fileprivate var modelID: String? {
         switch id {
         case .commandLine(_, let model): model
@@ -64,12 +71,8 @@ struct ModelChoice: Identifiable, Equatable, Sendable {
 
     var patch: Aria_Daemon_V1_SettingsPatch {
         var patch = Aria_Daemon_V1_SettingsPatch()
-        switch id {
-        case .commandLine(let assistant, _): patch.assistantID = assistant
-        case .local(let endpoint, _):
-            patch.assistantID = .localModel
-            patch.providerEndpoint = endpoint
-        }
+        patch.assistantID = assistantID
+        if let endpoint { patch.providerEndpoint = endpoint }
         AssistantEdits.setModelID(savedSpelling ?? modelID ?? "", for: patch.assistantID, in: &patch)
         return patch
     }
@@ -138,6 +141,7 @@ struct ModelCatalog: Equatable {
     }
 
     struct Notice: Equatable {
+        let assistantID: Aria_Daemon_V1_AssistantId
         let source: String
         let status: String
     }
@@ -172,10 +176,16 @@ struct ModelCatalog: Equatable {
         for group in groups { append(group) }
     }
 
-    func choices(matching query: String) -> [ModelChoice] {
+    func assistantName(for id: Aria_Daemon_V1_AssistantId) -> String? {
+        groups.first { $0.assistant.id == id }?.assistant.name
+    }
+
+    func choices(matching query: String, assistant: Aria_Daemon_V1_AssistantId? = nil) -> [ModelChoice] {
         let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !terms.isEmpty else { return rows }
-        return rows.filter { choice in terms.allSatisfy(choice.matches) }
+        guard assistant != nil || !terms.isEmpty else { return rows }
+        return rows.filter { choice in
+            (assistant == nil || choice.assistantID == assistant) && terms.allSatisfy(choice.matches)
+        }
     }
 
     private mutating func append(_ group: Group) {
@@ -184,7 +194,7 @@ struct ModelCatalog: Equatable {
             selection?.assistant.map { $0 == assistant.id } ?? (selection != nil && group.isFallbackAssistant)
         let saved = selection?.models[assistant.id] ?? ""
         if let status = assistant.status.modelNotice, assistant.id != .localModel || group.sources.isEmpty {
-            notices.append(Notice(source: assistant.name, status: status))
+            notices.append(Notice(assistantID: assistant.id, source: assistant.name, status: status))
         }
         for source in group.sources {
             let server = source.endpoint
@@ -196,11 +206,11 @@ struct ModelCatalog: Equatable {
             let isConfigured = server == nil || server == selection?.endpoint
             let listed = isConfigured ? (source.aliases[saved] ?? saved) : ""
             if source.hasFailure {
-                notices.append(Notice(source: label, status: "Couldn’t load models"))
+                notices.append(Notice(assistantID: assistant.id, source: label, status: "Couldn’t load models"))
                 if server != nil { continue }
             }
             if server != nil, source.models.isEmpty {
-                notices.append(Notice(source: label, status: "No models"))
+                notices.append(Notice(assistantID: assistant.id, source: label, status: "No models"))
             }
             let start = rows.count
             if server == nil, !assistant.needsModel {

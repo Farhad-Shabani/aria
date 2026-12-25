@@ -51,15 +51,8 @@ struct PaletteModel: Equatable {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
-            matchRows()
-            if listing == .models {
-                modelSaveFailure = nil
-                matchModels()
-            }
-            selectedIndex = restingIndex
-            menuIndex = nil
+            restartSearch()
             dictionaryNotice = nil
-            dropThread()
         }
     }
     /// A running session pins its row first, where the selection starts.
@@ -164,7 +157,10 @@ struct PaletteModel: Equatable {
         if case .entry(let entry) = control.kind { return entry.hint }
         return nil
     }
-    private var catalog: ModelCatalog?
+    private var catalog: ModelCatalog? {
+        didSet { modelSections = catalog.map(PaletteSectionList.models) }
+    }
+    private var modelSections: PaletteSectionList?
     private var modelItems: [PaletteItem] = []
     var catalogVisit: Visit? { listing == .models && page == .commands ? visit : nil }
     private(set) var isLoadingModels = false
@@ -459,6 +455,9 @@ struct PaletteModel: Equatable {
     mutating func receive(_ group: ModelCatalog.Group, from visit: Visit) {
         guard catalogVisit == visit else { return }
         catalog?.receive(group)
+        if section?.assistantID == group.assistant.id {
+            section = .models(group.assistant.id, name: group.assistant.name)
+        }
         refreshModels()
     }
 
@@ -486,9 +485,14 @@ struct PaletteModel: Equatable {
 
     private mutating func matchModels() {
         guard let catalog else { return }
-        modelItems = catalog.choices(matching: query).map { .command(.model($0)) }
-        modelItems += commandSearch.results(in: catalog.notices.map(PaletteCommand.modelNotice)).map(
-            PaletteItem.command)
+        let assistant = section?.assistantID
+        modelItems = catalog.choices(matching: query, assistant: assistant).map {
+            .command(.model($0, showsAssistant: assistant == nil))
+        }
+        let notices = catalog.notices.compactMap { notice in
+            assistant == nil || notice.assistantID == assistant ? PaletteCommand.modelNotice(notice) : nil
+        }
+        modelItems += commandSearch.results(in: notices).map(PaletteItem.command)
     }
 
     /// Lists your dictionary's words, the first selected.
@@ -981,25 +985,40 @@ struct PaletteModel: Equatable {
 
     var sectionList: PaletteSectionList? {
         if listing == .settings { return .settings }
+        if listing == .models { return modelSections }
         return keepsHistory && searchesHistory ? .history : nil
     }
 
     /// Moves to the next section pill, or the previous one, wrapping round
     /// past All. Returns whether the pills could move.
     mutating func cycleSection(by step: Int) -> Bool {
-        guard page == .commands, !isRenaming, let sectionList else { return false }
-        let order: [PaletteSection?] = [nil] + sectionList.sections
-        let index = order.firstIndex(of: section) ?? 0
-        show(section: order[(index + step + order.count) % order.count])
+        guard page == .commands, !isRenaming, let sectionList, !sectionList.sections.isEmpty else { return false }
+        let sections = sectionList.sections
+        let count = sections.count + 1
+        let index = section.flatMap { sections.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        let next = (index + step % count + count) % count
+        show(section: next == 0 ? nil : sections[next - 1])
         return true
     }
 
     /// Keeps the list to one section, or to none.
     mutating func show(section: PaletteSection?) {
         self.section = section
+        if sectionList?.keepsSearch != true, !query.isEmpty {
+            query = ""
+        } else {
+            restartSearch()
+        }
+    }
+
+    private mutating func restartSearch() {
         dropThread()
-        if sectionList?.keepsSearch != true { query = "" }
-        matchRows()
+        if listing == .models {
+            modelSaveFailure = nil
+            matchModels()
+        } else {
+            matchRows()
+        }
         selectedIndex = restingIndex
         menuIndex = nil
     }

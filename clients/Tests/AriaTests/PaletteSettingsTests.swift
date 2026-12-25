@@ -265,10 +265,30 @@ final class PaletteSettingsTests: XCTestCase {
 
     func testTheModelListRemembersItOpenedFromAssistant() async throws {
         var opened: [SettingsPaneRequest.Destination?] = []
-        let (controller, _) = try await openSettings(.stub(), daemon: .init(), openSettings: { opened.append($0) })
+        let (controller, _) = try await openSettings(
+            .stub(), daemon: .with { $0.assistantID = .codex }, openSettings: { opened.append($0) })
+        controller.model.show(section: .settings(.pane(.general)))
         XCTAssertEqual(select("assistant", in: controller)?.action, .listModels)
         controller.chooseSelected()
         XCTAssertEqual(controller.model.listing, .models)
+        XCTAssertNil(controller.model.section)
+        let visit = try XCTUnwrap(controller.model.catalogVisit)
+        controller.model.receive(
+            try ModelCatalog.Group(
+                .with {
+                    $0.assistant.id = .codex
+                    $0.assistant.name = "Codex"
+                    $0.assistant.status = .ready
+                    $0.sources = [.init()]
+                }), from: visit)
+        XCTAssertTrue(controller.model.cycleSection(by: 1))
+        XCTAssertEqual(controller.model.selected?.command?.isChosen, true)
+        controller.chooseSelected()
+        XCTAssertEqual(controller.model.section, .settings(.pane(.general)))
+        XCTAssertEqual(controller.model.selected?.command?.title, "Assistant")
+        controller.chooseSelected()
+        XCTAssertNil(controller.model.section)
+        XCTAssertEqual(controller.model.sectionList?.sections, [])
         controller.escape()
         XCTAssertEqual(controller.model.selected?.command?.title, "Assistant")
         controller.chooseSelected()

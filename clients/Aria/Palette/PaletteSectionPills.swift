@@ -9,7 +9,7 @@ struct PaletteSectionPills: View {
     var body: some View {
         HStack(spacing: 6) {
             pill(nil)
-            ForEach(list.sections, id: \.title) { pill($0) }
+            ForEach(list.sections) { pill($0) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(list.title) Sections")
@@ -22,17 +22,16 @@ struct PaletteSectionPills: View {
             choose(section)
         } label: {
             HStack(spacing: 6) {
-                if let section {
-                    Image(systemName: section.symbol)
+                if let section, let symbol = section.symbol {
+                    Image(systemName: symbol).accessibilityHidden(true)
                     if isSelected, list.namesSelected { Text(section.title).padding(.trailing, 4) }
                 } else {
-                    Text("All")
+                    Text(section?.title ?? "All")
                 }
             }
             .foregroundStyle(isSelected ? AnyShapeStyle(.background) : AnyShapeStyle(PaneInk.onChip))
             .font(.callout)
             .lineLimit(1)
-            .fixedSize()
             .padding(.horizontal, 8)
             .frame(minWidth: 40)
             .frame(height: PaletteBarMetrics.pillHeight)

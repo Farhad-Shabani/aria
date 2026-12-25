@@ -182,14 +182,16 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
     static let chooseAssistantModel = PaletteCommand(
         id: "choose-assistant-model", title: "Choose Assistant Model…", symbol: "sparkles", number: nil, chord: nil,
         keywords: ["model", "models", "provider"], action: .listModels)
-    static func model(_ choice: ModelChoice) -> PaletteCommand {
+    static func model(_ choice: ModelChoice, showsAssistant: Bool) -> PaletteCommand {
         PaletteCommand(
             id: choice.rowID, title: choice.name, symbol: choice.isChosen ? "checkmark" : "sparkles",
-            number: nil, chord: nil, isChosen: choice.isChosen, detail: choice.source, action: .chooseModel(choice))
+            number: nil, chord: nil, isChosen: choice.isChosen,
+            detail: showsAssistant || choice.endpoint != nil ? choice.source : nil, action: .chooseModel(choice))
     }
     static func modelNotice(_ notice: ModelCatalog.Notice) -> PaletteCommand {
         PaletteCommand(
-            id: "model-notice-\(notice.source)", title: notice.source, symbol: "gearshape", number: nil, chord: nil,
+            id: "model-notice-\(notice.assistantID.rawValue)-\(notice.source)", title: notice.source,
+            symbol: "gearshape", number: nil, chord: nil,
             keywords: [notice.status], detail: notice.status, action: .openSettings(.row(.assistant)))
     }
     static let setUp = PaletteCommand(

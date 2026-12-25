@@ -751,7 +751,7 @@
       background: var(--tag); font-size: 12px; color: rgba(var(--ink),.85); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .chip .icon { width: 12px; height: 12px; flex: none; }
     .pills { flex: none; display: flex; align-items: center; gap: 6px; padding: 10px 20px 0; }
-    .pills span { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 22px; border-radius: 99px; font-size: 12px;
+    .pills span { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 40px; padding: 0 8px; height: 22px; border-radius: 99px; font-size: 12px;
       background: var(--tag); color: rgba(var(--ink),.92); }
     .pills span.on { background: rgb(var(--ink)); color: #111214; }
     .pills .icon { width: 14px; height: 14px; }
@@ -834,7 +834,7 @@
   const SECTION_ICONS = ["mic", "waveform", "bubble"];
   // Setting.Section: the pages with settings of their own, then the file.
   const SETTING_ICONS = [...SETTINGS_GROUPS.flat().filter(([, , holds]) => holds !== "list").map(([, symbol]) => symbol), "doc"];
-  const pills = (symbols) => `<div class="pills"><span class="on">All</span>${symbols.map((name) => `<span>${icon(name)}</span>`).join("")}</div>`;
+  const pills = (sections, label = icon) => `<div class="pills"><span class="on">All</span>${sections.map((name) => `<span>${label(name)}</span>`).join("")}</div>`;
   // A dictation row's actions: the order from PaletteActions, the keys from PaletteKey.
   const ROW_ACTIONS = [["Copy", "⌘C"], ["Run Prompt", "⇥"], ["Rename", "⌘E"], ["Delete…", "⌘⌫"], ["Open", "⌘↩"]];
   const QUESTION = "What changed since the last release?";
@@ -906,6 +906,7 @@
     },
     models: () => `
       <div class="search">${icon("search")}<span class="chip">${icon("sparkles")}Model</span><span class="placeholder">Search models or assistants</span></div>
+      ${pills(["Claude Code", "Codex", "Local Provider"], esc)}
       <div class="list">
         ${row("sparkles", "Assistant Default", "Claude Code")}
         ${row("checkmark", "Sonnet", "Claude Code", true)}

@@ -102,7 +102,7 @@ show.
 To change the model for new chats and prompts:
 
 1. Type “model” or “/model” and press **Return**.
-2. Find a model by name or by assistant.
+2. Search by name or click an assistant to see only its models.
 3. Select a model and press **Return**.
 
 <aria-window view="models" label="A checkmark shows the current model, Sonnet from Claude Code"></aria-window>
