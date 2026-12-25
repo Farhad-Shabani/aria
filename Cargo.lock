@@ -374,9 +374,9 @@ dependencies = [
 
 [[package]]
 name = "aria-parakeet"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5df7535666a471e93615af5106f83e040895bce38490871a2858816df86bb1db"
+checksum = "c6622ac58554cf2d48a96705964b07ea25e366916a32195beec781e03dcfc5ea"
 dependencies = [
  "eyre",
  "hound",
@@ -496,10 +496,13 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "libc",
  "memmap2",
  "ort",
+ "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokenizers",
