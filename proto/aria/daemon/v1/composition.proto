@@ -1,0 +1,69 @@
+// Copyright 2026 Farhad Shabani
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package aria.daemon.v1;
+
+// Served to Aria's Mac input method, which holds dictated words in the
+// focused field as marked text until the daemon keeps or removes them.
+service InputMethodService {
+  // Takes commands while the stream stays open. One input method attaches at
+  // a time, and a newer one ends the earlier stream. The input method runs
+  // commands in order and answers each one. When the stream ends, it keeps
+  // any words it still holds.
+  //
+  // Failures end the stream with an RpcError:
+  //   SHUTTING_DOWN - the daemon is stopping
+  rpc Attach(stream AttachInputMethodRequest) returns (stream AttachInputMethodResponse);
+}
+
+// The answer to one command.
+message AttachInputMethodRequest {
+  // The `id` of the command it answers.
+  uint64 command_id = 1;
+  CompositionOutcome outcome = 2;
+}
+
+message AttachInputMethodResponse {
+  // Never repeats on one daemon.
+  uint64 id = 1;
+  oneof command {
+    ComposeText compose = 2;
+    EndComposition end = 3;
+  }
+}
+
+// Replaces the marked text with `text`, or marks the first text at the caret.
+message ComposeText {
+  // Names one dictation's marked text. Never repeats on one daemon.
+  uint64 composition_id = 1;
+  // The app that must be in front.
+  uint32 process_id = 2;
+  // Everything dictated so far. Never empty, and holds no control characters.
+  string text = 3;
+}
+
+message EndComposition {
+  uint64 composition_id = 1;
+  CompositionEnd end = 2;
+}
+
+enum CompositionEnd {
+  // Read as KEEP.
+  COMPOSITION_END_UNSPECIFIED = 0;
+  COMPOSITION_END_KEEP = 1;
+  COMPOSITION_END_REMOVE = 2;
+}
+
+enum CompositionOutcome {
+  // Read as UNCONFIRMED.
+  COMPOSITION_OUTCOME_UNSPECIFIED = 0;
+  // The field shows the result.
+  COMPOSITION_OUTCOME_APPLIED = 1;
+  // The command was not carried out. Words already in the field stay, and may
+  // no longer be marked. A KEEP is refused when they no longer were.
+  COMPOSITION_OUTCOME_REFUSED = 2;
+  // The command was sent, but the field didn't show the result in time.
+  COMPOSITION_OUTCOME_UNCONFIRMED = 3;
+}

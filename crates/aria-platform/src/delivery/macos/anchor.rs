@@ -11,11 +11,13 @@
 //!
 //! Undo can put the caret back where typing began before Aria sees it move.
 //! Only a field whose selection Accessibility cannot set, such as a terminal,
-//! can keep typing at that offset without proof the caret moved.
+//! or one that just took marked text, can keep typing at that offset without
+//! proof the caret moved.
 //!
 //! The closing space types last, before a word already after the caret:
-//! "open src" streamed before `notes` → `open src notes`. Outside a
-//! terminal, it needs the caret at its expected offset with nothing selected.
+//! "open src" streamed before `notes` → `open src notes`. Outside a terminal
+//! or marked text, it needs the caret at its expected offset with nothing
+//! selected.
 
 use std::cell::Cell;
 use std::sync::{Mutex, OnceLock};
@@ -221,6 +223,23 @@ impl Anchoring {
         }
     }
 
+    pub(super) fn after_composing(&mut self, text: &str) {
+        if let Self::Anchored(anchor) = self {
+            anchor.watch = None;
+            if let Some(track) = &mut anchor.caret {
+                track.after_composing(text);
+            }
+        }
+    }
+
+    /// The words were marked until just now, which places the caret better
+    /// than the one Accessibility shows. Only the field is checked.
+    pub(super) fn caret_follows_composition(&mut self) {
+        if let Self::Anchored(anchor) = self {
+            anchor.caret = None;
+        }
+    }
+
     pub(super) fn insertion_pending(&mut self) -> bool {
         match self {
             Self::Anchored(anchor) => anchor.watch.as_mut().is_some_and(Watch::poll_pending),
@@ -234,6 +253,7 @@ impl Anchoring {
             watch,
             ..
         }) = self
+            && track.tracking != Tracking::Composed
         {
             track.after_closing_space(space);
             if let Some(watch) = watch {
@@ -390,6 +410,10 @@ enum Tracking {
     Caret,
     /// The field reports a fixed caret and cannot set its selection.
     Field,
+    /// VS Code's Accessibility caret can stay put as marked text lands. The
+    /// next segment starts from the caret it finds then. A Return still needs
+    /// the caret after the words.
+    Composed,
 }
 
 impl CaretTrack {
@@ -430,7 +454,20 @@ impl CaretTrack {
             // The caller follows CaretMoved, which could submit a draft after Undo.
             return DeliveryError::TargetUnverified;
         }
-        caret_moved("caret short of the typed text")
+        self.moved_error("caret short of the typed text")
+    }
+
+    fn ending_before(&self, insertion: Post) -> Option<&str> {
+        let goes_anywhere = insertion == Post::Segment && self.tracking == Tracking::Composed;
+        self.ending.as_deref().filter(|_| !goes_anywhere)
+    }
+
+    fn moved_error(&self, reason: &'static str) -> DeliveryError {
+        if self.tracking == Tracking::Composed {
+            // The caller follows CaretMoved, which could submit an older draft.
+            return DeliveryError::TargetUnverified;
+        }
+        caret_moved(reason)
     }
 
     fn settle(&mut self, settled: Settled, insertion: Post) -> Result<(), DeliveryError> {
@@ -445,7 +482,7 @@ impl CaretTrack {
             Settled::Short(caret) | Settled::Unsettable(caret) => {
                 return Err(self.short_error(caret));
             }
-            Settled::Moved(reason) => return Err(caret_moved(reason)),
+            Settled::Moved(reason) => return Err(self.moved_error(reason)),
             Settled::Selected => return Err(text_selected()),
             Settled::Left => return Err(target_changed("another element took focus")),
             Settled::Unknown(reason) if insertion == Post::ClosingSpace => {
@@ -501,9 +538,15 @@ impl CaretTrack {
         let first_check = match self.tracking {
             Tracking::Untested(_) => FirstCheck::EndsUnsettable,
             Tracking::Caret => FirstCheck::KeepsPolling,
-            Tracking::Field => return None,
+            Tracking::Field | Tracking::Composed => return None,
         };
         Some((self.expected, ending, first_check))
+    }
+
+    fn after_composing(&mut self, text: &str) {
+        self.expected = advanced(self.expected, text);
+        self.ending = Some(ending_after(self.ending.as_deref(), text));
+        self.tracking = Tracking::Composed;
     }
 
     /// A lone space would match any caret after a space, so it extends the
@@ -550,13 +593,19 @@ impl Anchor {
     /// failed is tracked from the first caret it shows.
     fn follow(&mut self, caret: cf::Index) {
         match &mut self.caret {
-            Some(track) if track.ending.is_some() => track.landed(caret),
+            Some(track) if track.ending.is_some() && track.tracking != Tracking::Composed => {
+                track.landed(caret);
+            }
             Some(_) | None => self.caret = Some(CaretTrack::new(caret)),
         }
     }
 
     fn after_typing(&mut self, text: &str, observation: Observation) {
-        let Some(track) = &mut self.caret else {
+        let Some(track) = self
+            .caret
+            .as_mut()
+            .filter(|track| track.tracking != Tracking::Composed)
+        else {
             return;
         };
         let Some((expected, ending, first_check)) = track.after_typing(text) else {
@@ -593,13 +642,11 @@ impl Anchor {
     }
 
     fn check_position(&mut self, insertion: Post, deadline: Instant) -> Result<(), DeliveryError> {
-        let Some(
-            track @ CaretTrack {
-                ending: Some(ending),
-                ..
-            },
-        ) = &self.caret
-        else {
+        let tracked = self
+            .caret
+            .as_ref()
+            .and_then(|track| Some((track, track.ending_before(insertion)?)));
+        let Some((track, ending)) = tracked else {
             return match self.holds_focus(deadline) {
                 Ok(false) => Err(target_changed("another element took focus")),
                 Ok(true) | Err(_) => Ok(()),
@@ -671,7 +718,7 @@ impl Anchor {
         let selection = focus
             .selection()
             .ok_or_else(|| target_changed("the field stopped showing its caret"))?;
-        let Some(ending) = &track.ending else {
+        let Some(ending) = track.ending_before(insertion) else {
             return Ok(Some(selection.loc));
         };
         let tracks_field = track.tracking == Tracking::Field;
@@ -702,22 +749,24 @@ impl Anchor {
             }
             Verdict::Left => Err(target_changed("another element took focus")),
             Verdict::Behind(caret) => Err(track.short_error(caret)),
-            Verdict::Moved(reason) => Err(caret_moved(reason)),
+            Verdict::Moved(reason) => Err(track.moved_error(reason)),
             Verdict::Selected => Err(text_selected()),
         }
     }
 
     /// Whether a post may replace `selection`. Before any text, only the one
     /// the person chose. After it, the caret rule decides: it allows only an
-    /// inline completion, or a terminal's highlight.
+    /// inline completion, or a terminal's highlight. After marked text, none.
     fn may_type_over(&self, selection: cf::Range, insertion: Post) -> bool {
         if insertion == Post::ClosingSpace {
             return false;
         }
         match &self.caret {
             Some(CaretTrack {
-                ending: Some(_), ..
-            }) => true,
+                ending: Some(_),
+                tracking,
+                ..
+            }) => *tracking != Tracking::Composed,
             Some(CaretTrack { ending: None, .. }) | None => self.chosen.get() == Some(selection),
         }
     }
@@ -1820,6 +1869,36 @@ mod tests {
         track.ending = Some("hello".to_owned());
         anchor.refresh(&focus(1, caret(7)));
         assert_eq!(anchor.caret.map(|track| track.expected), Some(3));
+    }
+
+    #[test]
+    fn after_marked_text_words_go_where_the_caret_is_but_a_return_needs_it_after_them() {
+        // The caret still shows where the marked text began.
+        let mut anchoring = Anchoring::Anchored(anchor_with(CaretTrack::new(4)));
+        let look = |anchoring: &Anchoring, at, post| {
+            anchoring.look(Ok(focus(1, caret(at))), post, Instant::now())
+        };
+        anchoring.after_composing("hello");
+        anchoring.after_typing("hello", Observation::Background(FocusLoss::Recheck));
+
+        assert!(matches!(
+            look(&anchoring, 4, Post::Segment),
+            Ok(Some(LastLook::Caret(4)))
+        ));
+        for elsewhere in [4, 30] {
+            assert!(matches!(
+                look(&anchoring, elsewhere, Post::Return),
+                Err(DeliveryError::TargetUnverified)
+            ));
+        }
+        assert!(look(&anchoring, 9, Post::Return).is_ok());
+
+        anchoring.after_composing(" ");
+        anchoring.after_closing_space(" ");
+        assert!(look(&anchoring, 10, Post::Return).is_ok());
+
+        anchoring.caret_follows_composition();
+        assert!(look(&anchoring, 4, Post::Return).is_ok());
     }
 
     #[test]

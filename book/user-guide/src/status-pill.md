@@ -43,7 +43,7 @@ in **Settings → General**.
 | <aria-pill state="return-dropped" words="12"></aria-pill> | Typed your words, but couldn't press **Return**. |
 | <aria-pill state="canceled"></aria-pill> | You canceled the dictation. |
 | <aria-pill state="undone"></aria-pill> | You [held **Esc**](./macos.md#cancel-with-esc) and removed what Aria typed. |
-| <aria-pill state="undo-refused"></aria-pill> | You held **Esc**, but Aria couldn't remove the text. |
+| <aria-pill state="undo-refused"></aria-pill> | You held **Esc**, but Aria may not have removed all the text. |
 | <aria-pill state="no-speech"></aria-pill> | Aria didn't hear any speech. |
 
 ## When you ask

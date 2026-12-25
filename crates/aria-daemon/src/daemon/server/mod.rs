@@ -30,6 +30,8 @@ use super::dictation::DictationActor;
 use super::host::DaemonLifetime;
 use super::hotkey::HotkeyTrigger;
 use super::memory::MemoryBacklog;
+#[cfg(target_os = "macos")]
+use super::service::InputMethodRpc;
 use super::service::{
     ChatRpc, DaemonRpc, DictationRpc, EventsService, HistoryRpc, HistoryWorker, HotkeyRpc,
     MicrophoneRpc, PairingAdminRpc, SettingsRpc, SpeakerRpc, SpeechRpc, SystemTranscriptionRpc,
@@ -295,6 +297,8 @@ pub(super) struct Services {
     pub(super) system_transcription: SystemTranscriptionRpc,
     pub(super) settings: SettingsRpc,
     pub(super) hotkey: HotkeyRpc,
+    #[cfg(target_os = "macos")]
+    pub(super) input_method: InputMethodRpc,
     pub(super) daemon: DaemonRpc,
     pub(super) vocabulary: VocabularyRpc,
     pub(super) speaker: SpeakerRpc,
@@ -334,6 +338,11 @@ async fn build_router(
         .await;
     health_reporter
         .set_serving::<wire::daemon_service_server::DaemonServiceServer<DaemonRpc>>()
+        .await;
+    #[cfg(target_os = "macos")]
+    health_reporter
+        .set_serving::<wire::input_method_service_server::InputMethodServiceServer<InputMethodRpc>>(
+        )
         .await;
     health_reporter
         .set_serving::<wire::speaker_service_server::SpeakerServiceServer<SpeakerRpc>>()
@@ -416,6 +425,10 @@ async fn build_router(
         .add_service(health)
         .add_service(reflection_v1)
         .add_service(reflection_v1alpha);
+    #[cfg(target_os = "macos")]
+    let router = router.add_service(
+        wire::input_method_service_server::InputMethodServiceServer::new(services.input_method),
+    );
     Ok(router)
 }
 

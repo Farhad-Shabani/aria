@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use aria_platform::delivery::{DictationUndo, OutputMode, UndoOutcome};
+use aria_platform::delivery::{Deselect, DictationUndo, OutputMode, UndoOutcome};
 
 use super::{
     DictationEventEmitter, DictationSettings, DictationStage, EscapeRule, ExecutionControl,
@@ -14,6 +14,8 @@ pub(super) struct UndoTracker {
     // Fast-paths idle input tap events without locking the slot.
     active: AtomicBool,
     current: Mutex<Option<Arc<Undo>>>,
+    // Outlives its press: the person can come back to the field much later.
+    deselect: Arc<Mutex<Option<Deselect>>>,
 }
 
 impl UndoTracker {
@@ -39,6 +41,7 @@ impl UndoTracker {
                     insertion: DictationUndo::default(),
                     inserted: AtomicBool::new(false),
                     stage: Mutex::new(Stage::Typing),
+                    deselect: Arc::clone(&self.deselect),
                 })
             });
             *current = Some(Arc::clone(undo));
@@ -64,6 +67,17 @@ impl UndoTracker {
         }
         current.clone()
     }
+
+    // A press that stops the current recording must preserve its undo.
+    pub(super) fn cut_short(&self) {
+        if let Some(undo) = self.current() {
+            undo.interrupt();
+        }
+    }
+
+    pub(super) fn take_deselect(&self) -> Option<Deselect> {
+        lock(&self.deselect).take()
+    }
 }
 
 pub struct Undo {
@@ -73,6 +87,7 @@ pub struct Undo {
     // An editor can accept words even when it can't verify them for removal.
     inserted: AtomicBool,
     stage: Mutex<Stage>,
+    deselect: Arc<Mutex<Option<Deselect>>>,
 }
 
 impl std::fmt::Debug for Undo {
@@ -132,16 +147,20 @@ impl Undo {
     }
 
     pub fn discard(&self) {
-        *lock(&self.stage) = Stage::Spent;
+        // The input tap stops asking a spent undo, so the words must be kept
+        // before a key can pass.
         self.insertion.discard();
+        *lock(&self.stage) = Stage::Spent;
     }
 
     pub fn interrupt(&self) {
         let mut stage = lock(&self.stage);
-        if !matches!(*stage, Stage::Typing | Stage::TypingInvalidated) {
-            *stage = Stage::Spent;
-            self.insertion.discard();
+        match *stage {
+            Stage::Typing | Stage::TypingInvalidated => return,
+            Stage::Pending => {}
+            _ => *stage = Stage::Spent,
         }
+        self.insertion.discard();
     }
 
     pub fn edited(&self) {
@@ -150,6 +169,12 @@ impl Undo {
         match *stage {
             Stage::Typing | Stage::TypingInvalidated => *stage = Stage::TypingInvalidated,
             _ => *stage = Stage::Spent,
+        }
+    }
+
+    pub fn before_passing(&self) {
+        if self.insertion.before_passing() {
+            self.edited();
         }
     }
 
@@ -180,9 +205,14 @@ impl Undo {
     fn remove(&self, Report { id, events }: Report) {
         let outcome = self.insertion.undo();
         self.discard();
+        let gate = Weak::clone(&self.gate);
+        self.insertion
+            .deselect_on_refocus(&mut lock(&self.deselect), move || {
+                gate.upgrade()?.admit_undo()
+            });
         events.emit(match outcome {
             UndoOutcome::Removed => DictationStage::Undone { id },
-            UndoOutcome::Refused => DictationStage::UndoRefused { id },
+            UndoOutcome::Unconfirmed | UndoOutcome::Refused => DictationStage::UndoRefused { id },
         });
     }
 
@@ -254,6 +284,12 @@ mod tests {
         (control, claim)
     }
 
+    fn draft(undo: &Undo) -> Arc<Mutex<String>> {
+        let field = Arc::new(Mutex::new("Draft: words".to_owned()));
+        undo.insertion.record_test_insertion(field.clone(), "words");
+        field
+    }
+
     #[test]
     fn releasing_escape_before_the_threshold_keeps_the_words() {
         let tracker = UndoTracker::default();
@@ -261,8 +297,7 @@ mod tests {
         let (control, _claim) = start(&tracker, &gate, EscapeRule::Cancels, OutputMode::Insert);
         let dictation = ActiveDictation::new(control);
         let undo = tracker.current().unwrap();
-        let field = Arc::new(Mutex::new("Draft: words".to_owned()));
-        undo.insertion.record_test_insertion(field.clone(), "words");
+        let field = draft(&undo);
         undo.inserted();
         assert!(dictation.take_escape());
         assert!(dictation.is_ending());
@@ -307,6 +342,27 @@ mod tests {
             assert_eq!(stages.try_recv().ok(), expected);
             assert!(tracker.current().is_none());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_finished_undo_still_holds_keys_until_its_words_are_kept() {
+        let input_method = aria_platform::delivery::InputMethod::default();
+        let attachment = input_method.attach();
+        attachment.set_holds_keys(true);
+        let tracker = UndoTracker::default();
+        let gate = Gate::new();
+        let (_control, _claim) = start(&tracker, &gate, EscapeRule::Cancels, OutputMode::Insert);
+        let undo = tracker.current().unwrap();
+        undo.insertion.mark_test_words(&input_method);
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| undo.discard());
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(tracker.current().is_some(), "a key passed over marked text");
+            drop(attachment);
+        });
+        assert!(tracker.current().is_none());
     }
 
     fn outcomes() -> (
@@ -399,8 +455,7 @@ mod tests {
         let tracker = UndoTracker::default();
         let (control, claim) = start(&tracker, &gate, EscapeRule::Cancels, OutputMode::Insert);
         let undo = tracker.current().unwrap();
-        let field = Arc::new(Mutex::new("Draft: words".to_owned()));
-        undo.insertion.record_test_insertion(field.clone(), "words");
+        let field = draft(&undo);
         assert!(ActiveDictation::new(control).take_escape());
         undo.inserted();
         undo.cancelled(RecordingId(1), &DictationEventEmitter::unsubscribed());
@@ -409,5 +464,59 @@ mod tests {
         assert!(undo.request_undo().is_none());
         assert!(tracker.current().is_none());
         assert_eq!(&*lock(&field), "Draft: words");
+    }
+
+    #[test]
+    fn a_new_press_refuses_a_pending_undo_even_if_the_post_finishes_later() {
+        for posted in [false, true] {
+            let gate = Gate::new();
+            let tracker = UndoTracker::default();
+            let (control, _claim) = start(&tracker, &gate, EscapeRule::Cancels, OutputMode::Insert);
+            let undo = tracker.current().unwrap();
+            let field = draft(&undo);
+            if posted {
+                undo.inserted();
+            }
+            assert!(ActiveDictation::new(control).take_escape());
+            assert!(undo.request_undo().is_none());
+            tracker.cut_short();
+            if !posted {
+                undo.inserted();
+            }
+            let (events, stages) = outcomes();
+            undo.cancelled(RecordingId(3), &events);
+            assert_eq!(&*lock(&field), "Draft: words");
+            assert_eq!(
+                stages.try_recv().unwrap(),
+                DictationStage::UndoRefused { id: RecordingId(3) }
+            );
+            assert!(stages.try_recv().is_err());
+            assert!(tracker.current().is_none());
+        }
+    }
+
+    #[test]
+    fn a_new_press_cuts_a_removal_short_but_never_a_running_dictation() {
+        let gate = Gate::new();
+        let tracker = UndoTracker::default();
+        let (control, claim) = start(&tracker, &gate, EscapeRule::Cancels, OutputMode::Insert);
+        let undo = tracker.current().unwrap();
+        let field = draft(&undo);
+        undo.inserted();
+        tracker.cut_short();
+        assert!(tracker.current().is_some(), "a stop press keeps undo");
+
+        assert!(ActiveDictation::new(control).take_escape());
+        let (events, stages) = outcomes();
+        undo.cancelled(RecordingId(3), &events);
+        drop(claim);
+        let removal = undo.request_undo().unwrap();
+        tracker.cut_short();
+        removal.run();
+        assert_eq!(&*lock(&field), "Draft: words");
+        assert_eq!(
+            stages.try_recv().unwrap(),
+            DictationStage::UndoRefused { id: RecordingId(3) }
+        );
     }
 }

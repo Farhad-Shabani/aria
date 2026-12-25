@@ -167,6 +167,7 @@ impl KeyRouter {
             TapNotice::EscapeHeld => self.runtime.request_undo(),
             TapNotice::Reset => self.runtime.discard_undo(),
             TapNotice::Edit => self.runtime.edited_during_undo(),
+            TapNotice::Passing => self.runtime.input_passing(),
             TapNotice::EscapeReleased | TapNotice::Other => self.runtime.interrupt_undo(),
         }
     }

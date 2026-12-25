@@ -17,6 +17,9 @@ Aria asks for these permissions as you set up and use it.
 Before macOS 27, **Device Control and Data Access** is called **Accessibility**.
 macOS asks for **Automation** the first time you dictate into Ghostty or tmux.
 
+If you have VS Code, macOS may ask to let Aria enable an input source. Click
+**Allow** to [remove dictated words](./macos.md#cancel-with-esc) there.
+
 Setup shows the permission it's waiting for. It continues once you turn on
 **Aria** in System Settings.
 

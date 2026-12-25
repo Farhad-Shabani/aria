@@ -23,6 +23,10 @@ use aria_kit::audio::{
 use aria_kit::synthesis::{
     SpeakingRate, SpeakingRateError, SpeechText, SpeechTextError, Voice, VoiceError,
 };
+#[cfg(target_os = "macos")]
+use aria_platform::delivery::{
+    CompositionAction, CompositionEnd, CompositionOutcome, InputMethodCommand,
+};
 use aria_platform::delivery::{OutputMode, Placement, Rect};
 use aria_platform::hotkey::{AriaKey, Combo, HotkeyState};
 use aria_settings::config::AssistantId;
@@ -3755,6 +3759,45 @@ impl From<PhoneCommand> for wire::PhoneMicrophoneCommand {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl From<InputMethodCommand> for wire::AttachInputMethodResponse {
+    fn from(command: InputMethodCommand) -> Self {
+        use wire::attach_input_method_response::Command;
+        Self {
+            id: command.id,
+            command: Some(match command.action {
+                CompositionAction::Compose {
+                    composition,
+                    process,
+                    text,
+                } => Command::Compose(wire::ComposeText {
+                    composition_id: composition,
+                    process_id: process,
+                    text,
+                }),
+                CompositionAction::End { composition, end } => Command::End(wire::EndComposition {
+                    composition_id: composition,
+                    end: match end {
+                        CompositionEnd::Keep => wire::CompositionEnd::Keep,
+                        CompositionEnd::Remove => wire::CompositionEnd::Remove,
+                    } as i32,
+                }),
+            }),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn composition_outcome(answer: &wire::AttachInputMethodRequest) -> CompositionOutcome {
+    match answer.outcome() {
+        wire::CompositionOutcome::Applied => CompositionOutcome::Applied,
+        wire::CompositionOutcome::Refused => CompositionOutcome::Refused,
+        wire::CompositionOutcome::Unconfirmed | wire::CompositionOutcome::Unspecified => {
+            CompositionOutcome::Unconfirmed
+        }
+    }
+}
+
 impl From<&SettingsSnapshot> for wire::SettingsSnapshot {
     fn from(snapshot: &SettingsSnapshot) -> Self {
         Self {
@@ -4682,6 +4725,50 @@ mod tests {
     use aria_voice::dictation::DictationError;
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_input_method_is_told_to_keep_or_remove_and_only_a_clear_answer_counts() {
+        use wire::attach_input_method_response::Command;
+
+        for (end, sent) in [
+            (CompositionEnd::Keep, wire::CompositionEnd::Keep),
+            (CompositionEnd::Remove, wire::CompositionEnd::Remove),
+        ] {
+            let action = CompositionAction::End {
+                composition: 7,
+                end,
+            };
+            let command =
+                wire::AttachInputMethodResponse::from(InputMethodCommand { id: 1, action });
+            let Some(Command::End(ended)) = command.command else {
+                panic!("not an end: {command:?}");
+            };
+            assert_eq!((ended.composition_id, ended.end()), (7, sent));
+        }
+
+        for (outcome, read) in [
+            (
+                wire::CompositionOutcome::Applied as i32,
+                CompositionOutcome::Applied,
+            ),
+            (
+                wire::CompositionOutcome::Refused as i32,
+                CompositionOutcome::Refused,
+            ),
+            (
+                wire::CompositionOutcome::Unspecified as i32,
+                CompositionOutcome::Unconfirmed,
+            ),
+            (99, CompositionOutcome::Unconfirmed),
+        ] {
+            let answer = wire::AttachInputMethodRequest {
+                command_id: 1,
+                outcome,
+            };
+            assert_eq!(composition_outcome(&answer), read);
+        }
+    }
 
     #[test]
     fn recording_and_continued_tell_the_client_its_quiet_limit() {

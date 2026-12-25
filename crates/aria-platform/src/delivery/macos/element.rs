@@ -230,10 +230,23 @@ pub(super) fn is_selection_settable(
         .map_err(|_| "selection settability unreadable")
 }
 
-pub(super) fn can_replace_selection(field: &ax::UiElement, deadline: Instant) -> bool {
-    is_selection_settable(field, deadline) == Ok(true)
-        && limit(field, deadline).is_ok()
-        && field.is_settable(ax::attr::selected_text()) == Ok(true)
+pub(super) fn is_selected_text_settable(
+    field: &ax::UiElement,
+    deadline: Instant,
+) -> Result<bool, &'static str> {
+    limit(field, deadline)?;
+    field
+        .is_settable(ax::attr::selected_text())
+        .map_err(|_| "selected text settability unreadable")
+}
+
+pub(super) fn text(element: &ax::UiElement, deadline: Instant) -> Result<String, &'static str> {
+    limit(element, deadline)?;
+    element
+        .attr_value(ax::attr::value())
+        .ok()
+        .and_then(|value| value.try_as_string().map(|text| text.to_string()))
+        .ok_or("text unreadable")
 }
 
 /// The field's length in UTF-16 units.

@@ -187,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ghost.start(events: events)
         events.start()
         offerSetup()
+        Task { await InputMethodInstaller.install() }
     }
 
     private func offerSetup() {

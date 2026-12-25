@@ -312,6 +312,17 @@ impl<'a> TapState<'a> {
         }
     }
 
+    /// Aria's own keys never wait: the thread posting them has already kept
+    /// the words before them.
+    fn before_passing(&self, event_type: CGEventType, source: i64, taken: Taken) {
+        if event_type == CGEventType::KeyDown
+            && taken == Taken::No
+            && source != i64::from(std::process::id())
+        {
+            (self.observe)(TapNotice::Passing);
+        }
+    }
+
     fn feed(&self, event: KeyEvent) {
         let press = self.detector.borrow_mut().handle(event, Instant::now());
         self.presses.borrow_mut().extend(press);
@@ -851,6 +862,7 @@ unsafe extern "C-unwind" fn listener_callback(
         }
         CGEventType::LeftMouseDown | CGEventType::RightMouseDown | CGEventType::OtherMouseDown => {
             (state.observe)(TapNotice::Other);
+            (state.observe)(TapNotice::Passing);
             state.feed(KeyEvent::MouseDown);
         }
         _ => {}
@@ -888,10 +900,10 @@ unsafe extern "C-unwind" fn blocker_callback(
                 GLOBE_KEY_CODE if state.key == AriaKey::Fn => Taken::KeepingPress,
                 _ => state.handle(event_type, event),
             };
-            let synthetic =
-                CGEvent::integer_value_field(Some(event), CGEventField::EventSourceUnixProcessID)
-                    != 0;
-            if event_type == CGEventType::KeyDown && voids_the_press(key_code, synthetic, taken) {
+            let source =
+                CGEvent::integer_value_field(Some(event), CGEventField::EventSourceUnixProcessID);
+            state.before_passing(event_type, source, taken);
+            if event_type == CGEventType::KeyDown && voids_the_press(key_code, source != 0, taken) {
                 state.feed(KeyEvent::KeyDown);
             }
             if taken != Taken::No {
@@ -1125,6 +1137,24 @@ mod tests {
             CGEventType::KeyUp
         };
         state.handle(event_type, &event) != Taken::No
+    }
+
+    #[test]
+    fn only_a_key_that_reaches_the_app_from_elsewhere_waits() {
+        let notices = RefCell::new(Vec::new());
+        let take = |_| Taken::No;
+        let observe = |notice| notices.borrow_mut().push(notice);
+        let state = TapState::new(AriaKey::Fn, &take, &observe);
+        let own = i64::from(std::process::id());
+
+        state.before_passing(CGEventType::KeyDown, own, Taken::No);
+        state.before_passing(CGEventType::KeyUp, 0, Taken::No);
+        state.before_passing(CGEventType::KeyDown, 0, Taken::VoidingPress);
+        assert!(notices.borrow().is_empty());
+
+        state.before_passing(CGEventType::KeyDown, 0, Taken::No);
+        state.before_passing(CGEventType::KeyDown, own + 1, Taken::No);
+        assert_eq!(*notices.borrow(), [TapNotice::Passing, TapNotice::Passing]);
     }
 
     #[test]

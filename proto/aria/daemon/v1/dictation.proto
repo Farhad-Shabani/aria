@@ -267,7 +267,8 @@ enum DictationStage {
   // After CANCELLED, subscribers get one undo result if the press typed
   // words. UNDONE means Aria removed the entire insertion.
   DICTATION_STAGE_UNDONE = 15;
-  // Aria couldn't safely undo the insertion after CANCELLED and left it in place.
+  // After CANCELLED, Aria couldn't confirm full removal. Some or all of the
+  // text may already be gone.
   DICTATION_STAGE_UNDO_REFUSED = 16;
 }
 

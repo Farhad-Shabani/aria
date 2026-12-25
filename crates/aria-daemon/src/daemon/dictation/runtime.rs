@@ -344,6 +344,12 @@ impl DictationRuntime {
         }
     }
 
+    pub(in crate::daemon) fn input_passing(&self) {
+        if let Some(undo) = self.active_undo() {
+            undo.before_passing();
+        }
+    }
+
     pub(in crate::daemon) fn interrupt_undo(&self) {
         if let Some(undo) = self.active_undo() {
             undo.interrupt();
@@ -353,6 +359,17 @@ impl DictationRuntime {
     pub(in crate::daemon) async fn drain_undo(&self) {
         self.undo_removals.close();
         self.undo_removals.wait().await;
+        let deselect = self
+            .ready()
+            .and_then(|ready| ready.coordinator.take_deselect());
+        if let Some(deselect) = deselect
+            && let Err(error) = tokio::task::spawn_blocking(move || {
+                let _ended = deselect;
+            })
+            .await
+        {
+            tracing::warn!(%error, "could not stop the undo selection wait");
+        }
     }
 
     /// Ends the named recording and lets it finish transcribing. Returns false

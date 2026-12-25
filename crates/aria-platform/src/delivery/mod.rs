@@ -25,11 +25,14 @@ pub use linux::LinuxTextDelivery as PlatformTextDelivery;
 #[cfg(target_os = "macos")]
 pub use macos::Destination;
 #[cfg(target_os = "macos")]
-pub use macos::DictationUndo;
-#[cfg(target_os = "macos")]
 pub use macos::MacOsTextDelivery as PlatformTextDelivery;
+#[cfg(target_os = "macos")]
+pub use macos::{
+    CompositionAction, CompositionEnd, CompositionOutcome, Deselect, DictationUndo, InputMethod,
+    InputMethodAttachment, InputMethodCommand,
+};
 #[cfg(not(target_os = "macos"))]
-pub use no_undo::DictationUndo;
+pub use no_undo::{Deselect, DictationUndo};
 
 #[cfg(not(any(target_os = "ios", target_os = "linux", target_os = "macos")))]
 compile_error!("no text-delivery adapter exists for this target");
@@ -38,6 +41,8 @@ compile_error!("no text-delivery adapter exists for this target");
 pub struct DeliveryFactory {
     #[cfg(target_os = "linux")]
     session: linux::Session,
+    #[cfg(target_os = "macos")]
+    input_method: InputMethod,
 }
 
 impl DeliveryFactory {
@@ -45,7 +50,14 @@ impl DeliveryFactory {
         Self {
             #[cfg(target_os = "linux")]
             session: linux::Session::detect(_home),
+            #[cfg(target_os = "macos")]
+            input_method: InputMethod::default(),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn input_method(&self) -> &InputMethod {
+        &self.input_method
     }
 
     pub fn create(&self, timeout: Duration) -> Result<PlatformTextDelivery, DeliveryError> {
@@ -53,7 +65,11 @@ impl DeliveryFactory {
         {
             self.session.create(timeout)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            PlatformTextDelivery::new(timeout, self.input_method.clone())
+        }
+        #[cfg(target_os = "ios")]
         {
             PlatformTextDelivery::new(timeout)
         }
@@ -106,6 +122,9 @@ pub enum DeliveryOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UndoOutcome {
     Removed,
+    /// Some or all of the text can be gone.
+    Unconfirmed,
+    /// Aria didn't delete any text.
     Refused,
 }
 
@@ -195,7 +214,8 @@ pub trait TextDelivery: Send + Sync + 'static {
     /// Types the closing space: "open src" streamed before `notes` →
     /// `open src notes`. Refuses unless the caret sits right after the typed
     /// text with nothing selected. A field that can't set its selection, as
-    /// a terminal's, takes it where a segment would type.
+    /// a terminal's, takes it where a segment would type. Marked text takes it
+    /// without that check.
     fn deliver_closing_space(
         &self,
         prepared: &Self::Prepared,

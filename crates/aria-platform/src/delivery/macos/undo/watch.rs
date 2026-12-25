@@ -9,7 +9,8 @@ use objc2::rc::autoreleasepool;
 
 use super::{DictationUndo, UndoState, element};
 
-const START_BUDGET: Duration = Duration::from_millis(100);
+// Electron can take over 150 ms to register the first observer.
+pub(super) const START_BUDGET: Duration = Duration::from_millis(500);
 
 pub(super) struct Watch {
     #[cfg(not(test))]
@@ -18,7 +19,7 @@ pub(super) struct Watch {
     port: Option<mach::Port>,
 }
 
-// Each observer runs on its own thread, so AX never needs a pointer into Rust.
+// Each `Watch` runs on its own thread, so AX never needs a pointer into Rust.
 thread_local! {
     static STATE: OnceCell<Weak<UndoState>> = const { OnceCell::new() };
 }
@@ -105,18 +106,41 @@ impl Drop for Watch {
     }
 }
 
-fn register(pid: i32, state: Weak<UndoState>, deadline: Instant) -> Option<arc::R<ax::Observer>> {
-    let app = ax::UiElement::with_app_pid(pid);
-    let mut observer = ax::Observer::with_cb(pid, notified).ok()?;
-    for notification in [
-        ax::notification::focused_ui_element_changed(),
-        ax::notification::app_deactivated(),
-    ] {
-        element::limit(&app, deadline).ok()?;
+pub(super) fn observe(
+    pid: i32,
+    application: &ax::UiElement,
+    callback: ax::ObserverCb,
+    notifications: &[&ax::Notification],
+    deadline: Instant,
+) -> Option<arc::R<ax::Observer>> {
+    let mut observer = ax::Observer::with_cb(pid, callback).ok()?;
+    for notification in notifications {
+        element::limit(application, deadline).ok()?;
         observer
-            .add_notification(&app, notification, std::ptr::null_mut())
+            .add_notification(application, notification, std::ptr::null_mut())
             .ok()?;
     }
+    let run_loop = cf::RunLoop::current();
+    let mode = cf::RunLoopMode::default();
+    run_loop.add_src(observer.run_loop_src(), mode);
+    run_loop
+        .contains_src(observer.run_loop_src(), mode)
+        .then_some(observer)
+}
+
+fn register(pid: i32, state: Weak<UndoState>, deadline: Instant) -> Option<arc::R<ax::Observer>> {
+    let app = ax::UiElement::with_app_pid(pid);
+    STATE.with(|slot| slot.set(state)).ok()?;
+    let mut observer = observe(
+        pid,
+        &app,
+        notified,
+        &[
+            ax::notification::focused_ui_element_changed(),
+            ax::notification::app_deactivated(),
+        ],
+        deadline,
+    )?;
     // Synchronous fields still work when the app doesn't publish selection changes.
     element::limit(&app, deadline).ok()?;
     if let Err(error) = observer.add_notification(
@@ -126,20 +150,16 @@ fn register(pid: i32, state: Weak<UndoState>, deadline: Instant) -> Option<arc::
     ) {
         tracing::debug!(?error, "no selection notifications for undo");
     }
-    if let Err(error) = observer.add_notification(
-        &app,
-        ax::notification::value_changed(),
-        std::ptr::null_mut(),
-    ) {
+    if element::limit(&app, deadline).is_ok()
+        && let Err(error) = observer.add_notification(
+            &app,
+            ax::notification::value_changed(),
+            std::ptr::null_mut(),
+        )
+    {
         tracing::debug!(?error, "no formatting notifications for undo");
     }
-    STATE.with(|slot| slot.set(state)).ok()?;
-    let run_loop = cf::RunLoop::current();
-    let mode = cf::RunLoopMode::default();
-    run_loop.add_src(observer.run_loop_src(), mode);
-    run_loop
-        .contains_src(observer.run_loop_src(), mode)
-        .then_some(observer)
+    Some(observer)
 }
 
 fn run(ready: impl FnOnce(Watch) -> bool) {
@@ -182,7 +202,7 @@ fn dispatch(state: &Weak<UndoState>, element: &ax::UiElement, notification: &ax:
     if notification == ax::notification::selected_text_changed() {
         undo.selection_changed();
     } else if notification == ax::notification::value_changed() {
-        undo.value_changed(element);
+        undo.value_changed(element, Instant::now() + super::EDIT_BUDGET);
     } else if notification == ax::notification::app_deactivated() {
         undo.deactivated();
     } else {
