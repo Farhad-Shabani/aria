@@ -131,9 +131,8 @@ doesn't cover your Mac's audio.
 
 Check the model transcription uses in
 [Speakers and model](./transcribe-system-audio.md#speakers-and-model). If a
-transcription stops after it starts, click Aria in the menu bar to see why. In a
-terminal, run `aria transcribe status`. Then check that audio plays through your
-Mac.
+transcription stops after it starts, run `aria transcribe status` and check that
+audio plays through your Mac.
 
 ## Check the log
 

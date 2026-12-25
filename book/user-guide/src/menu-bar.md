@@ -23,13 +23,11 @@ off, or to open Settings.
 
 At the top of the menu, a switch turns Aria on or off. Beside it, the menu shows
 **Running** or **Stopped**, and **Working…** while it switches. If Aria can't
-start, the menu shows the reason, or **Finish Setting Up Aria…** with what to
-fix. Aria starts once you fix it.
+start, the reason shows below.
 
 The menu can also show:
 
 - **Transcribing your Mac's audio**, with a button to stop it.
-- Why Aria couldn't transcribe your Mac's audio, with a button to dismiss it.
 - **Finish Setting Up Aria…**, with the number of steps left.
 
 Below are **Settings…** (**⌘,**), **Check for Updates…**, and **Quit Aria**

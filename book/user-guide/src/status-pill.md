@@ -56,9 +56,6 @@ in **Settings → General**.
 | <aria-pill state="no-reply"></aria-pill> | No reply came back. |
 | <aria-pill state="failed" message="check chat"></aria-pill> | Check for a reply before asking again. |
 
-If a reply or an error comes while you dictate, the pill shows it when you
-finish.
-
 If Aria can't record or send your question, click Aria in the menu bar for help.
 
 When a [prompt](./prompts.md) runs, its name comes first, as in **Polish ·
