@@ -39,7 +39,7 @@ use aria_settings::StreamingSupport;
 use aria_speaker::wespeaker::WeSpeaker;
 
 use super::preview::{Ghost, Preview, caption_suffix};
-use super::primary_speaker::{self, QuieterSpans};
+use super::primary_speaker::QuieterSpans;
 use super::rewrites::{self, CorrectedTranscript, CorrectionSettings, KeptText};
 use super::unvoiced::has_unvoiced_speech;
 use super::{
@@ -1039,17 +1039,12 @@ where
                     .unwrap_or((ended.transcript, released_segments));
                 check_cancelled(&cancel).map_err(started)?;
                 let filter_cancel = bounded_cancel(&cancel, PRIMARY_SPEAKER_BUDGET);
-                let transcript = filter_primary_speaker(
-                    &mut listening,
-                    whole,
-                    &segments,
-                    transcript,
-                    &filter_cancel,
-                );
+                let kept = filter_primary_speaker(&mut listening, whole, &segments, &filter_cancel)
+                    .unwrap_or_else(|| transcript.into());
                 check_cancelled(&cancel).map_err(started)?;
                 self.rewrites
                     .finish(
-                        transcript,
+                        kept,
                         settings.correction(Some(published.ends.vocabulary())),
                         &cancel,
                     )
@@ -1946,17 +1941,14 @@ fn filter_primary_speaker<V, E: Embedder, G>(
     listening: &mut Listening<V, E, G>,
     whole: &mut RecordingReader,
     segments: &[TranscriptSegment],
-    transcript: Transcript,
     cancel: &CancelToken,
-) -> Transcript {
+) -> Option<KeptText> {
     let mut words: Vec<(&str, std::ops::Range<u64>)> = Vec::new();
     for segment in segments {
-        let Some(spans) = segment.word_spans() else {
-            return transcript;
-        };
+        let spans = segment.word_spans()?;
         let tokens: Vec<&str> = segment.as_str().split_whitespace().collect();
         if tokens.len() != spans.len() {
-            return transcript;
+            return None;
         }
         for (token, span) in tokens.into_iter().zip(spans.iter().cloned()) {
             words.push((token, span));
@@ -1965,20 +1957,13 @@ fn filter_primary_speaker<V, E: Embedder, G>(
     let _ = whole.fill();
     let samples = whole.samples();
     let origin = whole.held_from();
-    let Some(quieter) = QuieterSpans::find(samples, origin, &words) else {
-        return transcript;
-    };
+    let quieter = QuieterSpans::find(samples, origin, &words)?;
     if cancel.is_cancelled() {
-        return transcript;
+        return None;
     }
-    let Some(diarizer) = listening.voices.diarizer() else {
-        return transcript;
-    };
-    let Some(kept) = quieter.filter(|window| diarizer.embed(window), cancel) else {
-        return transcript;
-    };
-    let joined = primary_speaker::join_words(&words, &kept);
-    Transcript::new(joined).unwrap_or(transcript)
+    let diarizer = listening.voices.diarizer()?;
+    let kept = quieter.filter(|window| diarizer.embed(window), cancel)?;
+    Some(KeptText::from_words(&words, &kept))
 }
 
 fn log_transcription_error(
@@ -6644,6 +6629,38 @@ mod tests {
                 .collect();
             assert_eq!(shown.join(" "), typed);
         }
+    }
+
+    #[test]
+    fn a_quieter_voice_left_out_leaves_no_repeat() {
+        const QUIETER_SPEECH: &[f32] = &[0.1; 32_000];
+        let audio = [OWN_SPEECH, PAUSE, QUIETER_SPEECH, PAUSE, OWN_SPEECH].concat();
+        let engine = Transcription::complete(Hypotheses(|_: &[f32]| {
+            Ok(timed(
+                "fix the report really the report is is late",
+                &[
+                    (0.2, 0.6),
+                    (0.6, 1.0),
+                    (1.0, 2.0),
+                    (4.2, 5.8),
+                    (7.2, 7.6),
+                    (7.6, 8.0),
+                    (8.0, 8.4),
+                    (8.4, 8.8),
+                    (8.8, 9.6),
+                ],
+            ))
+        }));
+        let log = CallLog::default();
+        let sinks = (log.history(), log.cursor());
+        let pipeline = filtered_pipeline(Finished(audio), diarizer(VoiceByLevel), engine, sinks);
+        let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
+        settings.cleanup.enabled = true;
+        settings.cleanup.fillers = true;
+
+        let result = pipeline.run(settings).unwrap();
+
+        assert_eq!(result.text, "fix the report the report is late");
     }
 
     #[test]

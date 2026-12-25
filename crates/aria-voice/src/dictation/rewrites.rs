@@ -1,5 +1,6 @@
 //! What dictation does to its words once the gate lets them out.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -10,7 +11,7 @@ use aria_kit::transcription::layer::{
     Backtrack, Layer, Layered, RemoveHesitations, without_fillers,
 };
 use aria_kit::transcription::{
-    Attachment, DroppedWords, TranscriptSegment, Writing, check_cancelled,
+    Attachment, DroppedWords, TranscriptSegment, Writing, check_cancelled, unspaced_script,
 };
 use aria_settings::LlmCleanupTarget;
 
@@ -212,12 +213,29 @@ impl KeptText {
         Self(pieces.collect())
     }
 
+    /// The `words` at the `kept` indices. Any left out before one count as
+    /// dropped there.
+    pub(super) fn from_words(words: &[(&str, Range<u64>)], kept: &[usize]) -> Self {
+        let runs = kept.chunk_by(|word, next| word + 1 == *next);
+        let pieces = runs.map(|run| {
+            let dropped_words = match run.first() {
+                Some(0) | None => DroppedWords::Nowhere,
+                Some(_) => DroppedWords::Before,
+            };
+            let mut text = String::new();
+            for word in run {
+                append(&mut text, words[*word].0);
+            }
+            (dropped_words, text)
+        });
+        Self(pieces.collect())
+    }
+
     pub(crate) fn into_text(self) -> String {
         let mut pieces = self.0.into_iter().map(|(_, text)| text);
         let mut text = pieces.next().unwrap_or_default();
         for piece in pieces {
-            text.push(' ');
-            text.push_str(&piece);
+            append(&mut text, &piece);
         }
         text
     }
@@ -229,6 +247,18 @@ impl KeptText {
                 .map(|(dropped_words, text)| (*dropped_words, text.as_str())),
         )
     }
+}
+
+/// Adds `next` after a space, unless either side is a script written without
+/// spaces.
+fn append(text: &mut String, next: &str) {
+    if let (Some(last), Some(first)) = (text.chars().next_back(), next.chars().next())
+        && !unspaced_script(last)
+        && !unspaced_script(first)
+    {
+        text.push(' ');
+    }
+    text.push_str(next);
 }
 
 fn reaches_model(cleanup: &Cleanup) -> bool {
@@ -334,6 +364,17 @@ mod tests {
             .unwrap()
             .transcript
             .into_text()
+    }
+
+    #[test]
+    fn kept_words_join_with_spaces_only_in_scripts_that_use_them() {
+        let words =
+            ["今日は。", "noise", "明日", "も", "hello", "noise", "world"].map(|word| (word, 0..0));
+
+        let text = |kept| KeptText::from_words(&words, kept).into_text();
+
+        assert_eq!(text(&[0, 2, 3]), "今日は。明日も");
+        assert_eq!(text(&[4, 6]), "hello world");
     }
 
     fn cleaned(rewrites: &Rewrites, heard: &str, cleanup: &Cleanup) -> String {
