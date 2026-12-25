@@ -29,6 +29,7 @@ pub(crate) fn plan() -> StreamPlan {
         stream: Stream::Agreement {
             cadence: aria_stt::parakeet::CADENCE,
             opening: WindowOpening::Anywhere,
+            decodes_any_length: true,
         },
         stride: aria_stt::parakeet::CADENCE.stride_samples(),
     }

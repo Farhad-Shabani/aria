@@ -6,6 +6,7 @@
 //! microphone, a model, or a file is native.
 
 mod clip;
+mod level;
 mod recording;
 mod source;
 mod stop;
@@ -24,6 +25,9 @@ mod wav;
 use std::time::Duration;
 
 pub use clip::{Clip, ClipError};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use level::AdaptiveLevel;
+pub(crate) use level::adaptive_power_lift_with_noise;
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 pub use recording::RecordingWaker;
 pub use recording::{CaptureError, Recording, RecordingIssue, RecordingReader, RecordingWriter};

@@ -33,7 +33,7 @@ use parakeet_rs::ExecutionProvider;
 use parakeet_rs::{DecodePair, ExecutionConfig, Hotwords, ParakeetTDT, TimedToken, TimestampMode};
 
 use aria_kit::audio::{CANONICAL_SAMPLE_RATE, CHANNELS};
-use aria_kit::backend::onnx::{environment, without_environment_providers};
+use aria_kit::backend::onnx::environment;
 use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
@@ -41,6 +41,9 @@ use aria_kit::transcription::{
     TimedWord, TranscriptionError, WindowOpening, check_cancelled, validate_model_directory,
     word_timings,
 };
+
+use crate::execution::on_cpu;
+use crate::windows;
 
 /// Names this engine under `stt.backend` and in its own errors.
 pub const NAME: &str = "parakeet";
@@ -128,6 +131,71 @@ struct ParakeetModel {
     decoder: Box<ParakeetTDT>,
     hotwords: AppliedHotwords,
     language: Language,
+}
+
+impl ParakeetModel {
+    fn recognize_window(
+        &mut self,
+        samples: &[f32],
+        cancel: &CancelToken,
+    ) -> Result<Hypothesis, TranscriptionError> {
+        check_cancelled(cancel)?;
+        let Self {
+            decoder, hotwords, ..
+        } = self;
+        let encoded = decoder
+            .encode_samples(samples.to_vec(), CANONICAL_SAMPLE_RATE, CHANNELS)
+            .map_err(inference_error)?;
+        check_cancelled(cancel)?;
+
+        let personal = hotwords
+            .personal_hotwords
+            .as_ref()
+            .map(|hw| (hw, FAVOR_STRENGTH));
+        let mode = Some(TimestampMode::Tokens);
+        let Some(boost) = hotwords.project_boost.as_ref() else {
+            let plain = decoder
+                .decode_encoded(&encoded, personal, mode)
+                .map_err(inference_error)?;
+            check_cancelled(cancel)?;
+            return Ok(Hypothesis::with_words(
+                plain.text,
+                tokens_to_words(&plain.tokens),
+            ));
+        };
+
+        let DecodePair { primary, secondary } = decoder
+            .decode_encoded_pair(
+                &encoded,
+                personal,
+                (&boost.hotwords, PROJECT_FAVOR_STRENGTH),
+                mode,
+            )
+            .map_err(inference_error)?;
+        check_cancelled(cancel)?;
+        let primary_words = tokens_to_words(&primary.tokens);
+        let Some(secondary) = secondary else {
+            return Ok(Hypothesis::with_words(primary.text, primary_words));
+        };
+        let secondary_words = tokens_to_words(&secondary.tokens);
+
+        let outcome = splice::apply(
+            splice::Pass {
+                text: &primary.text,
+                words: &primary_words,
+            },
+            splice::Pass {
+                text: &secondary.text,
+                words: &secondary_words,
+            },
+            &boost.phrases,
+        );
+        let mut hypothesis = Hypothesis::with_words(outcome.text, outcome.words);
+        if let Some(from) = outcome.provisional_from {
+            hypothesis = hypothesis.with_provisional_from(from);
+        }
+        Ok(hypothesis)
+    }
 }
 
 struct ProjectBoost {
@@ -291,15 +359,18 @@ impl Engine for Parakeet {
     }
 }
 
+/// Measured: TDT returns no words for a third to half of the windows that
+/// open inside speech, and about 2% of those that open on a lead-in.
+/// TDT can place the entire first word in the padding.
+const OPENING: WindowOpening = WindowOpening::OnLeadIn {
+    first_word_tolerance: Duration::from_millis(200),
+};
+
 impl StreamingEngine for Parakeet {
-    // Measured: TDT returns no words for a third to half of the windows
-    // that open inside speech, and about 2% of those that open on a lead-in.
     const STREAM: Stream = Stream::Agreement {
         cadence: CADENCE,
-        // TDT can place the entire first word in the padding.
-        opening: WindowOpening::OnLeadIn {
-            first_word_tolerance: Duration::from_millis(200),
-        },
+        opening: OPENING,
+        decodes_any_length: true,
     };
 }
 
@@ -326,82 +397,32 @@ impl Recognizer for Parakeet {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         check_cancelled(cancel)?;
-        let ParakeetModel {
-            decoder,
-            hotwords,
-            language: applied_language,
-        } = &mut *model;
         let pending = self
             .pending_favored
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         if let Some(words) = pending {
+            let ParakeetModel {
+                decoder, hotwords, ..
+            } = &mut *model;
             hotwords.sync(decoder, &words);
             check_cancelled(cancel)?;
         }
         // Skip unchanged languages because `set_target_lang` scans the full model vocabulary.
-        if *applied_language != *language {
-            decoder.set_target_lang(language.as_str()).map_err(|_| {
-                TranscriptionError::UnsupportedLanguage {
+        if model.language != *language {
+            model
+                .decoder
+                .set_target_lang(language.as_str())
+                .map_err(|_| TranscriptionError::UnsupportedLanguage {
                     backend: BACKEND,
                     language: language.as_str().to_owned(),
-                }
-            })?;
-            *applied_language = language.clone();
+                })?;
+            model.language = language.clone();
         }
-        let encoded = decoder
-            .encode_samples(samples.to_vec(), CANONICAL_SAMPLE_RATE, CHANNELS)
-            .map_err(inference_error)?;
-        check_cancelled(cancel)?;
-
-        let personal = hotwords
-            .personal_hotwords
-            .as_ref()
-            .map(|hw| (hw, FAVOR_STRENGTH));
-        let mode = Some(TimestampMode::Tokens);
-        let Some(boost) = hotwords.project_boost.as_ref() else {
-            let plain = decoder
-                .decode_encoded(&encoded, personal, mode)
-                .map_err(inference_error)?;
-            check_cancelled(cancel)?;
-            return Ok(Hypothesis::with_words(
-                plain.text,
-                tokens_to_words(&plain.tokens),
-            ));
-        };
-
-        let DecodePair { primary, secondary } = decoder
-            .decode_encoded_pair(
-                &encoded,
-                personal,
-                (&boost.hotwords, PROJECT_FAVOR_STRENGTH),
-                mode,
-            )
-            .map_err(inference_error)?;
-        check_cancelled(cancel)?;
-        let primary_words = tokens_to_words(&primary.tokens);
-        let Some(secondary) = secondary else {
-            return Ok(Hypothesis::with_words(primary.text, primary_words));
-        };
-        let secondary_words = tokens_to_words(&secondary.tokens);
-
-        let outcome = splice::apply(
-            splice::Pass {
-                text: &primary.text,
-                words: &primary_words,
-            },
-            splice::Pass {
-                text: &secondary.text,
-                words: &secondary_words,
-            },
-            &boost.phrases,
-        );
-        let mut hypothesis = Hypothesis::with_words(outcome.text, outcome.words);
-        if let Some(from) = outcome.provisional_from {
-            hypothesis = hypothesis.with_provisional_from(from);
-        }
-        Ok(hypothesis)
+        windows::recognize(samples, OPENING, |window| {
+            model.recognize_window(window, cancel)
+        })
     }
 
     /// Queues both lists without waiting for inference. Each list has its own
@@ -432,12 +453,8 @@ impl Graphs {
     }
 }
 
-// Use available CPU parallelism instead of the bindings' four-thread default.
 fn execution(device: Device) -> Result<ExecutionConfig, TranscriptionError> {
-    let threads = std::thread::available_parallelism().map_or(4, usize::from);
-    let config = ExecutionConfig::new()
-        .with_intra_threads(threads)
-        .with_custom_configure(without_environment_providers);
+    let config = on_cpu();
     match device {
         Device::Cpu => Ok(config),
         #[cfg(all(target_os = "macos", feature = "parakeet-gpu"))]

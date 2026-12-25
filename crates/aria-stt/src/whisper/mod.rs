@@ -180,6 +180,7 @@ impl StreamingEngine for Whisper {
     const STREAM: Stream = Stream::Agreement {
         cadence: CADENCE,
         opening: WindowOpening::Anywhere,
+        decodes_any_length: true,
     };
 }
 

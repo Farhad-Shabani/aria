@@ -84,6 +84,7 @@ pub enum LocalStt {
     Parakeet,
     Moonshine,
     Nemotron,
+    Cohere,
 }
 
 impl LocalStt {
@@ -94,6 +95,7 @@ impl LocalStt {
             backend::PARAKEET => Some(Self::Parakeet),
             backend::MOONSHINE => Some(Self::Moonshine),
             backend::NEMOTRON => Some(Self::Nemotron),
+            backend::COHERE => Some(Self::Cohere),
             _ => None,
         }
     }

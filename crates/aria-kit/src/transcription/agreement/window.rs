@@ -86,7 +86,7 @@ impl WindowOpening {
     /// decode's words. A model that opens on a lead-in, given little quiet
     /// before its speech, adds a word past the last one spoken. The pad is
     /// silence, not earlier audio, which may hold sound the model would name.
-    pub(super) fn closing_pad(self) -> usize {
+    pub fn closing_pad(self) -> usize {
         match self {
             Self::OnLeadIn { .. } => CLOSING_PAD_SAMPLES as usize,
             Self::Anywhere => 0,

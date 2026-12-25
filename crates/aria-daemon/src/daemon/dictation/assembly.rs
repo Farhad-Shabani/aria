@@ -2,12 +2,13 @@
 //! load, and the coordinator the runtime executes.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
 use aria_kit::primitives::slot::Slot;
-use aria_kit::voice_activity::SileroVad;
+use aria_kit::voice_activity::{LeveledVad, SileroVad};
 
 use super::super::capture::{CaptureBackend, PreparedCapture};
 use super::super::hosted::Hosting;
@@ -52,8 +53,16 @@ type Sinks = (History, Cursor<PlatformTextDelivery>);
 
 struct EngineExecution<T: Recognizer, M: Mode> {
     engine: &'static str,
-    pipeline:
-        DictationPipeline<Arc<CaptureBackend>, SileroVad, WeSpeaker, Pyannote, T, M, (), Sinks>,
+    pipeline: DictationPipeline<
+        Arc<CaptureBackend>,
+        LeveledVad<SileroVad>,
+        WeSpeaker,
+        Pyannote,
+        T,
+        M,
+        (),
+        Sinks,
+    >,
     wake: Option<WakeWordControl>,
     /// Read before every press: a voice enrolled since the daemon started
     /// must be recognized without restarting it.
@@ -334,6 +343,7 @@ struct ExecutionParts {
     transcripts: Arc<HistoryStore>,
     wake: Option<WakeWordControl>,
     speaker: SpeakerConfig,
+    voices_loaded: Arc<AtomicBool>,
     vocabulary: Arc<VocabularyRuntime>,
     rewrites: Rewrites,
 }
@@ -352,6 +362,8 @@ impl ExecutionParts {
         M: Mode,
     {
         let (diarizer_config, segmenter_config) = (self.speaker.clone(), self.speaker.clone());
+        let diarizer_loaded = Arc::clone(&self.voices_loaded);
+        let segmenter_loaded = self.voices_loaded;
         let cursor = self.hosting.watched(Cursor::new(self.delivery));
         Box::new(EngineExecution::<T, M> {
             engine,
@@ -360,10 +372,22 @@ impl ExecutionParts {
                 transcription,
                 (History::new(self.transcripts, engine), cursor),
             )
-            .hearing_speech(speech_gate)
+            .hearing_speech(speech_gate.map(LeveledVad::new))
             .tracking_voices_on_first_use(
-                move || speaker::tracking_diarizer(&diarizer_config),
-                move || speaker::tracking_segmenter(&segmenter_config),
+                move || {
+                    let loaded = speaker::tracking_diarizer(&diarizer_config);
+                    if loaded.is_some() {
+                        diarizer_loaded.store(true, Ordering::SeqCst);
+                    }
+                    loaded
+                },
+                move || {
+                    let loaded = speaker::tracking_segmenter(&segmenter_config);
+                    if loaded.is_some() {
+                        segmenter_loaded.store(true, Ordering::SeqCst);
+                    }
+                    loaded
+                },
             )
             .rewriting(self.rewrites),
             wake: self.wake,
@@ -394,6 +418,7 @@ pub(super) struct Built {
     executor: RuntimeExecutor,
     /// `None` for a server engine, which loads nothing here.
     model: Option<ModelLoader>,
+    voices_loaded: Arc<AtomicBool>,
 }
 
 /// Keeps the first build that succeeds, so a working engine isn't rebuilt
@@ -528,12 +553,20 @@ impl Built {
             name,
             executor,
             model: None,
+            voices_loaded: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub(super) fn with_loader(self, loader: ModelLoader) -> Self {
         Self {
             model: Some(loader),
+            ..self
+        }
+    }
+
+    pub(super) fn with_voices_loaded(self, voices_loaded: Arc<AtomicBool>) -> Self {
+        Self {
+            voices_loaded,
             ..self
         }
     }
@@ -645,7 +678,11 @@ impl DictationEngine {
     }
 
     pub(super) fn idle_duration(&self, now: Instant) -> Option<Duration> {
-        if self.loader().map(ModelLoader::state) != Some(LoadState::Loaded) {
+        let speech_loaded = self.loader().map(ModelLoader::state) == Some(LoadState::Loaded);
+        let voices_loaded = self
+            .built_yet()
+            .is_some_and(|built| built.voices_loaded.load(Ordering::SeqCst));
+        if !speech_loaded && !voices_loaded {
             return None;
         }
         self.activity.idle_duration(now)
@@ -745,14 +782,17 @@ impl DictationEngine {
         let Some(built) = self.built_yet() else {
             return UnloadOutcome::Unchanged;
         };
-        let Some(loader) = built.model.as_ref() else {
-            return UnloadOutcome::Unchanged;
-        };
-        let outcome = loader.unload();
-        if outcome == UnloadOutcome::Unloaded {
+        let speech_unloaded = built
+            .model
+            .as_ref()
+            .is_some_and(|loader| loader.unload() == UnloadOutcome::Unloaded);
+        let voices_unloaded = built.voices_loaded.swap(false, Ordering::SeqCst);
+        if speech_unloaded || voices_unloaded {
             built.executor.unload_voices();
+            UnloadOutcome::Unloaded
+        } else {
+            UnloadOutcome::Unchanged
         }
-        outcome
     }
 
     /// The built engine, building it first when the last build failed.
@@ -794,6 +834,7 @@ impl EngineParts {
     pub(super) fn engine(&self, backend: &SttBackend) -> Result<Built, DictationError> {
         let selected = select_engine(backend.clone(), ModelFiles::Unchecked, &self.home)
             .map_err(DictationError::Transcription)?;
+        let voices_loaded = Arc::new(AtomicBool::new(false));
         let parts = ExecutionParts {
             capture: Arc::clone(&self.capture),
             delivery: self.delivery.create(self.delivery_timeout)?,
@@ -801,6 +842,7 @@ impl EngineParts {
             transcripts: Arc::clone(&self.transcripts),
             wake: self.wake.clone(),
             speaker: self.speaker.clone(),
+            voices_loaded: Arc::clone(&voices_loaded),
             vocabulary: Arc::clone(&self.vocabulary),
             rewrites: Rewrites::from_home(&self.home),
         };
@@ -808,6 +850,7 @@ impl EngineParts {
             name: selected.name,
             executor: (selected.build)(parts),
             model: selected.model,
+            voices_loaded,
         })
     }
 }
@@ -882,6 +925,7 @@ pub(super) fn build_dictation(
         vocabulary: Arc::clone(&vocabulary),
         home: home.to_path_buf(),
     };
+    let voices_loaded = Arc::new(AtomicBool::new(false));
     let slot = EngineSlot::new(DictationEngine::new(
         backend,
         Built {
@@ -893,10 +937,12 @@ pub(super) fn build_dictation(
                 transcripts,
                 wake: wake_control.clone(),
                 speaker,
+                voices_loaded: Arc::clone(&voices_loaded),
                 vocabulary,
                 rewrites,
             }),
             model: engine.model,
+            voices_loaded,
         },
     ));
     let execution: RuntimeExecutor = Box::new(slot.clone());
@@ -967,12 +1013,9 @@ impl Retry<'_> {
         stream: Option<Stream>,
         model: Box<dyn Recognizer>,
     ) -> Result<Transcribed, DictationError> {
-        // Only agreement honors the detector's boundaries between utterances.
         match stream {
-            Some(plan @ Stream::Agreement { .. }) if self.speech_gate.is_some() => {
-                self.run(name, Transcription::stream(plan, model))
-            }
-            _ => self.run(name, Transcription::complete(model)),
+            Some(stream) => self.run(name, Transcription::stream(stream, model)),
+            None => self.run(name, Transcription::complete(model)),
         }
     }
 
@@ -991,7 +1034,7 @@ impl Retry<'_> {
             (None, None)
         };
         DictationPipeline::new((), transcription, ())
-            .hearing_speech(self.speech_gate)
+            .hearing_speech(self.speech_gate.map(LeveledVad::new))
             .tracking_voices(diarizer, segmenter)
             .rewriting(Rewrites::from_home(&self.setup.home))
             .transcribe(
@@ -1538,5 +1581,70 @@ pub(in crate::daemon::dictation) mod tests {
         slot.replace(DictationEngine::built("new", local("/new"), new), &claim);
         drop(claim);
         assert_eq!(dictate(), "new");
+    }
+
+    #[test]
+    fn engines_unload_lazily_loaded_voices_when_idle_even_without_a_loaded_speech_model() {
+        struct VoiceHolder(Arc<AtomicBool>);
+        impl DictationExecutor for VoiceHolder {
+            fn execute(
+                &self,
+                _: DictationSettings,
+                _: PressAudio,
+                _: &Arc<ExecutionControl>,
+                _: &DictationEventEmitter,
+            ) -> Result<Executed, DictationError> {
+                unreachable!()
+            }
+            fn transcribe(
+                &self,
+                _: &mut RecordingReader,
+                _: &Language,
+                _: bool,
+                _: Option<&Directory>,
+                _: &Cleanup,
+                _: &CancelToken,
+            ) -> Result<Transcribed, DictationError> {
+                unreachable!()
+            }
+            fn unload_voices(&self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let unloaded = Arc::new(AtomicBool::new(false));
+        let voices_loaded = Arc::new(AtomicBool::new(false));
+        let remote = DictationEngine::new(
+            local("/remote"),
+            Built::of("remote", Box::new(VoiceHolder(Arc::clone(&unloaded))))
+                .with_voices_loaded(Arc::clone(&voices_loaded)),
+        );
+        let now = Instant::now();
+        assert!(remote.idle_duration(now).is_none());
+
+        voices_loaded.store(true, Ordering::SeqCst);
+        assert!(remote.idle_duration(now).is_some());
+
+        let claim = Gate::new()
+            .admit_engine_swap(&CancelToken::never())
+            .unwrap();
+        assert_eq!(remote.unload_models(&claim), UnloadOutcome::Unloaded);
+        assert!(unloaded.load(Ordering::SeqCst));
+        assert!(remote.idle_duration(now).is_none());
+        assert_eq!(remote.unload_models(&claim), UnloadOutcome::Unchanged);
+
+        let unloaded_local = Arc::new(AtomicBool::new(false));
+        let local_voices = Arc::new(AtomicBool::new(true));
+        let loader = ModelLoad::new(|_| Err(TranscriptionError::ModelUnavailable)).loader();
+        let local_engine = DictationEngine::new(
+            local("/local"),
+            Built::of("local", Box::new(VoiceHolder(Arc::clone(&unloaded_local))))
+                .with_loader(loader)
+                .with_voices_loaded(Arc::clone(&local_voices)),
+        );
+        assert!(local_engine.idle_duration(now).is_some());
+        assert_eq!(local_engine.unload_models(&claim), UnloadOutcome::Unloaded);
+        assert!(unloaded_local.load(Ordering::SeqCst));
+        assert!(local_engine.idle_duration(now).is_none());
     }
 }

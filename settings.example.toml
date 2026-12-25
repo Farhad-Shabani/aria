@@ -9,7 +9,7 @@
 # How text reaches the app in front: insert, insert_and_submit, insert_or_copy or copy.
 output_mode = "insert"          # insert_or_copy on Linux
 # streaming types as you speak. complete types once recording stops.
-# copy output, Linux, whisper-candle and parakeet-mlx always use complete.
+# copy output, Linux, cohere, whisper-candle and parakeet-mlx always use complete.
 delivery_mode = "streaming"
 # Silence, in ms, that ends a recording that stops on silence, such as a wake-word one. 100 to 10000.
 silence_duration_ms = 1500
@@ -162,7 +162,7 @@ timeout_secs = 5.0
 # ---- Shared engines
 
 [stt]
-# whisper, whisper-candle, parakeet, moonshine, nemotron or parakeet-mlx.
+# whisper, whisper-candle, parakeet, moonshine, nemotron, cohere or parakeet-mlx.
 # A change applies between dictations, with no restart.
 backend = "parakeet"
 # A language code such as "en" or "en-us", or "auto" to detect.

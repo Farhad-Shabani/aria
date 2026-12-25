@@ -1,7 +1,8 @@
 //! Hears one recording. The decoder runs on one thread; the speech detector
-//! and the tracker run on another, ahead of it. The decoder skips audio
-//! before the first speech the detector finds. A stream decoded by
-//! agreement also skips the long gaps between utterances.
+//! and the tracker run on another, ahead of it. Local streams skip audio
+//! before the first speech (and agreement streams skip long gaps between
+//! utterances); local whole-recording decodes keep short openings and skip
+//! longer leading silence; server decodes read the whole recording.
 //! The gate decides on the caller's thread whenever either moves, so a word
 //! is released as soon as its turn is judged rather than at the decoder's
 //! next step.
@@ -98,10 +99,17 @@ pub(crate) struct Ended {
     pub(crate) own_voice: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum LeadingSilence {
+    Skip,
+    KeepShort,
+}
+
 pub(crate) struct Decoding<'scope, T> {
     pub(crate) operation: Operation<'scope, T>,
     pub(crate) recording: &'scope mut RecordingReader,
     pub(crate) previews: bool,
+    pub(crate) leading: LeadingSilence,
 }
 
 fn lead_in<V: VoiceActivityDetector>() -> u64 {
@@ -353,6 +361,7 @@ impl<'scope> Hearing<'scope> {
             decoding.recording,
             decoding.previews,
             lead_in,
+            decoding.leading,
             Arc::clone(board),
         )
         .map_err(|error| {
@@ -634,6 +643,7 @@ mod tests {
                 operation,
                 recording: &mut recording,
                 previews: false,
+                leading: LeadingSilence::Skip,
             };
             let hearing =
                 Hearing::start(scope, decoding, Some(feed), admission, &board, &cancel).unwrap();
@@ -811,6 +821,7 @@ mod tests {
                 operation,
                 recording: &mut recording,
                 previews: false,
+                leading: LeadingSilence::Skip,
             };
             let mut hearing = Hearing::start(
                 scope,

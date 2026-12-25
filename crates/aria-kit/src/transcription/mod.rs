@@ -27,7 +27,7 @@ pub use sentences::{
     ClosingMark, HeardBoundary, MarkedWord, Punctuated, SentenceBoundary, SentenceEnds,
     ends_sentence, without_closing_mark, without_owed_mark,
 };
-pub use spacing::{Attachment, Caret, Ending, Lead, Spacing};
+pub use spacing::{Attachment, Caret, Ending, Lead, Spacing, unspaced_script};
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use crate::audio::{CANONICAL_SAMPLE_RATE, CaptureError, RecordingReader};
 use crate::backend::{BackendError, ModelDownload, ModelError};
 use crate::cancel::CancelToken;
-pub use agreement::{Cadence, WindowOpening};
+pub use agreement::{Cadence, WindowOpening, decode_after_silence};
 pub(crate) use origin::Sources;
 use origin::{Ordinals, Origin};
 pub use session::Session;
@@ -152,6 +152,9 @@ pub enum Stream {
     Agreement {
         cadence: Cadence,
         opening: WindowOpening,
+        /// Whether one decode reads a recording of any length. `false` for an
+        /// engine that reads no further than a buffer.
+        decodes_any_length: bool,
     },
     /// The engine's own stream, from [`Recognizer::open_stream`].
     Native,
@@ -577,24 +580,30 @@ mod sealed {
     };
 
     pub enum Strategy {
-        WholeRecording,
+        WholeRecording { silence: usize },
         Agreement(Box<agreement::AgreementState>),
         Native(Box<native::NativeState>),
         Delegated(OperationSource),
     }
 
-    /// What a mode runs, out of reach of the crates that name it.
     pub trait Sealed {
         type Config: Copy + Send + Sync + 'static;
 
-        /// The strategy one operation runs. Takes the recognizer because a
-        /// native stream is opened on it.
         fn strategy<T: Recognizer>(
             config: Self::Config,
             recognizer: &T,
             language: &Language,
             cancel: &CancelToken,
         ) -> Result<Strategy, TranscriptionError>;
+
+        fn whole<T: Recognizer>(
+            config: Self::Config,
+            recognizer: &T,
+            language: &Language,
+            cancel: &CancelToken,
+        ) -> Result<Strategy, TranscriptionError>;
+
+        fn full_context(config: Self::Config) -> Option<Strategy>;
     }
 }
 
@@ -622,7 +631,20 @@ impl sealed::Sealed for Whole {
         _language: &Language,
         _cancel: &CancelToken,
     ) -> Result<Strategy, TranscriptionError> {
-        Ok(Strategy::WholeRecording)
+        Ok(Strategy::WholeRecording { silence: 0 })
+    }
+
+    fn whole<T: Recognizer>(
+        config: Self::Config,
+        recognizer: &T,
+        language: &Language,
+        cancel: &CancelToken,
+    ) -> Result<Strategy, TranscriptionError> {
+        Self::strategy(config, recognizer, language, cancel)
+    }
+
+    fn full_context((): Self::Config) -> Option<Strategy> {
+        None
     }
 }
 
@@ -643,13 +665,54 @@ impl sealed::Sealed for Streaming {
         cancel: &CancelToken,
     ) -> Result<Strategy, TranscriptionError> {
         match config {
-            Stream::Agreement { cadence, opening } => Ok(Strategy::Agreement(Box::new(
+            Stream::Agreement {
+                cadence, opening, ..
+            } => Ok(Strategy::Agreement(Box::new(
                 agreement::AgreementState::new(cadence, opening),
             ))),
             Stream::Native => match recognizer.open_stream(language, cancel)? {
                 Some(stream) => Ok(Strategy::Native(Box::new(native::NativeState::new(stream)))),
                 None => Err(TranscriptionError::NoNativeStream),
             },
+        }
+    }
+
+    fn whole<T: Recognizer>(
+        config: Self::Config,
+        _recognizer: &T,
+        _language: &Language,
+        _cancel: &CancelToken,
+    ) -> Result<Strategy, TranscriptionError> {
+        match config {
+            Stream::Agreement {
+                opening,
+                decodes_any_length: true,
+                ..
+            } => Ok(Strategy::WholeRecording {
+                silence: opening.closing_pad(),
+            }),
+            Stream::Agreement {
+                cadence,
+                opening,
+                decodes_any_length: false,
+            } => Ok(Strategy::Agreement(Box::new(
+                agreement::AgreementState::new(cadence, opening),
+            ))),
+            Stream::Native => Ok(Strategy::WholeRecording { silence: 0 }),
+        }
+    }
+
+    fn full_context(config: Self::Config) -> Option<Strategy> {
+        match config {
+            Stream::Agreement {
+                opening,
+                decodes_any_length: true,
+                ..
+            } => Some(Strategy::WholeRecording {
+                silence: opening.closing_pad(),
+            }),
+            // A native stream's engine reads a whole recording in the same chunks.
+            Stream::Agreement { .. } | Stream::Native => None,
         }
     }
 }
@@ -668,11 +731,17 @@ impl<T> Transcription<T, Whole> {
 impl<T> Transcription<T, Streaming> {
     /// The escape hatch: agreement over an engine that has not verified a
     /// cadence, for experiments. It assumes the engine decodes a window
-    /// wherever it opens. A supported streaming path goes through
-    /// [`Transcription::streaming`].
+    /// wherever it opens, and one of any length. A supported streaming path
+    /// goes through [`Transcription::streaming`].
     pub fn agreement(cadence: Cadence, recognizer: T) -> Self {
-        let opening = WindowOpening::Anywhere;
-        Self::stream(Stream::Agreement { cadence, opening }, recognizer)
+        Self::stream(
+            Stream::Agreement {
+                cadence,
+                opening: WindowOpening::Anywhere,
+                decodes_any_length: true,
+            },
+            recognizer,
+        )
     }
 
     /// Streams the way `stream` says, over any recognizer. A wrapper around
@@ -737,17 +806,65 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
         language: &'a Language,
         cancel: &CancelToken,
     ) -> Result<Operation<'a, T, L>, TranscriptionError> {
-        check_cancelled(cancel)?;
-        self.recognizer.validate_language(language, cancel)?;
-        check_cancelled(cancel)?;
-        let strategy = match self.plan {
-            Plan::Local(config) => M::strategy(config, &self.recognizer, language, cancel)?,
+        self.begin(language, cancel, || match self.plan {
+            Plan::Local(config) => M::strategy(config, &self.recognizer, language, cancel),
             Plan::Delegated => self
                 .recognizer
                 .open_operation(language, M::INCREMENTAL, cancel)?
                 .map(Strategy::Delegated)
-                .ok_or(TranscriptionError::NoDelegatedOperation)?,
+                .ok_or(TranscriptionError::NoDelegatedOperation),
+        })
+    }
+
+    /// Starts one decode of a whole recording using the best whole-recording
+    /// strategy this mode supports: full-context padding when the engine can
+    /// read any length, bounded agreement windows when it cannot, or a single
+    /// whole pass for native-stream and whole-only engines.
+    pub fn start_whole<'a>(
+        &'a self,
+        language: &'a Language,
+        cancel: &CancelToken,
+    ) -> Result<Operation<'a, T, L>, TranscriptionError> {
+        self.begin(language, cancel, || match self.plan {
+            Plan::Local(config) => M::whole(config, &self.recognizer, language, cancel),
+            Plan::Delegated => self
+                .recognizer
+                .open_operation(language, M::INCREMENTAL, cancel)?
+                .map(Strategy::Delegated)
+                .ok_or(TranscriptionError::NoDelegatedOperation),
+        })
+    }
+
+    /// Starts one decode of a recording this mode has already streamed, with
+    /// every word's full context. It opens on the silence a stream's closing
+    /// decode does. `None` when the engine would read the recording no
+    /// better: the mode already decoded it whole, the engine reads it in the
+    /// same chunks its stream took, or it can't read one of any length. Also
+    /// `None` for a delegated recognizer, which doesn't say how it streams.
+    pub fn start_full_context<'a>(
+        &'a self,
+        language: &'a Language,
+        cancel: &CancelToken,
+    ) -> Result<Option<Operation<'a, T, L>>, TranscriptionError> {
+        let strategy = match self.plan {
+            Plan::Local(config) => M::full_context(config),
+            Plan::Delegated => None,
         };
+        strategy
+            .map(|strategy| self.begin(language, cancel, || Ok(strategy)))
+            .transpose()
+    }
+
+    fn begin<'a>(
+        &'a self,
+        language: &'a Language,
+        cancel: &CancelToken,
+        strategy: impl FnOnce() -> Result<Strategy, TranscriptionError>,
+    ) -> Result<Operation<'a, T, L>, TranscriptionError> {
+        check_cancelled(cancel)?;
+        self.recognizer.validate_language(language, cancel)?;
+        check_cancelled(cancel)?;
+        let strategy = strategy()?;
         check_cancelled(cancel)?;
         Ok(Operation {
             recognizer: &self.recognizer,
@@ -830,7 +947,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
     pub fn served_by(&self) -> Option<&'static str> {
         match &self.strategy {
             Strategy::Delegated(source) => Some(source.served_by),
-            Strategy::WholeRecording | Strategy::Agreement(_) | Strategy::Native(_) => None,
+            Strategy::WholeRecording { .. } | Strategy::Agreement(_) | Strategy::Native(_) => None,
         }
     }
 
@@ -849,7 +966,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
 
     fn strategy_retained_from(&self) -> u64 {
         match &self.strategy {
-            Strategy::WholeRecording => 0,
+            Strategy::WholeRecording { .. } => 0,
             Strategy::Agreement(state) => state.retained_from(),
             Strategy::Native(state) => state.retained_from(),
             Strategy::Delegated(source) => source.retained_from,
@@ -871,7 +988,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
     ) -> Result<bool, TranscriptionError> {
         let skips = match &self.strategy {
             Strategy::Agreement(state) => state.skips(),
-            Strategy::WholeRecording | Strategy::Native(_) => !self.stepped,
+            Strategy::WholeRecording { .. } | Strategy::Native(_) => !self.stepped,
             Strategy::Delegated(_) => false,
         };
         if !skips {
@@ -890,8 +1007,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
         match &mut self.strategy {
             Strategy::Agreement(state) => state.skip_before(at),
             Strategy::Native(state) => state.skip_before(at),
-            // A whole recording is whatever the reader still holds.
-            Strategy::WholeRecording | Strategy::Delegated(_) => {}
+            Strategy::WholeRecording { .. } | Strategy::Delegated(_) => {}
         }
         recording.release_before(at);
         self.decoded_to = at;
@@ -991,7 +1107,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
         self.stepped = true;
         let update = self.decode_step(recording, pull)?;
         self.decoded_to = match &self.strategy {
-            Strategy::WholeRecording => recording.held_to(),
+            Strategy::WholeRecording { .. } => recording.held_to(),
             Strategy::Agreement(state) => state.decoded_to(),
             Strategy::Native(state) => state.decoded_to(),
             Strategy::Delegated(source) => source.decoded_to,
@@ -1006,12 +1122,17 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
     ) -> Result<Option<Pulled<TranscriptUpdate>>, TranscriptionError> {
         let previews = pull.previews;
         let step = match &mut self.strategy {
-            Strategy::WholeRecording => {
+            Strategy::WholeRecording { silence } => {
                 if self.transcript.is_some() {
                     return Ok(None);
                 }
-                let mut segment =
-                    recognize_complete(recording, self.recognizer, self.language, &self.cancel)?;
+                let mut segment = recognize_complete(
+                    recording,
+                    *silence,
+                    self.recognizer,
+                    self.language,
+                    &self.cancel,
+                )?;
                 self.ordinals.number(&mut segment);
                 self.transcript = Some(Transcript::new(segment.as_str())?);
                 ChunkStep {
@@ -1071,6 +1192,7 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
 
 fn recognize_complete<T: Recognizer>(
     recording: &mut RecordingReader,
+    silence: usize,
     recognizer: &T,
     language: &Language,
     cancel: &CancelToken,
@@ -1078,7 +1200,10 @@ fn recognize_complete<T: Recognizer>(
     check_cancelled(cancel)?;
     recording.fill().map_err(TranscriptionError::Capture)?;
     check_cancelled(cancel)?;
-    let hypothesis = recognizer.recognize_with(recording.samples(), language, cancel)?;
+    let hypothesis =
+        agreement::decode_after_silence(recording.samples(), silence, &mut |samples: &[f32]| {
+            recognizer.recognize_with(samples, language, cancel)
+        })?;
     let origin = recording.held_from();
     check_cancelled(cancel)?;
     if hypothesis.as_str().is_empty() {
@@ -2449,6 +2574,33 @@ mod coordinator_tests {
         operation.finish(&mut recording).unwrap();
 
         assert_eq!(recognizer.inputs(), [1]);
+    }
+
+    #[test]
+    fn a_full_context_decode_opens_on_the_silence_the_engine_needs() {
+        let windows_of = |opening, decodes_any_length| {
+            let recognizer = Arc::new(Windows::default());
+            let stream = Stream::Agreement {
+                cadence: Cadence::from_millis(100, 2_000),
+                opening,
+                decodes_any_length,
+            };
+            let transcription = Transcription::stream(stream, Arc::clone(&recognizer));
+            if let Some(mut operation) = transcription
+                .start_full_context(&Language::Automatic, &CancelToken::never())
+                .unwrap()
+            {
+                let _ = operation.finish(&mut RecordingReader::from_samples(&[0.5; 8_000]));
+            }
+            std::mem::take(&mut *recognizer.0.lock().unwrap())
+        };
+
+        let lead_in = WindowOpening::OnLeadIn {
+            first_word_tolerance: std::time::Duration::ZERO,
+        };
+        assert_eq!(windows_of(WindowOpening::Anywhere, true), [(8_000, false)]);
+        assert_eq!(windows_of(lead_in, true), [(24_000, true)]);
+        assert_eq!(windows_of(lead_in, false), []);
     }
 
     #[test]

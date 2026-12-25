@@ -10,7 +10,7 @@ use aria_kit::audio::{
     MicrophoneError, PreparedMicrophone, PushedCapture, PushedFeed, RecordingMode, RecordingReader,
     Source, StopSignal, WakeWordMonitor, WavReplayCapture, is_available,
 };
-use aria_kit::voice_activity::SileroVad;
+use aria_kit::voice_activity::{LeveledVad, SileroVad};
 use aria_primitives::error_chain;
 use aria_settings::config::ConfigError;
 use aria_settings::rpc::RpcErrorCode;
@@ -61,7 +61,7 @@ pub(in crate::daemon) struct PhoneInput {
     available: fn(&InputDeviceId) -> bool,
     /// Also records what a relay pushes in. The gate runs one recording at a
     /// time.
-    capture: PushedCapture<SileroVad>,
+    capture: PushedCapture<LeveledVad<SileroVad>>,
 }
 
 /// How a phone recording started, or the stop it hands back for the Mac.
@@ -104,7 +104,7 @@ impl PhoneInput {
         Ok(Self {
             phones,
             available: is_available,
-            capture: PushedCapture::new(recording_timeout, vad),
+            capture: PushedCapture::new(recording_timeout, LeveledVad::new(vad)),
         })
     }
 

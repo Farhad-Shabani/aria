@@ -85,6 +85,8 @@ const HEARD_MARGIN_FRAMES: usize = 3;
 /// next buffer hears that word whole rather than a fragment of it: 240 ms,
 /// past a timing's error and most of a short word.
 const CUT_OVERLAP_SAMPLES: u64 = canonical_samples(Duration::from_millis(240));
+/// How early a decode may time a word.
+const EARLY_TIMING_SAMPLES: u64 = canonical_samples(Duration::from_millis(240));
 /// Delivered words the next buffer keeps in mind, so the ones its opening
 /// hears again are not said twice.
 const CARRIED_WORDS: usize = 4;
@@ -137,6 +139,9 @@ pub struct AgreementState {
     /// The engine times no words, so a lookback can't be split off. Every
     /// buffer from here on decodes alone.
     untimed: bool,
+    /// Sustained speech peak seen across this stream, so adaptive thresholds
+    /// help quiet speakers without amplifying long pauses after normal speech.
+    press_peak: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,9 +194,26 @@ impl Buffer {
     }
 }
 
+/// Decodes `audio` with `silence` samples of silence before it. Word timings
+/// count from the start of `audio`. A word timed well inside the silence is
+/// dropped, since nobody spoke there. One that ends just before `audio` is
+/// its first word, timed early.
+pub fn decode_after_silence(
+    audio: &[f32],
+    silence: usize,
+    decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
+) -> Result<Hypothesis, TranscriptionError> {
+    decode_after_silence_with_tolerance(
+        audio,
+        silence,
+        canonical_duration(EARLY_TIMING_SAMPLES),
+        decode,
+    )
+}
+
 /// Valid word times exclude the padding. A first word kept entirely
 /// inside the padding has zero duration at the start of `audio`.
-fn decode_after_silence(
+fn decode_after_silence_with_tolerance(
     audio: &[f32],
     silence: usize,
     first_word_tolerance: Duration,
@@ -286,6 +308,7 @@ impl AgreementState {
             pending_preview: None,
             finished: false,
             untimed: false,
+            press_peak: 0.0,
         }
     }
 
@@ -549,7 +572,7 @@ impl AgreementState {
         {
             return Ok(Decoded::default());
         }
-        let hypothesis = decode_after_silence(
+        let hypothesis = decode_after_silence_with_tolerance(
             recording.span(span),
             window.silence,
             self.opening.first_word_tolerance(),
@@ -586,7 +609,10 @@ impl AgreementState {
         let behind =
             available.saturating_sub(self.decoded_end + self.cadence.stride_samples as u64);
         self.decoded_end = available;
-        let loudness = Loudness::of(recording.span(self.buffer.start()..available));
+        let loudness = Loudness::of_with_peak(
+            recording.span(self.buffer.start()..available),
+            &mut self.press_peak,
+        );
         let pause = self.buffer.pause(&loudness);
         // The decode opens on the lookback until the buffer has delivered
         // its first words.
@@ -1024,7 +1050,7 @@ impl AgreementState {
     /// audio, so scanning starts at delivered speech (or buffer start).
     /// `reheard_skipped` only masks frames once this buffer has been decoded.
     fn skipped_speech_at_end(&self, loudness: &Loudness) -> Option<u64> {
-        if self.untimed || loudness.loudest <= SILENCE_FLOOR {
+        if self.untimed || loudness.loudest <= loudness.floor {
             return None;
         }
         let undelivered = self.buffer.agreement.undelivered_timed()?;
@@ -1127,7 +1153,10 @@ impl AgreementState {
         let (loudness, pause) = match measured {
             Some(measured) => measured,
             None => {
-                owned_loudness = Loudness::of(recording.span(self.buffer.start()..end));
+                owned_loudness = Loudness::of_with_peak(
+                    recording.span(self.buffer.start()..end),
+                    &mut self.press_peak,
+                );
                 let pause = self.buffer.pause(&owned_loudness);
                 (&owned_loudness, pause)
             }

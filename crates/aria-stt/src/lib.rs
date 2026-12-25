@@ -1,8 +1,8 @@
 //! Local speech-to-text engines behind `aria-kit`'s recognition contract.
 //!
 //! Each engine is a module behind a Cargo feature, and none is on by default:
-//! `moonshine`, `nemotron`, `parakeet`, `parakeet-mlx`, `whisper`, and
-//! `whisper-candle`. The `microphone` feature adds live capture.
+//! `cohere`, `moonshine`, `nemotron`, `parakeet`, `parakeet-mlx`, `whisper`,
+//! and `whisper-candle`. The `microphone` feature adds live capture.
 //! `EngineConfig` picks among the enabled engines at run time, on native
 //! targets.
 
@@ -12,6 +12,7 @@
 #[cfg(all(
     not(target_family = "wasm"),
     any(
+        feature = "cohere",
         feature = "moonshine",
         feature = "nemotron",
         feature = "parakeet",
@@ -22,11 +23,18 @@
 ))]
 mod engine;
 
+#[cfg(all(
+    any(feature = "cohere", feature = "nemotron", feature = "parakeet"),
+    not(target_family = "wasm")
+))]
+mod execution;
+
 pub use aria_kit::transcription::prelude;
 pub use aria_kit::transcription::prelude::*;
 #[cfg(all(
     not(target_family = "wasm"),
     any(
+        feature = "cohere",
         feature = "moonshine",
         feature = "nemotron",
         feature = "parakeet",
@@ -37,6 +45,8 @@ pub use aria_kit::transcription::prelude::*;
 ))]
 pub use engine::EngineConfig;
 
+#[cfg(all(feature = "cohere", not(target_family = "wasm")))]
+pub mod cohere;
 #[cfg(all(feature = "moonshine", not(target_family = "wasm")))]
 pub mod moonshine;
 #[cfg(all(feature = "nemotron", not(target_family = "wasm")))]
@@ -53,3 +63,8 @@ pub mod parakeet_mlx;
 pub mod whisper;
 #[cfg(feature = "whisper-candle")]
 pub mod whisper_candle;
+#[cfg(all(
+    any(feature = "cohere", feature = "parakeet"),
+    not(target_family = "wasm")
+))]
+mod windows;

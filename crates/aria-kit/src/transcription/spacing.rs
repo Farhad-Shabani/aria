@@ -214,9 +214,10 @@ fn attaches_before(text: &str) -> bool {
     }
 }
 
-// Hand-listed blocks for scripts written without spaces. Rarer ones, such as
-// Tibetan or Balinese, still get a space.
-pub(super) fn unspaced_script(character: char) -> bool {
+/// Whether `character` belongs to a script written without spaces between
+/// words. Its blocks are hand-listed: rarer ones, such as Tibetan or Balinese,
+/// answer `false`.
+pub fn unspaced_script(character: char) -> bool {
     matches!(
         character,
         '\u{0E00}'..='\u{0EFF}'       // Thai, Lao

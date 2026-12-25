@@ -144,6 +144,8 @@ impl StreamingEngine for Moonshine {
     const STREAM: Stream = Stream::Agreement {
         cadence: CADENCE,
         opening: WindowOpening::Anywhere,
+        // The decoder stops at 194 tokens, under a minute of speech.
+        decodes_any_length: false,
     };
 }
 

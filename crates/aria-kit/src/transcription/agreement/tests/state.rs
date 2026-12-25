@@ -543,6 +543,31 @@ fn delivered_segments_concatenate_into_the_final_transcript_across_both_trims() 
 }
 
 #[test]
+fn a_first_word_timed_just_before_the_audio_is_kept() {
+    let mut decode = |_: &[f32]| {
+        Ok(Hypothesis::with_words(
+            "the captain",
+            vec![
+                TimedWord {
+                    start: 0.88,
+                    end: 0.96,
+                },
+                TimedWord {
+                    start: 1.04,
+                    end: 1.5,
+                },
+            ],
+        ))
+    };
+
+    let hypothesis =
+        decode_after_silence(&[0.5; 8_000], CLOSING_PAD_SAMPLES as usize, &mut decode).unwrap();
+
+    assert_eq!(hypothesis.as_str(), "the captain");
+    assert_eq!(hypothesis.words()[0].start, 0.0);
+}
+
+#[test]
 fn a_decode_after_silence_times_its_words_in_the_audio_and_drops_those_in_the_silence() {
     let silence = CLOSING_PAD_SAMPLES as usize;
     let mut decode = |window: &[f32]| {
@@ -563,7 +588,8 @@ fn a_decode_after_silence_times_its_words_in_the_audio_and_drops_those_in_the_si
     };
 
     let hypothesis =
-        decode_after_silence(&[0.5; 8_000], silence, Duration::ZERO, &mut decode).unwrap();
+        decode_after_silence_with_tolerance(&[0.5; 8_000], silence, Duration::ZERO, &mut decode)
+            .unwrap();
 
     assert_eq!(hypothesis.as_str(), "one");
     assert_eq!(
@@ -665,7 +691,7 @@ fn a_first_word_timed_in_the_pad_belongs_to_the_start_of_real_audio() {
 #[test]
 fn only_the_first_word_can_end_inside_the_models_timing_margin() {
     for (end, expected, provisional) in [(0.79, "on", 0), (0.80, "go on", 1)] {
-        let hypothesis = decode_after_silence(
+        let hypothesis = decode_after_silence_with_tolerance(
             &[0.5; 8_000],
             CLOSING_PAD_SAMPLES as usize,
             Duration::from_millis(200),

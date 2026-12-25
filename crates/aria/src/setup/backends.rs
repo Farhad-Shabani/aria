@@ -138,6 +138,7 @@ pub(super) enum Stt {
     Parakeet,
     Moonshine,
     Nemotron,
+    Cohere,
     ParakeetMlx,
 }
 
@@ -149,6 +150,7 @@ impl Backend for Stt {
         Self::WhisperCandle,
         Self::Moonshine,
         Self::Nemotron,
+        Self::Cohere,
         Self::ParakeetMlx,
     ];
     const DEFAULT: &'static str = backend::DEFAULT;
@@ -160,6 +162,7 @@ impl Backend for Stt {
             Self::Parakeet => backend::PARAKEET,
             Self::Moonshine => backend::MOONSHINE,
             Self::Nemotron => backend::NEMOTRON,
+            Self::Cohere => backend::COHERE,
             Self::ParakeetMlx => backend::PARAKEET_MLX,
         }
     }
@@ -171,6 +174,7 @@ impl Backend for Stt {
             Self::Parakeet => "Parakeet",
             Self::Moonshine => "Moonshine",
             Self::Nemotron => "Nemotron",
+            Self::Cohere => "Cohere Transcribe",
             Self::ParakeetMlx => "Parakeet (MLX)",
         }
     }
@@ -181,7 +185,8 @@ impl Backend for Stt {
             | Self::WhisperCandle
             | Self::Parakeet
             | Self::Moonshine
-            | Self::Nemotron => Availability::Ready,
+            | Self::Nemotron
+            | Self::Cohere => Availability::Ready,
             Self::ParakeetMlx if !host.macos => Availability::Unsupported {
                 why: "needs macOS (MLX)",
             },
@@ -198,6 +203,7 @@ impl Backend for Stt {
             Self::Parakeet => ModelSource::Downloads(&[assets::PARAKEET]),
             Self::Moonshine => ModelSource::Downloads(&[assets::MOONSHINE]),
             Self::Nemotron => ModelSource::Downloads(&[assets::NEMOTRON]),
+            Self::Cohere => ModelSource::Downloads(&[assets::COHERE]),
             // The sidecar downloads the model into its own Hugging Face cache.
             Self::ParakeetMlx => ModelSource::FetchedOnFirstUse,
         }

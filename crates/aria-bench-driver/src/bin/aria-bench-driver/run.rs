@@ -11,7 +11,7 @@ use aria_voice::stt::{Language, Recognizer, TranscriptionError};
 
 use crate::decode::Decoder;
 use crate::engine::Prepared;
-use crate::pipeline::{self, NameSource, PressPlan, Presser};
+use crate::pipeline::{self, NameSource, PressOptions, PressPlan, Presser};
 use crate::vocabulary::Vocabulary;
 use crate::{Failure, Unsupported, build, engine, job_failure};
 
@@ -118,12 +118,15 @@ pub(crate) fn load_pipeline(
     let (recognizer, warmup) = load_recognizer(prepared.behind_speech_gate(), language, load)?;
     let presser = Presser::load(
         recognizer,
-        stream,
-        language.clone(),
-        press.delivery,
-        press.cleanup,
-        names,
-        press.application,
+        PressOptions {
+            stream,
+            language: language.clone(),
+            delivery: press.delivery,
+            cleanup: press.cleanup,
+            names,
+            application: press.application,
+            speaker_home: Some(home),
+        },
     )
     .context("loading the speech detector")
     .map_err(Failure::Failed)?;
@@ -391,12 +394,15 @@ mod tests {
             Runner::Press(Box::new(
                 Presser::load(
                     Scripted::hearing("hello"),
-                    Some(plan.stream),
-                    Language::Automatic,
-                    Delivery::Streaming,
-                    Cleanup::default(),
-                    NameSource::None,
-                    None,
+                    PressOptions {
+                        stream: Some(plan.stream),
+                        language: Language::Automatic,
+                        delivery: Delivery::Streaming,
+                        cleanup: Cleanup::default(),
+                        names: NameSource::None,
+                        application: None,
+                        speaker_home: None,
+                    },
                 )
                 .unwrap(),
             )),

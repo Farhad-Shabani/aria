@@ -1,12 +1,13 @@
 //! The decoder on a thread of its own, posting each update to the board as
 //! it comes so the caller's thread can decide on it whenever anything moves.
 //!
-//! When a walk hears the recording, the decoder hears only its utterances:
-//! a recognizer handed audio that holds no speech names words in it. It
-//! skips what comes before speech and the long gaps between utterances,
-//! and ends each utterance where the silence that closes it does. Only a
-//! stream decoded by agreement ends there; other streams read on through
-//! the gaps.
+//! When a walk hears the recording, a stream decoded by agreement hears only
+//! its utterances: a recognizer handed audio that holds no speech names words
+//! in it. The stream skips what comes before speech and the long gaps between
+//! utterances, and ends each utterance where the silence that closes it does.
+//! A native stream skips only what comes before the first speech. A local
+//! whole-recording decode keeps short openings and skips leading silence of at
+//! least `SKIPPED_GAP`; a server decode skips nothing.
 
 use std::sync::Arc;
 use std::thread::{Scope, ScopedJoinHandle};
@@ -19,7 +20,7 @@ use aria_kit::transcription::{
 use aria_kit::voice_activity::SpeechMap;
 
 use super::board::{Board, Decoded, Ending};
-use super::{Phrase, SKIPPED_GAP, phrases, start_with_lead_in};
+use super::{LeadingSilence, Phrase, SKIPPED_GAP, phrases, start_with_lead_in};
 use crate::stt::{Operation, Recognizer, Transcript, TranscriptionError};
 
 /// How much silence the decoder lets go of at a time while it waits for
@@ -35,15 +36,16 @@ impl<'scope> DecodeThread<'scope> {
     /// Decodes `recording` to its end. Every update goes on `board`, and the
     /// decoder's end follows the last, however the decoder ends.
     ///
-    /// With `lead_in`, a walk hears the recording, and the decoder starts
-    /// each utterance that many samples before its speech. Without it, the
-    /// decoder reads the whole recording.
+    /// With `lead_in`, a walk hears the recording, and a stream that skips
+    /// silence starts that many samples before the speech after it. Without
+    /// it, the decoder reads the whole recording.
     pub(super) fn spawn<'env, T: Recognizer>(
         scope: &'scope Scope<'scope, 'env>,
         mut operation: Operation<'scope, T>,
         recording: &'scope mut RecordingReader,
         previews: bool,
         lead_in: Option<u64>,
+        leading: LeadingSilence,
         board: Arc<Board>,
     ) -> std::io::Result<Self> {
         let worker = std::thread::Builder::new()
@@ -55,7 +57,14 @@ impl<'scope> DecodeThread<'scope> {
                 move || {
                     let _press = press.entered();
                     let _done = Done(&board);
-                    decode(&mut operation, recording, previews, lead_in, &board)
+                    decode(
+                        &mut operation,
+                        recording,
+                        previews,
+                        lead_in,
+                        leading,
+                        &board,
+                    )
                 }
             })?;
         Ok(Self {
@@ -97,6 +106,7 @@ fn decode<T: Recognizer>(
     recording: &mut RecordingReader,
     previews: bool,
     lead_in: Option<u64>,
+    leading: LeadingSilence,
     board: &Arc<Board>,
 ) -> Result<Transcript, TranscriptionError> {
     let Some(lead_in) = lead_in else {
@@ -106,7 +116,7 @@ fn decode<T: Recognizer>(
         return operation.finish(recording);
     };
     let mut heard_from = recording.held_from();
-    if !skip_to_speech(operation, recording, heard_from, lead_in, board)? {
+    if !skip_to_speech(operation, recording, heard_from, lead_in, leading, board)? {
         tracing::info!("no speech detected in the recording; nothing is decoded");
         return Err(TranscriptionError::NoSpeech);
     }
@@ -120,7 +130,14 @@ fn decode<T: Recognizer>(
             Some(Pulled::AtHorizon) => match horizon {
                 Horizon::EndsAt(end) => {
                     heard_from = end;
-                    if !skip_to_speech(operation, recording, end, lead_in, board)? {
+                    if !skip_to_speech(
+                        operation,
+                        recording,
+                        end,
+                        lead_in,
+                        LeadingSilence::Skip,
+                        board,
+                    )? {
                         // No more speech: the rest of the recording is skipped.
                         let rest = recording.held_to();
                         operation.skip_before(recording, rest)?;
@@ -186,18 +203,16 @@ fn horizon(speech: &SpeechMap, heard_from: u64) -> Horizon {
     }
 }
 
-/// Skips the audio at `at` up to `lead_in` samples before the next
-/// speech the walk hears, waiting for it. `false` when the recording ended
-/// without any.
-///
-/// A map that could not be judged counts as speech, so the decoder starts
-/// on what it still holds. An operation that reads the recording from its
-/// start decodes all of it.
+/// Waits for speech after `at` and skips leading silence according to
+/// `leading` (`Skip` trims up to `lead_in` before speech; `KeepShort` keeps
+/// openings shorter than `SKIPPED_GAP`). Returns `false` when the recording
+/// ends without speech.
 fn skip_to_speech<T: Recognizer>(
     operation: &mut Operation<'_, T>,
     recording: &mut RecordingReader,
     at: u64,
     lead_in: u64,
+    leading: LeadingSilence,
     board: &Arc<Board>,
 ) -> Result<bool, TranscriptionError> {
     loop {
@@ -213,8 +228,22 @@ fn skip_to_speech<T: Recognizer>(
             .utterance_after(at)
             .map(|utterance| utterance.start());
         let silent_to = speech.reached();
-        let start = start_with_lead_in(opens.unwrap_or(silent_to), lead_in, at);
-        if !operation.skip_before(recording, start)? || opens.is_some() {
+        let skip_to = match (leading, opens) {
+            (LeadingSilence::KeepShort, Some(speech_start))
+                if speech_start.saturating_sub(at) < SKIPPED_GAP =>
+            {
+                None
+            }
+            (LeadingSilence::KeepShort, None) => silent_to
+                .checked_sub(SKIPPED_GAP)
+                .filter(|&target| target > at),
+            (_, target) => Some(start_with_lead_in(target.unwrap_or(silent_to), lead_in, at)),
+        };
+        let decode_now = match skip_to {
+            Some(start) => !operation.skip_before(recording, start)?,
+            None => false,
+        };
+        if opens.is_some() || decode_now {
             return Ok(true);
         }
         match ending {
@@ -379,10 +408,17 @@ mod tests {
         );
         let mut operation = transcription.start(&Language::Automatic).unwrap();
 
-        let transcript = decode(&mut operation, &mut recording, false, Some(LEAD_IN), &board)
-            .unwrap()
-            .as_str()
-            .to_owned();
+        let transcript = decode(
+            &mut operation,
+            &mut recording,
+            false,
+            Some(LEAD_IN),
+            LeadingSilence::Skip,
+            &board,
+        )
+        .unwrap()
+        .as_str()
+        .to_owned();
         board.decoder_done();
         let mut skips = Vec::new();
         loop {
@@ -502,7 +538,14 @@ mod tests {
         let transcription = saying_hello();
         let mut operation = transcription.start(&Language::Automatic).unwrap();
 
-        skip_to_speech(&mut operation, &mut recording, 0, 16, &board)
+        skip_to_speech(
+            &mut operation,
+            &mut recording,
+            0,
+            16,
+            LeadingSilence::Skip,
+            &board,
+        )
     }
 
     #[test]
@@ -530,7 +573,14 @@ mod tests {
 
         let (skipped, held_from) = std::thread::scope(|scope| {
             let decoder = scope.spawn(|| {
-                let skipped = skip_to_speech(&mut operation, &mut recording, 0, 16, &board);
+                let skipped = skip_to_speech(
+                    &mut operation,
+                    &mut recording,
+                    0,
+                    16,
+                    LeadingSilence::Skip,
+                    &board,
+                );
                 (skipped, recording.held_from())
             });
             // The decoder reaches its wait before any silence is heard.
@@ -581,8 +631,16 @@ mod tests {
             .unwrap();
 
         let (decoded, waiting) = std::thread::scope(|scope| {
-            let decoder =
-                scope.spawn(|| decode(&mut operation, &mut recording, false, Some(16), &board));
+            let decoder = scope.spawn(|| {
+                decode(
+                    &mut operation,
+                    &mut recording,
+                    false,
+                    Some(16),
+                    LeadingSilence::Skip,
+                    &board,
+                )
+            });
             std::thread::sleep(Duration::from_millis(50));
             let waiting = checks.load(Ordering::Relaxed);
             // A spinning decoder never waits for the walk's end, but it

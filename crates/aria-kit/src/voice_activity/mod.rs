@@ -4,12 +4,14 @@
 use aria_primitives::Cause;
 
 mod endpointer;
+mod leveled;
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 mod map;
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 mod silero;
 
 pub use endpointer::{Boundary, Endpointer};
+pub use leveled::LeveledVad;
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 pub(crate) use map::Progress;
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]

@@ -32,6 +32,12 @@ impl Deadline {
         self.expires_at.is_some_and(|at| Instant::now() >= at)
     }
 
+    /// What is left of the budget. `None` never runs out.
+    pub fn remaining(&self) -> Option<Duration> {
+        self.expires_at
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
     /// The budget as granted, for error reporting.
     pub fn timeout(&self) -> Duration {
         self.timeout

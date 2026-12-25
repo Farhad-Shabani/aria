@@ -40,6 +40,7 @@ pub mod backend {
     pub const PARAKEET: &str = "parakeet";
     pub const MOONSHINE: &str = "moonshine";
     pub const NEMOTRON: &str = "nemotron";
+    pub const COHERE: &str = "cohere";
     pub const PARAKEET_MLX: &str = "parakeet-mlx";
     pub const DEFAULT: &str = PARAKEET;
 
@@ -49,6 +50,7 @@ pub mod backend {
         PARAKEET,
         MOONSHINE,
         NEMOTRON,
+        COHERE,
         PARAKEET_MLX,
     ];
 
@@ -220,6 +222,7 @@ pub mod model_folder {
     ];
     pub const MOONSHINE: &str = "moonshine/base";
     pub const NEMOTRON: &str = "nemotron/nemotron-speech-streaming-en-0.6b";
+    pub const COHERE: &str = "cohere/cohere-transcribe-2.0";
     pub const QWEN: &str = "qwen/qwen3-tts-0.6b-customvoice";
     pub const QWEN_TOKENIZER: &str = "qwen/qwen3-tts-tokenizer";
     pub const KOKORO: &str = "kokoro";

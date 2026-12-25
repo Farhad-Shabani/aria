@@ -173,6 +173,7 @@ mod tests {
             stride(Stream::Agreement {
                 cadence,
                 opening: WindowOpening::Anywhere,
+                decodes_any_length: true,
             }),
             Some(cadence.stride_samples())
         );

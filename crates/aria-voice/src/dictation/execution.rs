@@ -572,6 +572,11 @@ impl ExecutionControl {
         self.is_cancelled() || self.deadline_expired()
     }
 
+    /// How long the press has left. `None` when nothing limits it.
+    pub(crate) fn remaining(&self) -> Option<Duration> {
+        self.deadline.remaining()
+    }
+
     /// Returns the configured total execution timeout for error reporting.
     pub(crate) fn overall_timeout(&self) -> Duration {
         self.deadline.timeout()

@@ -255,6 +255,7 @@ dependencies = [
  "aria-kit",
  "aria-platform",
  "aria-settings",
+ "aria-speaker",
  "aria-stt",
  "aria-testkit",
  "aria-voice",
