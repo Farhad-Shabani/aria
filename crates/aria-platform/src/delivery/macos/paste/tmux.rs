@@ -418,7 +418,7 @@ fn eligible_pane(
         .map_err(Lookup::Elsewhere)?;
     // tmux skips a paste into a pane with input off, and still succeeds.
     if shown.input_off {
-        return Err(Lookup::Unanswered("the tmux pane takes no input"));
+        return Err(Lookup::Refused("the tmux pane takes no input"));
     }
     if shown.in_mode {
         return Err(Lookup::Elsewhere(
@@ -477,7 +477,7 @@ pub(super) fn confirmed_tty(
         .ok_or(Lookup::Unanswered("focused tab unaddressable"))?;
     let timeout = time_left(deadline()).map_err(Lookup::Unanswered)?;
     let tty = scripting::get_text(target, &tty, timeout)?;
-    key_window::confirm(process, deadline()).map_err(Lookup::Elsewhere)?;
+    key_window::confirm(process, deadline())?;
     Ok(tty)
 }
 

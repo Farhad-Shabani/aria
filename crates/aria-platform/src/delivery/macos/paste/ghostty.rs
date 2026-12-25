@@ -210,7 +210,7 @@ pub(super) fn confirmed_id(
         .ok_or(Lookup::Unanswered("focused terminal unaddressable"))?;
     let timeout = time_left(deadline()).map_err(Lookup::Unanswered)?;
     let id = scripting::get_text(target, &terminal, timeout)?;
-    key_window::confirm(process, deadline()).map_err(Lookup::Elsewhere)?;
+    key_window::confirm(process, deadline())?;
     Ok(id)
 }
 

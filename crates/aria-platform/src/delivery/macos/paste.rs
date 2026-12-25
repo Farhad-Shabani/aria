@@ -313,7 +313,7 @@ impl Paste {
                 let focused = in_front
                     && match focus.check_pane(&lease.target, deadline, cancel) {
                         Ok(()) => true,
-                        Err(focus::Lookup::Elsewhere(_)) => false,
+                        Err(focus::Lookup::Elsewhere(_) | focus::Lookup::Refused(_)) => false,
                         // A missed check can't confirm focus or rule it out.
                         Err(focus::Lookup::Unanswered(_)) => return !cancel.is_cancelled(),
                     };
