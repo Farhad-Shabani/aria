@@ -10,7 +10,7 @@ enum InputMethodInstaller {
     private static let bundleName = "AriaInputMethod.app"
     /// Mirrors `COMPOSED_EDITORS` in the daemon.
     private static let editors = ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"]
-    private static let askedKey = "inputMethodAsked"
+    static let askedKey = "inputMethodAsked"
     private static let listingLimit = Duration.seconds(5)
     private static let approvalLimit = Duration.seconds(300)
     private static let exitLimit = Duration.seconds(2)
@@ -26,6 +26,7 @@ enum InputMethodInstaller {
                 for: .libraryDirectory, in: .userDomainMask, appropriateFor: nil, create: true
             ).appending(path: "Input Methods")
             let installed = folder.appending(path: bundleName)
+            forgetAsking(ifMissing: installed, defaults: .standard)
             let isNew = try await Task.detached { try update(installed, from: bundled) }.value
             if isNew { try await stopRunning() }
             guard try await turnOn(installed) else { return }
@@ -39,6 +40,12 @@ enum InputMethodInstaller {
         } catch {
             log.error("The input method is off: \(String(describing: error), privacy: .private)")
         }
+    }
+
+    /// The input method removes itself once Aria is gone. Someone who installs
+    /// Aria again must be asked again, or it stays off.
+    static func forgetAsking(ifMissing installed: URL, defaults: UserDefaults) {
+        if !FileManager.default.fileExists(atPath: installed.path) { defaults.removeObject(forKey: askedKey) }
     }
 
     nonisolated static func update(_ installed: URL, from bundled: URL) throws -> Bool {
@@ -72,7 +79,8 @@ enum InputMethodInstaller {
         case done
     }
 
-    /// Enabling can make macOS ask the person, so Aria does it only once.
+    /// Enabling can make macOS ask the person, so Aria does it only once per
+    /// installed input method.
     static func nextStep(isEnabled: Bool, isSelected: Bool, hasAsked: Bool) -> Step {
         if !isEnabled { return hasAsked ? .awaitApproval : .enable }
         return isSelected ? .done : .select

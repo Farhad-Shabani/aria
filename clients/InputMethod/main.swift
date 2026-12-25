@@ -9,4 +9,5 @@ private let server = IMKServer(
     bundleIdentifier: Bundle.main.bundleIdentifier)
 if server == nil { log.error("macOS refused the input method's connection") }
 private let commands = Task { await DaemonCommands.run(with: FocusedField.composer) }
+private let removal = Task { await SelfRemoval.run() }
 NSApplication.shared.run()

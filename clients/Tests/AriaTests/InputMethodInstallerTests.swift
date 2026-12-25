@@ -12,6 +12,19 @@ final class InputMethodInstallerTests: XCTestCase {
         XCTAssertEqual(Installer.nextStep(isEnabled: true, isSelected: true, hasAsked: true), .done)
     }
 
+    func testMacOSIsAskedAgainOnlyAfterTheInputMethodIsGone() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: InputMethodInstaller.askedKey)
+
+        InputMethodInstaller.forgetAsking(ifMissing: FileManager.default.temporaryDirectory, defaults: defaults)
+        XCTAssertTrue(defaults.bool(forKey: InputMethodInstaller.askedKey))
+
+        InputMethodInstaller.forgetAsking(ifMissing: URL(filePath: "/missing/\(suite)"), defaults: defaults)
+        XCTAssertFalse(defaults.bool(forKey: InputMethodInstaller.askedKey))
+    }
+
     func testAnUpdateReplacesAnOlderCopyOnce() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: UUID().uuidString)
