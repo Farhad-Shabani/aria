@@ -172,7 +172,7 @@ rust-clean *args:
 
 # Swift: the macOS app
 
-swift_srcs := "clients/Aria clients/Shared clients/Tests"
+swift_srcs := "clients/Aria clients/InputMethod clients/Shared clients/Tests"
 # Extra xcodebuild settings. CI passes ARIA_WARNINGS_AS_ERRORS=YES. Local
 # builds leave it off, since a newer Xcode may warn about more.
 swift_settings := ""
@@ -248,6 +248,7 @@ _swift-stubs out: _swift-plugins
         --grpc-swift-2_out={{ out }}/Rpc \
         --grpc-swift-2_opt=Visibility=Public,Client=true,Server=false,FileNaming=DropPath \
         proto/aria/daemon/v1/chat.proto \
+        proto/aria/daemon/v1/composition.proto \
         proto/aria/daemon/v1/dictation.proto \
         proto/aria/daemon/v1/errors.proto \
         proto/aria/daemon/v1/events.proto \

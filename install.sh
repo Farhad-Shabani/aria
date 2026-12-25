@@ -24,6 +24,8 @@ app="$apps/Aria.app"
 new_app="$apps/.Aria.app.new"
 # Where Aria Setup links the aria command.
 link=/usr/local/bin/aria
+# Aria copies this out of its app, so it outlives the app.
+input_method="$HOME/Library/Input Methods/AriaInputMethod.app"
 # Any notarized app can be named Aria.app, so the signature must carry Aria's
 # app ID and its developer's team.
 requirement='anchor apple generic and identifier "io.github.farhad-shabani.aria.mac" and certificate leaf[subject.OU] = "U72MF982D2"'
@@ -245,6 +247,8 @@ uninstall_macos() {
         stop_daemon
         rm -rf "$app"
     fi
+    pkill -U "$(id -u)" -f "^$input_method/" || true
+    rm -rf "$input_method"
     echo "removed Aria; ~/.aria and its models were left alone"
     if [ "$(readlink "$link" || true)" = "$app/Contents/Helpers/aria" ]; then
         echo "note: remove the aria command with \`sudo rm $link\`"

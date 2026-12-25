@@ -147,8 +147,10 @@ impl Undo {
     }
 
     pub fn discard(&self) {
-        *lock(&self.stage) = Stage::Spent;
+        // The input tap stops asking a spent undo, so the words must be kept
+        // before a key can pass.
         self.insertion.discard();
+        *lock(&self.stage) = Stage::Spent;
     }
 
     pub fn interrupt(&self) {
@@ -340,6 +342,27 @@ mod tests {
             assert_eq!(stages.try_recv().ok(), expected);
             assert!(tracker.current().is_none());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_finished_undo_still_holds_keys_until_its_words_are_kept() {
+        let input_method = aria_platform::delivery::InputMethod::default();
+        let attachment = input_method.attach();
+        attachment.set_holds_keys(true);
+        let tracker = UndoTracker::default();
+        let gate = Gate::new();
+        let (_control, _claim) = start(&tracker, &gate, EscapeRule::Cancels, OutputMode::Insert);
+        let undo = tracker.current().unwrap();
+        undo.insertion.mark_test_words(&input_method);
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| undo.discard());
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(tracker.current().is_some(), "a key passed over marked text");
+            drop(attachment);
+        });
+        assert!(tracker.current().is_none());
     }
 
     fn outcomes() -> (

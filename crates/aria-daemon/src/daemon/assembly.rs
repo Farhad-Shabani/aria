@@ -37,6 +37,8 @@ use super::hotkey::HotkeyTrigger;
 use super::memory::{self, MemoryBacklog};
 use super::phone::{AdmitsPhone, PhoneMicrophone};
 use super::server::{Actors, Relay, Server, ServerError, Services};
+#[cfg(target_os = "macos")]
+use super::service::InputMethodRpc;
 use super::service::{
     ChatRpc, DaemonRpc, DictationRpc, EventsService, HistoryRpc, HotkeyRpc, MicrophoneRpc,
     PhoneMicrophoneRpc, RelayRpc, SettingsRpc, SpeakerRpc, SpeechRpc, SystemTranscriptionRpc,
@@ -323,6 +325,12 @@ fn compose(
             Arc::clone(&history_store),
         ))),
         settings: settings_rpc,
+        #[cfg(target_os = "macos")]
+        input_method: InputMethodRpc::new(
+            context.delivery.input_method().clone(),
+            hotkey_status.clone(),
+            tasks.cancellation(),
+        ),
         hotkey: HotkeyRpc::new(hotkey_status),
         daemon: DaemonRpc::new(context.executable.clone()),
         vocabulary: VocabularyRpc::new(Arc::clone(&vocabulary)),

@@ -67,6 +67,12 @@ targets:
       - package: swift-protobuf
         product: SwiftProtobuf
       - package: Sparkle
+      - target: AriaInputMethod
+        embed: true
+        codeSign: false
+        copy:
+          destination: wrapper
+          subpath: Contents/Library/Input Methods
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.farhad-shabani.aria.mac
@@ -76,11 +82,43 @@ targets:
         MARKETING_VERSION: "0.0.0"
         CURRENT_PROJECT_VERSION: "0"
 
+  # macOS loads only input methods whose bundle ID contains ".inputmethod.".
+  AriaInputMethod:
+    type: application
+    platform: macOS
+    sources:
+      - path: InputMethod
+        excludes:
+          - Info.plist
+      - path: Aria/Daemon/DaemonTransport.swift
+      - path: Aria/Daemon/RuntimeDirectoryWatch.swift
+      - path: Aria/Daemon/RuntimeFiles.swift
+      - path: Shared/Daemon
+      - path: Generated
+        createIntermediateGroups: true
+    dependencies:
+      - package: grpc-swift-2
+        product: GRPCCore
+      - package: grpc-swift-nio-transport
+        product: GRPCNIOTransportHTTP2
+      - package: grpc-swift-protobuf
+        product: GRPCProtobuf
+      - package: swift-protobuf
+        product: SwiftProtobuf
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.farhad-shabani.aria.inputmethod.Dictation
+        GENERATE_INFOPLIST_FILE: false
+        INFOPLIST_FILE: InputMethod/Info.plist
+        MARKETING_VERSION: "0.0.0"
+        CURRENT_PROJECT_VERSION: "0"
+
   AriaTests:
     type: bundle.unit-test
     platform: macOS
     sources:
       - path: Tests/AriaTests
+      - path: InputMethod/Composer.swift
     dependencies:
       - target: Aria
     settings:

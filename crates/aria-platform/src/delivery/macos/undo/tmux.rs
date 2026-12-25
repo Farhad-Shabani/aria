@@ -1217,7 +1217,7 @@ mod tests {
             &undo,
             |_| {
                 if !saw_capture.replace(true) {
-                    assert!(undo.reserve_return());
+                    assert!(undo.reserve_return().is_some());
                 }
                 Ok(snap.clone())
             },

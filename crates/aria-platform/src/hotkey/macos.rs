@@ -312,7 +312,8 @@ impl<'a> TapState<'a> {
         }
     }
 
-    /// Aria's own keys don't count: undo already knows what they typed.
+    /// Aria's own keys never wait: the thread posting them has already kept
+    /// the words before them.
     fn before_passing(&self, event_type: CGEventType, source: i64, taken: Taken) {
         if event_type == CGEventType::KeyDown
             && taken == Taken::No

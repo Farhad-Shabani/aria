@@ -27,5 +27,6 @@ sign "$sparkle"
 # Without the entitlement, recording is silent and macOS never asks. The
 # app needs it too: a daemon the app spawns itself is charged to the app.
 entitlements="$(dirname "${BASH_SOURCE[0]}")/aria.entitlements"
+sign "$app/Contents/Library/Input Methods/AriaInputMethod.app"
 sign --entitlements "$entitlements" "$app/Contents/Helpers/Aria.app"
 sign --entitlements "$entitlements" "$app"

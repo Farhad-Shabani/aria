@@ -7,11 +7,13 @@ use aria_primitives::cancel::CancelToken;
 use cidre::{arc, ax, cf};
 use objc2::rc::autoreleasepool;
 
+use super::input_method::Composition;
 use super::{caret, element, insertable, observe, placement};
 use crate::delivery::{MAX_TEXT_BYTES, UndoOutcome};
 
 mod cursor;
 mod deselect;
+mod marked;
 mod screen;
 mod terminal;
 mod tmux;
@@ -19,6 +21,7 @@ mod watch;
 use cursor::CursorInsertion;
 pub use deselect::Deselect;
 use deselect::LeftSelection;
+pub(super) use marked::{Composed, MarkedWords};
 pub(super) use screen::Backspace;
 use screen::ScreenInsertion;
 use terminal::Terminal;
@@ -72,6 +75,7 @@ struct UndoState {
     cancel: CancelToken,
     refusal: OnceLock<&'static str>,
     candidate: Mutex<Candidate>,
+    marked: MarkedWords,
     selection_changed: Condvar,
     left_selection: Mutex<Option<LeftSelection>>,
 }
@@ -139,17 +143,71 @@ impl DictationUndo {
         }
     }
 
-    /// Runs before a key reaches the app, and as a click does. Gives up on a
-    /// terminal whose caret can move without a trace. True when that ended the
-    /// undo.
-    pub fn before_passing(&self) -> bool {
-        let ends = self.update(|candidate| match candidate {
-            Candidate::CapturingTerminal => true,
-            Candidate::TrackingTerminal(terminal) => !terminal.reports_caret(),
-            _ => false,
+    /// Starts the watch only if the app's terminal has focus. Marked text needs
+    /// no watch, and a watch that fails to start would discard its undo.
+    pub(super) fn prepare_web_terminal(&self, process: u32) {
+        let undo = self.clone();
+        let spawned = thread::Builder::new()
+            .name("aria-undo-terminal".into())
+            .spawn(move || {
+                let deadline = Instant::now() + watch::START_BUDGET;
+                autoreleasepool(|_| {
+                    // The app may still be building its accessibility tree.
+                    while !undo.is_discarded() && Instant::now() < deadline {
+                        match caret::read_focus(process, deadline) {
+                            Ok(focus) if focus.shown == caret::ShownCaret::Element => {
+                                return undo.prepare(process);
+                            }
+                            Ok(_) => return,
+                            Err(_) => thread::sleep(SELECTION_WAIT_SLICE),
+                        }
+                    }
+                });
+            });
+        if let Err(error) = spawned {
+            tracing::debug!(%error, "no undo in the app's terminal");
+        }
+    }
+
+    pub(super) fn compose_with(&self, composition: Composition) {
+        self.0.marked.start(composition);
+        // A discard that came first found nothing to end.
+        if self.is_discarded() {
+            self.0.marked.keep();
+        }
+    }
+
+    pub(super) fn marked(&self) -> &MarkedWords {
+        &self.0.marked
+    }
+
+    pub(super) fn compose(&self, text: &str) -> Composed {
+        let mut has_failed = false;
+        let composed = self.0.marked.add(text, |reason| {
+            has_failed = true;
+            self.refused(reason);
+            self.0.cancel.cancel();
         });
+        if has_failed {
+            self.discard();
+        }
+        composed
+    }
+
+    /// Runs before a key reaches the app, and as a click does. Keeps composed
+    /// words, which a key would replace, and gives up on a terminal whose caret
+    /// can move without a trace. True when that ended the undo.
+    pub fn before_passing(&self) -> bool {
+        let ends = self.0.marked.has_words()
+            || self.update(|candidate| match candidate {
+                Candidate::CapturingTerminal => true,
+                Candidate::TrackingTerminal(terminal) => !terminal.reports_caret(),
+                _ => false,
+            });
         if ends {
             self.discard_for("a key or click during dictation");
+        } else {
+            self.0.marked.await_keep();
         }
         ends
     }
@@ -175,8 +233,15 @@ impl DictationUndo {
         result
     }
 
-    pub(super) fn reserve_return(&self) -> bool {
-        self.update(|candidate| {
+    /// `None` when a Return must not follow the words. True when the caret is
+    /// known to be right after them.
+    pub(super) fn reserve_return(&self) -> Option<bool> {
+        let follows_words = self.0.marked.keep();
+        self.0.marked.settle();
+        if self.0.marked.may_wait() {
+            return None;
+        }
+        let reserved = self.update(|candidate| {
             if matches!(candidate, Candidate::Removing { .. }) {
                 return false;
             }
@@ -184,7 +249,8 @@ impl DictationUndo {
             *candidate = Candidate::Discarded;
             self.0.selection_changed.notify_one();
             true
-        })
+        });
+        reserved.then_some(follows_words)
     }
 
     fn reserve_edit(&self) -> bool {
@@ -332,6 +398,7 @@ impl DictationUndo {
 
     pub fn discard(&self) {
         self.0.cancel.cancel();
+        self.0.marked.keep();
         self.clear();
         self.0.selection_changed.notify_one();
     }
@@ -605,7 +672,28 @@ impl DictationUndo {
     }
 
     pub fn undo(&self) -> UndoOutcome {
-        let outcome = match self.take() {
+        let outcome = match self.0.marked.remove(|| !self.is_discarded()) {
+            Some(outcome) => {
+                if outcome == UndoOutcome::Refused {
+                    self.refused("the marked text changed");
+                }
+                outcome
+            }
+            None => self.remove_tracked(),
+        };
+        let reason = self.0.refusal.get().copied().unwrap_or("edit interrupted");
+        match outcome {
+            UndoOutcome::Removed => tracing::info!("dictation undo removed text"),
+            UndoOutcome::Unconfirmed => {
+                tracing::info!(reason, "dictation undo may have removed text");
+            }
+            UndoOutcome::Refused => tracing::info!(reason, "dictation undo kept text"),
+        }
+        outcome
+    }
+
+    fn remove_tracked(&self) -> UndoOutcome {
+        match self.take() {
             Some(Candidate::Tracking(insertion)) => autoreleasepool(|_| insertion.remove(self)),
             Some(Candidate::TrackingTerminal(terminal)) => {
                 autoreleasepool(|_| terminal.remove(self))
@@ -624,16 +712,7 @@ impl DictationUndo {
                 self.refused("no tracked insertion or interrupted by input");
                 UndoOutcome::Refused
             }
-        };
-        let reason = self.0.refusal.get().copied().unwrap_or("edit interrupted");
-        match outcome {
-            UndoOutcome::Removed => tracing::info!("dictation undo removed text"),
-            UndoOutcome::Unconfirmed => {
-                tracing::info!(reason, "dictation undo may have removed text");
-            }
-            UndoOutcome::Refused => tracing::info!(reason, "dictation undo kept text"),
         }
-        outcome
     }
 
     /// `admit` must exclude other deliveries until the caret write finishes.
@@ -652,6 +731,11 @@ impl DictationUndo {
             .left_selection
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn mark_test_words(&self, input_method: &super::InputMethod) {
+        self.0.marked.mark_test_words(input_method);
     }
 
     #[cfg(feature = "test-util")]
@@ -1202,19 +1286,19 @@ mod tests {
     #[test]
     fn a_phone_return_and_undo_cannot_both_edit_the_field() {
         let submitted = posted();
-        assert!(submitted.reserve_return());
+        assert!(submitted.reserve_return().is_some());
         assert!(submitted.take().is_none());
 
         let verifying = posted();
         let _insertion = take_insertion(&verifying);
-        assert!(verifying.reserve_return());
+        assert!(verifying.reserve_return().is_some());
         assert!(!verifying.reserve_edit());
 
         let removed = posted();
         let _insertion = take_insertion(&removed);
         assert!(removed.reserve_edit());
         removed.discard();
-        assert!(!removed.reserve_return());
+        assert!(removed.reserve_return().is_none());
     }
 
     #[test]
@@ -1418,7 +1502,7 @@ mod tests {
                         if expired {
                             now.set(deadline);
                         } else {
-                            assert!(undo.reserve_return());
+                            assert!(undo.reserve_return().is_some());
                         }
                     }
                     true
@@ -1739,7 +1823,11 @@ mod tests {
             remaining_length(&field, element::selection(&field, until).unwrap(), until).unwrap()
         };
         assert_eq!(length(), 0, "use an empty scratch field");
-        let delivery = super::super::MacOsTextDelivery::new(Duration::from_secs(2)).unwrap();
+        let delivery = super::super::MacOsTextDelivery::new(
+            Duration::from_secs(2),
+            super::super::InputMethod::default(),
+        )
+        .unwrap();
         let mut prepared = delivery.prepare(OutputMode::Insert, || false).unwrap();
         let undo = DictationUndo::default();
         delivery.track_undo(&mut prepared, &undo);
