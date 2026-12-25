@@ -9,7 +9,7 @@ use cidre::{ax, cf, os};
 
 use super::terminal::cursor::{Lease, Target};
 use super::{Undelivered, element, terminal};
-use crate::delivery::DeliveryError;
+use crate::delivery::{CaretSample, CaretUpdate, CaretWatch, DeliveryError, TargetFocus};
 
 mod focus;
 mod ghostty;
@@ -165,8 +165,110 @@ pub(super) enum Paste {
 }
 
 enum Cursor {
-    Pending(PaneFocus, Target),
-    Active(PaneFocus, Lease),
+    Tmux(Box<TmuxCursor>),
+    Ghostty(u32, ghostty::Terminal),
+}
+
+struct TmuxCursor {
+    focus: PaneFocus,
+    target: Target,
+    lease: LeaseState,
+}
+
+enum LeaseState {
+    Pending,
+    Active(Lease),
+    Disabled,
+}
+
+impl TmuxCursor {
+    fn new(focus: PaneFocus, target: Target) -> Self {
+        Self {
+            focus,
+            target,
+            lease: LeaseState::Pending,
+        }
+    }
+
+    fn suspend_or_disable(&mut self, cancel: &CancelToken) {
+        if let LeaseState::Active(lease) = &mut self.lease
+            && !lease.track(false, Instant::now() + CURSOR_BUDGET, cancel)
+        {
+            self.lease = LeaseState::Disabled;
+        }
+    }
+
+    fn step(
+        &mut self,
+        in_front: &impl Fn() -> bool,
+        watch: CaretWatch,
+        cancel: &CancelToken,
+    ) -> Option<CaretSample> {
+        let show_cursor = watch != CaretWatch::FocusOnly;
+        if !show_cursor {
+            self.lease = LeaseState::Disabled;
+        }
+        if watch == CaretWatch::RecordingOnly && matches!(self.lease, LeaseState::Disabled) {
+            return None;
+        }
+        if !in_front() {
+            self.suspend_or_disable(cancel);
+            return self.sample(watch, TargetFocus::Unknown);
+        }
+        let checked = self.focus.check_pane(&self.target, cancel);
+        if cancel.is_cancelled() {
+            return None;
+        }
+        // Check frontmost again after the lookup so switching apps mid-check
+        // cannot mark the terminal blocked.
+        if !in_front() {
+            self.suspend_or_disable(cancel);
+            return self.sample(watch, TargetFocus::Unknown);
+        }
+        let focus = lookup_focus(checked);
+        if show_cursor {
+            let lease_deadline = Instant::now() + CURSOR_BUDGET;
+            match (&mut self.lease, focus) {
+                (LeaseState::Active(lease), TargetFocus::Ready | TargetFocus::Blocked) => {
+                    if !lease.track(focus == TargetFocus::Ready, lease_deadline, cancel) {
+                        self.lease = LeaseState::Disabled;
+                    }
+                }
+                (LeaseState::Pending, TargetFocus::Ready) => {
+                    self.lease = match self.target.clone().acquire(lease_deadline, cancel) {
+                        Some(lease) => LeaseState::Active(lease),
+                        None => LeaseState::Disabled,
+                    };
+                }
+                (LeaseState::Active(_), TargetFocus::Unknown)
+                | (LeaseState::Pending, TargetFocus::Blocked | TargetFocus::Unknown)
+                | (LeaseState::Disabled, _) => {}
+            }
+        }
+        if cancel.is_cancelled() {
+            return None;
+        }
+        self.sample(watch, focus)
+    }
+
+    fn sample(&self, watch: CaretWatch, focus: TargetFocus) -> Option<CaretSample> {
+        let caret = match self.lease {
+            LeaseState::Pending | LeaseState::Active(_) => CaretUpdate::Native,
+            LeaseState::Disabled => CaretUpdate::Unavailable,
+        };
+        if watch == CaretWatch::RecordingOnly && matches!(caret, CaretUpdate::Unavailable) {
+            return None;
+        }
+        Some(CaretSample { caret, focus })
+    }
+}
+
+fn lookup_focus(result: Result<(), focus::Lookup>) -> TargetFocus {
+    match result {
+        Ok(()) => TargetFocus::Ready,
+        Err(focus::Lookup::Elsewhere(_) | focus::Lookup::Refused(_)) => TargetFocus::Blocked,
+        Err(focus::Lookup::Unanswered(_)) => TargetFocus::Unknown,
+    }
 }
 
 const CURSOR_BUDGET: Duration = Duration::from_millis(250);
@@ -205,12 +307,7 @@ impl PaneFocus {
         Ok(())
     }
 
-    fn check_pane(
-        &self,
-        pane: &Target,
-        deadline: Instant,
-        cancel: &CancelToken,
-    ) -> Result<(), focus::Lookup> {
+    fn check_pane(&self, pane: &Target, cancel: &CancelToken) -> Result<(), focus::Lookup> {
         if cancel.is_cancelled() {
             return Err(focus::Lookup::Unanswered("recording stopped"));
         }
@@ -218,11 +315,11 @@ impl PaneFocus {
             if cancel.is_cancelled() {
                 Instant::now()
             } else {
-                deadline
+                Instant::now() + CURSOR_BUDGET
             }
         };
         self.check(&pane.client, until)?;
-        let current = tmux::input_pane(&pane.client, &pane.socket, pane.server, deadline, cancel)?;
+        let current = tmux::input_pane(&pane.client, &pane.socket, pane.server, until(), cancel)?;
         if current != pane.pane {
             return Err(focus::Lookup::Elsewhere("another tmux pane has focus"));
         }
@@ -299,37 +396,53 @@ impl Front {
 }
 
 impl Paste {
-    pub(super) fn recording_cursor(&self) -> impl FnMut(bool, &CancelToken) -> bool + use<> {
-        let mut cursor = match self {
-            Self::Ghostty(_) => None,
-            Self::Tmux(pane) => Some(pane.clone().into_cursor()),
-        };
-        move |in_front, cancel| {
+    pub(super) fn recording_cursor(
+        &self,
+        process: u32,
+    ) -> impl FnMut(&dyn Fn() -> bool, &CancelToken, CaretWatch) -> Option<CaretSample> + use<>
+    {
+        let mut cursor = Some(match self {
+            Self::Ghostty(terminal) => Cursor::Ghostty(process, terminal.clone()),
+            Self::Tmux(pane) => Cursor::Tmux(Box::new(pane.clone().into_cursor())),
+        });
+        move |in_front, cancel, watch| {
             if cancel.is_cancelled() {
-                return false;
+                cursor = None;
+                return None;
             }
-            let deadline = Instant::now() + CURSOR_BUDGET;
-            if let Some(Cursor::Active(focus, lease)) = &mut cursor {
-                let focused = in_front
-                    && match focus.check_pane(&lease.target, deadline, cancel) {
-                        Ok(()) => true,
-                        Err(focus::Lookup::Elsewhere(_) | focus::Lookup::Refused(_)) => false,
-                        // A missed check can't confirm focus or rule it out.
-                        Err(focus::Lookup::Unanswered(_)) => return !cancel.is_cancelled(),
-                    };
-                return lease.track(focused, deadline, cancel);
-            }
-            let Some(Cursor::Pending(focus, target)) = cursor.take() else {
-                return false;
+            let sample = match cursor.as_mut()? {
+                Cursor::Tmux(tmux) => tmux.step(&in_front, watch, cancel),
+                Cursor::Ghostty(process, terminal) => {
+                    if watch == CaretWatch::RecordingOnly {
+                        None
+                    } else if !in_front() {
+                        Some(CaretSample {
+                            caret: CaretUpdate::Unavailable,
+                            focus: TargetFocus::Unknown,
+                        })
+                    } else {
+                        let checked = terminal.check_focus(*process, CURSOR_BUDGET, cancel);
+                        if cancel.is_cancelled() {
+                            None
+                        } else {
+                            let focus = if in_front() {
+                                lookup_focus(checked)
+                            } else {
+                                TargetFocus::Unknown
+                            };
+                            Some(CaretSample {
+                                caret: CaretUpdate::Unavailable,
+                                focus,
+                            })
+                        }
+                    }
+                }
             };
-            if !in_front || focus.check_pane(&target, deadline, cancel).is_err() {
-                cursor = Some(Cursor::Pending(focus, target));
-                return true;
+            if sample.is_none() || cancel.is_cancelled() {
+                cursor = None;
+                return None;
             }
-            cursor = target
-                .acquire(deadline, cancel)
-                .map(|lease| Cursor::Active(focus, lease));
-            cursor.is_some()
+            sample
         }
     }
 
@@ -409,6 +522,23 @@ mod tests {
         for error in [ax::err::CANNOT_COMPLETE, ax::err::FAILURE] {
             assert_eq!(press_error(error), Unpasted::Uncertain, "{error:?}");
         }
+    }
+
+    #[test]
+    fn lookup_focus_maps_elsewhere_and_refused_to_blocked_and_unanswered_to_unknown() {
+        assert_eq!(lookup_focus(Ok(())), TargetFocus::Ready);
+        assert_eq!(
+            lookup_focus(Err(focus::Lookup::Elsewhere("copy mode"))),
+            TargetFocus::Blocked
+        );
+        assert_eq!(
+            lookup_focus(Err(focus::Lookup::Refused("input off"))),
+            TargetFocus::Blocked
+        );
+        assert_eq!(
+            lookup_focus(Err(focus::Lookup::Unanswered("timed out"))),
+            TargetFocus::Unknown
+        );
     }
 
     #[test]

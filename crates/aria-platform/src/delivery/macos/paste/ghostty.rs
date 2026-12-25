@@ -62,6 +62,30 @@ impl Terminal {
         focus::verdict(&self.id, current)
     }
 
+    pub(super) fn check_focus(
+        &self,
+        process: u32,
+        budget: Duration,
+        cancel: &CancelToken,
+    ) -> Result<(), Lookup> {
+        if cancel.is_cancelled() {
+            return Err(Lookup::Unanswered("recording stopped"));
+        }
+        let until = || {
+            if cancel.is_cancelled() {
+                Instant::now()
+            } else {
+                Instant::now() + budget
+            }
+        };
+        let target = scripting::target(process).map_err(Lookup::Unanswered)?;
+        let current = confirmed_id(&target, process, until)?;
+        if current != self.id {
+            return Err(Lookup::Elsewhere("focus moved to another terminal"));
+        }
+        Ok(())
+    }
+
     pub(super) fn paste(
         &self,
         process: u32,

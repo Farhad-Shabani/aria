@@ -302,6 +302,18 @@ pub enum TargetFocus {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaretWatch {
+    RecordingAndFocus,
+    RecordingOnly,
+    FocusOnly,
+}
+
+pub struct CaretSample {
+    pub caret: CaretUpdate,
+    pub focus: TargetFocus,
+}
+
 pub enum CaretUpdate {
     Overlay(Option<Rect>),
     Native,
@@ -339,7 +351,7 @@ pub fn frontmost_application() -> Option<Application> {
 impl Destination {
     pub fn recording_caret(
         &self,
-    ) -> Option<fn(&aria_primitives::cancel::CancelToken) -> CaretUpdate> {
+    ) -> Option<fn(&aria_primitives::cancel::CancelToken, CaretWatch) -> Option<CaretSample>> {
         None
     }
 }

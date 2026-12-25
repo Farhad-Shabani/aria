@@ -25,6 +25,7 @@ const ACTIVE: &str = "#{pid}|#{client_pid}|#{session_id}|#{window_id}|#{pane_id}
                       same=#{==:#{client_session},#{session_name}}|\
                       #{cursor-colour}|#{@aria-recording-cursor}";
 
+#[derive(Clone)]
 pub(in crate::delivery::macos) struct Target {
     pub(in crate::delivery::macos) client: Client,
     pub(in crate::delivery::macos) socket: PathBuf,

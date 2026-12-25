@@ -16,7 +16,7 @@ use super::super::terminal::{
 use super::super::{Undelivered, time_left};
 use super::focus::{self, LOOKUP_TIMEOUT, Lookup};
 use super::scripting::{self, CORE_SUITE, GET_DATA, code};
-use super::{BackspaceError, Cursor, PaneFocus, PinnedTab, key_window};
+use super::{BackspaceError, PaneFocus, PinnedTab, key_window};
 use crate::delivery::DeliveryError;
 
 /// A terminal that can name its focused tab's tty but can't paste from a
@@ -336,14 +336,14 @@ impl Pane {
             .pane_folder(&self.socket, self.server, &self.pane, deadline, cancel)
     }
 
-    pub(super) fn into_cursor(self) -> Cursor {
+    pub(super) fn into_cursor(self) -> super::TmuxCursor {
         let target = Target {
             client: self.client,
             socket: self.socket,
             server: self.server,
             pane: self.pane,
         };
-        Cursor::Pending(self.focus, target)
+        super::TmuxCursor::new(self.focus, target)
     }
 
     pub(in crate::delivery::macos) fn paste(
@@ -528,12 +528,33 @@ mod tests {
     fn missing_initial_terminal_focus_keeps_the_pinned_pane_eligible() {
         let mut pane = Pane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2);
         pane.focus.process = u32::MAX;
-        let mut refresh = super::super::Paste::Tmux(pane).recording_cursor();
+        let mut refresh = super::super::Paste::Tmux(pane).recording_cursor(u32::MAX);
         let cancel = CancelToken::new();
-        assert!(refresh(true, &cancel));
-        assert!(refresh(false, &cancel));
+        let sample = refresh(
+            &|| true,
+            &cancel,
+            crate::delivery::CaretWatch::RecordingAndFocus,
+        )
+        .expect("recording cursor stays active");
+        assert!(matches!(sample.caret, crate::delivery::CaretUpdate::Native));
+        assert_eq!(sample.focus, crate::delivery::TargetFocus::Unknown);
+        let behind = refresh(
+            &|| false,
+            &cancel,
+            crate::delivery::CaretWatch::RecordingAndFocus,
+        )
+        .expect("recording cursor stays active while behind");
+        assert!(matches!(behind.caret, crate::delivery::CaretUpdate::Native));
+        assert_eq!(behind.focus, crate::delivery::TargetFocus::Unknown);
         cancel.cancel();
-        assert!(!refresh(true, &cancel));
+        assert!(
+            refresh(
+                &|| true,
+                &cancel,
+                crate::delivery::CaretWatch::RecordingAndFocus
+            )
+            .is_none()
+        );
     }
 
     #[test]

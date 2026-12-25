@@ -14,8 +14,9 @@ use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
 use objc2_foundation::NSString;
 
 use super::{
-    Application, Caret, CaretUpdate, DeliveryError, DeliveryOutcome, Finished, Input, OutputMode,
-    Placement, TargetFocus, TextDelivery, validate_text, validate_timeout,
+    Application, Caret, CaretSample, CaretUpdate, CaretWatch, DeliveryError, DeliveryOutcome,
+    Finished, Input, OutputMode, Placement, TargetFocus, TextDelivery, validate_text,
+    validate_timeout,
 };
 use crate::accessibility::Trust;
 
@@ -201,6 +202,7 @@ impl InsertionTarget {
             Route::Field(_) | Route::Terminal(_) => observation,
             Route::Paste(_) | Route::Tmux(_) => Observation::OnNextPost,
         };
+        self.field.clear_chosen();
         anchoring.after_typing(text, observation);
         Ok(outcome)
     }
@@ -248,6 +250,12 @@ impl InsertionTarget {
                 let focus =
                     caret::read_focus_with(self.process, self.unsettable_selection(), deadline);
                 let app_in_front = insertable(observe()).ok() == Some(self.process);
+                if app_in_front
+                    && let Ok(focus) = &focus
+                    && let Some(selection) = focus.selection().filter(|s| s.len > 0)
+                {
+                    self.field.set_chosen(selection);
+                }
                 initial_focus(&self.route, app_in_front, &Ok(()), &focus)
             }),
         }
@@ -293,38 +301,50 @@ pub struct Destination {
     captured: Instant,
     focused: Option<Focused>,
     field: Arc<RecordingField>,
+    unsettable: caret::UnsettableSelection,
 }
 
 impl Destination {
     pub fn recording_caret(
         &self,
-    ) -> Option<impl FnMut(&CancelToken) -> CaretUpdate + Send + use<>> {
+    ) -> Option<impl FnMut(&CancelToken, CaretWatch) -> Option<CaretSample> + Send + use<>> {
         let process = self.process;
         let field = Arc::clone(&self.field);
+        let unsettable = self.unsettable;
         let mut terminal = match &self.focused {
-            Some(Focused::Paste(paste)) => Some(paste.recording_cursor()),
+            Some(Focused::Paste(paste)) => Some(paste.recording_cursor(process)),
             _ => None,
         };
         let mut web = WebCursor::new(process);
-        Some(move |cancel: &CancelToken| {
+        Some(move |cancel: &CancelToken, watch: CaretWatch| {
             autoreleasepool(|_| {
                 let in_front = || insertable(observe()).ok() == Some(process);
                 let Some(refresh) = &mut terminal else {
-                    let position = field.position(process, in_front);
-                    match position {
-                        Ok((Spot::Element, _)) => web.mark(cancel),
-                        // Restoring after a failed read would make the cursor flicker.
-                        Err(caret::Refusal::Unreadable(_)) => {}
-                        Ok((Spot::Offset(_), _)) | Err(caret::Refusal::NoText(_)) => web.restore(),
+                    let show_overlay = watch != CaretWatch::FocusOnly;
+                    if !show_overlay {
+                        web.restore();
                     }
-                    let tip = position.ok().filter(|_| !web.is_red());
-                    return CaretUpdate::Overlay(tip.map(|(_, rect)| rect));
+                    let look = field.look(process, unsettable, show_overlay, in_front);
+                    let caret = if show_overlay {
+                        match look.position {
+                            Ok((Spot::Element, _)) => web.mark(cancel),
+                            // Restoring after a failed read would make the cursor flicker.
+                            Err(caret::Refusal::Unreadable(_)) => {}
+                            Ok((Spot::Offset(_), _)) | Err(caret::Refusal::NoText(_)) => {
+                                web.restore();
+                            }
+                        }
+                        let tip = look.position.ok().filter(|_| !web.is_red());
+                        CaretUpdate::Overlay(tip.map(|(_, rect)| rect))
+                    } else {
+                        CaretUpdate::Unavailable
+                    };
+                    return Some(CaretSample {
+                        caret,
+                        focus: look.focus,
+                    });
                 };
-                if refresh(in_front(), cancel) {
-                    CaretUpdate::Native
-                } else {
-                    CaretUpdate::Unavailable
-                }
+                refresh(&in_front, cancel, watch)
             })
         })
     }
@@ -836,6 +856,7 @@ impl TextDelivery for MacOsTextDelivery {
             captured: target.captured,
             focused,
             field: Arc::clone(&target.field),
+            unsettable: target.unsettable_selection(),
         })
     }
 
@@ -1114,6 +1135,7 @@ fn insert(
         && !should_cancel()
         && destination.compose(text)?;
     if shown || guard_and_compose(destination, press.as_mut(), text, should_cancel, observe)? {
+        destination.field.clear_chosen();
         if let Some((anchoring, _)) = press {
             anchoring.after_composing(text);
         }

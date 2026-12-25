@@ -360,9 +360,14 @@ enum ReturnState {
 const RETURN_PHASE_MASK: u64 = 0b111;
 const RETURN_DELIVERY_BLOCKED: u64 = 1 << 3;
 const RETURN_FOCUS_BLOCKED: u64 = 1 << 4;
+const RETURN_EPOCH_SHIFT: u32 = 8;
 
+/// The epoch rejects stale focus reads started before arming or a confirming post.
 #[derive(Clone, Copy)]
 struct ReturnWord(u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FocusEpoch(u64);
 
 impl ReturnWord {
     fn phase(self) -> ReturnState {
@@ -373,6 +378,10 @@ impl ReturnWord {
             x if x == ReturnState::Dropped as u8 => ReturnState::Dropped,
             _ => ReturnState::Unarmed,
         }
+    }
+
+    fn epoch(self) -> FocusEpoch {
+        FocusEpoch(self.0 >> RETURN_EPOCH_SHIFT)
     }
 
     fn is_taking(self) -> bool {
@@ -401,6 +410,11 @@ impl ReturnWord {
             (self.0 & !(RETURN_PHASE_MASK | RETURN_DELIVERY_BLOCKED | RETURN_FOCUS_BLOCKED))
                 | phase as u64,
         )
+    }
+
+    fn next_epoch(self) -> Self {
+        let epoch = self.epoch().0.wrapping_add(1);
+        Self((epoch << RETURN_EPOCH_SHIFT) | (self.0 & ((1 << RETURN_EPOCH_SHIFT) - 1)))
     }
 }
 
@@ -713,12 +727,38 @@ impl ExecutionControl {
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
                 let next = ReturnWord(raw)
                     .cleared(ReturnState::Armed)
-                    .with_focus_blocked(blocked);
+                    .with_focus_blocked(blocked)
+                    .next_epoch();
                 Some(next.0)
             });
         ArmedReturn {
             control: Arc::clone(self),
         }
+    }
+
+    pub(crate) fn is_return_armed(&self) -> bool {
+        ReturnWord(self.return_state.load(Ordering::Acquire)).phase() == ReturnState::Armed
+    }
+
+    pub(crate) fn focus_epoch(&self) -> FocusEpoch {
+        ReturnWord(self.return_state.load(Ordering::Acquire)).epoch()
+    }
+
+    pub(crate) fn update_focus(&self, expected: FocusEpoch, focus: TargetFocus) {
+        let blocked = match focus {
+            TargetFocus::Ready => false,
+            TargetFocus::Blocked => true,
+            TargetFocus::Unknown => return,
+        };
+        let _ = self
+            .return_state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                let word = ReturnWord(raw);
+                if word.phase() != ReturnState::Armed || word.epoch() != expected {
+                    return None;
+                }
+                Some(word.with_focus_blocked(blocked).0)
+            });
     }
 
     /// The process the text still goes to, where a Return would cut it
@@ -909,7 +949,8 @@ impl ArmedReturn {
                 .return_state
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
                     let word = ReturnWord(raw);
-                    (word.phase() == ReturnState::Armed).then(|| word.cleared(ReturnState::Armed).0)
+                    (word.phase() == ReturnState::Armed)
+                        .then(|| word.cleared(ReturnState::Armed).next_epoch().0)
                 });
     }
 
@@ -2478,15 +2519,36 @@ mod tests {
         assert!(!active.take_return());
         assert!(active.is_recording(), "a passed Return never stops capture");
 
-        armed.resume();
+        let epoch = dictation.focus_epoch();
+        dictation.update_focus(epoch, TargetFocus::Ready);
         assert_eq!(active.target_process(), Some(TYPED_PROCESS));
 
         armed.hold_for_person();
         assert_eq!(active.target_process(), None);
         assert!(!active.take_return());
 
+        dictation.update_focus(epoch, TargetFocus::Ready);
+        assert_eq!(
+            active.target_process(),
+            None,
+            "a focus update cannot clear a delivery hold"
+        );
+
+        let stale_epoch = dictation.focus_epoch();
         armed.resume();
         assert_eq!(active.target_process(), Some(TYPED_PROCESS));
+
+        dictation.update_focus(stale_epoch, TargetFocus::Blocked);
+        assert_eq!(
+            active.target_process(),
+            Some(TYPED_PROCESS),
+            "a focus read from before a successful post is discarded"
+        );
+
+        let fresh_epoch = dictation.focus_epoch();
+        dictation.update_focus(fresh_epoch, TargetFocus::Blocked);
+        assert_eq!(active.target_process(), None);
+        assert!(!active.take_return());
 
         drop(armed);
         dictation.drop_submitted_return();
@@ -2498,9 +2560,11 @@ mod tests {
         let dictation = ExecutionControl::for_test();
         let armed = dictation.arm_return(TYPED_PROCESS, TargetFocus::Ready);
         let active = ActiveDictation::new(Arc::clone(&dictation));
+        let epoch = dictation.focus_epoch();
 
         assert!(active.take_return());
         armed.hold_for_person();
+        dictation.update_focus(epoch, TargetFocus::Blocked);
 
         assert_eq!(active.target_process(), Some(TYPED_PROCESS));
         assert!(armed.finish().is_some());
