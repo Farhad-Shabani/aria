@@ -3,7 +3,14 @@
 use std::path::PathBuf;
 
 use aria_kit::cancel::CancelToken;
-use aria_kit::transcription::{Engine, Recognizer, Stream, StreamingEngine, TranscriptionError};
+#[cfg(any(
+    feature = "moonshine",
+    feature = "nemotron",
+    feature = "parakeet",
+    feature = "whisper"
+))]
+use aria_kit::transcription::StreamingEngine;
+use aria_kit::transcription::{Engine, Recognizer, Stream, TranscriptionError};
 
 /// One engine's configuration, for a caller that picks the engine at run time.
 ///
@@ -28,6 +35,8 @@ use aria_kit::transcription::{Engine, Recognizer, Stream, StreamingEngine, Trans
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum EngineConfig {
+    #[cfg(feature = "cohere")]
+    Cohere(crate::cohere::CohereConfig),
     #[cfg(feature = "moonshine")]
     Moonshine(crate::moonshine::MoonshineConfig),
     #[cfg(feature = "nemotron")]
@@ -45,6 +54,8 @@ pub enum EngineConfig {
 impl EngineConfig {
     pub fn name(&self) -> &'static str {
         match self {
+            #[cfg(feature = "cohere")]
+            Self::Cohere(_) => crate::cohere::NAME,
             #[cfg(feature = "moonshine")]
             Self::Moonshine(_) => crate::moonshine::NAME,
             #[cfg(feature = "nemotron")]
@@ -64,6 +75,8 @@ impl EngineConfig {
     /// is not a [`StreamingEngine`].
     pub fn stream(&self) -> Option<Stream> {
         match self {
+            #[cfg(feature = "cohere")]
+            Self::Cohere(_) => None,
             #[cfg(feature = "moonshine")]
             Self::Moonshine(_) => Some(crate::moonshine::Moonshine::STREAM),
             #[cfg(feature = "nemotron")]
@@ -83,6 +96,8 @@ impl EngineConfig {
     /// starting a child.
     pub fn check(&self) -> Result<PathBuf, TranscriptionError> {
         match self {
+            #[cfg(feature = "cohere")]
+            Self::Cohere(config) => crate::cohere::Cohere::check_from(config),
             #[cfg(feature = "moonshine")]
             Self::Moonshine(config) => crate::moonshine::Moonshine::check_from(config),
             #[cfg(feature = "nemotron")]
@@ -104,6 +119,8 @@ impl EngineConfig {
         }
 
         match self {
+            #[cfg(feature = "cohere")]
+            Self::Cohere(config) => crate::cohere::Cohere::load_from(config, cancel).map(boxed),
             #[cfg(feature = "moonshine")]
             Self::Moonshine(config) => {
                 crate::moonshine::Moonshine::load_from(config, cancel).map(boxed)
@@ -138,6 +155,8 @@ mod tests {
 
     fn configs(missing: &Path) -> Vec<EngineConfig> {
         vec![
+            #[cfg(feature = "cohere")]
+            EngineConfig::Cohere(crate::cohere::CohereConfig::new(missing)),
             #[cfg(feature = "moonshine")]
             EngineConfig::Moonshine(crate::moonshine::MoonshineConfig::new(missing)),
             #[cfg(feature = "nemotron")]

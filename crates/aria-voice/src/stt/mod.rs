@@ -6,6 +6,7 @@ use crate::config::{SttBackend, SttConfig, SystemTranscriptionEngine};
 
 use aria_settings::config::{model_folder, models_dir};
 use aria_stt::EngineConfig;
+use aria_stt::cohere::CohereConfig;
 use aria_stt::moonshine::MoonshineConfig;
 use aria_stt::nemotron::NemotronConfig;
 use aria_stt::parakeet::ParakeetConfig;
@@ -41,6 +42,9 @@ impl TryFrom<SttConfig> for EngineConfig {
             }
             SttConfig::Nemotron { model_directory } => {
                 Ok(Self::Nemotron(NemotronConfig::new(model_directory)))
+            }
+            SttConfig::Cohere { model_directory } => {
+                Ok(Self::Cohere(CohereConfig::new(model_directory)))
             }
             #[cfg(target_os = "macos")]
             SttConfig::ParakeetMlx { model, interpreter } => {
@@ -145,7 +149,8 @@ pub fn check_model(config: &SttConfig) -> Result<String, TranscriptionError> {
         | SttConfig::WhisperCandle { .. }
         | SttConfig::Parakeet { .. }
         | SttConfig::Moonshine { .. }
-        | SttConfig::Nemotron { .. } => checked.to_string(),
+        | SttConfig::Nemotron { .. }
+        | SttConfig::Cohere { .. } => checked.to_string(),
     })
 }
 
@@ -181,6 +186,9 @@ mod tests {
                 model_directory: models.to_path_buf(),
             },
             SttConfig::Nemotron {
+                model_directory: models.to_path_buf(),
+            },
+            SttConfig::Cohere {
                 model_directory: models.to_path_buf(),
             },
             #[cfg(target_os = "macos")]

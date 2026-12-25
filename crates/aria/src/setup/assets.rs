@@ -90,6 +90,14 @@ pub(super) const NEMOTRON: Asset = Asset {
     legacy_files: &[],
 };
 
+pub(super) const COHERE: Asset = Asset {
+    name: "cohere",
+    title: "Cohere Transcribe 2",
+    default: true,
+    folders: &[(model_folder::COHERE, aria_stt::cohere::MODEL)],
+    legacy_files: &[],
+};
+
 pub(super) const KOKORO: Asset = Asset {
     name: "kokoro",
     title: "Kokoro TTS",
@@ -407,6 +415,7 @@ mod tests {
             &PARAKEET,
             &MOONSHINE,
             &NEMOTRON,
+            &COHERE,
             &KOKORO,
             &QWEN,
         ];

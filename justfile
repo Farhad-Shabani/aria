@@ -92,7 +92,7 @@ rust-stt-features:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo check --locked -p aria-stt --no-default-features --all-targets
-    for engine in parakeet moonshine nemotron whisper whisper-candle parakeet-mlx; do
+    for engine in cohere parakeet moonshine nemotron whisper whisper-candle parakeet-mlx; do
         cargo check --locked -p aria-stt --no-default-features --all-targets --features "$engine"
     done
     if [ "$(uname -s)" = Darwin ]; then

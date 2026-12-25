@@ -299,6 +299,9 @@ impl SttConfig {
             LocalStt::Nemotron => Self::Nemotron {
                 model_directory: model_location(model, model_folder::NEMOTRON, home),
             },
+            LocalStt::Cohere => Self::Cohere {
+                model_directory: model_location(model, model_folder::COHERE, home),
+            },
         }
     }
 }
@@ -441,6 +444,14 @@ mod tests {
                 SttConfig::Nemotron {
                     model_directory: PathBuf::from(
                         "/home/user/.aria/models/nemotron/nemotron-speech-streaming-en-0.6b",
+                    ),
+                },
+            ),
+            (
+                "cohere",
+                SttConfig::Cohere {
+                    model_directory: PathBuf::from(
+                        "/home/user/.aria/models/cohere/cohere-transcribe-2.0",
                     ),
                 },
             ),
@@ -750,6 +761,7 @@ mod tests {
         assert_eq!(backend::PARAKEET, aria_stt::parakeet::NAME);
         assert_eq!(backend::MOONSHINE, aria_stt::moonshine::NAME);
         assert_eq!(backend::NEMOTRON, aria_stt::nemotron::NAME);
+        assert_eq!(backend::COHERE, aria_stt::cohere::NAME);
         #[cfg(not(target_os = "ios"))]
         assert_eq!(backend::PARAKEET_MLX, aria_stt::parakeet_mlx::NAME);
         assert_eq!(tts_backend::KOKORO, aria_tts::kokoro::NAME);

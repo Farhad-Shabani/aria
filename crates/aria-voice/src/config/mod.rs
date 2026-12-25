@@ -177,6 +177,9 @@ pub enum SttConfig {
     Nemotron {
         model_directory: PathBuf,
     },
+    Cohere {
+        model_directory: PathBuf,
+    },
     ParakeetMlx {
         model: String,
         interpreter: PathBuf,
@@ -195,7 +198,8 @@ impl SttConfig {
                 model_directory, ..
             }
             | Self::Moonshine { model_directory }
-            | Self::Nemotron { model_directory } => Some(model_directory),
+            | Self::Nemotron { model_directory }
+            | Self::Cohere { model_directory } => Some(model_directory),
             Self::ParakeetMlx { .. } => None,
         }
     }
@@ -214,6 +218,7 @@ impl SttConfig {
             Self::Parakeet { .. } => backend::PARAKEET,
             Self::Moonshine { .. } => backend::MOONSHINE,
             Self::Nemotron { .. } => backend::NEMOTRON,
+            Self::Cohere { .. } => backend::COHERE,
             Self::ParakeetMlx { .. } => backend::PARAKEET_MLX,
         }
     }

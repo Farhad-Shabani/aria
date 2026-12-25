@@ -13,11 +13,13 @@ default.
 | **Whisper Turbo** | Many languages | As you speak | 875 MB |
 | **Nemotron** | English | As you speak | 2.5 GB |
 | **Moonshine** | English | As you speak | 67 MB |
+| **Cohere Transcribe** | 14 languages | After recording stops | 3.2 GB |
 | **Whisper Tiny** | English | After recording stops | 154 MB |
 | **Parakeet (MLX)** | 25 European languages | After recording stops | On first use |
 
-Parakeet detects the language you speak. Whisper Turbo follows **Language** in
-**Settings → Recognition**.
+Parakeet detects the language you speak. Whisper Turbo and Cohere Transcribe
+follow **Language** in **Settings → Recognition**. Cohere Transcribe uses about
+3.3 GB of memory.
 
 Parakeet (MLX) runs only on a Mac. Set `stt.interpreter` to a Python that has
 `parakeet-mlx` installed.

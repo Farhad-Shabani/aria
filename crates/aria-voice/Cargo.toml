@@ -23,7 +23,7 @@ aria-provider         = { workspace = true }
 aria-segmentation     = { workspace = true }
 aria-settings         = { workspace = true }
 aria-speaker          = { workspace = true }
-aria-stt              = { workspace = true, features = [ "moonshine", "nemotron", "parakeet", "whisper", "whisper-candle" ] }
+aria-stt              = { workspace = true, features = [ "cohere", "moonshine", "nemotron", "parakeet", "whisper", "whisper-candle" ] }
 aria-tts              = { workspace = true, features = [ "kokoro", "qwen", "system" ] }
 getrandom             = { workspace = true, features = [ "std" ] }
 rusqlite              = { workspace = true, features = [ "blob", "functions" ] }

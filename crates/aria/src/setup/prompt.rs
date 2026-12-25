@@ -259,7 +259,7 @@ mod tests {
         let (picked, shown) = pick::<Stt>("\n", Some("parakeet-mlx"), false);
 
         assert_eq!(picked, "parakeet-mlx");
-        assert!(shown.contains("Choice [6]"), "{shown}");
+        assert!(shown.contains("Choice [7]"), "{shown}");
     }
 
     #[test]
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn pick_allows_a_backend_that_is_missing() {
-        let (picked, shown) = pick::<Stt>("6\n", None, false);
+        let (picked, shown) = pick::<Stt>("7\n", None, false);
 
         assert_eq!(picked, "parakeet-mlx");
         assert!(shown.contains("before it works"), "{shown}");
