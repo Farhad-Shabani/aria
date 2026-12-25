@@ -135,6 +135,15 @@
   };
   const icon = (name) => `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">${ICON[name]}</svg>`;
 
+  // ---------------------------------------------------------------- ground
+  // The pictures stay dark in every theme, so none glares on a dark page.
+  // Behind them, the landing page's light on its horizon. The pill reads the
+  // plain color at the end (brightBehind).
+  const GROUND = `radial-gradient(42% 26% at 72% 68%, rgba(150,240,215,.2), transparent), radial-gradient(90% 34% at 60% 70%, rgba(150,240,215,.1), transparent),
+    linear-gradient(#0c0e10, #10171a 66%, #090b0c 78%) #0c0e10`;
+  const LIGHTS = '<div class="lights"><i></i><i></i><i></i></div>';
+  const LIGHTS_CSS = `.lights i { border-radius: 50%; background: #ec6765; } .lights i:nth-child(2) { background: #f5cc45; } .lights i:nth-child(3) { background: #65c466; }`;
+
   // ---------------------------------------------------------------- clock
   // One timer drives every component on the page, and only those on screen.
   const live = new Set();
@@ -388,6 +397,9 @@
   const ENTRY = "Let's merge the aria-stt fix before the release.";
   const POLISHED = "Let's merge the aria-stt fix before we cut the release.";
   const SPOKEN = ENTRY.split(" ");
+  // Seconds between typed letters. The app types a batch in a fraction of a
+  // second, which here would look like whole words appearing at once.
+  const LETTER = 0.035;
   const SCENES = {
     search: {
       app: "Mail",
@@ -404,7 +416,7 @@
         { at: 6.0, cast: [["⇥", "tab"]], menu: false, view: "prompts", caption: "Press Tab to run a prompt on it." },
         { at: 7.8, cast: [["↩", "return"]], view: "result", caption: "Press Return. The result opens here." },
         { at: 10.0, cast: [["↩", "return"]], window: false, typed: 99, caption: "Press Return again to type it into Mail." },
-        { at: 12.4, end: true },
+        { at: 13.0, end: true },
       ],
     },
     palette: {
@@ -434,10 +446,10 @@
         { at: 2.92, heard: 7, typed: 6 },
         { at: 3.14, heard: 8 },
         { at: 3.6, key: "opt", pill: { state: "transcribing" }, caption: "Tap the Aria key again to stop." },
-        { at: 4.0, pill: { state: "typing" } },
-        { at: 4.25, typed: 8, pill: { state: "done", words: "8" }, caption: "Done: 8 words typed." },
-        { at: 5.45, pill: null },
-        { at: 6.8, end: true },
+        { at: 4.0, typed: 8, pill: { state: "typing" } },
+        { at: 4.6, pill: { state: "done", words: "8" }, caption: "Done: 8 words typed." },
+        { at: 5.8, pill: null },
+        { at: 7.1, end: true },
       ],
     },
     ask: {
@@ -461,18 +473,17 @@
         { at: 0.8, cast: [["⌃", "control"], ["⌥", "option"], ["P"]], pill: { state: "recording", prompt: "Polish", clock: "0" }, caption: "The prompt's name leads the pill." },
         { at: 3.4, cast: [["⌥", "option"]], pill: { state: "transcribing", prompt: "Polish" }, caption: "Tap the Aria key to stop." },
         { at: 4.0, cast: [], pill: { state: "asking", prompt: "Polish", step: "thinking", clock: "0" }, caption: "Your assistant rewrites it. Prompts don't glow." },
-        { at: 5.6, pill: { state: "typing", prompt: "Polish" } },
-        { at: 6.0, typed: 8, pill: { state: "done", prompt: "Polish", words: "8" }, caption: "The result types where you were." },
-        { at: 7.2, pill: null },
-        { at: 8.6, end: true },
+        { at: 5.6, typed: 8, pill: { state: "typing", prompt: "Polish" }, caption: "The result types where you were." },
+        { at: 7.4, pill: { state: "done", prompt: "Polish", words: "8" } },
+        { at: 8.6, pill: null },
+        { at: 10.0, end: true },
       ],
     },
   };
 
   const SCENE_CSS = `
     :host { display: block; margin: 1.6em 0; container-type: inline-size; }
-    .scene { position: relative; border-radius: 14px; overflow: hidden; color: #1d1d1f;
-      background: radial-gradient(120% 90% at 20% 0%, #3e3e42 0%, #18181a 55%, #0e0e0f 100%);
+    .scene { position: relative; border-radius: 14px; overflow: hidden; background: ${GROUND}; box-shadow: inset 0 0 0 1px rgba(236,235,231,.08);
       padding: 12px 26px 24px; aspect-ratio: 4 / 3; display: flex; flex-direction: column; box-sizing: border-box; font: 13px/1.45 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
     .main { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
     .palette { position: absolute; left: 50%; top: 0; width: 760px; transform: translateX(-50%) scale(calc(var(--k, .7) * .97)); transform-origin: top center;
@@ -482,7 +493,7 @@
     .covered .window { opacity: 0; }
     .cast { grid-column: 3; justify-self: end; align-self: end; display: flex; gap: 6px; min-height: 44px; margin-bottom: -4px; }
     .kc { box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; min-width: 44px; height: 44px; padding: 5px 6px;
-      border-radius: 7px; font-size: 10px; line-height: 1; white-space: nowrap; color: rgba(236,235,231,.6); background: rgba(236,235,231,.09);
+      border-radius: 7px; font-size: 9px; line-height: 1; white-space: nowrap; color: rgba(236,235,231,.6); background: rgba(236,235,231,.09);
       box-shadow: inset 0 -1px 0 rgba(0,0,0,.4), inset 0 0 0 .5px rgba(236,235,231,.12); transition: transform .35s, background .35s, color .35s, box-shadow .35s; }
     .kc b { font-size: 15.5px; font-weight: 500; }
     .kc b.solo { margin: auto; font-size: 16.5px; }
@@ -491,14 +502,43 @@
     .cast .kc { animation: kc .3s ease-out; }
     @keyframes kc { from { transform: scale(.9); opacity: .4; } }
     @media (prefers-reduced-motion: reduce) { .kc { animation: none; } }
-    .window { width: 88%; height: 70%; display: flex; flex-direction: column; box-sizing: border-box; border-radius: 10px; background: #fbfbfa; overflow: hidden;
-      box-shadow: 0 18px 50px rgba(0,0,0,.45), 0 0 0 .5px rgba(0,0,0,.4); transition: opacity .25s; }
-    .bar { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; background: #ecebe9; border-bottom: 1px solid #dcdad7; }
-    .bar i { width: 11px; height: 11px; border-radius: 50%; background: #d9d6d2; }
-    .bar b { margin-left: auto; margin-right: auto; font-weight: 600; font-size: 12px; color: #6e6d6a; transform: translateX(-20px); }
-    .doc { flex: 1 1 auto; min-height: 0; padding: 16px 20px; font-size: 15px; }
-    .ghost { color: rgba(29,29,31,.4); }
-    .caret { display: inline-block; width: 1.5px; height: 1.1em; margin: 0 1px -0.18em; background: #2a7bf6; }
+    /* Small Notes and Mail windows, at macOS 27's sizes and dark colors. */
+    .window { --second: rgba(255,255,255,.55); --hair: rgba(255,255,255,.12); position: relative; width: 88%; height: 76%; display: flex; flex-direction: column; box-sizing: border-box;
+      border-radius: 16px; color: rgba(255,255,255,.85); background: #1e1e1e; overflow: hidden; transition: opacity .25s;
+      box-shadow: inset 0 0 0 .5px rgba(255,255,255,.14), 0 0 0 .5px rgba(0,0,0,.8), 0 22px 60px rgba(0,0,0,.55); }
+    .lights { position: absolute; left: 19px; top: 19px; display: flex; gap: 9px; }
+    .lights i { width: 14px; height: 14px; }
+    ${LIGHTS_CSS}
+    /* Buttons that don't fit wrap out of sight, as macOS drops them from a narrow window's toolbar. */
+    .toolbar { flex: none; box-sizing: border-box; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px 8px; height: 52px; padding: 8px 8px 0 92px; overflow: hidden; }
+    .capsule { flex: none; display: flex; height: 36px; border-radius: 18px; background: rgba(255,255,255,.1); box-shadow: inset 0 .5px 0 rgba(255,255,255,.16), 0 0 0 .5px rgba(0,0,0,.3); }
+    .capsule svg { width: 20px; height: 20px; padding: 8px; fill: none; stroke: currentColor; stroke-width: 1.35; stroke-linecap: round; stroke-linejoin: round; }
+    .capsule text { fill: currentColor; stroke: none; font-size: 15.5px; }
+    .capsule .dots { stroke-width: 2.4; }
+    .capsule.send { background: #0091ff; color: #fff; }
+    /* Reversed, so Send is the last to go. */
+    .Mail .toolbar { flex-direction: row-reverse; border-bottom: 1px solid var(--hair); }
+    .field { flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 8px; height: 36px; margin-left: 20px; border-bottom: 1px solid var(--hair); color: var(--second); }
+    .field span { color: rgba(255,255,255,.85); }
+    .field .to { padding: 0 6px; border-radius: 3px; background: rgba(0,145,255,.36); }
+    .text { padding: 14px 20px 0; font-size: 15px; }
+    .Notes .text { --caret: #ffd600; padding-top: 6px; }
+    .when { text-align: center; font-size: 12px; color: rgba(255,255,255,.42); }
+    .text b { display: block; margin: 6px 0 2px; font-size: 19px; line-height: 24px; }
+    /* The lines must not rebalance as words arrive, or a word jumps to the next line and back. */
+    .doc { text-wrap: wrap; }
+    /* Keeps a line in the empty document, so the cursor doesn't drop when the first word comes. */
+    .doc::before { content: "\\200b"; }
+    .ghost { color: rgba(236,235,231,.4); }
+    .ghost > span { animation: heard .12s linear backwards; }
+    @keyframes heard { from { opacity: 0; } }
+    /* Takes no room, since it moves through words as they are typed. */
+    .caret { --h: 1.1em; position: relative; top: .13em; }
+    .caret::before { content: ""; position: absolute; top: 0; left: -.75px; width: 1.5px; height: var(--h); background: var(--caret, #0a84ff); animation: blink 1.1s steps(1) infinite; }
+    @keyframes blink { 50% { opacity: 0; } }
+    /* The red mark at the cursor's foot while a dictation records (RecordingCaretController.swift). */
+    .caret.rec::after { content: ""; position: absolute; top: calc(var(--h) - 5px); left: -1px; width: 2px; height: 5px; border-radius: 1px; background: linear-gradient(to top, #ff4245 30%, transparent); }
+    @media (prefers-reduced-motion: reduce) { .ghost > span, .caret::before { animation: none; } }
     .keys { display: flex; gap: 6px; }
     .stage { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; min-height: 58px; margin-top: 14px; }
     .stage aria-pill { grid-column: 2; justify-self: center; align-self: end; margin-bottom: -4px; transition: opacity .3s; }
@@ -521,6 +561,30 @@
   const keyRow = (keyset) => `<div class="keys" aria-hidden="true">${keyset.map((k) =>
     keycap([KEYS[k].sym, KEYS[k].name], ` data-k="${k}" style="width:${(KEYS[k].w || 1) * 44}px"`)).join("")}</div>`;
 
+  const TOOL = {
+    compose: '<path d="M10.4 4H6a2.5 2.5 0 0 0-2.5 2.5V14A2.5 2.5 0 0 0 6 16.5h7.5A2.5 2.5 0 0 0 16 14V9.6M8.2 11.8l.6-2.2 6.9-6.9 1.6 1.6-6.9 6.9z"/>',
+    format: '<text x="10" y="15" text-anchor="middle">Aa</text>',
+    checklist: '<circle cx="5" cy="6" r="2.4"/><path d="M3.9 6l.8.9 1.4-1.7"/><circle cx="5" cy="14" r="2.4"/><path d="M10 6h7.5M10 14h7.5"/>',
+    table: '<rect x="2.5" y="4" width="15" height="12" rx="2.2"/><path d="M2.5 8h15M2.5 12h15M10 4v12"/>',
+    clip: '<path d="M14.8 8.6l-5.9 5.9a3 3 0 0 1-4.3-4.3l6.7-6.7a2 2 0 0 1 2.9 2.9l-6.5 6.5a1 1 0 0 1-1.5-1.5l5.4-5.4"/>',
+    share: '<path d="M7 8H5.8A1.8 1.8 0 0 0 4 9.8v5A1.8 1.8 0 0 0 5.8 16.6h8.4a1.8 1.8 0 0 0 1.8-1.8v-5A1.8 1.8 0 0 0 14.2 8H13M10 12V2.6M7.2 5.2 10 2.4l2.8 2.8"/>',
+    more: '<path class="dots" d="M4.6 10h.01M10 10h.01M15.4 10h.01"/>',
+    reply: '<path d="M8.3 3.8 2.6 9.2l5.7 5.4v-3.2c4.2-.1 6.9.9 8.8 3.9-.3-5.2-3.4-8.2-8.8-8.4z"/>',
+    emoji: '<circle cx="10" cy="10" r="7.2"/><path d="M6.7 11.2h6.6a3.4 3.4 0 0 1-6.6 0z"/><path class="dots" d="M7.6 7.9h.01M12.4 7.9h.01"/>',
+    send: '<path d="M10 16.2V4M4.8 9.2 10 4l5.2 5.2"/>',
+  };
+  const capsule = (names, cls = "") => `<span class="capsule${cls}">${names.map((n) => `<svg viewBox="0 0 20 20" aria-hidden="true">${TOOL[n]}</svg>`).join("")}</span>`;
+  // The typed letters, the cursor, the letters still to type, and the words only heard.
+  const DOC = '<div class="doc" aria-live="off"><span></span><i class="caret"></i><span class="ghost"></span><span class="ghost"></span></div>';
+  // What stands around the typed text in each app.
+  const APPS = {
+    Notes: `<div class="toolbar">${capsule(["compose"])}${capsule(["format", "checklist", "table", "clip"])}${capsule(["share", "more"])}</div>
+      <div class="text"><div class="when">December 20, 2026 at 9:41 AM</div><b>Release plan</b>${DOC}</div>`,
+    Mail: `<div class="toolbar">${capsule(["send"], " send")}${capsule(["reply", "format", "emoji", "clip"])}</div>
+      <div class="field">To: <span class="to">Sam Rivera</span></div><div class="field">Subject: <span>Release</span></div>
+      <div class="text">${DOC}</div>`,
+  };
+
   class AriaPillRun extends HTMLElement {
     connectedCallback() {
       const scene = SCENES[this.getAttribute("script")] || SCENES.dictation;
@@ -532,8 +596,7 @@
         <div class="scene${scene.hideApp ? " tall" : ""}">
           <button type="button" aria-label="Pause">Pause</button>
           <div class="caption"></div>
-          <div class="main"><div class="window"><div class="bar"><i></i><i></i><i></i><b>${esc(scene.app)}</b></div>
-            <div class="doc" aria-live="off"></div></div>${scene.steps.some((s) => s.window) ? `<div class="palette"><aria-window view="home" app="${esc(scene.app)}" bare></aria-window></div>` : ""}</div>
+          <div class="main"><div class="window ${scene.app}">${LIGHTS}${APPS[scene.app]}</div>${scene.steps.some((s) => s.window) ? `<div class="palette"><aria-window view="home" app="${esc(scene.app)}" bare></aria-window></div>` : ""}</div>
           <div class="stage"><aria-pill style="opacity:0"></aria-pill>${scene.steps.some((s) => s.cast) ? '<div class="cast" aria-hidden="true"></div>' : keyRow(keyset)}</div>
         </div>`;
       const $ = (s) => this.shadowRoot.querySelector(s);
@@ -579,6 +642,28 @@
       while (this.index + 1 < steps.length && steps[this.index + 1].at <= this.t) this.apply(this.index + 1);
       const held = this.pressAt !== undefined && this.t - this.pressAt < 0.45;
       for (const k of this.keys) k.classList.toggle("down", held && this.pressed.includes(k.dataset.k));
+      this.letters += dt / LETTER;
+      this.write();
+    }
+
+    // Shows the typed letters, the cursor, the letters still to type, then the words only heard.
+    write() {
+      const { typed, heard } = this.state, text = this.words.join(" "), due = this.words.slice(0, typed).join(" ").length;
+      this.letters = reduceMotion.matches ? due : Math.min(this.letters, due);
+      const ink = text.slice(0, Math.floor(this.letters)), [inkEl, caret, dueEl, heardEl] = this.doc.children;
+      if (inkEl.textContent !== ink) {
+        inkEl.textContent = ink;
+        // Put back, it starts its blink again, so it holds steady while letters land.
+        this.doc.insertBefore(caret, dueEl);
+      }
+      dueEl.textContent = text.slice(ink.length, due);
+      // Words already showing stay in place, so only a newly heard one fades in.
+      for (const el of [...heardEl.children]) if (el.dataset.i < typed || el.dataset.i >= heard) el.remove();
+      for (let i = typed + heardEl.children.length; i < heard; i++) {
+        const el = Object.assign(document.createElement("span"), { textContent: (i ? " " : "") + this.words[i] });
+        el.dataset.i = i;
+        heardEl.append(el);
+      }
     }
 
     apply(i) {
@@ -587,6 +672,7 @@
       if (step.end) { this.t = 0; this.index = -1; this.state = {}; this.apply(0); return; }
       if (i === 0) {
         this.state = { typed: 0, heard: 0 };
+        this.letters = 0;
         this.pressAt = undefined;
         this.showPill(false);
         if (this.palette) { this.palette.classList.remove("on"); this.main.classList.remove("covered"); }
@@ -613,9 +699,10 @@
         for (const [n, v] of Object.entries(this.pillAttrs)) this.pill.setAttribute(n, v);
         this.showPill(true);
       }
-      const typed = this.words.slice(0, this.state.typed).join(" ");
-      const ghost = this.words.slice(this.state.typed, Math.max(this.state.typed, this.state.heard)).join(" ");
-      this.doc.innerHTML = `${esc(typed)}${typed && ghost ? " " : ""}<span class="ghost">${esc(ghost)}</span><span class="caret"></span>`;
+      // A question or a prompt records too, but its words don't land at the cursor.
+      const { state, glow, prompt } = this.pillAttrs || {};
+      this.doc.querySelector(".caret").classList.toggle("rec", state === "recording" && glow === undefined && !prompt);
+      this.write();
     }
   }
   customElements.define("aria-pill-run", AriaPillRun);
@@ -625,31 +712,22 @@
   // text styles: title3 15, body 13, headline 13 bold, callout 12, caption 10.
   const WINDOW_CSS = `
     :host { display: block; margin: 1.6em 0; }
-    .backdrop { border-radius: 14px; padding: 28px; overflow: hidden;
-      background: radial-gradient(120% 90% at 80% 0%, #3e3e42 0%, #18181a 55%, #0e0e0f 100%); }
-    .bare { padding: 0; background: none; border-radius: 0; overflow: visible; }
+    .backdrop { border-radius: 14px; padding: 28px; overflow: hidden; background: ${GROUND}; box-shadow: inset 0 0 0 1px rgba(236,235,231,.08); }
+    .bare { padding: 0; background: none; box-shadow: none; border-radius: 0; overflow: visible; }
     :host([bare]) { margin: 0; }
     .panel { position: relative; max-width: 760px; height: 480px; display: flex; flex-direction: column; gap: 8px; margin: 0 auto;
-      --ink: 236,235,231; --inverse: #111214; --sheen: .1; --saturate: 1.5;
-      --edge: linear-gradient(rgba(255,255,255,.4), rgba(255,255,255,.08) 45%, rgba(255,255,255,.2)); --bevel: 0 0 transparent;
+      --ink: 236,235,231;
+      --edge: linear-gradient(rgba(255,255,255,.4), rgba(255,255,255,.08) 45%, rgba(255,255,255,.2));
       --row: linear-gradient(rgba(255,255,255,.17), rgba(255,255,255,.12)); --item: linear-gradient(rgba(255,255,255,.12), rgba(255,255,255,.05));
-      --row-edge: linear-gradient(rgba(255,255,255,.22), rgba(255,255,255,.05) 55%, rgba(255,255,255,.15)); --row-bevel: 0 0 transparent; --item-shadow: 0 0 transparent;
+      --row-edge: linear-gradient(rgba(255,255,255,.22), rgba(255,255,255,.05) 55%, rgba(255,255,255,.15));
       --glass: rgba(19,19,20,.84); --menu: rgba(26,26,27,.97); --shadow: rgba(0,0,0,.5); --menu-shadow: rgba(0,0,0,.33);
       --secondary: rgba(var(--ink),.76); --tag: rgba(var(--ink),.1); color: rgb(var(--ink));
       font: 13px/1.3 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
-    @media (prefers-color-scheme: light) {
-      .backdrop:not(.bare) { background: radial-gradient(120% 90% at 80% 0%, #fff 0%, #dad9d5 55%, #bcbcc0 100%); }
-      .panel { --ink: 17,18,20; --inverse: #ecebe7; --sheen: .6; --saturate: 2.6;
-        --edge: linear-gradient(rgba(255,255,255,.95), rgba(255,255,255,.5) 45%, rgba(255,255,255,.8)); --bevel: inset 0 0 7px 1px rgba(0,0,0,.2);
-        --row: linear-gradient(rgba(255,255,255,.75), rgba(0,0,0,.07)); --item: linear-gradient(#fff, rgba(255,255,255,.6));
-        --row-edge: linear-gradient(rgba(255,255,255,.9), rgba(255,255,255,.45) 55%, rgba(255,255,255,.85)); --row-bevel: inset 0 0 4px rgba(0,0,0,.18); --item-shadow: 0 2px 6px -2px rgba(0,0,0,.3);
-        --glass: rgba(243,243,243,.8); --menu: rgba(249,248,245,.97); --shadow: rgba(0,0,0,.36); --menu-shadow: rgba(0,0,0,.2); }
-    }
-    .search, .head, .page { position: relative; border-radius: 25px; box-shadow: 0 18px 44px -8px var(--shadow), var(--bevel);
-      background: radial-gradient(80% 80px at 50% 0, rgba(255,255,255,var(--sheen)), transparent), var(--glass);
-      -webkit-backdrop-filter: blur(16px) saturate(var(--saturate)); backdrop-filter: blur(16px) saturate(var(--saturate)); }
+    .search, .head, .page { position: relative; border-radius: 25px; box-shadow: 0 18px 44px -8px var(--shadow);
+      background: radial-gradient(80% 80px at 50% 0, rgba(255,255,255,.1), transparent), var(--glass);
+      -webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5); }
     .page { flex: 1; min-height: 0; display: flex; flex-direction: column;
-      -webkit-backdrop-filter: blur(34px) saturate(var(--saturate)); backdrop-filter: blur(34px) saturate(var(--saturate)); }
+      -webkit-backdrop-filter: blur(34px) saturate(1.5); backdrop-filter: blur(34px) saturate(1.5); }
     :is(.search, .head, .page, .row.sel, .item.sel)::after { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.2px; pointer-events: none;
       background: radial-gradient(160px 55px at 18% 0, rgba(255,255,255,.7), transparent 72%), var(--edge);
       -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
@@ -671,14 +749,14 @@
     .pills { flex: none; display: flex; align-items: center; gap: 6px; padding: 10px 20px 0; }
     .pills span { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 22px; border-radius: 99px; font-size: 12px;
       background: var(--tag); color: rgba(var(--ink),.92); }
-    .pills span.on { background: rgb(var(--ink)); color: var(--inverse); }
+    .pills span.on { background: rgb(var(--ink)); color: #111214; }
     .pills .icon { width: 14px; height: 14px; }
     .list { flex: 1; min-height: 0; overflow: hidden; padding: 10px;
       --fade: linear-gradient(transparent 5px, #000 10px calc(100% - 10px), transparent); -webkit-mask: var(--fade); mask: var(--fade); }
     .day:first-child { padding-top: 0; }
     .day { padding: 10px 10px 4px; font-size: 10px; font-weight: 600; color: var(--secondary); }
     .row { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 15px; }
-    .row.sel { position: relative; background: var(--row); box-shadow: 0 3px 12px -4px rgba(0,0,0,.45), var(--row-bevel); }
+    .row.sel { position: relative; background: var(--row); box-shadow: 0 3px 12px -4px rgba(0,0,0,.45); }
     :is(.row, .item).sel::after { padding: 1px; background: radial-gradient(180px 40px at 22px 0, rgba(255,255,255,.62), transparent 72%), var(--row-edge); }
     .row.sel :is(.icon, .detail) { color: rgba(var(--ink),.92); }
     .row.sel .cap { color: rgb(var(--ink)); }
@@ -695,7 +773,7 @@
     .menu { position: absolute; right: 10px; bottom: 36px; width: 260px; padding: 6px; box-sizing: border-box; border-radius: 21px; font-size: 13px;
       background: var(--menu); box-shadow: 0 4px 24px var(--menu-shadow), inset 0 0 0 1px var(--tag); }
     .menu .item { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 8px; border-radius: 15px; }
-    .menu .item.sel { position: relative; background: var(--item); box-shadow: var(--item-shadow), var(--row-bevel); }
+    .menu .item.sel { position: relative; background: var(--item); }
     .menu .note { padding: 6px 8px 2px; font-size: 10px; color: var(--secondary); }
     .title { flex: none; display: flex; align-items: center; gap: 10px; height: 22px; padding: 10px 20px 0; }
     .back { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0 1px 3px 0; box-sizing: border-box; border-radius: 50%;
@@ -872,7 +950,7 @@
       this.attachShadow({ mode: "open" }).innerHTML = `<style>
         :host { display: block; margin: 1.6em 0; }
         .backdrop { display: flex; justify-content: flex-end; padding: 0; border-radius: 14px; overflow: hidden;
-          background: radial-gradient(120% 90% at 80% 0%, #3e3e42 0%, #18181a 55%, #0e0e0f 100%); }
+          background: ${GROUND}; box-shadow: inset 0 0 0 1px rgba(236,235,231,.08); }
         .bar { position: absolute; left: 0; right: 0; top: 0; height: 26px; display: flex; justify-content: flex-end; align-items: center; gap: 16px;
           padding: 0 18px; background: rgba(30,30,32,.75); color: #ecebe7; font: 13px -apple-system, BlinkMacSystemFont, system-ui, sans-serif; }
         .wrap { position: relative; width: 100%; padding: 34px 28px 28px; display: flex; justify-content: flex-end; }
@@ -935,7 +1013,8 @@
       box-shadow: 0 18px 50px rgba(0,0,0,.35), inset 0 0 0 .5px rgba(236,235,231,.18); }
     .side { background: #18181a; padding: 12px 10px 14px; border-right: .5px solid rgba(236,235,231,.1); }
     .lights { display: flex; gap: 8px; padding: 2px 4px 14px; }
-    .lights i { width: 12px; height: 12px; border-radius: 50%; background: rgba(236,235,231,.22); }
+    .lights i { width: 12px; height: 12px; }
+    ${LIGHTS_CSS}
     .search { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: 7px;
       background: rgba(236,235,231,.08); color: rgba(236,235,231,.45); }
     .search svg { width: 13px; height: 13px; }
@@ -993,7 +1072,7 @@
         ? "The Settings window with Terminal open under Apps. Aria in Terminal is on. Output is Insert, then press Return. Deliver is While speaking, the default."
         : "The Settings window. The sidebar has Search, then General, Dictation, Recognition, Shortcuts, Prompts, Apps, Privacy, Phone, and About. General is open."}">
         <div class="side">
-          <div class="lights"><i></i><i></i><i></i></div>
+          ${LIGHTS}
           <div class="search"><svg viewBox="0 0 16 16" aria-hidden="true">${ICON.search}</svg>Search</div>
           <div class="card"><span class="app"><aria-menubar-icon state="ready"></aria-menubar-icon></span>
             <div><div class="name">Aria</div><div class="status"><i class="dot"></i>Running</div></div></div>
@@ -1034,7 +1113,8 @@
     .side { grid-row: 1 / 3; margin: 6px 0 6px 6px; border-radius: 12px; background: rgba(236,235,231,.06);
       box-shadow: inset 0 0 0 .5px rgba(236,235,231,.1); padding: 0 4px 10px; position: relative; }
     .lights { position: absolute; top: 13px; left: 12px; display: flex; gap: 9px; }
-    .lights i { width: 14px; height: 14px; border-radius: 50%; background: rgba(236,235,231,.22); }
+    .lights i { width: 14px; height: 14px; }
+    ${LIGHTS_CSS}
     .search { margin: 55px 0 9px; display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px;
       background: rgba(236,235,231,.08); color: rgba(236,235,231,.45); }
     .search svg { width: 13px; height: 13px; }
@@ -1099,7 +1179,7 @@
       this.attachShadow({ mode: "open" }).innerHTML = `<style>${SYS_CSS}</style>
       <div class="win" role="img" aria-label="System Settings with Privacy & Security selected and Device Control and Data Access open. Aria is in the list with its switch on. Below the list are the + and − buttons.">
         <div class="side">
-          <div class="lights"><i></i><i></i><i></i></div>
+          ${LIGHTS}
           <div class="search"><svg viewBox="0 0 16 16" aria-hidden="true">${ICON.search}</svg>Search</div>
           <div class="groups">
             <div class="row account"><span class="avatar"></span><span>Your Name<small>Apple Account</small></span></div>
