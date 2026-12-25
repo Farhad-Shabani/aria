@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use aria_kit::audio::canonical_duration;
+use aria_kit::transcription::SentenceBoundary;
 
 use super::event::{LinePlacement, ParagraphJoin, TranscriptLine};
 use super::labels::Numbers;
@@ -64,6 +65,7 @@ impl<'a> Transcript<'a> {
         &mut self,
         utterance: Utterance<'_>,
         sentence_ended_before: Option<bool>,
+        closing: SentenceBoundary,
         embedding: Option<&[f32]>,
     ) {
         let now = Instant::now();
@@ -76,6 +78,7 @@ impl<'a> Transcript<'a> {
             span: utterance.span,
             arrived_after: now.duration_since(self.arrived),
             sentence_ended_before,
+            closing,
             embedding: embedding.map(<[f32]>::to_vec),
         });
         self.arrived = now;
@@ -219,6 +222,7 @@ pub(super) mod testing {
     use std::path::PathBuf;
 
     use aria_kit::audio::CANONICAL_SAMPLE_RATE;
+    use aria_kit::transcription::SentenceBoundary;
 
     use super::super::event::ParagraphJoin;
     use super::super::sink::TranscriptFile;
@@ -279,7 +283,8 @@ pub(super) mod testing {
         embedding: Option<&[f32]>,
     ) -> ParagraphJoin {
         let label = utterance.speaker.cloned();
-        transcript.push(utterance, sentence_ended_before, embedding);
+        let closing = SentenceBoundary::after(utterance.text);
+        transcript.push(utterance, sentence_ended_before, closing, embedding);
         transcript
             .set_next(label.as_ref())
             .expect("the write succeeds")
@@ -455,7 +460,7 @@ mod tests {
 
         let joins = [
             add(0, "They moved to the U.S.", None),
-            add(1, "and stayed, etc.", Some(false)),
+            add(1, "with a Pharm.D.", Some(false)),
             add(2, "and so on...", Some(false)),
             add(3, "until now", Some(false)),
         ];
@@ -465,7 +470,7 @@ mod tests {
         let written = fs::read_to_string(&path).expect("the transcript file is readable");
         assert_eq!(
             written,
-            "[00:00:00] They moved to the U.S. and stayed, etc. and so on... until now\n"
+            "[00:00:00] They moved to the U.S. with a Pharm.D. and so on... until now\n"
         );
     }
 }

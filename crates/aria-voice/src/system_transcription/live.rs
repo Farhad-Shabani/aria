@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aria_kit::audio::canonical_samples;
+use aria_kit::transcription::SentenceBoundary;
 
 use super::event::{LinePlacement, ParagraphJoin, SegmentSpeaker};
 use super::labels::Speakers;
@@ -70,11 +71,12 @@ impl<'a> Live<'a> {
         &mut self,
         utterance: Utterance<'_>,
         sentence_ended_before: Option<bool>,
+        closing: SentenceBoundary,
         embedding: Option<&[f32]>,
     ) -> io::Result<Shown> {
         let heard = utterance.speaker.cloned();
         self.transcript
-            .push(utterance, sentence_ended_before, embedding);
+            .push(utterance, sentence_ended_before, closing, embedding);
         let segments = self.transcript.segments();
         let index = segments.len() - 1;
         let follows = index
@@ -240,6 +242,7 @@ mod tests {
                 Some(at * rate..(at + 1) * rate),
             ),
             None,
+            SentenceBoundary::after(text),
             None,
         )
         .unwrap()
@@ -571,6 +574,7 @@ mod tests {
         live.push(
             Utterance::new("Untimed.", Some(&heard), 0, None),
             None,
+            SentenceBoundary::after("Untimed."),
             None,
         )
         .unwrap();
@@ -820,6 +824,7 @@ mod tests {
         live.push(
             Utterance::new("Untimed.", Some(&heard), 0, None),
             None,
+            SentenceBoundary::after("Untimed."),
             None,
         )
         .unwrap();
@@ -851,6 +856,7 @@ mod tests {
             .push(
                 Utterance::new("when it ended", Some(&heard), rate, Some(rate..2 * rate)),
                 Some(false),
+                SentenceBoundary::GoesOn,
                 None,
             )
             .unwrap();

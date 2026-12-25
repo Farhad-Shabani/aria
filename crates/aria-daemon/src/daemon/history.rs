@@ -308,6 +308,38 @@ impl History {
             deletion_pending: false,
         });
     }
+
+    fn finish_entry(&mut self, result: Result<(), &DictationError>) -> Option<HistoryEntry> {
+        let mut entry = self.live.take()?;
+        entry.status = match result {
+            Ok(()) => HistoryStatus::Success,
+            Err(DictationError::Cancelled | DictationError::NoSpeech) => return None,
+            Err(_) if entry.complete => HistoryStatus::DeliveryFailed,
+            Err(_) => HistoryStatus::TranscriptionFailed,
+        };
+        if let Err(DictationError::Transcription(error)) = result
+            && let Some(review) = error.unresolved().and_then(|failure| failure.review())
+        {
+            // The disputed word can overlap the prefix, so it isn't a continuation.
+            let separator = if entry.text.is_empty() { "" } else { "\n" };
+            self.oversized |=
+                entry.text.len() + separator.len() + review.as_str().len() > MAX_ENTRY_BYTES;
+            if !self.oversized {
+                entry.text.push_str(separator);
+                entry.text.push_str(review.as_str());
+            }
+        }
+        if self.oversized {
+            self.store
+                .warn("A dictation exceeded the history text limit and was not saved.".to_owned());
+            return None;
+        }
+        entry.error = result
+            .err()
+            .map(|error| failure_from_code(RpcErrorCode::from(error)));
+        Some(entry)
+    }
+
     fn save_recording(&self, recording: &mut RecordingReader, mut entry: HistoryEntry) {
         let retain_audio = self.retain_audio || entry.status == HistoryStatus::TranscriptionFailed;
         // A failed decoder may stop before capture does.
@@ -397,29 +429,9 @@ impl TranscriptSink for History {
         recording: &mut RecordingReader,
         result: Result<(), &DictationError>,
     ) {
-        let Some(mut entry) = self.live.take() else {
-            return;
-        };
-        if matches!(
-            result,
-            Err(DictationError::Cancelled | DictationError::NoSpeech)
-        ) {
-            return;
+        if let Some(entry) = self.finish_entry(result) {
+            self.save_recording(recording, entry);
         }
-        if self.oversized {
-            self.store
-                .warn("A dictation exceeded the history text limit and was not saved.".to_owned());
-            return;
-        }
-        entry.status = match result {
-            Ok(()) => HistoryStatus::Success,
-            Err(_) if entry.complete => HistoryStatus::DeliveryFailed,
-            Err(_) => HistoryStatus::TranscriptionFailed,
-        };
-        entry.error = result
-            .err()
-            .map(|error| failure_from_code(RpcErrorCode::from(error)));
-        self.save_recording(recording, entry);
     }
 
     fn dictation_finished(&mut self, _result: Result<(), &DictationError>) -> usize {
@@ -556,6 +568,33 @@ mod tests {
                 retain_audio
             );
         }
+    }
+
+    #[test]
+    fn a_failed_entry_keeps_the_raw_dispute_separate_from_the_partial_transcript() {
+        use aria_voice::stt::TranscriptSegment;
+
+        let mut sink = History::new(Arc::new(HistoryStore::new()), "test");
+        let error = DictationError::Transcription(TranscriptionError::incomplete(Some(
+            TranscriptSegment::new("4-9 now", None).unwrap(),
+        )));
+        for (prefix, expected) in [(None, "4-9 now"), (Some("code four"), "code four\n4-9 now")] {
+            sink.start(&settings());
+            if let Some(prefix) = prefix {
+                sink.segment(Utterance::anonymous(prefix)).unwrap();
+            }
+            let entry = sink.finish_entry(Err(&error)).unwrap();
+            assert_eq!(entry.text, expected);
+            assert!(!entry.complete);
+            assert_eq!(entry.status, HistoryStatus::TranscriptionFailed);
+            let failure = entry.error.unwrap();
+            assert_eq!(failure.code, RpcErrorCode::TranscriptionFailed);
+            assert!(!failure.message.contains("4-9 now"));
+        }
+        sink.start(&settings());
+        let prefix = "x".repeat(MAX_ENTRY_BYTES - "4-9 now".len());
+        sink.segment(Utterance::anonymous(&prefix)).unwrap();
+        assert!(sink.finish_entry(Err(&error)).is_none());
     }
 
     #[test]

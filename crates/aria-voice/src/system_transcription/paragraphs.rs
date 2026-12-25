@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use aria_kit::audio::{canonical_duration, canonical_samples};
-use aria_kit::transcription::{ends_sentence, without_closing_mark};
+use aria_kit::transcription::SentenceBoundary;
 
 use super::event::ParagraphJoin;
 use crate::speaker::Label;
@@ -32,6 +32,7 @@ pub(super) struct Segment {
     pub(super) arrived_after: Duration,
     /// How the decode that delivered it read the boundary before it.
     pub(super) sentence_ended_before: Option<bool>,
+    pub(super) closing: SentenceBoundary,
     pub(super) embedding: Option<Vec<f32>>,
 }
 
@@ -122,6 +123,7 @@ pub(super) struct Paragraphs {
     /// Where the latest segment's words ended in the recording. `None` when
     /// nobody timed it.
     last_heard_to: Option<u64>,
+    last_boundary: SentenceBoundary,
 }
 
 impl Paragraphs {
@@ -150,12 +152,13 @@ impl Paragraphs {
             (Some(heard_to), Some(span)) => canonical_duration(span.start.saturating_sub(heard_to)),
             _ => segment.arrived_after,
         };
-        let open_text = self.open.as_ref().map_or("", |open| open.text.as_str());
+        let open_len = self.open.as_ref().map_or(0, |open| open.text.len());
         let speaker_changed = self
             .open
             .as_ref()
             .is_some_and(|open| open.label.as_ref() != label);
-        let breaks = breaks_before(pause, open_text, segment.sentence_ended_before);
+        let goes_on = segment.sentence_ended_before == Some(false);
+        let breaks = breaks_before(pause, open_len, self.last_boundary.ended() && !goes_on);
         if speaker_changed || breaks {
             self.close();
         }
@@ -168,14 +171,11 @@ impl Paragraphs {
             text: String::new(),
             embedding: Vec::new(),
         });
-        // The decoder takes back only a mark its own rule reads as closing,
-        // so the dot of "U.S." stays.
-        let kept = without_closing_mark(&paragraph.text).len();
         let takes_back_closing_mark = !starts_paragraph
-            && segment.sentence_ended_before == Some(false)
-            && kept < paragraph.text.len();
+            && goes_on
+            && matches!(self.last_boundary, SentenceBoundary::Marked(_));
         if takes_back_closing_mark {
-            paragraph.text.truncate(kept);
+            paragraph.text.pop();
         }
         if !starts_paragraph {
             paragraph.text.push(' ');
@@ -192,6 +192,7 @@ impl Paragraphs {
             paragraph.add_embedding(embedding);
         }
         self.last_heard_to = segment.span.as_ref().map(|span| span.end);
+        self.last_boundary = segment.closing;
         if starts_paragraph {
             ParagraphJoin::Starts
         } else if takes_back_closing_mark {
@@ -207,15 +208,14 @@ impl Paragraphs {
 /// A closing mark ends a sentence only while the segment's decode agrees:
 /// a decode writes one at its window's end, and the next takes it back when
 /// the speaker goes on.
-fn breaks_before(pause: Duration, paragraph: &str, sentence_ended_before: Option<bool>) -> bool {
-    if paragraph.is_empty() {
+fn breaks_before(pause: Duration, length: usize, sentence_ended: bool) -> bool {
+    if length == 0 {
         return false;
     }
-    if paragraph.len() >= MAX_PARAGRAPH_CHARS || pause >= GAP_BREAK {
+    if length >= MAX_PARAGRAPH_CHARS || pause >= GAP_BREAK {
         return true;
     }
-    let sentence_ended = ends_sentence(paragraph) && sentence_ended_before != Some(false);
-    sentence_ended && (pause >= SENTENCE_GAP || paragraph.len() >= FULL_PARAGRAPH_CHARS)
+    sentence_ended && (pause >= SENTENCE_GAP || length >= FULL_PARAGRAPH_CHARS)
 }
 
 #[cfg(test)]
@@ -224,29 +224,22 @@ mod tests {
 
     #[test]
     fn paragraphs_break_on_pauses_sentence_ends_and_the_size_cap() {
-        let full = "x".repeat(FULL_PARAGRAPH_CHARS);
         let cases = [
-            ("", Duration::from_secs(60), false),
-            ("mid sentence words", Duration::from_secs(1), false),
-            ("mid sentence words", GAP_BREAK, true),
-            ("a finished sentence.", SENTENCE_GAP, true),
-            ("a finished sentence.", Duration::from_millis(200), false),
-            ("shouted!", SENTENCE_GAP, true),
-            // A full paragraph waits for its sentence to end.
-            (full.as_str(), Duration::ZERO, false),
+            (0, false, Duration::from_secs(60), false),
+            (10, false, SENTENCE_GAP, false),
+            (10, false, GAP_BREAK, true),
+            (10, true, SENTENCE_GAP, true),
+            (10, true, Duration::from_millis(200), false),
+            (FULL_PARAGRAPH_CHARS, false, Duration::ZERO, false),
+            (FULL_PARAGRAPH_CHARS, true, Duration::ZERO, true),
+            (MAX_PARAGRAPH_CHARS, false, Duration::ZERO, true),
         ];
-        for (paragraph, pause, expected) in cases {
+        for (length, ended, pause, expected) in cases {
             assert_eq!(
-                breaks_before(pause, paragraph, None),
+                breaks_before(pause, length, ended),
                 expected,
-                "{paragraph:?} after {pause:?}"
+                "{length} bytes, ended: {ended}, after {pause:?}"
             );
         }
-        assert!(breaks_before(Duration::ZERO, &format!("{full}."), None));
-        assert!(breaks_before(
-            Duration::ZERO,
-            &"x".repeat(MAX_PARAGRAPH_CHARS),
-            None
-        ));
     }
 }

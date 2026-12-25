@@ -1,12 +1,14 @@
 use std::{cell::LazyCell, ops::Range};
 
-use super::{SpokenParts, SpokenWords, Word, WrittenNumber, spoken};
+use super::{SpokenParts, SpokenWords, Word, WrittenNumber, said_in_pieces, spoken};
 
 /// How a decode opens with words it was expected to say again.
 pub(super) struct Opening {
     pub(super) words: usize,
     /// How many words differ between those and the expected ones.
     pub(super) revised: usize,
+    /// How many expected words no decode word stands for.
+    pub(super) missing: usize,
     /// Earliest decode word matched to any expected word (one-to-one or spelling).
     pub(super) first_said: Option<usize>,
     /// Each one-to-one expected word said again, with the decode word saying it.
@@ -69,9 +71,11 @@ impl Opening {
         // out. A speaker may spell a word out right after saying it.
         let unpaired = [1, 0, 0];
         let paired = |row: usize, column: usize| {
+            let differs = !spellings.same[row][column];
+            let apart = expected[row].lies_apart_from(&decode[column]);
             [
-                usize::from(!spellings.same[row][column]),
-                usize::from(expected[row].lies_apart_from(&decode[column])),
+                usize::from(differs) + usize::from(differs && apart),
+                usize::from(apart),
                 0,
             ]
         };
@@ -80,7 +84,10 @@ impl Opening {
         };
         // A spelling costs no differing word, so it would outrank a waiting
         // word the decode says again.
-        let confirmed = LazyCell::new(|| said_again(next, &next_spoken, decode, said));
+        let through = expected
+            .last()
+            .and_then(|word| Some(word.span.as_ref()?.end));
+        let confirmed = LazyCell::new(|| said_again(next, &next_spoken, decode, said, through));
         let costs_waiting = |run: Range<usize>| confirmed[run.start] > confirmed[run.end];
         let spellings_at = |row: usize, column: usize| {
             let costs_waiting = &costs_waiting;
@@ -134,6 +141,7 @@ impl Opening {
         let mut first_said = None;
         let mut last_matched_end = None;
         let (mut row, mut column) = (rows, words);
+        let mut missing = 0;
         while row > 0 {
             let here = cost[row][column];
             let at_end = row == rows;
@@ -159,6 +167,7 @@ impl Opening {
                 first_said = Some(column);
             } else if here == add(cost[row - 1][column], unpaired) {
                 row -= 1;
+                missing += 1;
             } else {
                 column -= 1;
             }
@@ -167,6 +176,7 @@ impl Opening {
         Self {
             words,
             revised: cost[rows][words][0],
+            missing,
             first_said,
             pairs,
             last_matched_end,
@@ -388,6 +398,14 @@ impl Spellings {
                                 .filter(|&count| count >= 2)
                                 .map(|count| (count, 1, false))
                         })
+                        .or_else(|| {
+                            said_in_pieces(&expected[row], &decode[column..])
+                                .map(|count| (1, count, false))
+                        })
+                        .or_else(|| {
+                            said_in_pieces(&decode[column], &expected[row..])
+                                .map(|count| (count, 1, false))
+                        })
                 } else {
                     None
                 };
@@ -448,14 +466,29 @@ impl Spelling {
 
 /// `said_again[at]`: how many `waiting` words the decode says again, in
 /// order, from word `at` on. A decode word says one waiting word at most.
-/// The two have the same spoken text and overlap in audio. `spoken` and
+/// The two have the same spoken text and overlap in audio. Past `through`,
+/// where the expected words end, their edges may drift apart. `spoken` and
 /// `said` are the spoken text of `waiting` and `decode`.
-fn said_again(waiting: &[Word], spoken: &[String], decode: &[Word], said: &[String]) -> Vec<usize> {
+fn said_again(
+    waiting: &[Word],
+    spoken: &[String],
+    decode: &[Word],
+    said: &[String],
+    through: Option<u64>,
+) -> Vec<usize> {
+    let is_past = |now: &Word| {
+        now.span
+            .as_ref()
+            .zip(through)
+            .is_some_and(|(span, through)| span.start >= through)
+    };
     let mut later = vec![0_usize; decode.len() + 1];
     for (word, spoken) in waiting.iter().zip(spoken).rev() {
         let mut row = vec![0_usize; decode.len() + 1];
         for at in (0..decode.len()).rev() {
-            let says = *spoken == said[at] && word.shares_audio(&decode[at]);
+            let now = &decode[at];
+            let says = *spoken == said[at]
+                && (word.shares_audio(now) || is_past(now) && !word.lies_apart_from(now));
             row[at] = (later[at + 1] + usize::from(says))
                 .max(later[at])
                 .max(row[at + 1]);

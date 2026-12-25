@@ -10,7 +10,7 @@ use super::{number_words, symbol_words};
 pub(in crate::transcription) struct SpokenParts {
     parts: Vec<Part>,
     word: String,
-    ends_sentence: bool,
+    blocks_join: bool,
 }
 
 struct Part {
@@ -87,7 +87,7 @@ impl SpokenParts {
         Self {
             parts: Part::split(said, word.len() - opened.len()),
             word: word.to_owned(),
-            ends_sentence: ends_sentence(word),
+            blocks_join: ends_sentence(word),
         }
     }
 
@@ -101,6 +101,17 @@ impl SpokenParts {
         }
         self.match_prefix(std::slice::from_ref(word))
             .is_some_and(|(_, matched)| matched.len() == self.parts.len())
+    }
+
+    pub(in crate::transcription) fn ends_in(&self, word: &Self) -> bool {
+        let Some(start) = self.parts.len().checked_sub(word.parts.len()) else {
+            return false;
+        };
+        !word.parts.is_empty()
+            && self.parts[start..]
+                .iter()
+                .zip(&word.parts)
+                .all(|(part, suffix)| part.text == suffix.text)
     }
 
     /// How many of `words`, from the first, say this word: three for
@@ -156,7 +167,7 @@ impl SpokenParts {
             .iter()
             .enumerate()
             .take_while(|(at, word)| {
-                !word.parts.is_empty() && (*at == 0 || !words[at - 1].ends_sentence)
+                !word.parts.is_empty() && (*at == 0 || !words[at - 1].blocks_join)
             })
             .flat_map(|(at, word)| {
                 word.parts
@@ -184,7 +195,7 @@ impl SpokenParts {
         };
         let mut count = 0;
         while count < words.len() {
-            if count > 0 && words[count - 1].ends_sentence {
+            if count > 0 && words[count - 1].blocks_join {
                 return None;
             }
             if let Some(name) = unsaid.symbol_name(&words[count..]) {
@@ -295,6 +306,7 @@ mod tests {
     #[case::a_digit_inside("i18n", &["i", "eighteen", "n"])]
     #[case::decimal_parts("v1.5.12", &["v", "one", "point", "five", "point", "twelve"])]
     #[case::decimal_with_joined_parts("v1.5", &["v", "1point5"])]
+    #[case::pause_after_a_decimal("2.5-inch", &["2.5.", "hyphen", "inch"])]
     #[case::a_name_of_two_words("src/main", &["src", "forward", "slash", "main"])]
     #[case::marks_around_it("(2-step),", &["two", "dash", "step"])]
     #[case::a_final_sigma("ΑΣ", &["Α", "Σ"])]
@@ -321,6 +333,7 @@ mod tests {
     #[case::point_after_letters("press.rs", &["press", "point", "rs"])]
     #[case::point_before_letters("v1.rs", &["v", "one", "point", "rs"])]
     #[case::a_sentence_end_inside("B2", &["B.", "Two"])]
+    #[case::question_after_a_decimal("2.5-inch", &["2.5?", "hyphen", "inch"])]
     #[case::a_symbol_with_no_name("C++17", &["C", "seventeen"])]
     #[case::another_symbol_with_no_name("C17", &["C#", "seventeen"])]
     #[case::letters_in_pairs("TLDR", &["TL", "DR"])]
@@ -329,6 +342,16 @@ mod tests {
     #[case::a_word_of_marks("TLDR", &["T", "...", "L", "D", "R"])]
     fn a_word_is_not_said_in_other_words(#[case] word: &str, #[case] run: &[&str]) {
         assert_eq!(SpokenParts::of(word).said_in(&parts(run)), None);
+    }
+
+    #[test]
+    fn a_suffix_requires_a_whole_spoken_part() {
+        let ends = |word, last| SpokenParts::of(word).ends_in(&SpokenParts::of(last));
+        assert!(!ends("15", "five"));
+        assert!(!ends("ABC-456", "six"));
+        assert!(ends("ABC-6", "six"));
+        assert!(ends("check-in", "in"));
+        assert!(!ends("train", "in"));
     }
 
     #[test]

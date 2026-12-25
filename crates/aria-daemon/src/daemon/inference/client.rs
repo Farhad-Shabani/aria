@@ -15,7 +15,9 @@ use tonic::transport::Channel;
 
 use super::identity::{self, ClientIdentity, MAX_DOCUMENT_BYTES};
 use super::pairing::Forgotten;
-use super::{OUTPUT_POLL, OUTPUT_STALL_TIMEOUT, OVERALL_TIMEOUT, Paths, QUEUE_CAPACITY, tls};
+use super::{
+    GroupedTiming, OUTPUT_POLL, OUTPUT_STALL_TIMEOUT, OVERALL_TIMEOUT, Paths, QUEUE_CAPACITY, tls,
+};
 use crate::inference::{
     Completion, Event, Info, MAX_AUDIO_SAMPLES, MAX_AUDIO_SECONDS, MAX_RESPONSE_BYTES,
     MAX_TEXT_BYTES, Start, Strategy,
@@ -293,6 +295,7 @@ async fn receive(
 ) -> Result<Vec<Event>, RemoteClientError> {
     let mut request = tonic::Request::new(tokio_stream::wrappers::ReceiverStream::new(outgoing));
     request.set_timeout(OVERALL_TIMEOUT);
+    GroupedTiming::advertise(&mut request);
     let mut responses = inference_client(channel)
         .recognize(request)
         .await

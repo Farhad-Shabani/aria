@@ -95,6 +95,7 @@ pub(crate) struct Ended {
     /// which may land after the decoder's last update, then what the gate
     /// let out.
     pub(crate) events: Vec<Event>,
+    pub(crate) incomplete: bool,
     /// Every word typed was the owner's, judged on a whole recording.
     pub(crate) own_voice: bool,
 }
@@ -262,6 +263,25 @@ fn held_speech_before(speech: &SpeechMap, at: u64) -> bool {
     speech.speech_before(at) > 0
 }
 
+fn resumptions(
+    speech: &SpeechMap,
+    window: std::ops::Range<u64>,
+    wait: Duration,
+) -> impl Iterator<Item = u64> {
+    let wait = canonical_samples(wait);
+    speech
+        .utterances_after(window.start)
+        .map(|utterance| utterance.start())
+        .take_while(move |&at| at < window.end)
+        .filter(move |&at| {
+            at >= window.start
+                && speech.speech_from().is_some_and(|first| first < at)
+                && at
+                    .checked_sub(wait)
+                    .is_some_and(|start| speech.speech(&(start..at)) == 0)
+        })
+}
+
 /// Requires decoding to reach the silence window and the speech map to cover
 /// `decoded_to`.
 fn paused(speech: Option<&SpeechMap>, decoded_to: u64, words: Words, wait: Duration) -> Pause {
@@ -309,6 +329,7 @@ pub(crate) struct Hearing<'scope> {
     /// The earliest audio the decoder may still send a segment from.
     retained_from: u64,
     decoded_to: u64,
+    pending: bool,
 }
 
 impl<'scope> Hearing<'scope> {
@@ -386,6 +407,7 @@ impl<'scope> Hearing<'scope> {
             done: false,
             retained_from: from,
             decoded_to: from,
+            pending: false,
         })
     }
 
@@ -415,6 +437,7 @@ impl<'scope> Hearing<'scope> {
                     }
                     self.retained_from = decoded.retained_from;
                     self.decoded_to = decoded.decoded_to;
+                    self.pending = decoded.pending;
                 }
                 Wake::Snapshot => {}
                 Wake::DecoderDone => self.done = true,
@@ -449,6 +472,9 @@ impl<'scope> Hearing<'scope> {
     }
 
     pub(crate) fn pause(&self, wait: Duration) -> Pause {
+        if self.pending {
+            return Pause::NotYet;
+        }
         let snapshot = self.turns.as_ref().map(|_| self.board.snapshot());
         let speech = snapshot.as_ref().map(|snapshot| &*snapshot.speech);
         paused(
@@ -530,6 +556,7 @@ impl<'scope> Hearing<'scope> {
         Ok(Ended {
             transcript,
             events,
+            incomplete: gate.has_unresolved_sources(),
             own_voice,
         })
     }

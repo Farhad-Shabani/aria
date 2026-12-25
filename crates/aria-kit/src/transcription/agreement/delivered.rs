@@ -109,13 +109,14 @@ impl Delivered {
             let (Some(was), Some(heard)) = (self.words.get(delivered..), words.get(said..)) else {
                 continue;
             };
-            if lcp(was, heard) == 0 {
+            if lcp(was, heard) == 0 || heard[0].inferred_from.is_some() {
                 continue;
             }
             let Some(span) = &heard[0].span else {
                 continue;
             };
             self.words[delivered].span = Some(span.clone());
+            self.words[delivered].inferred_from = None;
             if delivered + 1 == self.words.len() {
                 self.through = Some(span.end);
             }
@@ -132,8 +133,11 @@ impl Delivered {
         if lcp(std::slice::from_ref(last), std::slice::from_ref(word)) == 0 {
             return;
         }
-        if let Some(span) = &word.span {
+        if let Some(span) = &word.span
+            && word.inferred_from.is_none()
+        {
             last.span = Some(span.clone());
+            last.inferred_from = None;
             self.through = Some(span.end);
         }
     }

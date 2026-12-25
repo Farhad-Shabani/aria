@@ -113,6 +113,39 @@ fn place(words: &[&str], word: &str) -> Option<u128> {
         .find_map(|(place, known)| (*known == word).then_some(place))
 }
 
+pub(in crate::transcription) fn remaining_digits<'a>(
+    mut digits: &str,
+    prefix: impl Iterator<Item = &'a str>,
+) -> Option<Vec<&'static str>> {
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    for word in prefix {
+        if !word.is_empty()
+            && let Some(rest) = digits.strip_prefix(word)
+        {
+            digits = rest;
+            continue;
+        }
+        let lower = word.to_ascii_lowercase();
+        let digit = match NumberWord::parse(&lower) {
+            Some(NumberWord::Digit(value)) => value,
+            Some(NumberWord::Tens(value)) if digits.len() == 2 && !digits.ends_with('0') => {
+                value / 10
+            }
+            _ if is_oh(&lower) => 0,
+            _ => return None,
+        };
+        digits = digits.strip_prefix(char::from(b'0' + digit as u8))?;
+    }
+    (!digits.is_empty()).then(|| {
+        digits
+            .bytes()
+            .map(|d| DIGIT_WORDS[usize::from(d - b'0')])
+            .collect()
+    })
+}
+
 /// The word for `value`, zero through twenty.
 pub(super) fn word_for(value: usize) -> Option<&'static str> {
     DIGIT_WORDS

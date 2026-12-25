@@ -74,6 +74,12 @@ enum Judgment {
     Other,
 }
 
+impl Judgment {
+    fn admitted(self) -> bool {
+        matches!(self, Self::Owner | Self::Unverified)
+    }
+}
+
 /// Whose voice the latest turn is, as judged so far.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Speaker {
@@ -113,10 +119,11 @@ pub struct KeptAudio {
 }
 
 /// How much of a span lies in admitted turns and how much in rejected ones.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Tally {
     admitted: u64,
     rejected: u64,
+    unverified: bool,
 }
 
 impl Tally {
@@ -131,6 +138,14 @@ impl Tally {
 
     fn wholly_admitted(self) -> bool {
         self.admitted > 0 && self.rejected == 0
+    }
+
+    fn wholly_owner(self) -> bool {
+        self.wholly_admitted() && !self.unverified
+    }
+
+    fn wholly_other(self) -> bool {
+        self.rejected > 0 && self.admitted == 0
     }
 }
 
@@ -160,16 +175,10 @@ impl Timeline {
         // A word timed at a single instant still sits in a turn.
         let span = span.start..span.end.max(span.start.saturating_add(1));
         if span.end > self.reached {
-            return (self.progress == Progress::Finished).then_some(Tally {
-                admitted: 0,
-                rejected: 0,
-            });
+            return (self.progress == Progress::Finished).then_some(Tally::default());
         }
         let open = self.open.then(|| self.turns.len() - 1);
-        let mut tally = Tally {
-            admitted: 0,
-            rejected: 0,
-        };
+        let mut tally = Tally::default();
         for (index, turn) in self.turns.iter().enumerate() {
             let covered = overlap(&span, &turn.span);
             if covered == 0 {
@@ -180,7 +189,11 @@ impl Timeline {
             }
             match turn.judgment {
                 Judgment::Pending => return None,
-                Judgment::Owner | Judgment::Unverified => tally.admitted += covered,
+                Judgment::Owner => tally.admitted += covered,
+                Judgment::Unverified => {
+                    tally.admitted += covered;
+                    tally.unverified = true;
+                }
                 Judgment::Other => tally.rejected += covered,
             }
         }
@@ -324,9 +337,29 @@ impl Timeline {
     /// The audio of turns that may be typed: the owner's, and those too
     /// short to tell.
     pub fn admitted_audio(&self, samples: &[f32], from: u64) -> KeptAudio {
-        self.audio_judged(samples, from, |judgment| {
-            matches!(judgment, Judgment::Owner | Judgment::Unverified)
-        })
+        self.audio_judged(samples, from, Judgment::admitted)
+    }
+
+    pub fn admitted_timeline(&self, source: &Range<u64>) -> Option<Self> {
+        if self.progress != Progress::Finished {
+            return None;
+        }
+        let mut kept = Self {
+            progress: self.progress,
+            ..Self::default()
+        };
+        for turn in self.turns.iter().filter(|turn| turn.judgment.admitted()) {
+            let length = overlap(&turn.span, source);
+            if length != 0 {
+                let start = kept.reached;
+                kept.reached += length;
+                kept.turns.push(Turn {
+                    span: start..kept.reached,
+                    judgment: turn.judgment,
+                });
+            }
+        }
+        Some(kept)
     }
 
     /// The audio of turns judged the owner's, and nothing else: what may
@@ -337,15 +370,10 @@ impl Timeline {
 
     /// Whether every turn over `span` is the owner's, once decided.
     pub fn wholly_owner(&self, span: &Range<u64>) -> Option<bool> {
-        let decided = self.wholly_admitted(span)?;
-        Some(
-            decided
-                && self
-                    .turns
-                    .iter()
-                    .filter(|turn| overlap(span, &turn.span) > 0)
-                    .all(|turn| turn.judgment == Judgment::Owner),
-        )
+        if self.is_broken() || span.start > span.end {
+            return None;
+        }
+        self.tally(span).map(Tally::wholly_owner)
     }
 
     fn audio_judged(
@@ -458,6 +486,22 @@ mod tests {
     }
 
     #[test]
+    fn the_cut_recording_keeps_unverified_turns_at_their_new_positions() {
+        let timeline = finished_timeline(
+            &[
+                (0..4, Judgment::Owner),
+                (4..8, Judgment::Other),
+                (9..12, Judgment::Unverified),
+            ],
+            12,
+        );
+        let cut = timeline.admitted_timeline(&(1..11)).unwrap();
+        assert_eq!(cut.wholly_owner(&(0..3)), Some(true));
+        assert_eq!(cut.wholly_owner(&(2..5)), Some(false));
+        assert_eq!(cut.wholly_admitted(&(3..5)), Some(true));
+    }
+
+    #[test]
     fn audio_is_spliced_only_where_a_turn_was_left_out_between_two_kept() {
         use Judgment::{Other, Owner, Unverified};
 
@@ -503,7 +547,12 @@ mod tests {
             let mut feed = TurnFeed::start(&mut recording, speech, Some(tracker));
             let mut gate = Gate::new(Admission::OwnerOnly, feed.held_from());
             feed.hear_through(SECOND as u64);
-            gate.hold(heard_text("hello", 8_000..16_000));
+            let mut hello = heard_text("hello", 8_000..16_000);
+            hello.segment = hello
+                .segment
+                .with_word_spans(vec![hello.window.clone()])
+                .unwrap();
+            gate.hold(hello);
 
             let timeline = feed.timeline().expect("a tracker runs");
             let reached = timeline.reached;

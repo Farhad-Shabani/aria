@@ -2,6 +2,8 @@
 //! by the chunk, final words out. Nothing is revised, so there is no second
 //! decode to wait for.
 
+use std::collections::VecDeque;
+
 use crate::audio::{RecordingReader, canonical_duration};
 use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
@@ -26,6 +28,8 @@ pub struct NativeState {
     /// A chunk's last word, kept until the next chunk shows whether it
     /// opens with the rest of it.
     held: Option<Word>,
+    resumptions: Vec<u64>,
+    pending: VecDeque<TranscriptSegment>,
     transcript: Vec<String>,
     finished: bool,
 }
@@ -43,6 +47,8 @@ impl NativeState {
             read_from: 0,
             fed: 0,
             held: None,
+            resumptions: Vec::new(),
+            pending: VecDeque::new(),
             transcript: Vec::new(),
             finished: false,
         }
@@ -57,6 +63,20 @@ impl NativeState {
 
     pub(super) fn decoded_to(&self) -> u64 {
         self.fed
+    }
+
+    pub(super) fn has_pending_words(&self) -> bool {
+        self.held.is_some() || !self.pending.is_empty()
+    }
+
+    pub(super) fn next_chunk_end(&self) -> Option<u64> {
+        (!self.finished && self.pending.is_empty()).then(|| self.fed + self.chunk())
+    }
+
+    pub(super) fn separate_at(&mut self, at: u64) {
+        if at > self.read_from && self.resumptions.last().is_none_or(|last| at > *last) {
+            self.resumptions.push(at);
+        }
     }
 
     /// The audio of the held word and of the chunk the last segment came
@@ -82,6 +102,13 @@ impl NativeState {
         cancel: &CancelToken,
         previews: bool,
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
+        if !self.pending.is_empty() {
+            check_cancelled(cancel)?;
+            return Ok(Some(ChunkStep {
+                update: self.pending.pop_front().map(TranscriptUpdate::Finalized),
+                transcript: None,
+            }));
+        }
         if self.finished {
             return Ok(None);
         }
@@ -97,6 +124,7 @@ impl NativeState {
             }
             let at = self.fed;
             let emitted = self.stream.feed(recording.span(at..at + chunk))?;
+            check_cancelled(cancel)?;
             self.fed = at + chunk;
             tracing::debug!(
                 fed_ms = canonical_duration(self.fed).as_millis(),
@@ -104,9 +132,7 @@ impl NativeState {
                 "native decode step"
             );
             let words = self.absorb(&emitted, at, chunk);
-            if let Some(mut segment) = segment(&words, self.read_from..self.fed) {
-                ordinals.number(&mut segment);
-                self.transcript.push(segment.as_str().to_owned());
+            if let Some(segment) = self.finalize(&words, ordinals) {
                 return Ok(Some(ChunkStep {
                     update: Some(TranscriptUpdate::Finalized(segment)),
                     transcript: None,
@@ -134,6 +160,43 @@ impl NativeState {
                 }));
             }
         }
+    }
+
+    fn finalize(&mut self, words: &[Word], ordinals: &mut Ordinals) -> Option<TranscriptSegment> {
+        let resumptions = &self.resumptions;
+        let read_from = self.read_from;
+        let mut numbered = |words: &[Word], end| {
+            let mut segment = segment(words, read_from..end)?;
+            ordinals.number(&mut segment);
+            self.transcript.push(segment.as_str().to_owned());
+            Some(segment)
+        };
+        if resumptions.is_empty() {
+            return numbered(words, self.fed);
+        }
+        let groups = words.chunk_by(|left, right| {
+            // Emission bounds an untimed word from above, never from below.
+            let from = if left.timed && right.timed {
+                left.window.start.min(right.window.start)
+            } else {
+                read_from
+            };
+            let through = |word: &Word| word.window.start.max(word.window.end.saturating_sub(1));
+            let through = through(left).max(through(right));
+            let next = resumptions.partition_point(|&at| at <= from);
+            resumptions.get(next).is_none_or(|&at| at > through)
+        });
+        let mut first = None;
+        for group in groups {
+            let end = group.iter().map(|word| word.window.end).max()?;
+            let segment = numbered(group, end)?;
+            if first.is_none() {
+                first = Some(segment);
+            } else {
+                self.pending.push_back(segment);
+            }
+        }
+        first
     }
 
     /// Takes in what a chunk let go of and returns the words now complete,
@@ -212,6 +275,7 @@ impl NativeState {
             for _ in 0..FLUSH_CHUNKS {
                 check_cancelled(cancel)?;
                 let emitted = self.stream.feed(&silence)?;
+                check_cancelled(cancel)?;
                 parts.extend(self.absorb(&emitted, audio_end, chunk));
             }
         }
@@ -226,11 +290,7 @@ impl NativeState {
                 word.window.end = word.window.end.min(audio_end);
             }
         }
-        let mut segment = segment(&parts, self.read_from..audio_end);
-        if let Some(segment) = &mut segment {
-            ordinals.number(segment);
-            self.transcript.push(segment.as_str().to_owned());
-        }
+        let segment = self.finalize(&parts, ordinals);
         let text = std::mem::take(&mut self.transcript).join(" ");
         let transcript = (!text.is_empty())
             .then(|| Transcript::new(text))
@@ -395,6 +455,57 @@ mod tests {
             segments(&mut state, &mut recording),
             ["thrown into", "prison for", "thisness"]
         );
+    }
+
+    #[test]
+    fn a_resumption_separates_a_held_word_but_not_the_timed_words_that_follow() {
+        let mut recording = recorded(&vec![0_i16; 2 * CHUNK]);
+        let mut state = state(Scripted::timed(vec![
+            Hypothesis::new("twenty"),
+            Hypothesis::with_words(
+                "one more thing",
+                vec![
+                    TimedWord {
+                        start: 0.0,
+                        end: 0.0,
+                    },
+                    TimedWord {
+                        start: 0.02,
+                        end: 0.04,
+                    },
+                    TimedWord {
+                        start: 0.05,
+                        end: 0.09,
+                    },
+                ],
+            ),
+        ]));
+        state.separate_at(CHUNK as u64);
+        assert_eq!(
+            segments(&mut state, &mut recording),
+            ["twenty", "one more", "thing"]
+        );
+    }
+
+    #[test]
+    fn a_flush_keeps_the_held_words_emission_bound_and_separates_ambiguous_words() {
+        let mut recording = recorded(&vec![0_i16; 2 * CHUNK]);
+        let (stream, _) = Scripted::new(&["twenty", "", "one more"]);
+        let mut state = state(stream);
+        state.separate_at(CHUNK as u64);
+        let mut ordinals = Ordinals::default();
+        let step = state
+            .next_finalized_with(&mut recording, &mut ordinals, &CancelToken::never(), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.transcript.unwrap().as_str(), "twenty one more");
+        let Some(TranscriptUpdate::Finalized(first)) = step.update else {
+            panic!("expected a finalized word");
+        };
+        assert_eq!(first.as_str(), "twenty");
+        assert_eq!(first.source_window(), Some(0..CHUNK as u64));
+        assert!(first.word_spans().is_none());
+        assert_eq!(segments(&mut state, &mut recording), ["one", "more"]);
     }
 
     #[test]

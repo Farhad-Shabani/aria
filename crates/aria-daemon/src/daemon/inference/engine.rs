@@ -14,7 +14,7 @@ use aria_voice::stt::{
     Recognizer, Stream, TranscriptSegment, TranscriptUpdate, Transcription, TranscriptionError,
 };
 
-use super::{OUTPUT_POLL, OUTPUT_STALL_TIMEOUT};
+use super::{GroupedTiming, OUTPUT_POLL, OUTPUT_STALL_TIMEOUT};
 use crate::inference::{Completion, Event, Info, MAX_TEXT_BYTES, Start, Strategy};
 
 pub(in crate::daemon) struct Engine {
@@ -90,6 +90,7 @@ impl Engine {
     pub(in crate::daemon) fn recognize(
         &self,
         prepared: Prepared,
+        timing: GroupedTiming,
         events: &mpsc::Sender<Event>,
         cancel: &CancelToken,
     ) -> Result<Completion, RpcFailure> {
@@ -116,6 +117,7 @@ impl Engine {
         }
         .map_err(recognition_failure)?;
         let mut budget = OutputBudget::default();
+        let mut closing = Vec::new();
         while let Some(update) = operation
             .next_update(&mut recording)
             .map_err(recognition_failure)?
@@ -134,25 +136,45 @@ impl Engine {
             let decoded_to = operation.decoded_to();
             let update = match update {
                 TranscriptUpdate::Finalized(segment) => {
+                    if segment.has_inferred_sources()
+                        && (timing == GroupedTiming::Unsupported || segment.span().is_none())
+                    {
+                        return Err(RpcFailure::new(
+                            RpcErrorCode::Unsupported,
+                            "inference requires whole-span speaker verification",
+                        ));
+                    }
                     TranscriptUpdate::Finalized(bounded_segment(segment, decoded_to)?)
                 }
                 provisional => provisional,
             };
             let retained_from = operation.retained_from().min(decoded_to);
             recording.release_before(retained_from);
+            // A measured segment can claim the entire transcript before its
+            // inferred tail arrives. Check that tail before sending the claim.
+            let hold_claim = timing == GroupedTiming::Unsupported
+                && completed.is_some()
+                && operation.has_pending_words();
             let event = Event::Update {
                 update,
                 retained_from,
                 decoded_to,
                 completed,
             };
-            emit(event, events, OUTPUT_STALL_TIMEOUT, cancel)?;
+            if hold_claim || !closing.is_empty() {
+                closing.push(event);
+            } else {
+                emit(event, events, OUTPUT_STALL_TIMEOUT, cancel)?;
+            }
         }
         check_cancelled(cancel).map_err(recognition_failure)?;
         let transcript = operation
             .completed()
             .ok_or_else(|| recognition_failure(TranscriptionError::NoSpeech))?;
         within_limit(transcript.as_str().len())?;
+        for event in closing {
+            emit(event, events, OUTPUT_STALL_TIMEOUT, cancel)?;
+        }
         Ok(self.transcript(transcript.as_str()))
     }
 
@@ -410,7 +432,12 @@ mod tests {
         let (events, mut receiver) = mpsc::channel(32);
 
         engine
-            .recognize(prepared, &events, &CancelToken::never())
+            .recognize(
+                prepared,
+                GroupedTiming::Unsupported,
+                &events,
+                &CancelToken::never(),
+            )
             .unwrap();
 
         let Event::Update { decoded_to, .. } = receiver.try_recv().unwrap() else {
@@ -470,7 +497,12 @@ mod tests {
         let (events, _receiver) = mpsc::channel(32);
 
         let completion = engine
-            .recognize(prepared, &events, &CancelToken::never())
+            .recognize(
+                prepared,
+                GroupedTiming::Unsupported,
+                &events,
+                &CancelToken::never(),
+            )
             .unwrap();
         assert_eq!(completion.text, "hello");
         assert_eq!(*lengths.lock().unwrap(), vec![32_000]);

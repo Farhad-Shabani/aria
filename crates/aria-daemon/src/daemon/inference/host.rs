@@ -362,11 +362,14 @@ pub(in crate::daemon) mod tests {
     use super::super::identity::{ClientIdentity, Invitation};
     use super::*;
     use crate::daemon::relay::fingerprint;
-    use aria_kit::audio::RecordingReader;
+    use crate::inference::Event;
+    use aria_kit::audio::{Recording, RecordingReader};
+    use aria_kit::transcription::{Cadence, TimedWord, TranscriptUpdate};
     use aria_settings::config::ServerEndpoint;
+    use aria_settings::rpc::RpcErrorCode;
     use aria_voice::stt::{
         ChunkStream, Emitted, Hypothesis, Language, Recognizer, Stream as RecognitionStream,
-        Transcription, Whole,
+        Streaming, Transcription, Whole, WindowOpening,
     };
 
     #[derive(Default)]
@@ -773,6 +776,133 @@ pub(in crate::daemon) mod tests {
         assert!(response.text.contains("native words"));
         assert_eq!(fixture.observed.calls.load(Ordering::SeqCst), 2);
         assert_eq!(fixture.observed.native.load(Ordering::SeqCst), 1);
+        fixture.stop().await;
+    }
+
+    async fn spelling_server() -> Fixture {
+        struct Spelling;
+
+        impl Recognizer for Spelling {
+            fn validate_language(
+                &self,
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                Ok(())
+            }
+
+            fn recognize_with(
+                &self,
+                samples: &[f32],
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<Hypothesis, TranscriptionError> {
+                let word = |start, end| TimedWord { start, end };
+                Ok(match samples.len() {
+                    16_000 => Hypothesis::with_words(
+                        "P Q R",
+                        vec![word(0.0, 0.25), word(0.25, 0.5), word(0.5, 1.0)],
+                    ),
+                    20_000 => Hypothesis::with_words("P-R-S", vec![word(0.0, 1.125)]),
+                    _ => panic!("unexpected decode window"),
+                })
+            }
+        }
+
+        Fixture::with_model(
+            "whisper",
+            Some(RecognitionStream::Agreement {
+                cadence: Cadence::from_millis(1000, 3000),
+                opening: WindowOpening::Anywhere,
+                decodes_any_length: true,
+            }),
+            Box::new(Spelling),
+            Arc::new(Observed::default()),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn an_older_client_gets_measured_words_but_no_claim_or_update_for_inferred_words() {
+        let mut fixture = spelling_server().await;
+        fixture.pair().await;
+        let mut client =
+            wire::inference_service_client::InferenceServiceClient::new(fixture.channel.clone());
+        for revise in [false, true] {
+            let (send, receive) = tokio::sync::mpsc::channel(2);
+            send.send(start(wire::RecognitionStrategy::Streaming))
+                .await
+                .unwrap();
+            send.send(audio([0, 32].repeat(16_000))).await.unwrap();
+            let mut responses = client
+                .recognize(tokio_stream::wrappers::ReceiverStream::new(receive))
+                .await
+                .unwrap()
+                .into_inner();
+            let preview = responses.message().await.unwrap().unwrap();
+            assert!(matches!(
+                Event::try_from(preview).unwrap(),
+                Event::Update {
+                    update: TranscriptUpdate::Provisional { text, .. },
+                    ..
+                } if text == "P Q R"
+            ));
+            if revise {
+                send.send(audio([0, 32].repeat(4000))).await.unwrap();
+            }
+            send.send(stop()).await.unwrap();
+            drop(send);
+            if revise {
+                let status = responses.message().await.unwrap_err();
+                assert_eq!(
+                    crate::ipc::protocol::rpc_failure(&status).unwrap().code,
+                    RpcErrorCode::Unsupported
+                );
+            } else {
+                let update = responses.message().await.unwrap().unwrap();
+                let Event::Update {
+                    update: TranscriptUpdate::Finalized(segment),
+                    ..
+                } = Event::try_from(update).unwrap()
+                else {
+                    panic!("expected a measured segment");
+                };
+                assert_eq!(
+                    segment.word_spans().unwrap(),
+                    &[0..4000, 4000..8000, 8000..16_000]
+                );
+                assert_eq!(completed(responses).await.unwrap().text, "P Q R");
+            }
+        }
+        fixture.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_remote_recognizer_gets_the_whole_source_span_for_inferred_words() {
+        let fixture = spelling_server().await;
+        let client = fixture.paired_client().await;
+        tokio::task::spawn_blocking(move || {
+            let transcription = Transcription::<_, Streaming>::delegated(client.recognizer());
+            let mut operation = transcription.start(&Language::Automatic).unwrap();
+            let (mut recording, mut writer) = Recording::open();
+            writer.push(&[0.25; 16_000]);
+            assert!(matches!(
+                operation.next_update(&mut recording).unwrap(),
+                Some(TranscriptUpdate::Provisional { text, .. }) if text == "P Q R"
+            ));
+            writer.push(&[0.25; 4000]);
+            writer.finish();
+            let first = operation.next_finalized(&mut recording).unwrap().unwrap();
+            assert_eq!(first.as_str(), "P");
+            assert_eq!(first.word_spans(), Some(std::slice::from_ref(&(0..4000))));
+            let rest = operation.next_finalized(&mut recording).unwrap().unwrap();
+            assert_eq!(rest.as_str(), "R S");
+            assert_eq!(rest.span(), Some(0..18_000));
+            assert_eq!(rest.word_spans(), None);
+            assert_eq!(operation.finish(&mut recording).unwrap().as_str(), "P R S");
+        })
+        .await
+        .unwrap();
         fixture.stop().await;
     }
 

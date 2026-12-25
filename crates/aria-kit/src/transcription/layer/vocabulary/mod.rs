@@ -4,7 +4,8 @@ use std::convert::Infallible;
 use std::ops::Range;
 
 use crate::cancel::CancelToken;
-use crate::transcription::FavoredWords;
+use crate::transcription::sentences::WordEnd;
+use crate::transcription::{ClosingMark, FavoredWords, SentenceBoundary, without_closing_mark};
 
 pub(super) mod built_in;
 mod fuzzy;
@@ -58,6 +59,22 @@ pub struct VocabularyMatcher {
     table: NameTable,
     served: Holders,
     term_count: usize,
+}
+
+impl Claimed<'_> {
+    pub(super) fn claims_end(&self, text: &str) -> bool {
+        self.words()
+            .last()
+            .is_some_and(|word| word.span.end == text.len() && word.claim.is_some())
+    }
+
+    pub(super) fn spelling_end(&self, text: &str) -> WordEnd {
+        if self.claims_end(text) {
+            WordEnd::Spelling
+        } else {
+            WordEnd::Decoded
+        }
+    }
 }
 
 impl NameTable {
@@ -201,7 +218,11 @@ impl VocabularyMatcher {
     }
 
     pub fn correct(&self, text: &str) -> Option<String> {
-        self.correct_checked(text, &|_| Ok::<_, std::convert::Infallible>(()))
+        self.correct_segment(text).0
+    }
+
+    pub fn correct_segment(&self, text: &str) -> (Option<String>, SentenceBoundary) {
+        self.correct_segment_checked(text, &no_check)
             .unwrap_or_else(|never| match never {})
     }
 
@@ -210,13 +231,22 @@ impl VocabularyMatcher {
         text: &str,
         check: &impl Fn(usize) -> Result<(), E>,
     ) -> Result<Option<String>, E> {
+        Ok(self.correct_segment_checked(text, check)?.0)
+    }
+
+    fn correct_segment_checked<E>(
+        &self,
+        text: &str,
+        check: &impl Fn(usize) -> Result<(), E>,
+    ) -> Result<(Option<String>, SentenceBoundary), E> {
         if self.term_count == 0 {
             check(text.len())?;
             if QuotedValues::opener(text).is_none() {
-                let (corrected, _) =
+                let (corrected, _, end) =
                     self.personal()
                         .apply_checked(text, 0..text.len(), 0, check)?;
-                return Ok((corrected != text).then_some(corrected));
+                let boundary = SentenceBoundary::after_correction(text, &corrected, end);
+                return Ok(((corrected != text).then_some(corrected), boundary));
             }
         }
         self.correct_with(text, |_| {}, check)
@@ -230,9 +260,9 @@ impl VocabularyMatcher {
         text: &'a str,
         claim: impl FnOnce(&mut Claimed<'a>),
         check: &impl Fn(usize) -> Result<(), E>,
-    ) -> Result<Option<String>, E> {
+    ) -> Result<(Option<String>, SentenceBoundary), E> {
         let claimed = self.claimed(text, claim, check)?;
-        self.typed(text, claimed.words(), 0, check)
+        self.typed(text, claimed.words(), 0, claimed.spelling_end(text), check)
     }
 
     pub(super) fn claimed<'a, E>(
@@ -247,28 +277,21 @@ impl VocabularyMatcher {
         Ok(claimed)
     }
 
-    /// Like [`Self::correct_with`], for dictated text, which nothing
-    /// cancels. See [`Self::claimed_spoken`] for `typed_len`.
-    pub(super) fn correct_spoken_with<'a>(
-        &'a self,
-        text: &'a str,
+    pub(super) fn typed_spoken(
+        &self,
+        text: &str,
         typed_len: usize,
-        claim: impl FnOnce(&mut Claimed<'a>),
-    ) -> Option<String> {
-        let claimed = self.claimed_spoken(text, typed_len, claim);
-        self.typed(text, claimed.words(), typed_len, &no_check)
+        claimed: &Claimed<'_>,
+        end: WordEnd,
+    ) -> (Option<String>, SentenceBoundary) {
+        self.typed(text, claimed.words(), typed_len, end, &no_check)
             .unwrap_or_else(|never| match never {})
     }
 
     /// Like [`Self::claimed`], for dictated text, which nothing cancels.
     /// Its first `typed_len` bytes are a word already typed. That word types
     /// as it stands: no term reads across it, and no step changes it.
-    pub(super) fn claimed_spoken<'a>(
-        &'a self,
-        text: &'a str,
-        typed_len: usize,
-        claim: impl FnOnce(&mut Claimed<'a>),
-    ) -> Claimed<'a> {
+    pub(super) fn claimed_spoken<'a>(&'a self, text: &'a str, typed_len: usize) -> Claimed<'a> {
         let mut words = Vec::new();
         if typed_len > 0 {
             words.push(Word::claimed(
@@ -283,13 +306,19 @@ impl VocabularyMatcher {
             span: word.span.start + typed_len..word.span.end + typed_len,
             ..word
         }));
-        let mut claimed = Claimed::new(words, text.len());
-        claim(&mut claimed);
-        claimed
+        Claimed::new(words, text.len())
     }
 
     pub(super) fn claim_forms<'a>(&'a self, text: &str, place: Place, claimed: &mut Claimed<'a>) {
         self.personal().claim(text, place, claimed);
+    }
+
+    pub(super) fn without_sentence_mark<'t>(&self, text: &'t str) -> &'t str {
+        let bare = without_closing_mark(text);
+        if bare.len() < text.len() && self.personal().claims_last_mark(text) {
+            return text;
+        }
+        bare
     }
 
     /// The first `typed_len` bytes of `text` are a word already typed.
@@ -435,15 +464,16 @@ impl VocabularyMatcher {
         text: &str,
         words: &[Word<'_>],
         typed_len: usize,
+        end: WordEnd,
         check: &impl Fn(usize) -> Result<(), E>,
-    ) -> Result<Option<String>, E> {
+    ) -> Result<(Option<String>, SentenceBoundary), E> {
         let mut output = String::with_capacity(text.len());
         let mut unclaimed = 0;
         for word in words {
             let Some(typed) = &word.claim else {
                 continue;
             };
-            let (personal, _) = self.personal().apply_checked(
+            let (personal, _, _) = self.personal().apply_checked(
                 text,
                 unclaimed..word.span.start,
                 typed_len,
@@ -454,13 +484,19 @@ impl VocabularyMatcher {
             output.push_str(typed);
             unclaimed = word.span.end;
         }
-        let (personal, _) =
+        let (personal, _, personal_end) =
             self.personal()
                 .apply_checked(text, unclaimed..text.len(), typed_len, &|bytes| {
                     check(output.len().saturating_add(bytes))
                 })?;
         output.push_str(&personal);
-        Ok((output != text).then_some(output))
+        let end = if unclaimed == text.len() {
+            end
+        } else {
+            personal_end
+        };
+        let boundary = SentenceBoundary::after_correction(text, &output, end);
+        Ok(((output != text).then_some(output), boundary))
     }
 
     fn words<'a, E>(
@@ -510,6 +546,9 @@ impl VocabularyMatcher {
                 words.push(plain(start..position));
             }
             let term = settled.typed().unwrap_or(&text[position..end]);
+            let shared = !text[position..end].ends_with(['.', '!', '?'])
+                && ClosingMark::shared_by(term, text[end..].chars());
+            let end = end + usize::from(shared);
             words.push(Word::claimed(position..end, Cow::Borrowed(term)));
             position = end;
         }
@@ -980,6 +1019,16 @@ mod tests {
             combined.correct("aria-stt x"),
             Some(format!("aria-stt {}", "y".repeat(8)))
         );
+    }
+
+    #[test]
+    fn a_spoken_project_name_and_a_sentence_can_share_the_last_dot() {
+        let vocabulary = VocabularyMatcher::new(["example.org."]).unwrap();
+        assert_eq!(
+            vocabulary.correct("use example dot org dot.").as_deref(),
+            Some("use example.org.")
+        );
+        assert_eq!(vocabulary.correct("use example.org.."), None);
     }
 
     #[test]

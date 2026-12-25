@@ -378,28 +378,28 @@ impl Session<'_> {
         track: Option<&VoiceThread<'_>>,
     ) -> Result<(), SystemTranscriptionError> {
         let heard = released.heard;
-        let mut text = heard.segment.as_str().to_owned();
-        if let Some(corrected) = self.vocabulary.correct(&text) {
-            text = corrected;
-        }
+        let decoded = heard.segment.as_str();
+        let (correction, closing) = self.vocabulary.correct_segment(decoded);
+        let text = correction.as_deref().unwrap_or(decoded);
         if let Some(track) = track {
             track.push_span(heard.span.clone());
         }
         let shown = live
             .push(
                 Utterance::new(
-                    &text,
+                    text,
                     released.speaker.as_ref(),
                     heard.window.start,
                     heard.span,
                 ),
                 heard.segment.sentence_ended_before(),
+                closing,
                 released.embedding.as_deref(),
             )
             .map_err(SystemTranscriptionError::Transcript)?;
         self.events
             .emit(SystemTranscriptionStage::SegmentTranscribed {
-                text: Arc::from(text.as_str()),
+                text: Arc::from(text),
                 speaker: shown.speaker,
                 at_seconds: canonical_duration(heard.window.start).as_secs(),
                 paragraph_join: Some(shown.join),
@@ -473,8 +473,10 @@ mod tests {
     use crate::config::{SttConfig, SttDevice};
     use crate::dictation::testing::{Hypotheses, Loud};
     use crate::stt::{Cadence, Hypothesis};
+    use crate::system_transcription::{CatchUp, SystemTranscriptionEvent};
     use aria_kit::audio::{RecordingWriter, canonical_samples};
     use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term};
+    use aria_kit::transcription::{Heard, HeardBoundary, TranscriptSegment};
 
     use super::*;
 
@@ -722,5 +724,75 @@ mod tests {
         let written = transcribed(&[0.5; 32_000], "aria dash s t t", None, &vocabulary);
 
         assert!(written.contains("aria-stt"), "transcript was: {written:?}");
+    }
+
+    #[test]
+    fn a_session_takes_back_only_decoded_marks_after_learned_spellings() {
+        let rules = PersonalRules::new(
+            vec!["example.org.".into(), "main.rs".into()],
+            vec![
+                ("endpoint".into(), "example.org.".into()),
+                ("filename".into(), "main.rs".into()),
+                ("address.".into(), "example.org.".into()),
+            ],
+        );
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        let (sender, events) = std::sync::mpsc::channel();
+        let session = Session {
+            vocabulary: &vocabulary,
+            events: &SystemTranscriptionEventEmitter::forwarded_by(move |event| {
+                sender.send(event).unwrap();
+            }),
+            speaker_model: SpeakerModel::Missing,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let (mut sink, path) = TranscriptFile::create(directory.path()).unwrap();
+        let mut live = Live::new(&mut sink, Naming::ByTrack);
+        let mut catch_up = CatchUp::default();
+        let mut at = 0;
+        for (text, boundary) in [
+            ("Use endpoint", HeardBoundary::Unknown),
+            ("or endpoint.", HeardBoundary::GoesOn),
+            ("or endpoint?", HeardBoundary::GoesOn),
+            ("or address.", HeardBoundary::GoesOn),
+            ("and open filename.", HeardBoundary::GoesOn),
+            ("and keep a.c.", HeardBoundary::GoesOn),
+            ("and main.c.", HeardBoundary::GoesOn),
+            ("as written at endpoint.", HeardBoundary::GoesOn),
+            ("Next sentence.", HeardBoundary::Ended),
+        ] {
+            if boundary == HeardBoundary::Ended {
+                at += canonical_samples(Duration::from_secs(1));
+            }
+            let window = at..at + 1600;
+            at = window.end;
+            let released = Released {
+                heard: Heard {
+                    segment: TranscriptSegment::new(text, Some(window.clone()))
+                        .unwrap()
+                        .with_boundary_before(boundary),
+                    span: Some(window.clone()),
+                    window,
+                },
+                speaker: None,
+                embedding: None,
+            };
+            session.write(released, &mut live, None).unwrap();
+            let SystemTranscriptionEvent::Stage(stage) = events.try_recv().unwrap() else {
+                panic!("expected a segment");
+            };
+            catch_up.apply(&stage);
+        }
+        let Some(SystemTranscriptionStage::LinesRevised { lines, .. }) = catch_up.revision() else {
+            panic!("expected a catch-up revision");
+        };
+        let expected = "Use example.org. or example.org. or example.org. or example.org. and open main.rs and keep a.c. and main.c. as written at example.org.";
+        assert_eq!(lines[0].text.as_ref(), expected);
+        assert_eq!(lines[1].text.as_ref(), "Next sentence.");
+        live.finish().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            format!("[00:00:00] {expected}\n\n[00:00:01] Next sentence.\n")
+        );
     }
 }

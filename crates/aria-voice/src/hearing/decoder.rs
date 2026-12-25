@@ -20,7 +20,7 @@ use aria_kit::transcription::{
 use aria_kit::voice_activity::SpeechMap;
 
 use super::board::{Board, Decoded, Ending};
-use super::{LeadingSilence, Phrase, SKIPPED_GAP, phrases, start_with_lead_in};
+use super::{LeadingSilence, Phrase, SKIPPED_GAP, phrases, resumptions, start_with_lead_in};
 use crate::stt::{Operation, Recognizer, Transcript, TranscriptionError};
 
 /// How much silence the decoder lets go of at a time while it waits for
@@ -120,13 +120,38 @@ fn decode<T: Recognizer>(
         tracing::info!("no speech detected in the recording; nothing is decoded");
         return Err(TranscriptionError::NoSpeech);
     }
+    let scored_through = |speech: &SpeechMap, end| {
+        speech.is_broken() || speech.is_finished() || speech.reached() >= end
+    };
     loop {
-        let speech = heard(recording, board);
+        let mut speech = heard(recording, board);
+        if let Some(wait) = board.pause
+            && let Some(end) = operation.next_native_chunk_end()
+        {
+            if !scored_through(&speech, end) {
+                wait_for_walk(recording, board, move |speech| scored_through(speech, end))?;
+                speech = board.snapshot().speech;
+            }
+            for at in resumptions(&speech, operation.decoded_to()..end, wait) {
+                operation.separate_native_at(at);
+            }
+        }
         let scored = speech.reached();
         let horizon = horizon(&speech, heard_from);
         operation.set_speech_map(speech);
         match next_heard_update_within(operation, recording, previews, horizon)? {
-            Some(Pulled::Update(update)) => post(board, operation, Some(update))?,
+            Some(Pulled::Update(update)) => {
+                // Agreement can run ahead by a frame and a delegated stream
+                // has no horizon. A release needs every gap in its source.
+                let end = operation.decoded_to();
+                if board.pause.is_some()
+                    && scored < end
+                    && matches!(update, HeardUpdate::Finalized(_))
+                {
+                    wait_for_walk(recording, board, move |speech| scored_through(speech, end))?;
+                }
+                post(board, operation, Some(update))?;
+            }
             Some(Pulled::AtHorizon) => match horizon {
                 Horizon::EndsAt(end) => {
                     heard_from = end;
@@ -165,6 +190,7 @@ fn post<T: Recognizer>(
     let decoded = Decoded {
         update,
         decoded_to: operation.decoded_to(),
+        pending: operation.has_pending_words(),
         retained_from: operation.retained_from(),
     };
     // An abandoned board means nobody will read another update.

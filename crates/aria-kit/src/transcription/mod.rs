@@ -943,6 +943,35 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
         self.decoded_to
     }
 
+    pub fn has_pending_words(&self) -> bool {
+        if let Some(output) = &self.output
+            && output.pending.iter().any(|update| match update {
+                TranscriptUpdate::Finalized(_) => true,
+                TranscriptUpdate::Provisional { text, .. } => !text.trim().is_empty(),
+            })
+        {
+            return true;
+        }
+        match &self.strategy {
+            Strategy::Agreement(state) => state.has_pending_words(),
+            Strategy::Native(state) => state.has_pending_words(),
+            Strategy::WholeRecording { .. } | Strategy::Delegated(_) => false,
+        }
+    }
+
+    pub fn next_native_chunk_end(&self) -> Option<u64> {
+        match &self.strategy {
+            Strategy::Native(state) => state.next_chunk_end(),
+            _ => None,
+        }
+    }
+
+    pub fn separate_native_at(&mut self, at: u64) {
+        if let Strategy::Native(state) = &mut self.strategy {
+            state.separate_at(at);
+        }
+    }
+
     /// The engine a delegated operation runs on. Local plans name none.
     pub fn served_by(&self) -> Option<&'static str> {
         match &self.strategy {
@@ -1251,6 +1280,12 @@ pub enum DroppedWords {
     Inside,
 }
 
+#[cfg(all(feature = "silero", not(target_family = "wasm")))]
+pub(crate) enum WordTiming<'a> {
+    Measured(&'a std::ops::Range<u64>),
+    Inferred(&'a std::ops::Range<u64>),
+}
+
 #[derive(Clone)]
 pub struct TranscriptSegment {
     text: String,
@@ -1259,7 +1294,10 @@ pub struct TranscriptSegment {
     source_window: Option<std::ops::Range<u64>>,
     /// Where each word of `text` sits, in order, when every word was timed.
     /// Cleared whenever the text is rewritten.
-    word_spans: Option<Vec<std::ops::Range<u64>>>,
+    word_spans: Option<Box<[std::ops::Range<u64>]>>,
+    // After a rewrite the indices no longer align, but every source still
+    // has to pass admission before the rewritten segment can go out.
+    inferred_sources: Box<[(usize, std::ops::Range<u64>)]>,
     boundary_before: HeardBoundary,
     dropped_words: DroppedWords,
     origin: Origin,
@@ -1278,6 +1316,7 @@ impl TranscriptSegment {
             text,
             span,
             word_spans: None,
+            inferred_sources: Box::default(),
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
             dropped_words: DroppedWords::Nowhere,
@@ -1291,6 +1330,7 @@ impl TranscriptSegment {
             text,
             span,
             word_spans: None,
+            inferred_sources: Box::default(),
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
             dropped_words: DroppedWords::Nowhere,
@@ -1306,6 +1346,7 @@ impl TranscriptSegment {
             text: texts.join(" "),
             span: Some(span),
             word_spans: Some(words.iter().map(|(_, span)| span.clone()).collect()),
+            inferred_sources: Box::default(),
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
             dropped_words: DroppedWords::Nowhere,
@@ -1323,9 +1364,53 @@ impl TranscriptSegment {
         self.span.clone()
     }
 
-    /// Where each word sits, in order, when every word was timed.
+    /// Where each word sits, in order, when the recognizer timed each separately.
     pub fn word_spans(&self) -> Option<&[std::ops::Range<u64>]> {
-        self.word_spans.as_deref()
+        if self.has_inferred_sources() {
+            None
+        } else {
+            self.word_spans.as_deref()
+        }
+    }
+
+    pub fn has_inferred_sources(&self) -> bool {
+        !self.inferred_sources.is_empty()
+    }
+
+    #[must_use]
+    pub(crate) fn with_inferred_sources(
+        mut self,
+        sources: impl IntoIterator<Item = (usize, std::ops::Range<u64>)>,
+    ) -> Self {
+        self.inferred_sources = sources.into_iter().collect();
+        if let Some(span) = &mut self.span {
+            for (_, source) in &self.inferred_sources {
+                span.start = span.start.min(source.start);
+                span.end = span.end.max(source.end);
+            }
+        }
+        self
+    }
+
+    pub(crate) fn inferred_sources(&self) -> impl Iterator<Item = (usize, &std::ops::Range<u64>)> {
+        self.inferred_sources.iter().map(|(i, span)| (*i, span))
+    }
+
+    #[cfg(all(feature = "silero", not(target_family = "wasm")))]
+    pub(crate) fn word_timings(&self) -> Option<impl ExactSizeIterator<Item = WordTiming<'_>>> {
+        let mut sources = self.inferred_sources().peekable();
+        Some(
+            self.word_spans
+                .as_ref()?
+                .iter()
+                .enumerate()
+                .map(
+                    move |(i, span)| match sources.next_if(|(index, _)| *index == i) {
+                        Some((_, source)) => WordTiming::Inferred(source),
+                        None => WordTiming::Measured(span),
+                    },
+                ),
+        )
     }
 
     /// How the decode that delivered this segment heard the boundary before
@@ -1374,6 +1459,9 @@ impl TranscriptSegment {
                 .span
                 .as_ref()
                 .is_some_and(|span| span.start < window.start || span.end > window.end)
+            || self
+                .inferred_sources()
+                .any(|(_, span)| span.start < window.start || span.end > window.end)
         {
             return Err(TranscriptionError::InvalidSegment);
         }
@@ -1388,14 +1476,15 @@ impl TranscriptSegment {
         let Some(span) = &self.span else {
             return Err(TranscriptionError::InvalidSegment);
         };
-        if words.len() != self.text.split_whitespace().count()
+        if !self.inferred_sources.is_empty()
+            || words.len() != self.text.split_whitespace().count()
             || words
                 .iter()
                 .any(|word| word.start > word.end || word.start < span.start || word.end > span.end)
         {
             return Err(TranscriptionError::InvalidSegment);
         }
-        self.word_spans = Some(words);
+        self.word_spans = Some(words.into_boxed_slice());
         Ok(self)
     }
 
@@ -1411,6 +1500,9 @@ impl TranscriptSegment {
                 *span = bounded_span(span.clone(), audio_end)?;
             }
         }
+        for (_, span) in &mut self.inferred_sources {
+            *span = bounded_span(span.clone(), audio_end)?;
+        }
         Ok(self)
     }
 
@@ -1419,20 +1511,28 @@ impl TranscriptSegment {
     /// it keeps none.
     #[cfg(all(feature = "silero", not(target_family = "wasm")))]
     pub(crate) fn keeping(&self, keep: &[bool]) -> Option<Self> {
-        let marks = self.word_spans.as_ref().map_or(1, Vec::len);
+        let marks = self.word_spans.as_deref().map_or(1, <[_]>::len);
         assert_eq!(keep.len(), marks, "one mark per word");
-        let Some(spans) = &self.word_spans else {
+        let Some(timings) = self.word_timings() else {
             return keep[0].then(|| self.clone());
         };
-        let words: Vec<(String, std::ops::Range<u64>)> = self
-            .text
-            .split_whitespace()
-            .zip(spans)
-            .zip(keep)
-            .filter(|(_, kept)| **kept)
-            .map(|((text, span), _)| (text.to_owned(), span.clone()))
-            .collect();
+        let mut words = Vec::new();
+        let mut sources = Vec::new();
+        for ((text, timing), kept) in self.text.split_whitespace().zip(timings).zip(keep) {
+            if !kept {
+                continue;
+            }
+            let span = match timing {
+                WordTiming::Measured(span) => span,
+                WordTiming::Inferred(source) => {
+                    sources.push((words.len(), source.clone()));
+                    source
+                }
+            };
+            words.push((text.to_owned(), span.clone()));
+        }
         let mut segment = Self::timed(&words)?;
+        segment.inferred_sources = sources.into_boxed_slice();
         segment.source_window.clone_from(&self.source_window);
         // The reading describes the word before the first one.
         if keep[0] {
@@ -1693,6 +1793,31 @@ pub enum TranscriptionError {
 
     #[error("transcript processing failed")]
     Processing(#[source] layer::Error),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the transcription contains unresolved speech")]
+pub struct Incomplete {
+    review: Option<TranscriptSegment>,
+}
+
+impl Incomplete {
+    pub fn review(&self) -> Option<&TranscriptSegment> {
+        self.review.as_ref()
+    }
+}
+
+impl TranscriptionError {
+    pub fn incomplete(review: Option<TranscriptSegment>) -> Self {
+        Self::Processing(layer::Error::Failed(Box::new(Incomplete { review })))
+    }
+
+    pub fn unresolved(&self) -> Option<&Incomplete> {
+        match self {
+            Self::Processing(layer::Error::Failed(error)) => error.downcast_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// The shared model validators, answering in this capability's vocabulary.
@@ -2446,6 +2571,7 @@ mod coordinator_tests {
         assert!(
             matches!(operation.next_update(&mut recording).expect("preview"), Some(TranscriptUpdate::Provisional { text, .. }) if text == "alpha beta")
         );
+        assert!(operation.has_pending_words());
         capture.push(&[0.5; 1600]);
         capture.finish();
         recording.fill().expect("capture ended");
@@ -2456,9 +2582,11 @@ mod coordinator_tests {
             operation.completed().expect("already complete").as_str(),
             "alpha beta gamma"
         );
+        assert!(operation.has_pending_words());
         assert!(
             matches!(operation.next_update(&mut recording).expect("tail"), Some(TranscriptUpdate::Finalized(segment)) if segment.as_str() == "gamma")
         );
+        assert!(!operation.has_pending_words());
         assert!(
             matches!(operation.next_update(&mut recording).expect("clear"), Some(TranscriptUpdate::Provisional { text, .. }) if text.is_empty())
         );
@@ -2938,5 +3066,126 @@ mod coordinator_tests {
         assert!(!format!("{hypothesis:?}").contains(secret));
         assert!(!format!("{transcript:?}").contains(secret));
         assert!(!format!("{segment:?}").contains(secret));
+    }
+}
+
+#[cfg(all(feature = "silero", not(target_family = "wasm")))]
+impl TranscriptSegment {
+    pub fn split_by_source(
+        &self,
+        mut separates: impl FnMut(&std::ops::Range<u64>, &std::ops::Range<u64>) -> bool,
+    ) -> impl Iterator<Item = Self> {
+        let mut words = self.text.split_whitespace().enumerate();
+        let mut timings = self
+            .word_timings()
+            .into_iter()
+            .flatten()
+            .map(|timing| match timing {
+                WordTiming::Measured(span) | WordTiming::Inferred(span) => span,
+            })
+            .peekable();
+        let mut inferred = self.inferred_sources().peekable();
+        let offset = move |word: &str| word.as_ptr() as usize - self.text.as_ptr() as usize;
+        #[cfg(feature = "latency-bench")]
+        let mut keep = vec![false; self.word_ordinals().len()];
+        std::iter::from_fn(move || {
+            let (first, word) = words.next()?;
+            let mut last = word;
+            let mut end = first + 1;
+            // Without individual timings no two words are known to be on
+            // the same side of the cut.
+            if let Some(mut left) = timings.next() {
+                while let Some(right) = timings.next_if(|right| !separates(left, right)) {
+                    last = words.next()?.1;
+                    end += 1;
+                    left = right;
+                }
+            }
+            let mut word_spans = self
+                .word_spans
+                .as_ref()
+                .map(|spans| Box::<[_]>::from(&spans[first..end]));
+            let inferred_sources: Box<[_]> =
+                std::iter::from_fn(|| inferred.next_if(|(i, _)| *i < end))
+                    .map(|(i, span)| (i - first, span.clone()))
+                    .collect();
+            if let Some(spans) = &mut word_spans {
+                for (i, source) in &inferred_sources {
+                    spans[*i] = source.clone();
+                }
+            }
+            let span = word_spans
+                .as_ref()
+                .and_then(|spans| envelope(spans.iter().cloned()));
+            #[cfg(feature = "latency-bench")]
+            let origin = if let Some(selected) = keep.get_mut(first..end) {
+                selected.fill(true);
+                let origin = self.origin.keeping(&keep);
+                keep[first..end].fill(false);
+                origin
+            } else {
+                self.origin.clone()
+            };
+            #[cfg(not(feature = "latency-bench"))]
+            let origin = self.origin.clone();
+            Some(Self {
+                text: self.text[offset(word)..offset(last) + last.len()].to_owned(),
+                span,
+                source_window: self.source_window.clone(),
+                word_spans,
+                inferred_sources,
+                boundary_before: if first == 0 {
+                    self.boundary_before.clone()
+                } else {
+                    HeardBoundary::Unknown
+                },
+                dropped_words: match self.dropped_words {
+                    DroppedWords::Before if first != 0 => DroppedWords::Nowhere,
+                    dropped => dropped,
+                },
+                origin,
+            })
+        })
+    }
+}
+
+#[cfg(all(test, feature = "silero", not(target_family = "wasm")))]
+mod source_split_tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_preserves_measured_and_inferred_sources_and_the_opening_boundary() {
+        let mut segment = TranscriptSegment::new("first second third", Some(1..30))
+            .unwrap()
+            .with_word_spans(vec![1..5, 6..8, 25..30])
+            .unwrap()
+            .with_inferred_sources([(1, 20..23)])
+            .with_source_window(0..40)
+            .unwrap()
+            .with_boundary_before(HeardBoundary::Ended)
+            .with_dropped_words(DroppedWords::Before);
+        Ordinals::default().number(&mut segment);
+        let mut parts = segment.split_by_source(|left, right| left.end <= 10 && right.start >= 10);
+        let first = parts.next().unwrap();
+        let next = parts.next().unwrap();
+        assert!(parts.next().is_none());
+        assert_eq!(first.as_str(), "first");
+        assert_eq!(first.word_spans(), Some(std::slice::from_ref(&(1..5))));
+        assert_eq!(first.boundary_before(), &HeardBoundary::Ended);
+        assert_eq!(first.dropped_words(), DroppedWords::Before);
+        assert_eq!(next.as_str(), "second third");
+        assert_eq!(next.span(), Some(20..30));
+        assert_eq!(next.source_window(), Some(0..40));
+        assert_eq!(next.boundary_before(), &HeardBoundary::Unknown);
+        assert_eq!(next.dropped_words(), DroppedWords::Nowhere);
+        assert!(next.word_spans().is_none());
+        let mut timings = next.word_timings().unwrap();
+        assert!(matches!(timings.next(), Some(WordTiming::Inferred(span)) if *span == (20..23)));
+        assert!(matches!(timings.next(), Some(WordTiming::Measured(span)) if *span == (25..30)));
+        #[cfg(feature = "latency-bench")]
+        {
+            assert_eq!(first.word_ordinals(), [0]);
+            assert_eq!(next.word_ordinals(), [1, 2]);
+        }
     }
 }

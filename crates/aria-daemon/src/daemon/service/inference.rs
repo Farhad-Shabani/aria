@@ -14,7 +14,9 @@ use tonic::{Request, Response, Status};
 
 use crate::daemon::inference::engine::Engine;
 use crate::daemon::inference::identity::{self, Admission, ServerAccess};
-use crate::daemon::inference::{IDLE_INPUT_TIMEOUT, OVERALL_TIMEOUT, QUEUE_CAPACITY};
+use crate::daemon::inference::{
+    GroupedTiming, IDLE_INPUT_TIMEOUT, OVERALL_TIMEOUT, QUEUE_CAPACITY,
+};
 use crate::daemon::relay::presented;
 use crate::inference::{Completion, Event, MAX_AUDIO_BYTES, MAX_AUDIO_MESSAGE_BYTES, Start};
 use crate::ipc::wire;
@@ -74,6 +76,7 @@ impl wire::inference_service_server::InferenceService for InferenceRpc {
             .map_err(|error| super::failed(RECOGNIZE, RpcFailure::from(error)))?;
         let cancel = admission.async_cancel().clone();
         let cancel_on_drop = cancel.clone().drop_guard();
+        let timing = GroupedTiming::from_request(&request);
         let mut requests = request.into_inner();
         let start = until(&cancel, deadline, read_start(&mut requests))
             .await
@@ -86,7 +89,7 @@ impl wire::inference_service_server::InferenceService for InferenceRpc {
         let (finish, terminal) = oneshot::channel();
         let engine = Arc::clone(&self.engine);
         let worker = self.jobs.spawn_blocking(move || {
-            let result = engine.recognize(prepared, &events, &admission.blocking_cancel());
+            let result = engine.recognize(prepared, timing, &events, &admission.blocking_cancel());
             (result, admission)
         });
         let supervising = cancel.clone();

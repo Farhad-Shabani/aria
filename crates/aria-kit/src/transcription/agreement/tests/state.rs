@@ -1,5 +1,98 @@
 use super::*;
 
+#[rstest::rstest]
+#[case::unsupported_symbol("code four", "code four five", "49%")]
+#[case::written_prefix("code 49", "code 49 two", "491")]
+fn an_unresolved_join_never_completes_a_partial_command(
+    #[case] delivered: &str,
+    #[case] waiting: &str,
+    #[case] joined: &str,
+) {
+    for cap in [1_600, 5_000] {
+        let (mut recording, pace) = paced(vec![vec![8_192; 6_400]; 4]);
+        let mut state =
+            AgreementState::new(Cadence::from_millis(400, cap), WindowOpening::Anywhere);
+        let mut heard = Vec::new();
+        let error = loop {
+            let next = state.next_finalized_with(&mut recording, &CancelToken::never(), |audio| {
+                pace.advance();
+                let code = TimedWord {
+                    start: 0.,
+                    end: 0.2,
+                };
+                let digit = TimedWord {
+                    start: 0.2,
+                    end: 0.4,
+                };
+                let suffix = TimedWord {
+                    start: 0.4,
+                    end: 1.2,
+                };
+                Ok(match audio.len() {
+                    6_400 | 12_800 => Hypothesis::with_words(delivered, vec![code, digit]),
+                    19_200 => Hypothesis::with_words(waiting, vec![code, digit, suffix]),
+                    _ => Hypothesis::with_words(
+                        format!("code {joined}"),
+                        vec![
+                            code,
+                            TimedWord {
+                                start: 0.2,
+                                end: 1.6,
+                            },
+                        ],
+                    ),
+                })
+            });
+            match next {
+                Ok(Some(step)) => {
+                    assert!(step.transcript.is_none());
+                    if let Some(TranscriptUpdate::Finalized(out)) = step.update {
+                        heard.push(out.into_text());
+                    }
+                }
+                Ok(None) => panic!("unresolved text completed the stream"),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(
+            error.unresolved().unwrap().review().unwrap().as_str(),
+            joined
+        );
+        assert_eq!(heard, [delivered]);
+    }
+}
+
+#[test]
+fn a_padded_last_decode_can_resolve_a_disputed_join() {
+    let (mut recording, pace) = paced(vec![vec![8_192; 6_400]; 4]);
+    let state = AgreementState::new(Cadence::from_millis(400, 5_000), ON_LEAD_IN);
+    let run = run(
+        state,
+        &mut recording,
+        Some(&pace),
+        |audio| {
+            let pad = audio.len().saturating_sub(25_600);
+            let shift = pad as f32 / CANONICAL_SAMPLE_RATE as f32;
+            let span = |start, end| TimedWord {
+                start: start + shift,
+                end: end + shift,
+            };
+            let code = span(0., 0.2);
+            let four = span(0.2, 0.4);
+            match audio.len() {
+                6_400 | 12_800 => Hypothesis::with_words("code four", vec![code, four]),
+                19_200 => {
+                    Hypothesis::with_words("code four five", vec![code, four, span(0.4, 1.2)])
+                }
+                25_600 => Hypothesis::with_words("code 49%", vec![code, span(0.2, 1.6)]),
+                _ => Hypothesis::with_words("code four nine", vec![code, four, span(0.4, 1.6)]),
+            }
+        },
+        |_| {},
+    );
+    assert_eq!(run.transcript(), "code four nine");
+}
+
 #[test]
 fn a_revision_restarts_only_the_changed_suffix_and_stop_flushes_the_tail() {
     let answers = [

@@ -3,8 +3,6 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use aria_kit::transcription::without_closing_mark;
-
 use super::event::{
     LinePlacement, ParagraphJoin, SegmentSpeaker, SystemTranscriptionStage, TranscriptLine,
 };
@@ -75,7 +73,10 @@ impl CatchUp {
             return;
         };
         let held = match line.join {
-            ParagraphJoin::TakesBackClosingMark => without_closing_mark(&last.text),
+            ParagraphJoin::TakesBackClosingMark => last
+                .text
+                .strip_suffix(['.', '?', '!'])
+                .unwrap_or(&last.text),
             ParagraphJoin::Starts | ParagraphJoin::Continues => &last.text,
         };
         last.text = Arc::from(format!("{held} {text}"));

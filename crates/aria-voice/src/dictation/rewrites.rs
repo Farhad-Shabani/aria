@@ -497,6 +497,25 @@ mod tests {
     }
 
     #[test]
+    fn a_learned_root_dot_also_closes_its_sentence() {
+        let rules = aria_kit::transcription::layer::vocabulary::PersonalRules::new(
+            vec!["example.org.".into()],
+            vec![
+                ("endpoint".into(), "example.org.".into()),
+                ("address.".into(), "example.org.".into()),
+            ],
+        );
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        assert_eq!(
+            finished(
+                "Use endpoint. Visit address. Visit endpoint.",
+                Some(&vocabulary)
+            ),
+            "Use example.org. Visit example.org. Visit example.org."
+        );
+    }
+
+    #[test]
     fn a_transcript_joins_a_hyphen_after_its_vocabulary() {
         let vocabulary = VocabularyMatcher::new(["aria-stt"]).unwrap();
         assert_eq!(

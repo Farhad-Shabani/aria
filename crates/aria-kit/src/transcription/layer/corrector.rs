@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use super::super::sentences::{
-    HeardBoundary, Punctuated, SentenceBoundary, SentenceEnds, without_owed_mark,
+    HeardBoundary, Owed, Punctuated, SentenceBoundary, SentenceEnds, without_owed_mark,
 };
 use super::super::spacing::{Attachment, Caret, Ending, Lead, Spacing};
 use super::super::{DroppedWords, Language, Sources, TranscriptSegment};
@@ -213,7 +213,7 @@ impl<'a> SegmentCorrector<'a> {
         if deferred.text.is_empty() {
             return None;
         }
-        let (corrected, _) = self.correct_text(
+        let (corrected, _, ending) = self.correct_text(
             deferred.text,
             deferred.boundary_before,
             deferred.phrase_edges,
@@ -222,10 +222,11 @@ impl<'a> SegmentCorrector<'a> {
             return None;
         }
         let punctuated = match self.mark_timing {
-            MarkTiming::Deferred => self.sentences.clone().punctuate(
-                &corrected.text,
+            MarkTiming::Deferred => self.sentences.clone().punctuate_with(
+                corrected.text.into(),
                 corrected.attachment,
                 deferred.boundary_before,
+                ending,
             ),
             MarkTiming::AsDecoded => Punctuated {
                 text: corrected.text,
@@ -275,25 +276,27 @@ impl<'a> SegmentCorrector<'a> {
         text: String,
         boundary_before: SentenceBoundary,
         phrase_edges: PhraseEdges,
-    ) -> (Corrected, bool) {
+    ) -> (Corrected, bool, Owed) {
         let before = preceding(
             &self.text,
             &self.sentences,
             boundary_before,
             self.after_symbol,
         );
-        let (corrected, after_symbol) = self.vocabulary.correct_spoken_after_with_phrases(
-            &text,
-            before,
-            self.mode.writing,
-            &self.mode.language,
-            phrase_edges,
-        );
+        let (corrected, after_symbol, boundary) =
+            self.vocabulary.correct_spoken_after_with_phrases(
+                &text,
+                before,
+                self.mode.writing,
+                &self.mode.language,
+                phrase_edges,
+            );
+        let ending = Owed::after(&text, corrected.as_ref().map(|c| c.text.as_str()), boundary);
         let corrected = corrected.unwrap_or(Corrected {
             text,
             attachment: Attachment::default(),
         });
-        (corrected, after_symbol)
+        (corrected, after_symbol, ending)
     }
 
     fn correct(&mut self, undeferred: Undeferred) -> Option<Sourced> {
@@ -321,9 +324,10 @@ impl<'a> SegmentCorrector<'a> {
             sources,
             ..
         } = undeferred;
-        let (corrected, after_symbol) = self.correct_text(text, boundary_before, phrase_edges);
+        let (corrected, after_symbol, ending) =
+            self.correct_text(text, boundary_before, phrase_edges);
         self.after_symbol = after_symbol;
-        let punctuated = self.punctuate(corrected, boundary_before, mark)?;
+        let punctuated = self.punctuate(corrected, boundary_before, mark, ending)?;
         Some(Sourced {
             punctuated,
             sources,
@@ -336,16 +340,18 @@ impl<'a> SegmentCorrector<'a> {
         corrected: Corrected,
         boundary_before: SentenceBoundary,
         mark: Option<char>,
+        ending: Owed,
     ) -> Option<Punctuated> {
         if corrected.text.is_empty() {
             return None;
         }
         let punctuated = match self.mark_timing {
             MarkTiming::Deferred => {
-                let mut punctuated = self.sentences.punctuate(
-                    &corrected.text,
+                let mut punctuated = self.sentences.punctuate_with(
+                    corrected.text.into(),
                     corrected.attachment,
                     boundary_before,
+                    ending,
                 );
                 // The next segment may still join this one, so the space
                 // before a word after the caret waits for the end.
@@ -575,6 +581,190 @@ pub(super) mod tests {
         assert_eq!(end.words.unwrap().text, ". 20");
     }
 
+    #[rstest]
+    #[case::root_dot("example.org.", "endpoint", "example.org.")]
+    #[case::with_period("example.org.", "endpoint.", "example.org.")]
+    #[case::with_question("example.org.", "endpoint?", "example.org.")]
+    #[case::provisional("example.org", "endpoint.", "example.org")]
+    #[case::exclamation("Yahoo!", "endpoint", "Yahoo!")]
+    #[case::initials("U.S", "endpoint.", "U.S")]
+    fn only_the_decoded_mark_can_drop_after_a_learned_spelling(
+        #[case] spelling: &str,
+        #[case] heard: &str,
+        #[case] expected: &str,
+    ) {
+        let rules = PersonalRules::new(
+            vec![spelling.into()],
+            vec![("endpoint".into(), spelling.into())],
+        );
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let _ = corrector.push(&format!("use {heard}"), &HeardBoundary::Unknown);
+        let _ = corrector.release_paused();
+        let _ = corrector.push("as written", &HeardBoundary::GoesOn);
+        assert_eq!(
+            corrector.finish().text,
+            format!("use {expected} as written")
+        );
+    }
+
+    #[test]
+    fn a_period_left_after_expanding_a_time_can_still_drop() {
+        let vocabulary = VocabularyMatcher::default();
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let _ = corrector.push("at three p.m.", &HeardBoundary::Unknown);
+        let _ = corrector.release_paused();
+        let _ = corrector.push("we left", &HeardBoundary::GoesOn);
+        assert_eq!(corrector.finish().text, "at 3 PM we left");
+    }
+
+    #[rstest]
+    #[case("a Ph.D.", "student")]
+    #[case("a Pharm.D.", "student")]
+    #[case("open a.c.", "and edit it")]
+    #[case("open main.c.", "and edit it")]
+    fn a_dotted_word_keeps_its_unattributed_period(#[case] first: &str, #[case] next: &str) {
+        let vocabulary = VocabularyMatcher::default();
+        for ended in [Some(false), Some(true), None] {
+            let mut corrector = SegmentCorrector::new(&vocabulary);
+            let _ = typed(&mut corrector, first, None);
+            let _ = corrector.release_paused();
+            let _ = typed(&mut corrector, next, ended);
+            assert_eq!(corrector.finish().text, format!("{first} {next}"));
+        }
+    }
+
+    #[rstest]
+    #[case::decoded("endpoint", "example.org", "example.org", "example.org.")]
+    #[case::short("endpoint", "a.c", "a.c", "a.c.")]
+    #[case::shared("endpoint", "example.org.", "example.org.", "example.org.")]
+    #[case::claimed("endpoint.", "example.org.", "example.org.", "example.org.")]
+    #[case::replaced("endpoint.", "example.org", "example.org", "example.org")]
+    #[case::literal_pair("endpoint.", "two..", "two..", "two..")]
+    fn a_learned_form_decides_which_mark_can_be_taken_back(
+        #[case] spoken: &str,
+        #[case] spelling: &str,
+        #[case] continuing: &str,
+        #[case] otherwise: &str,
+    ) {
+        let rules = PersonalRules::new(
+            vec![spelling.into()],
+            vec![(spoken.into(), spelling.into())],
+        );
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        for before in [
+            HeardBoundary::GoesOn,
+            HeardBoundary::Ended,
+            HeardBoundary::Unknown,
+            HeardBoundary::after("endpoint."),
+        ] {
+            let mut corrector = SegmentCorrector::new(&vocabulary);
+            let _ = typed(&mut corrector, "use endpoint.", None);
+            let _ = corrector.release_paused();
+            let _ = corrector.push("as written", &before);
+            let expected = if before == HeardBoundary::GoesOn {
+                continuing
+            } else {
+                otherwise
+            };
+            assert_eq!(
+                corrector.finish().text,
+                format!("use {expected} as written")
+            );
+        }
+    }
+
+    #[test]
+    fn a_correction_without_the_final_dot_does_not_decide_its_ownership() {
+        let rules = PersonalRules::new(
+            vec![],
+            vec![
+                ("degree".into(), "a".into()),
+                ("a.c".into(), "source".into()),
+            ],
+        );
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        assert_eq!(
+            streamed(
+                &[("degree Pharm.D.", None), ("student", Some(false))],
+                &vocabulary,
+                Writing::Commands,
+            ),
+            "a Pharm.D. student"
+        );
+        assert_eq!(
+            streamed(
+                &[("use a.c.", None), ("now", Some(false))],
+                &vocabulary,
+                Writing::Commands,
+            ),
+            "use source. now"
+        );
+    }
+
+    #[test]
+    fn a_continuation_cannot_erase_part_of_a_learned_form_before_it_is_applied() {
+        let rules = PersonalRules::new(
+            vec![],
+            vec![
+                ("endpoint.".into(), "example.org.".into()),
+                ("endpoint alias".into(), "alias".into()),
+            ],
+        );
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        assert_eq!(
+            streamed(
+                &[("use endpoint.", None), ("as written", Some(false))],
+                &vocabulary,
+                Writing::Commands,
+            ),
+            "use example.org. as written"
+        );
+    }
+
+    #[rstest]
+    #[case("use endpoint")]
+    #[case("use endpoint.")]
+    fn a_deferred_spelling_shows_its_literal_period_before_release(#[case] heard: &str) {
+        let learned = vec![
+            ("endpoint".into(), "example.org.".into()),
+            ("endpoint alias".into(), "alias.org.".into()),
+        ];
+        let vocabulary =
+            VocabularyMatcher::compile(&[], PersonalRules::new(vec![], learned)).unwrap();
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let _ = corrector.push(heard, &HeardBoundary::Unknown);
+        assert_eq!(corrector.deferred_words().as_deref(), Some("example.org."));
+        assert_eq!(corrector.finish().text, "use example.org.");
+        assert_eq!(
+            streamed(
+                &[(heard, None), ("alias", Some(false))],
+                &vocabulary,
+                Writing::Commands,
+            ),
+            "use alias.org."
+        );
+    }
+
+    #[rstest]
+    #[case("an M.Phil.")]
+    #[case("a B.Eng.")]
+    #[case("a B.Tech.")]
+    #[case("a D.Phil.")]
+    #[case("an m.phil.")]
+    #[case("an M.Eng.")]
+    #[case("an M.Tech.")]
+    #[case("a post-Ph.D.")]
+    #[case("a U.S.")]
+    fn a_pause_after_an_abbreviation_keeps_its_period(#[case] first: &str) {
+        let vocabulary = VocabularyMatcher::default();
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let _ = corrector.push(first, &HeardBoundary::Unknown);
+        let _ = corrector.release_paused();
+        let _ = corrector.push("student", &HeardBoundary::GoesOn);
+        assert_eq!(corrector.finish().text, format!("{first} student"));
+    }
+
     #[test]
     fn a_segment_with_nothing_to_type_leaves_the_owed_mark_owed() {
         let vocabulary = VocabularyMatcher::default();
@@ -598,6 +788,18 @@ pub(super) mod tests {
         assert_eq!(open_src.spacing.ending, Ending::Open);
         let end = corrector.finish();
         assert_eq!(end.text, "open src");
+    }
+
+    #[test]
+    fn whole_recording_marks_do_not_double_a_learned_period() {
+        let rules = PersonalRules::new(
+            vec!["example.org.".into()],
+            vec![("endpoint".into(), "example.org.".into())],
+        );
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        let mut corrector = SegmentCorrector::keeping_marks(&vocabulary);
+        let _ = corrector.push("Use endpoint.", &HeardBoundary::Unknown);
+        assert_eq!(corrector.finish().text, "Use example.org.");
     }
 
     #[test]
@@ -1327,6 +1529,11 @@ pub(super) mod tests {
     #[case::hyphen("open cargo.toml", "hyphen old", "open cargo.toml-old")]
     #[case::provisional_mark("open cargo.toml?", "dot bak", "open cargo.toml.bak")]
     #[case::literal_period("open cargo.toml.", "hyphen old", "open Cargo.toml. hyphen old")]
+    #[case::web_address(
+        "visit voice.example.",
+        "dot com now",
+        "visit voice.example. dot com now"
+    )]
     #[case::literal("use readme.md", ".bak", "use readme.md.bak")]
     #[case::word("use readme.md", "now", "use README.md now")]
     fn a_pause_does_not_settle_filename_case(

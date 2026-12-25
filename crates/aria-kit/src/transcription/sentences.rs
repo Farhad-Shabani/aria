@@ -1,5 +1,7 @@
 //! Sentence endings across streamed segments.
 
+use std::borrow::Cow;
+
 use super::spacing::{Attachment, Ending, Lead, Spacing, unspaced_script};
 
 /// Holds back the mark that ends a streamed segment until the next one
@@ -89,7 +91,30 @@ pub enum ClosingMark {
     Exclamation,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WordEnd {
+    #[default]
+    Decoded,
+    Spelling,
+    Number,
+}
+
 impl ClosingMark {
+    pub(super) fn shared_by(spelling: &str, mut rest: impl Iterator<Item = char>) -> bool {
+        rest.next().is_some_and(|c| {
+            Self::from_char(c).is_some()
+                && spelling.ends_with(c)
+                && rest.next().is_none_or(char::is_whitespace)
+        })
+    }
+
+    fn trailing(text: &str) -> Option<Self> {
+        let mut chars = text.chars().rev();
+        let mark = Self::from_char(chars.next()?)?;
+        let before = chars.next()?;
+        (!before.is_whitespace() && Self::from_char(before).is_none()).then_some(mark)
+    }
+
     fn from_char(mark: char) -> Option<Self> {
         match mark {
             '.' => Some(Self::Period),
@@ -191,7 +216,28 @@ impl HeardBoundary {
 }
 
 impl SentenceBoundary {
-    pub(crate) fn after(text: &str) -> Self {
+    pub(super) fn after_correction(decoded: &str, corrected: &str, end: WordEnd) -> Self {
+        if let Some((_, mark)) = closing(decoded)
+            && corrected.ends_with(mark.as_char())
+        {
+            return match end {
+                WordEnd::Spelling => Self::Ended,
+                WordEnd::Decoded | WordEnd::Number => Self::Marked(mark),
+            };
+        }
+        // A time's punctuation after expansion ("three p.m." → "3 PM.")
+        // comes from the formatter, unlike a literal dot in the source.
+        if end == WordEnd::Number && ClosingMark::trailing(decoded).is_some() {
+            return Self::after(corrected);
+        }
+        if corrected.ends_with(',') {
+            Self::GoesOnAfterComma
+        } else {
+            Self::GoesOn
+        }
+    }
+
+    pub fn after(text: &str) -> Self {
         match closing(text) {
             Some((_, mark)) => Self::Marked(mark),
             None if text.ends_with(',') => Self::GoesOnAfterComma,
@@ -199,20 +245,16 @@ impl SentenceBoundary {
         }
     }
 
-    pub(crate) fn ended(self) -> bool {
+    pub fn ended(self) -> bool {
         matches!(self, Self::Ended | Self::Marked(_))
     }
 }
 
 fn closing(text: &str) -> Option<(&str, ClosingMark)> {
-    let last = text.chars().next_back()?;
-    let mark = ClosingMark::from_char(last)?;
-    let kept = &text[..text.len() - last.len_utf8()];
-    let word = kept.rsplit(char::is_whitespace).next().unwrap_or_default();
-    let closes = !word.is_empty()
-        && !word.ends_with(['.', '?', '!'])
-        && !(last == '.' && (word.contains('.') || ABBREVIATIONS.contains(&word)));
-    closes.then_some((word, mark))
+    let mark = ClosingMark::trailing(text)?;
+    let stem = text.strip_suffix(mark.as_char())?;
+    let word = stem.rsplit(char::is_whitespace).next()?;
+    (mark != ClosingMark::Period || !word.contains('.')).then_some((word, mark))
 }
 
 /// How a dropped repeat of the last word typed ended: "it." after "send it".
@@ -246,7 +288,7 @@ impl RepeatEnd {
 
 /// What the last segment's end owes the next segment.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum Owed {
+pub(super) enum Owed {
     /// Nothing typed yet, or it ended on a mark or symbol of its own.
     #[default]
     Nothing,
@@ -259,6 +301,24 @@ enum Owed {
     Comma,
 }
 
+impl Owed {
+    pub(super) fn after(
+        decoded: &str,
+        corrected: Option<&str>,
+        boundary: SentenceBoundary,
+    ) -> Self {
+        match boundary {
+            SentenceBoundary::Marked(mark) => Self::Mark(mark),
+            _ if decoded.ends_with(spaced_word_char)
+                && corrected.is_none_or(|text| text.ends_with(spaced_word_char)) =>
+            {
+                Self::LateMark
+            }
+            _ => Self::Nothing,
+        }
+    }
+}
+
 /// One segment's text, ready to type after the text before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Punctuated {
@@ -268,9 +328,6 @@ pub struct Punctuated {
     /// after `text`, so the deferred mark can still attach.
     pub spacing: Spacing,
 }
-
-/// Abbreviations whose period ends no sentence, as in "etc. and more".
-const ABBREVIATIONS: [&str; 2] = ["etc", "vs"];
 
 impl SentenceEnds {
     /// Returns `text` to type after the segment before, its own closing
@@ -287,7 +344,22 @@ impl SentenceEnds {
         attachment: Attachment,
         before: SentenceBoundary,
     ) -> Punctuated {
-        let mark = match (std::mem::take(&mut self.owed), before) {
+        self.punctuate_with(
+            Cow::Borrowed(text),
+            attachment,
+            before,
+            Owed::after(text, None, SentenceBoundary::after(text)),
+        )
+    }
+
+    pub(super) fn punctuate_with(
+        &mut self,
+        text: Cow<'_, str>,
+        attachment: Attachment,
+        before: SentenceBoundary,
+        owed: Owed,
+    ) -> Punctuated {
+        let mark = match (std::mem::replace(&mut self.owed, owed), before) {
             (Owed::Mark(mark), before) if !goes_on(before) => Some(mark.as_char()),
             (Owed::LateMark | Owed::Comma, SentenceBoundary::Marked(mark))
                 if text.starts_with(spaced_word_char) =>
@@ -299,20 +371,13 @@ impl SentenceEnds {
         };
         let (mut text, lead) = match mark {
             Some(mark) => (format!("{mark} {text}"), Lead::DeferredEnding),
-            None => (text.to_owned(), Lead::Own),
+            None => (text.into_owned(), Lead::Own),
         };
-        let ending = match closing(&text) {
-            Some((_, mark)) => {
-                text.pop();
-                self.owed = Owed::Mark(mark);
-                Ending::MarkDeferred
-            }
-            None => {
-                if text.ends_with(spaced_word_char) {
-                    self.owed = Owed::LateMark;
-                }
-                Ending::Spaced
-            }
+        let ending = if self.is_deferring() {
+            text.pop();
+            Ending::MarkDeferred
+        } else {
+            Ending::Spaced
         };
         Punctuated {
             text,
@@ -377,7 +442,7 @@ fn spaced_word_char(character: char) -> bool {
     character.is_alphanumeric() && !unspaced_script(character)
 }
 
-/// Whether `word` ends a sentence: a lone mark, not "U.S." or "etc.".
+/// Whether `word` ends a sentence: a lone mark, not the final dot in "U.S.".
 pub fn ends_sentence(word: &str) -> bool {
     closing(word).is_some()
 }
@@ -502,7 +567,16 @@ mod tests {
 
     #[test]
     fn only_a_lone_closing_mark_is_deferred() {
-        for text in ["Ship it.", "Ready?", "Stop!"] {
+        for text in [
+            "Ship it.",
+            "Ready?",
+            "Stop!",
+            "open /etc.",
+            "open \"vs.",
+            "salsa, etc.",
+            "us vs.",
+            "main.rs works.",
+        ] {
             assert_eq!(
                 SentenceEnds::default()
                     .punctuate(text, Attachment::Auto, SentenceBoundary::Unknown)
@@ -515,8 +589,17 @@ mod tests {
         for text in [
             "Wait...",
             "the U.S.",
-            "salsa, etc.",
-            "us vs.",
+            "(the U.S.",
+            "a Ph.D.",
+            "a PH.D.",
+            "a post-Ph.D.",
+            "P.ej.",
+            "the non-U.S.",
+            "at 9:30a.m.",
+            "en EE.UU.",
+            "open main.rs.",
+            "it cost $2,695.45.",
+            "sign in to X.AI.",
             "done",
             ".",
             "?!",
