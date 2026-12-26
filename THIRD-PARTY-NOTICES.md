@@ -115,13 +115,3 @@ Frame ranges start at zero and exclude the end frame.
 | `number.wav` | `en-dictation/068-notion.wav` | 7200–75200 | `644f1209df1e7fc023a426c0e78872f6cf1a2bb45bd5a7c7e231e5362e7d12df` |
 | `question.wav` | `en-dictation/084-whatsapp.wav` | 5600–49280 | `868dfd23be2478799b1a49c6ef5ab2c5d8009f743df926a2a08ee931f0ee1d08` |
 | `server.wav` | `en-dictation-noise/100-claude-code-noise.wav` | 320–119200 | `2c331349b792996965937936bd3e326dbd9d92bc95959c178a64bb324084ee6c` |
-
-## Parakeet agreement replay traces
-
-`crates/aria-kit/src/transcription/agreement/tests/fixtures/parakeet_traces.jsonl`
-holds RMS contours, VAD states, and text hypotheses. Six traces derive from
-Streaming Dictation ASR and [LibriSpeech `test-clean`](https://www.openslr.org/12)
-by Vassil Panayotov et al. (2015) under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-[`crates/aria-kit/THIRD-PARTY-NOTICES.md`](crates/aria-kit/THIRD-PARTY-NOTICES.md)
-holds its full notice.

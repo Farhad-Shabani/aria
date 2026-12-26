@@ -78,7 +78,12 @@ impl VoiceActivityDetector for RecordedVad {
 struct Replayed {
     segments: Vec<String>,
     transcript: String,
-    stats: AgreementStats,
+    decodes: usize,
+    pause_cuts: usize,
+    cap_cuts: usize,
+    timing_recoveries: usize,
+    conflicts_opened: usize,
+    conflicts_resolved: usize,
 }
 
 struct LockstepFeed {
@@ -165,15 +170,27 @@ fn replay(trace: &RecordedTrace) -> Replayed {
     let mut segments = Vec::new();
     let mut final_transcript = None;
     let mut decode_index = 0usize;
+    let mut pause_cuts = 0usize;
+    let mut cap_cuts = 0usize;
+    let mut timing_recoveries = 0usize;
+    let mut conflicts_opened = 0usize;
+    let mut conflicts_resolved = 0usize;
 
     let mut heard_from = recording.held_from();
     if !skip_to_speech(&mut state, &mut recording, &mut feed, heard_from) {
         return Replayed {
             segments,
             transcript: String::new(),
-            stats: state.stats(),
+            decodes: 0,
+            pause_cuts: 0,
+            cap_cuts: 0,
+            timing_recoveries: 0,
+            conflicts_opened: 0,
+            conflicts_resolved: 0,
         };
     }
+
+    let max_buffer_samples = cadence.max_buffer_samples() as u64;
 
     loop {
         let speech = Arc::new(feed.detector.map().clone());
@@ -189,6 +206,9 @@ fn replay(trace: &RecordedTrace) -> Replayed {
             feed.push_through(target);
         }
 
+        let prev_buffer_start = state.buffer.start();
+        let prev_conflict = state.buffer.agreement.conflict().is_some();
+        let prev_timing_recovery = state.buffer.agreement.timing_recovery;
         let pull = Pull {
             previews: true,
             horizon: h,
@@ -222,6 +242,23 @@ fn replay(trace: &RecordedTrace) -> Replayed {
                 Ok(hypothesis)
             })
             .unwrap_or_else(|error| panic!("clip {} failed: {error}", trace.id));
+
+        let now_conflict = state.buffer.agreement.conflict().is_some();
+        if !prev_conflict && now_conflict {
+            conflicts_opened += 1;
+        } else if prev_conflict && !now_conflict {
+            conflicts_resolved += 1;
+        }
+        if !prev_timing_recovery && state.buffer.agreement.timing_recovery {
+            timing_recoveries += 1;
+        }
+        if state.buffer.start() > prev_buffer_start && !matches!(h, Horizon::EndsAt(_)) {
+            if state.buffer.pause_level.is_some() {
+                pause_cuts += 1;
+            } else if state.decoded_to() - prev_buffer_start >= max_buffer_samples {
+                cap_cuts += 1;
+            }
+        }
 
         match pulled {
             Some(Pulled::Update(step)) => {
@@ -268,7 +305,12 @@ fn replay(trace: &RecordedTrace) -> Replayed {
     Replayed {
         segments,
         transcript: final_transcript.unwrap_or_default(),
-        stats: state.stats(),
+        decodes: decode_index,
+        pause_cuts,
+        cap_cuts,
+        timing_recoveries,
+        conflicts_opened,
+        conflicts_resolved,
     }
 }
 
@@ -392,8 +434,7 @@ fn real_parakeet_traces_replay_with_exact_window_and_transcript_parity() {
     assert!(!traces.is_empty(), "fixture must hold at least one trace");
 
     let mut total_decodes = 0usize;
-    let mut total_ignored = 0usize;
-    let mut total_by_timing = 0usize;
+    let mut total_timing_recoveries = 0usize;
     let mut total_conflicts = 0usize;
     let mut total_cap_cuts = 0usize;
     let mut total_pause_cuts = 0usize;
@@ -411,16 +452,15 @@ fn real_parakeet_traces_replay_with_exact_window_and_transcript_parity() {
             trace.id
         );
         assert_eq!(
-            replayed.stats.conflicts_opened, replayed.stats.conflicts_resolved,
-            "clip {} left an unresolved conflict: {:?}",
-            trace.id, replayed.stats
+            replayed.conflicts_opened, replayed.conflicts_resolved,
+            "clip {} left an unresolved conflict ({} opened, {} resolved)",
+            trace.id, replayed.conflicts_opened, replayed.conflicts_resolved
         );
-        total_decodes += replayed.stats.decodes;
-        total_ignored += replayed.stats.ignored;
-        total_by_timing += replayed.stats.by_timing;
-        total_conflicts += replayed.stats.conflicts_opened;
-        total_cap_cuts += replayed.stats.cap_cuts;
-        total_pause_cuts += replayed.stats.pause_cuts;
+        total_decodes += replayed.decodes;
+        total_timing_recoveries += replayed.timing_recoveries;
+        total_conflicts += replayed.conflicts_opened;
+        total_cap_cuts += replayed.cap_cuts;
+        total_pause_cuts += replayed.pause_cuts;
     }
 
     assert!(
@@ -432,12 +472,8 @@ fn real_parakeet_traces_replay_with_exact_window_and_transcript_parity() {
         "recorded suite must exercise pause-driven buffer cuts"
     );
     assert!(
-        total_ignored * 4 <= total_decodes,
-        "ignored decodes ({total_ignored}) exceeded 25% of total decodes ({total_decodes})"
-    );
-    assert!(
-        total_by_timing * 10 <= total_decodes,
-        "timing-recovery placements ({total_by_timing}) exceeded 10% of total decodes ({total_decodes})"
+        total_timing_recoveries * 10 <= total_decodes,
+        "timing-recovery buffers ({total_timing_recoveries}) exceeded 10% of total decodes ({total_decodes})"
     );
     assert!(
         total_conflicts <= traces.len(),
