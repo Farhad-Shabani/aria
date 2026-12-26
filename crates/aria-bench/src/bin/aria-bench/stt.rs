@@ -13,8 +13,9 @@ use aria_bench::speech::run::{self, Event, JobOutcome, Rescored, RunDir, RunErro
 use aria_bench::speech::trace::{self, TraceError};
 use aria_bench_driver::{Delivery, DepthKind};
 use aria_kit::primitives::user_home;
+use aria_kit::transcription::{Engine as _, StreamingEngine as _, TranscriptionError};
 use aria_settings::config::{backend, model_folder};
-use aria_stt::parakeet::Device as ParakeetDevice;
+use aria_stt::parakeet::{Device as ParakeetDevice, Parakeet, ParakeetConfig};
 use aria_testkit::artifact::Provenance;
 use aria_testkit::stats::Decision;
 use aria_voice::stt::Language;
@@ -267,7 +268,7 @@ pub(crate) struct TraceCli {
     #[arg(long = "wav", required = true)]
     wavs: Vec<String>,
 
-    /// Parakeet model folder. Defaults to build/models/parakeet.
+    /// Parakeet model folder. Defaults to build/models/parakeet/parakeet-ultra-w8.
     #[arg(long)]
     model: Option<String>,
 
@@ -427,9 +428,17 @@ fn trace_clips(cli: &TraceCli) -> Result<Exit, Failure> {
         .map(|path| absolute(path))
         .collect::<anyhow::Result<_>>()
         .map_err(usage)?;
-    let parakeet =
-        std::sync::Arc::new(trace::load_parakeet(&model, device, &cancel).map_err(failed)?);
-    let stream = trace::default_stream();
+    let parakeet = std::sync::Arc::new(
+        Parakeet::load_from(ParakeetConfig::new(&model, device), &cancel).map_err(|error| {
+            match error {
+                TranscriptionError::Cancelled => Failure {
+                    exit: Exit::Interrupted,
+                    error: anyhow::Error::new(error).context("interrupted"),
+                },
+                error => failed(error),
+            }
+        })?,
+    );
 
     let mut lines = String::new();
     for wav in &wavs {
@@ -439,16 +448,20 @@ fn trace_clips(cli: &TraceCli) -> Result<Exit, Failure> {
             .filter(|stem| !stem.is_empty())
             .ok_or_else(|| usage(anyhow::anyhow!("{} has no UTF-8 file stem", wav.display())))?
             .to_owned();
-        let traced = trace::trace_wav(
+        let traced = trace::wav(
             id,
             wav,
             std::sync::Arc::clone(&parakeet),
-            stream,
+            Parakeet::STREAM,
             &language,
             &cancel,
         )
         .map_err(|error| match error {
             TraceError::Audio { .. } => usage(error),
+            TraceError::Transcription(TranscriptionError::Cancelled) => Failure {
+                exit: Exit::Interrupted,
+                error: anyhow::Error::new(error).context("interrupted"),
+            },
             error => failed(error),
         })?;
         let line = serde_json::to_string(&traced)
@@ -459,21 +472,33 @@ fn trace_clips(cli: &TraceCli) -> Result<Exit, Failure> {
     }
 
     if let Some(out) = &cli.out {
-        if let Some(parent) = out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))
-                .map_err(failed)?;
-        }
-        std::fs::write(out, &lines)
-            .with_context(|| format!("writing {}", out.display()))
-            .map_err(failed)?;
-        eprintln!("wrote {} trace(s) to {}", cli.wavs.len(), out.display());
+        write_private_file(out, lines.as_bytes()).map_err(failed)?;
+        eprintln!("wrote {} trace(s) to {}", wavs.len(), out.display());
     } else {
         print!("{lines}");
     }
     Ok(Exit::Clean)
+}
+
+fn write_private_file(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("creating temporary file in {}", parent.display()))?;
+    temp.write_all(contents)
+        .with_context(|| format!("writing {}", path.display()))?;
+    temp.as_file()
+        .sync_all()
+        .with_context(|| format!("syncing {}", path.display()))?;
+    temp.persist(path)
+        .map_err(|error| error.error)
+        .with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
 }
 
 fn build_failure(error: BuildError) -> Failure {
@@ -1124,5 +1149,36 @@ mod tests {
             !pathed.contains("aria-bench-driver/aria-bench-driver"),
             "{pathed}"
         );
+    }
+
+    #[test]
+    fn trace_cli_parses_multiple_wavs_and_defaults() {
+        use clap::Parser as _;
+
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(subcommand)]
+            command: Command,
+        }
+
+        let parsed = Wrapper::try_parse_from([
+            "stt",
+            "trace",
+            "--wav",
+            "a.wav",
+            "--wav",
+            "b.wav",
+            "--out",
+            "build/bench/trace.jsonl",
+        ])
+        .unwrap();
+        let Command::Trace(cli) = parsed.command else {
+            panic!("expected Trace subcommand");
+        };
+        assert_eq!(cli.wavs, ["a.wav", "b.wav"]);
+        assert_eq!(cli.device, DeviceArg::Cpu);
+        assert_eq!(cli.language, "en");
+        assert!(cli.model.is_none());
+        assert_eq!(cli.out, Some(PathBuf::from("build/bench/trace.jsonl")));
     }
 }

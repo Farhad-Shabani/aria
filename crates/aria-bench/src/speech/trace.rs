@@ -1,31 +1,30 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use aria_bench_driver::{LONGEST_ENTRY, check_entry};
+use aria_bench_driver::LONGEST_ENTRY;
 use aria_kit::audio::{
-    AudioCapture, CaptureError, Inputs, RecordingMode, RecordingReader, ReplayPace, Source,
-    StopSignal, WavReplayCapture, canonical_duration, canonical_samples, f32_from_pcm16,
+    AudioCapture, CaptureError, Inputs, RecordingMode, RecordingReader, RecordingWaker, ReplayPace,
+    Source, StopSignal, WavReplayCapture, canonical_duration, canonical_samples,
 };
 use aria_kit::cancel::CancelToken;
 use aria_kit::speaker::{Ahead, TurnFeed, VoiceprintTracker};
 use aria_kit::transcription::{
-    Horizon, Hypothesis, Language, Operation, Pulled, Recognizer, Stream, StreamingEngine,
-    TranscriptUpdate, Transcription, TranscriptionError, WindowOpening,
+    Horizon, Hypothesis, Language, Operation, Pulled, Recognizer, Stream, TranscriptUpdate,
+    Transcription, TranscriptionError, WindowOpening,
 };
 use aria_kit::voice_activity::{
     LEAD_IN_FRAMES, LeveledVad, SPEECH_THRESHOLD, SileroVad, SpeechDetector, SpeechMap,
     VoiceActivityDetector, VoiceActivityError,
 };
 use aria_speaker::wespeaker::WeSpeaker;
-use aria_stt::parakeet::{Device as ParakeetDevice, Parakeet, ParakeetConfig};
 use serde::{Deserialize, Serialize};
 
 type UnusedTracker<'a> = VoiceprintTracker<'a, WeSpeaker>;
 
-/// 128 samples (8 ms) divides every window and lookback alignment in
-/// Agreement (512, 1280, 2048, 3200, 3840, 48000, 96000) so constant-RMS
-/// frames reproduce Loudness and lookback_in without boundary smearing.
+/// 128 samples (8 ms) divides every window and lookback alignment in `Agreement`.
+/// Constant-RMS frames then reproduce `Loudness` and `lookback_in` without smearing.
 const RMS_FRAME_SAMPLES: usize = 128;
 const SPEECH_END_THRESHOLD: f32 = 0.35;
 const SKIPPED_GAP: u64 = canonical_samples(Duration::from_secs(3));
@@ -66,28 +65,17 @@ pub enum TraceError {
         #[source]
         source: CaptureError,
     },
-    #[error("reading WAV samples from {path}: {source}")]
-    Wav {
-        path: String,
-        #[source]
-        source: hound::Error,
-    },
+    #[error("tracing requires an agreement stream with OnLeadIn window opening")]
+    UnsupportedStream,
+    #[error("speech-detection thread panicked while tracing")]
+    WalkPanicked,
     #[error(transparent)]
     Vad(#[from] VoiceActivityError),
     #[error(transparent)]
     Transcription(#[from] TranscriptionError),
 }
 
-pub fn load_parakeet(
-    model_directory: &Path,
-    device: ParakeetDevice,
-    cancel: &CancelToken,
-) -> Result<Parakeet, TranscriptionError> {
-    use aria_kit::transcription::Engine as _;
-    Parakeet::load_from(ParakeetConfig::new(model_directory, device), cancel)
-}
-
-pub fn trace_wav<R: Recognizer + Send + Sync + 'static>(
+pub fn wav<R: Recognizer + Send + Sync + 'static>(
     id: String,
     wav_path: &Path,
     recognizer: Arc<R>,
@@ -96,10 +84,10 @@ pub fn trace_wav<R: Recognizer + Send + Sync + 'static>(
     cancel: &CancelToken,
 ) -> Result<ClipTrace, TraceError> {
     let mut vad = LeveledVad::new(SileroVad::load()?);
-    trace_wav_with(id, wav_path, recognizer, &mut vad, stream, language, cancel)
+    wav_with(id, wav_path, recognizer, &mut vad, stream, language, cancel)
 }
 
-pub fn trace_wav_with<R, V>(
+pub fn wav_with<R, V>(
     id: String,
     wav_path: &Path,
     recognizer: Arc<R>,
@@ -112,19 +100,18 @@ where
     R: Recognizer + Send + Sync + 'static,
     V: VoiceActivityDetector + Send,
 {
-    check_entry(wav_path).map_err(|source| TraceError::Audio {
-        path: wav_path.display().to_string(),
-        source,
-    })?;
     let Stream::Agreement {
-        cadence, opening, ..
+        cadence,
+        opening: WindowOpening::OnLeadIn {
+            first_word_tolerance,
+        },
+        ..
     } = stream
     else {
-        unreachable!("trace requires an agreement stream");
+        return Err(TraceError::UnsupportedStream);
     };
-    let (sample_count, frame_rms, vad_states) = measure_audio(wav_path, vad)?;
 
-    vad.reset();
+    // One descriptor-owned open checks trust, format, and LONGEST_ENTRY.
     let capture =
         WavReplayCapture::new(LONGEST_ENTRY, wav_path, ReplayPace::Lockstep).map_err(|source| {
             TraceError::Audio {
@@ -132,11 +119,18 @@ where
                 source,
             }
         })?;
+
+    let abandoned = Arc::new(AtomicBool::new(false));
+    let stop = {
+        let cancel = cancel.clone();
+        let abandoned = Arc::clone(&abandoned);
+        StopSignal::from_fn(move || cancel.is_cancelled() || abandoned.load(Ordering::Acquire))
+    };
     let mut recording = capture
         .start(
             RecordingMode::UntilStopped,
             Source::Microphone(Inputs::Local),
-            StopSignal::never(),
+            stop,
         )
         .map_err(|source| TraceError::Audio {
             path: wav_path.display().to_string(),
@@ -147,28 +141,44 @@ where
     let transcription = Transcription::stream(stream, Arc::clone(&recorder));
     let mut operation = transcription.start_with(language, cancel)?;
 
+    let mut whole = recording.fork_window();
+
+    let vad_states = Arc::new(Mutex::new(String::new()));
+    let recording_vad = RecordingVad {
+        inner: vad,
+        states: Arc::clone(&vad_states),
+        cancel: cancel.clone(),
+    };
     let feed = TurnFeed::start(
         &mut recording,
-        SpeechDetector::new(vad, 0),
+        SpeechDetector::new(recording_vad, 0),
         None::<UnusedTracker<'_>>,
     );
     let lead_in = (LEAD_IN_FRAMES * V::FRAME_SAMPLES) as u64;
     let mut segments = Vec::new();
     let transcript = run_lockstep(
         &mut operation,
-        &mut recording,
+        recording,
         feed,
         lead_in,
         cancel,
+        &abandoned,
         &mut segments,
     )?;
 
-    let first_word_tolerance_ms = match opening {
-        WindowOpening::Anywhere => 0,
-        WindowOpening::OnLeadIn {
-            first_word_tolerance,
-        } => u64::try_from(first_word_tolerance.as_millis()).unwrap_or(u64::MAX),
-    };
+    whole.fill().map_err(|source| TraceError::Audio {
+        path: wav_path.display().to_string(),
+        source,
+    })?;
+    let samples = whole.samples();
+    let sample_count = samples.len();
+    let frame_rms = samples
+        .chunks(RMS_FRAME_SAMPLES)
+        .map(quantize_rms)
+        .collect();
+
+    let vad_output =
+        std::mem::take(&mut *vad_states.lock().unwrap_or_else(PoisonError::into_inner));
 
     Ok(ClipTrace {
         id,
@@ -179,56 +189,39 @@ where
             canonical_duration(cadence.max_buffer_samples() as u64).as_millis(),
         )
         .unwrap_or(usize::MAX),
-        first_word_tolerance_ms,
+        first_word_tolerance_ms: u64::try_from(first_word_tolerance.as_millis())
+            .unwrap_or(u64::MAX),
         rms_frame_samples: RMS_FRAME_SAMPLES,
         frame_rms,
-        vad: vad_states,
+        vad: vad_output,
         decodes: recorder.take_decodes(),
         segments,
         transcript,
     })
 }
 
-pub fn default_stream() -> Stream {
-    Parakeet::STREAM
+struct RecordingVad<'a, V> {
+    inner: &'a mut V,
+    states: Arc<Mutex<String>>,
+    cancel: CancelToken,
 }
 
-fn measure_audio<V: VoiceActivityDetector>(
-    wav_path: &Path,
-    vad: &mut V,
-) -> Result<(usize, Vec<u16>, String), TraceError> {
-    let mut reader = hound::WavReader::open(wav_path).map_err(|source| TraceError::Wav {
-        path: wav_path.display().to_string(),
-        source,
-    })?;
-    let samples: Vec<i16> =
-        reader
-            .samples::<i16>()
-            .collect::<Result<_, _>>()
-            .map_err(|source| TraceError::Wav {
-                path: wav_path.display().to_string(),
-                source,
-            })?;
+impl<V: VoiceActivityDetector> VoiceActivityDetector for RecordingVad<'_, V> {
+    const FRAME_SAMPLES: usize = V::FRAME_SAMPLES;
 
-    let frame_rms = samples
-        .chunks_exact(RMS_FRAME_SAMPLES)
-        .map(|frame| {
-            let mean_sq = frame
-                .iter()
-                .map(|&sample| {
-                    let value = f32_from_pcm16(sample);
-                    value * value
-                })
-                .sum::<f32>()
-                / RMS_FRAME_SAMPLES as f32;
-            (mean_sq.sqrt() * 32_768.0).round().clamp(0.0, 32_768.0) as u16
-        })
-        .collect();
+    fn reset(&mut self) {
+        self.inner.reset();
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
 
-    vad.reset();
-    let mut vad_states = String::with_capacity(samples.len() / V::FRAME_SAMPLES);
-    for frame in samples.chunks_exact(V::FRAME_SAMPLES) {
-        let probability = vad.probability(frame)?;
+    fn probability(&mut self, samples: &[i16]) -> Result<f32, VoiceActivityError> {
+        if self.cancel.is_cancelled() {
+            return Ok(0.0);
+        }
+        let probability = self.inner.probability(samples)?;
         let code = if probability >= SPEECH_THRESHOLD {
             '2'
         } else if probability <= SPEECH_END_THRESHOLD {
@@ -236,10 +229,17 @@ fn measure_audio<V: VoiceActivityDetector>(
         } else {
             '1'
         };
-        vad_states.push(code);
+        self.states
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(code);
+        Ok(probability)
     }
+}
 
-    Ok((samples.len(), frame_rms, vad_states))
+fn quantize_rms(frame: &[f32]) -> u16 {
+    let mean_sq = frame.iter().map(|&sample| sample * sample).sum::<f32>() / frame.len() as f32;
+    (mean_sq.sqrt() * 32_768.0).round().clamp(0.0, 32_768.0) as u16
 }
 
 struct TracingRecognizer<R> {
@@ -322,6 +322,15 @@ impl WalkBoard {
         self.changed.notify_all();
     }
 
+    fn mark_broken(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut speech = (*guard.speech).clone();
+        speech.break_off();
+        guard.speech = Arc::new(speech);
+        guard.ended = true;
+        self.changed.notify_all();
+    }
+
     fn snapshot(&self) -> (Arc<SpeechMap>, bool) {
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         (Arc::clone(&guard.speech), guard.ended)
@@ -337,47 +346,90 @@ impl WalkBoard {
         }
     }
 
-    fn done_check(&self, until: impl Fn(&SpeechMap) -> bool) -> bool {
+    fn is_done(&self, until: impl Fn(&SpeechMap) -> bool) -> bool {
         let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.ended || until(&guard.speech)
     }
 }
 
+struct WalkGuard<'a> {
+    board: &'a WalkBoard,
+    finished: bool,
+}
+
+impl Drop for WalkGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.board.mark_broken();
+        }
+    }
+}
+
+struct AbandonGuard<'a> {
+    abandoned: &'a AtomicBool,
+    feed_waker: RecordingWaker,
+}
+
+impl Drop for AbandonGuard<'_> {
+    fn drop(&mut self) {
+        self.abandoned.store(true, Ordering::Release);
+        self.feed_waker.wake();
+    }
+}
+
 fn run_lockstep<R, V>(
     operation: &mut Operation<'_, R>,
-    recording: &mut RecordingReader,
+    mut recording: RecordingReader,
     mut feed: TurnFeed<V, UnusedTracker<'_>>,
     lead_in: u64,
     cancel: &CancelToken,
+    abandoned: &Arc<AtomicBool>,
     segments: &mut Vec<String>,
-) -> Result<String, TranscriptionError>
+) -> Result<String, TraceError>
 where
     R: Recognizer,
     V: VoiceActivityDetector + Send,
 {
     let board = Arc::new(WalkBoard::new(feed.speech().clone()));
+    let feed_waker = feed.waker();
     std::thread::scope(|scope| {
         let walk_board = Arc::clone(&board);
+        let walk_abandoned = Arc::clone(abandoned);
         let walk = scope.spawn(move || {
+            let mut guard = WalkGuard {
+                board: &walk_board,
+                finished: false,
+            };
             loop {
                 let ahead = feed.hear_speech_ahead();
-                let ended = ahead == Ahead::Ended;
+                let stopped = walk_abandoned.load(Ordering::Acquire) || cancel.is_cancelled();
+                let ended = ahead == Ahead::Ended || stopped;
                 walk_board.publish(feed.speech().clone(), ended);
-                if ended || cancel.is_cancelled() {
-                    if !ended {
-                        walk_board.publish(feed.speech().clone(), true);
-                    }
+                if ended {
                     break;
                 }
                 if ahead == Ahead::Idle {
-                    feed.wait_for_audio(Duration::from_millis(50), || cancel.is_cancelled());
+                    feed.wait_for_audio(Duration::from_millis(50), || {
+                        walk_abandoned.load(Ordering::Acquire) || cancel.is_cancelled()
+                    });
                 }
             }
+            guard.finished = true;
         });
 
-        let result = decode_loop(operation, recording, lead_in, &board, segments);
-        let _ = walk.join();
-        result
+        let result = {
+            let _abandon = AbandonGuard {
+                abandoned,
+                feed_waker,
+            };
+            let outcome = decode_loop(operation, &mut recording, lead_in, &board, segments);
+            // Release this reader before joining `walk` so lockstep capture never stalls.
+            drop(recording);
+            outcome
+        };
+
+        walk.join().map_err(|_| TraceError::WalkPanicked)?;
+        Ok(result?)
     })
 }
 
@@ -393,8 +445,7 @@ fn decode_loop<R: Recognizer>(
         return Ok(String::new());
     }
     loop {
-        recording.wait_until_caught_up();
-        let (speech, _) = board.snapshot();
+        let (speech, _) = wait_snapshot(recording, board);
         let scored = speech.reached();
         let h = horizon(&speech, heard_from);
         operation.set_speech_map(speech);
@@ -428,6 +479,14 @@ fn decode_loop<R: Recognizer>(
     }
 }
 
+fn wait_snapshot(recording: &RecordingReader, board: &WalkBoard) -> (Arc<SpeechMap>, bool) {
+    recording.wait_until_caught_up();
+    if recording.ended_at().is_some() {
+        board.wait_for(|speech| speech.is_finished() || speech.is_broken());
+    }
+    board.snapshot()
+}
+
 fn skip_to_speech<R: Recognizer>(
     operation: &mut Operation<'_, R>,
     recording: &mut RecordingReader,
@@ -436,8 +495,7 @@ fn skip_to_speech<R: Recognizer>(
     board: &Arc<WalkBoard>,
 ) -> Result<bool, TranscriptionError> {
     loop {
-        recording.wait_until_caught_up();
-        let (speech, ended) = board.snapshot();
+        let (speech, ended) = wait_snapshot(recording, board);
         if speech.is_broken() {
             operation.skip_before(recording, at)?;
             return Ok(true);
@@ -469,7 +527,7 @@ fn wait_for_walk(
     until: impl Fn(&SpeechMap) -> bool + Copy + Send + Sync + 'static,
 ) {
     let check_board = Arc::clone(board);
-    recording.wait_elsewhere(Box::new(move || check_board.done_check(until)), || {
+    recording.wait_elsewhere(Box::new(move || check_board.is_done(until)), || {
         board.wait_for(until);
     });
 }
@@ -478,42 +536,33 @@ fn horizon(speech: &SpeechMap, heard_from: u64) -> Horizon {
     if speech.is_broken() {
         return Horizon::Unbounded;
     }
-    match phrases(speech, heard_from).next() {
-        Some(Phrase { end: Some(end) }) => {
-            if !speech.is_finished() && speech.reached() - end < SKIPPED_GAP {
-                Horizon::MayEndAt(end)
-            } else {
-                Horizon::EndsAt(end)
-            }
-        }
-        _ if speech.is_finished() => Horizon::Unbounded,
-        Some(_) => Horizon::Before(speech.earliest_end()),
-        None => Horizon::Before(speech.reached()),
+    let mut utterances = speech.utterances_after(heard_from).peekable();
+    let first = match utterances.next() {
+        Some(first) => first,
+        None if speech.is_finished() => return Horizon::Unbounded,
+        None => return Horizon::Before(speech.reached()),
+    };
+    let mut end = first.end();
+    while let Some(at) = end
+        && let Some(next) = utterances.next_if(|next| next.start() - at < SKIPPED_GAP)
+    {
+        end = next.end();
     }
-}
-
-struct Phrase {
-    end: Option<u64>,
-}
-
-fn phrases(speech: &SpeechMap, from: u64) -> impl Iterator<Item = Phrase> {
-    let mut utterances = speech.utterances_after(from).peekable();
-    std::iter::from_fn(move || {
-        let first = utterances.next()?;
-        let mut end = first.end();
-        while let Some(at) = end
-            && let Some(next) = utterances.next_if(|next| next.start() - at < SKIPPED_GAP)
-        {
-            end = next.end();
+    match end {
+        Some(end) if !speech.is_finished() && speech.reached() - end < SKIPPED_GAP => {
+            Horizon::MayEndAt(end)
         }
-        Some(Phrase { end })
-    })
+        Some(end) => Horizon::EndsAt(end),
+        None if speech.is_finished() => Horizon::Unbounded,
+        None => Horizon::Before(speech.earliest_end()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use aria_kit::audio::{Clip, write_wav};
-    use aria_kit::transcription::{Cadence, TimedWord};
+    use aria_kit::transcription::{Cadence, StreamingEngine, TimedWord};
+    use aria_stt::parakeet::Parakeet;
 
     use super::*;
 
@@ -564,15 +613,36 @@ mod tests {
         }
     }
 
+    struct FailingRecognizer;
+
+    impl Recognizer for FailingRecognizer {
+        fn validate_language(
+            &self,
+            _language: &Language,
+            _cancel: &CancelToken,
+        ) -> Result<(), TranscriptionError> {
+            Ok(())
+        }
+
+        fn recognize_with(
+            &self,
+            _samples: &[f32],
+            _language: &Language,
+            _cancel: &CancelToken,
+        ) -> Result<Hypothesis, TranscriptionError> {
+            Err(TranscriptionError::Cancelled)
+        }
+    }
+
     #[test]
-    fn refuses_missing_wav_fixture() {
+    fn a_missing_wav_fixture_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let err = trace_wav_with(
+        let err = wav_with(
             "missing".to_owned(),
             &dir.path().join("absent.wav"),
             Arc::new(FixedRecognizer),
             &mut EnergyVad,
-            default_stream(),
+            Parakeet::STREAM,
             &Language::ENGLISH,
             &CancelToken::never(),
         )
@@ -581,13 +651,67 @@ mod tests {
     }
 
     #[test]
-    fn captures_and_roundtrips_trace_jsonl() {
+    fn a_non_lead_in_stream_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let wav = dir.path().join("clip.wav");
+        let path = dir.path().join("clip.wav");
+        write_wav(&path, &Clip::new(16_000, vec![0.0_f32; 16_000]).unwrap()).unwrap();
+        for stream in [
+            Stream::Native,
+            Stream::Agreement {
+                cadence: Cadence::from_millis(500, 20_000),
+                opening: WindowOpening::Anywhere,
+                decodes_any_length: true,
+            },
+        ] {
+            let err = wav_with(
+                "clip".to_owned(),
+                &path,
+                Arc::new(FixedRecognizer),
+                &mut EnergyVad,
+                stream,
+                &Language::ENGLISH,
+                &CancelToken::never(),
+            )
+            .unwrap_err();
+            assert!(matches!(err, TraceError::UnsupportedStream));
+        }
+    }
+
+    #[test]
+    fn a_decoder_error_returns_promptly_without_stalling_lockstep() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.wav");
+        let mut audio = vec![0.0_f32; 4_096];
+        audio.extend(vec![0.4_f32; 32_000]);
+        write_wav(&path, &Clip::new(16_000, audio).unwrap()).unwrap();
+
+        let started = std::time::Instant::now();
+        let err = wav_with(
+            "clip".to_owned(),
+            &path,
+            Arc::new(FailingRecognizer),
+            &mut EnergyVad,
+            Parakeet::STREAM,
+            &Language::ENGLISH,
+            &CancelToken::never(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            TraceError::Transcription(TranscriptionError::Cancelled)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_traced_clip_roundtrips_through_jsonl() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.wav");
         let mut audio = vec![0.0_f32; 4_096];
         audio.extend(vec![0.4_f32; 24_000]);
-        audio.extend(vec![0.0_f32; 8_192]);
-        write_wav(&wav, &Clip::new(16_000, audio).unwrap()).unwrap();
+        audio.extend(vec![0.0_f32; 8_240]);
+        let expected_samples = audio.len();
+        write_wav(&path, &Clip::new(16_000, audio).unwrap()).unwrap();
 
         let stream = Stream::Agreement {
             cadence: Cadence::from_millis(500, 20_000),
@@ -596,9 +720,9 @@ mod tests {
             },
             decodes_any_length: true,
         };
-        let trace = trace_wav_with(
+        let trace = wav_with(
             "clip".to_owned(),
-            &wav,
+            &path,
             Arc::new(FixedRecognizer),
             &mut EnergyVad,
             stream,
@@ -608,10 +732,13 @@ mod tests {
         .unwrap();
 
         assert_eq!(trace.id, "clip");
-        assert_eq!(trace.samples, 36_288);
+        assert_eq!(trace.samples, expected_samples);
         assert_eq!(trace.rms_frame_samples, RMS_FRAME_SAMPLES);
-        assert_eq!(trace.frame_rms.len(), 36_288 / RMS_FRAME_SAMPLES);
-        assert_eq!(trace.vad.len(), 36_288 / VAD_FRAME_SAMPLES);
+        assert_eq!(
+            trace.frame_rms.len(),
+            expected_samples.div_ceil(RMS_FRAME_SAMPLES)
+        );
+        assert_eq!(trace.vad.len(), expected_samples / VAD_FRAME_SAMPLES);
         assert!(!trace.decodes.is_empty());
         assert_eq!(trace.transcript, "hello world");
 
