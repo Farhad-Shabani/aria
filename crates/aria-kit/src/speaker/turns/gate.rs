@@ -864,7 +864,7 @@ mod tests {
         ] {
             let timeline = finished_timeline(&turns, 800);
             let mut heard = timed_heard(0..200, Some(0..800));
-            heard.segment.rewrite("two words".to_owned());
+            heard.segment.rewrite("two words");
             let mut gate = owner_gate(heard);
             let decision = gate.decide(&timeline, None);
             assert_eq!(decision.released.len(), usize::from(keep), "{turns:?}");
@@ -889,7 +889,7 @@ mod tests {
             .with_inferred_sources([(3, 300..800)])
             .with_source_window(0..1000)
             .unwrap();
-        segment.rewrite("one two three".to_owned());
+        segment.rewrite("one two three");
         let timeline = finished_timeline(
             &[(0..600, Judgment::Owner), (600..1000, Judgment::Unverified)],
             1000,
@@ -1155,7 +1155,7 @@ mod tests {
             ..Timeline::default()
         };
         let mut rewritten = timed_heard(5_120..5_120, Some(0..25_600));
-        rewritten.segment.rewrite("rewritten".to_owned());
+        rewritten.segment.rewrite("rewritten");
         let short = finished_timeline(&[(6_144..24_064, Judgment::Unverified)], 25_600);
         for heard in [timed_heard(2_560..5_120, Some(0..25_600)), rewritten] {
             let mut held = owner_gate(heard);

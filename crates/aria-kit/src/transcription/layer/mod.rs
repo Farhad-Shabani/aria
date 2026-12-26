@@ -317,7 +317,7 @@ impl Output {
             // segments would need bounded holdback.
             let mut text = segment.as_str().to_owned();
             checked(layers, &mut text, Some(language), cancel)?;
-            segment.rewrite(text.trim().to_owned());
+            segment.rewrite(text.trim());
             if segment.as_str().is_empty() {
                 return Ok(());
             }

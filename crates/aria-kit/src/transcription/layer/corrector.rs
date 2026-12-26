@@ -1895,7 +1895,7 @@ pub(super) mod tests {
         let mut decoded = TranscriptSegment::new("open user underscore", None).unwrap();
         Ordinals::default().number(&mut decoded);
         let mut layered = decoded.clone();
-        layered.rewrite(rewritten.to_owned());
+        layered.rewrite(rewritten);
         for (segment, text) in [(&layered, layered.as_str()), (&decoded, rewritten)] {
             let mut corrector = SegmentCorrector::new(&vocabulary);
             let pushed = corrector.push_sourced(segment, text).unwrap();

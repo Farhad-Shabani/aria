@@ -1375,7 +1375,7 @@ enum Timing {
 
 #[derive(Clone)]
 pub struct TranscriptSegment {
-    text: String,
+    text: Box<str>,
     span: Option<std::ops::Range<u64>>,
     // Bounds the possible source audio, including speech absent from the text.
     source_window: Option<std::ops::Range<u64>>,
@@ -1390,12 +1390,17 @@ impl TranscriptSegment {
         text: impl Into<String>,
         span: Option<std::ops::Range<u64>>,
     ) -> Result<Self, TranscriptionError> {
-        let text = text.into().trim().to_owned();
-        if text.is_empty() || span.as_ref().is_some_and(|span| span.start > span.end) {
+        let text = text.into();
+        let trimmed = text.trim();
+        if trimmed.is_empty() || span.as_ref().is_some_and(|span| span.start > span.end) {
             return Err(TranscriptionError::InvalidSegment);
         }
         Ok(Self {
-            text,
+            text: if trimmed.len() == text.len() {
+                text.into_boxed_str()
+            } else {
+                trimmed.into()
+            },
             timing: if span.is_some() {
                 Timing::Grouped
             } else {
@@ -1412,7 +1417,7 @@ impl TranscriptSegment {
     fn spanned(words: &[String], span: Option<std::ops::Range<u64>>) -> Option<Self> {
         let text = words.join(" ");
         (!text.is_empty()).then_some(Self {
-            text,
+            text: text.into_boxed_str(),
             span,
             timing: Timing::Unaligned,
             source_window: None,
@@ -1427,7 +1432,7 @@ impl TranscriptSegment {
         let span = envelope(words.iter().map(|(_, span)| span.clone()))?;
         let texts: Vec<&str> = words.iter().map(|(text, _)| text.as_str()).collect();
         Some(Self {
-            text: texts.join(" "),
+            text: texts.join(" ").into_boxed_str(),
             span: Some(span),
             timing: Timing::Words {
                 spans: words.iter().map(|(_, span)| span.clone()).collect(),
@@ -1719,22 +1724,23 @@ impl TranscriptSegment {
     }
 
     pub fn into_text(self) -> String {
-        self.text
+        self.text.into_string()
     }
 
     /// Rewrites the text, which leaves the word timings nothing to match.
-    pub(crate) fn rewrite(&mut self, text: String) {
-        if text != self.text {
-            if let Timing::Words { spans, inferred } = &self.timing {
-                self.timing = if inferred.is_empty() {
-                    Timing::Unaligned
-                } else {
-                    Timing::Shared(inferred.iter().map(|&index| spans[index].clone()).collect())
-                };
-            }
-            self.origin.rewrite(&self.text, &text);
+    pub(crate) fn rewrite(&mut self, text: &str) {
+        if text == self.as_str() {
+            return;
         }
-        self.text = text;
+        if let Timing::Words { spans, inferred } = &self.timing {
+            self.timing = if inferred.is_empty() {
+                Timing::Unaligned
+            } else {
+                Timing::Shared(inferred.iter().map(|&index| spans[index].clone()).collect())
+            };
+        }
+        self.origin.rewrite(&self.text, text);
+        self.text = text.into();
     }
 }
 
@@ -2375,12 +2381,13 @@ mod segment_tests {
             .unwrap()
             .with_source_window(0..12)
             .unwrap();
+        segment.rewrite("one two");
         let shifted = segment.clone().at_offset(20).unwrap();
         assert_eq!(shifted.span(), Some(21..30));
         assert_eq!(shifted.source_window(), Some(20..32));
         assert!(shifted.inferred_sources().eq([(1, &(22..30))]));
         assert!(segment.clone().at_offset(u64::MAX - 10).is_err());
-        segment.rewrite("12".to_owned());
+        segment.rewrite("12");
         assert_eq!(
             segment.at_offset(20).unwrap().shared_sources(),
             std::slice::from_ref(&(22..30))
@@ -3362,7 +3369,7 @@ impl TranscriptSegment {
             #[cfg(not(feature = "latency-bench"))]
             let origin = self.origin.clone();
             Some(Self {
-                text: self.text[offset(word)..offset(last) + last.len()].to_owned(),
+                text: self.text[offset(word)..offset(last) + last.len()].into(),
                 span,
                 source_window: self.source_window.clone(),
                 timing,
@@ -3390,7 +3397,7 @@ mod source_split_tests {
     fn a_rewritten_phrase_keeps_all_contributing_ordinals_on_both_sides_of_a_cut() {
         let mut segment = TranscriptSegment::new("first second third", None).unwrap();
         Ordinals::default().number(&mut segment);
-        segment.rewrite("first last".to_owned());
+        segment.rewrite("first last");
         let mut parts = segment.split_by_source(|_, _| true);
         for word in ["first", "last"] {
             let part = parts.next().unwrap();

@@ -399,7 +399,7 @@ fn resolved_decodes_finalize_across_compound_splits_and_provisional_marks_surviv
     ];
     agreement.agree(prefix.clone(), None);
     let (confirmed, _) = agreement.agree(prefix, None);
-    assert_eq!(confirmed.unwrap().text, "open the file");
+    assert_eq!(confirmed.unwrap().as_str(), "open the file");
 
     let provisional_waiting = Decoded::new(
         vec![
@@ -430,7 +430,7 @@ fn resolved_decodes_finalize_across_compound_splits_and_provisional_marks_surviv
     assert_eq!(
         confirmed
             .expect("stale provisional mark must not trap")
-            .text,
+            .as_str(),
         "name"
     );
 
