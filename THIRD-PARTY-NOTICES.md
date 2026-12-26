@@ -82,13 +82,6 @@ holds its notice.
 
 Source: <https://github.com/snakers4/silero-vad>
 
-## Parakeet TDT 0.6B v3
-
-`crates/aria-stt/src/parakeet/encoder-graph.onnx` is a modified copy of the
-encoder graph of NVIDIA's Parakeet TDT 0.6B v3, under CC BY 4.0.
-[`crates/aria-stt/THIRD-PARTY-NOTICES.md`](crates/aria-stt/THIRD-PARTY-NOTICES.md)
-records its source, its changes and its license.
-
 ## Jost
 
 `book/theme/fonts/jost.woff2` is a copy of Jost, copyright 2020 The Jost

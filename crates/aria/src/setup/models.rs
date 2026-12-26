@@ -88,7 +88,7 @@ fn download_at(
     if model.files == ModelFiles::External {
         return Err(SetupError::ModelLoadedElsewhere { name: model.name });
     }
-    if !model.files.needs_download() {
+    if !model.can_download() {
         return Ok((model.name, Outcome::Present));
     }
     observe(SetupEvent::Started(Step::Models))?;
@@ -124,7 +124,7 @@ fn listed(home: &Path, file: &CheckedSettings) -> Result<Vec<Model>, SetupError>
         .into_iter()
         .map(|model| Model {
             name: model.name,
-            bytes: model.bytes,
+            bytes: model.asset.total_bytes(),
             files: model.files,
             used_by: model.used_by,
         })
@@ -417,8 +417,12 @@ mod tests {
     #[test]
     fn a_model_on_disk_downloads_nothing_and_writes_no_settings() {
         let (home, models) = home();
-        for (relative, _) in assets::PARAKEET.files() {
-            touch(&models.join(relative));
+        for (relative, file) in assets::PARAKEET.files() {
+            let path = models.join(relative);
+            touch(&path);
+            if file.file_name == "encoder-model.onnx" {
+                fs::File::create(&path).unwrap().set_len(879_150).unwrap();
+            }
         }
 
         let (result, events) = downloaded(home.path(), "parakeet");
@@ -426,6 +430,35 @@ mod tests {
         assert!(matches!(result, Ok(("parakeet", Outcome::Present))));
         assert!(events.is_empty(), "{events:?}");
         assert!(!aria_settings::default_path(home.path()).exists());
+    }
+
+    #[test]
+    #[ignore = "requires ARIA_TEST_PARAKEET_MODEL with the original Ultra encoder"]
+    fn the_original_ultra_encoder_is_an_optional_graph_only_upgrade() {
+        let original = PathBuf::from(std::env::var_os("ARIA_TEST_PARAKEET_MODEL").unwrap());
+        let (home, models) = home();
+        for (relative, file) in assets::PARAKEET.files() {
+            let path = models.join(relative);
+            touch(&path);
+            if file.file_name == "encoder-model.onnx" {
+                fs::copy(original.join(file.file_name), path).unwrap();
+            }
+        }
+        let (model, _) = named(home.path(), &file(""), "parakeet").unwrap();
+        assert_eq!(model.files, ModelFiles::Complete);
+        assert!(model.can_download());
+        assert!(!model.requires_download());
+        assert!(!model.default);
+        assert_eq!(model.bytes, 511_247);
+        let result = fetch(
+            home.path(),
+            std::iter::once(&model),
+            |model| model.default,
+            false,
+            &mut |_| panic!("declining an upgrade must stay offline"),
+        )
+        .unwrap();
+        assert_eq!(result, [("parakeet", Outcome::Present)]);
     }
 
     #[test]

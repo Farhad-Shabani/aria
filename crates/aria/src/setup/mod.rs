@@ -342,11 +342,9 @@ pub fn inspect() -> Result<Inspection, SetupError> {
 }
 
 impl Inspection {
-    /// The models the chosen engines want, plus the ones every install
-    /// wants, that are not on disk yet.
     pub fn downloads_for<'a>(&'a self, selections: &'a Selections) -> Vec<&'a ModelState> {
         self.wanted(selections)
-            .filter(|model| model.files.needs_download())
+            .filter(|model| model.can_download())
             .collect()
     }
 
@@ -412,6 +410,10 @@ impl Inspection {
 }
 
 impl ModelState {
+    fn can_download(&self) -> bool {
+        self.files.needs_download() || self.upgrade_available
+    }
+
     fn requires_download(&self) -> bool {
         self.files.needs_download() && !self.upgrade_available
     }
@@ -473,22 +475,32 @@ fn inspect_models(
             } else {
                 ModelFiles::of(&models_dir, asset)
             };
-            let upgrade_available = files.needs_download() && asset.name == backend::PARAKEET && {
+            let encoder = if files == ModelFiles::Complete {
+                assets::encoder_upgrade(&models_dir, asset)?
+            } else {
+                None
+            };
+            let fallback = files.needs_download() && asset.name == backend::PARAKEET && {
                 let configured = loaded
                     .iter()
                     .find(|model| model.section == section && model.engine == engine)
                     .map(|model| model.path.as_path());
                 aria_voice::stt::parakeet_fallback(home, configured).is_some()
             };
+            let upgrade_available = encoder.is_some() || fallback;
             let legacy_bytes = assets::legacy_bytes(&models_dir, asset, &loaded_paths)?;
             Ok(ModelState {
                 name: asset.name,
                 title: asset.title,
                 engine,
-                bytes: asset.total_bytes(),
+                bytes: encoder.map_or_else(|| asset.total_bytes(), |file| file.bytes),
                 default: asset.default && !upgrade_available,
                 files,
-                legacy_bytes: legacy_bytes.unwrap_or_default(),
+                legacy_bytes: if encoder.is_some() {
+                    0
+                } else {
+                    legacy_bytes.unwrap_or_default()
+                },
                 stored_bytes: assets::total(
                     legacy_bytes,
                     assets::current_bytes(&models_dir, asset)?,
@@ -632,16 +644,20 @@ fn fetch<'a>(
     let models_dir = aria_settings::config::models_dir(home);
     let mut fetched = Vec::new();
     for model in models {
-        let outcome = if assets::present(&models_dir, model.asset) {
+        let selected = model.can_download() && downloads(model);
+        let mut progress = |received| {
+            observe(SetupEvent::Download {
+                model: model.name,
+                received,
+                total: model.bytes,
+            })
+        };
+        let outcome = if selected && model.files == ModelFiles::Complete {
+            assets::upgrade_encoder(&models_dir, model.asset, transfer_meter, &mut progress)?
+        } else if assets::present(&models_dir, model.asset) {
             Outcome::Present
-        } else if downloads(model) {
-            assets::obtain(&models_dir, model.asset, transfer_meter, &mut |received| {
-                observe(SetupEvent::Download {
-                    model: model.name,
-                    received,
-                    total: model.bytes,
-                })
-            })?;
+        } else if selected {
+            assets::obtain(&models_dir, model.asset, transfer_meter, &mut progress)?;
             remove_replaced(home, &models_dir, model);
             Outcome::Downloaded
         } else {
