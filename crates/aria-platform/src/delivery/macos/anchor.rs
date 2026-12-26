@@ -1,8 +1,8 @@
 //! Without a reliable caret offset, streamed typing checks the field's identity.
 //! A terminal pin does not establish what is selected in its window.
 //!
-//! The caller can follow a moved caret if nothing is selected. The first
-//! segment alone can replace a writable selection held since the press began.
+//! The caller can follow a moved caret if nothing is selected. Only the first
+//! segment can replace a writable selection present since the press began.
 //!
 //! Smart quotes change characters but not length, so the caret's offset
 //! decides first. If an app changed the length, the last typed characters
@@ -13,7 +13,8 @@
 //! or one that just took marked text, can keep typing at that offset without
 //! proof the caret moved.
 //!
-//! A closing space or Return needs a bare caret after the typed text.
+//! Return needs a bare caret after the typed text. A closing space does too,
+//! unless it extends active marked text.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -221,8 +222,6 @@ pub enum Anchoring {
     /// since, so none is the person's choice.
     Away,
     Anchored(Anchor),
-    /// No element is bound: the first read found nothing that takes text or
-    /// got no answer.
     Unavailable,
 }
 

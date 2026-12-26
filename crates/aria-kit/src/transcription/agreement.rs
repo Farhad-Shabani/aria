@@ -1809,7 +1809,7 @@ impl Agreement {
             return None;
         }
         self.split_joined(&mut decode);
-        // A lookback decode did this before it lost its delivered words.
+        // Lookback already split the boundary before discarding delivered words.
         if self.lookback.is_none() && !self.split_at_boundary(&mut decode) {
             return None;
         }
@@ -1827,9 +1827,6 @@ impl Agreement {
         })
     }
 
-    /// Splits the words of `decode` that join words already heard back
-    /// into them: letters spelled one by one, then the waiting words one
-    /// merged, or else the delivered stem of a joined filename.
     fn split_joined(&self, decode: &mut Decoded) {
         let (delivered, waiting) = (self.delivered.words(), self.waiting());
         decode::split_spelled_letters(decode, delivered, waiting);
@@ -1957,8 +1954,8 @@ impl Agreement {
         if let Some(word) = words.get(start)
             && self.is_last_delivered(word)
         {
-            // A rewritten prefix can shift the final word arbitrarily. Require
-            // a second occurrence in the text or an independent audio window.
+            // Rewriting the prefix can shift the last word in time.
+            // A later timestamp alone doesn't prove the speaker repeated it.
             let separate = match words[..start].last() {
                 Some(before) => {
                     self.is_last_delivered(before)
@@ -2168,8 +2165,8 @@ impl Agreement {
                 }
             }
         }
-        // A later word can absorb the audio before it. A stretched first
-        // word cannot vouch for a suffix the recognizer never repeated.
+        // A later word can absorb earlier speech. A longer first word
+        // doesn't confirm a missing suffix.
         missing != 0
             && !waiting.iter().enumerate().all(|(at, old)| {
                 let Some(was) = &old.span else {
@@ -2430,8 +2427,6 @@ impl Word {
             .count()
     }
 
-    /// How many of the last `words` this one may say, give or take its
-    /// drifting edges.
     fn trailing_touched(&self, words: &[Self]) -> usize {
         words
             .iter()
@@ -2440,7 +2435,7 @@ impl Word {
             .count()
     }
 
-    /// How many of the last `words` were heard since this one opened.
+    /// Missing timestamps leave words in the count.
     fn trailing_from(&self, words: &[Self]) -> usize {
         let Some(span) = &self.span else {
             return words.len();
@@ -2597,8 +2592,7 @@ fn says_same(left: &str, right: &str) -> bool {
     left.said_by(&right) || right.said_by(&left)
 }
 
-/// [`pieces_said`]. `None` without timings, since "in" after `check-in` may be
-/// a new word.
+/// Without timestamps, "in" after `check-in` could be a new word.
 fn said_in_pieces(joined: &Word, words: &[Word]) -> Option<usize> {
     joined.span.as_ref()?;
     if !joined.text.contains('-') {
@@ -2629,8 +2623,6 @@ fn said_in_pieces(joined: &Word, words: &[Word]) -> Option<usize> {
     pieces_said(&joined.text, timed.map(|word| word.text.as_str()))
 }
 
-/// How many of `words`, from the first, say the pieces `joined` writes with
-/// hyphens: two for `follow-up` before "follow up". Nobody says that hyphen.
 fn pieces_said<'a>(joined: &str, mut words: impl Iterator<Item = &'a str>) -> Option<usize> {
     if !joined.contains('-') {
         return None;
@@ -2651,11 +2643,9 @@ fn pieces_said<'a>(joined: &str, mut words: impl Iterator<Item = &'a str>) -> Op
     Some(count)
 }
 
-/// How many opening words of `words` say `delivered`. Each word says one
-/// delivered word, however reworded, or matches a multi-word spelling in
-/// either direction. Examples include `API` for "A P I", `2025` for "twenty
-/// twenty five" and `follow-up` for "follow up". Returns `None` when `words`
-/// end first.
+/// Counts words aligned with `delivered`, not identical words. A rewrite
+/// counts as one word unless a spelling spans several, like `API` for "A P I".
+/// Returns `None` if `words` runs out first.
 fn said_through(delivered: &[Word], words: &[Word]) -> Option<usize> {
     if delivered.is_empty() {
         return Some(0);

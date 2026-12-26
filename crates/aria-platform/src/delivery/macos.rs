@@ -1005,9 +1005,7 @@ impl TextDelivery for MacOsTextDelivery {
     }
 }
 
-/// Refuses the Return when the field the text went to lost focus, its caret
-/// moved off the text, or text is selected in it. Another field in the same
-/// app may hold a command the person never meant to send.
+/// Another field in the same app may hold an unintended command.
 fn check_return(
     destination: &InsertionTarget,
     anchoring: &RefCell<Anchoring>,
@@ -1224,8 +1222,7 @@ fn guard_with(
     observe: impl Fn() -> Facts,
     check_focus: impl FnOnce((&Anchoring, Post)) -> Result<Option<LastLook>, DeliveryError>,
 ) -> Result<(), DeliveryError> {
-    // CaretMoved invites a retry at the new location. A terminal may now
-    // have an entirely different command at its prompt.
+    // Retrying CaretMoved in a terminal could submit a different command.
     let refusal = |error| match error {
         DeliveryError::CaretMoved
             if post != Post::Segment && !matches!(destination.route, Route::Field(_)) =>

@@ -25,9 +25,7 @@ pub(in crate::transcription) fn is_capital(word: &str) -> bool {
     letters.next().is_some_and(char::is_uppercase) && letters.next().is_none()
 }
 
-/// The letters `word` spells with hyphens, then what follows them in one
-/// piece, as "S", "Q", "L" and `ops` for `S-Q-L-ops`. A closing mark stays on
-/// the last piece.
+/// Keeps the suffix and its punctuation together, as in `S-Q-L-ops.`
 pub(in crate::transcription) fn hyphenated_letters(word: &str) -> Option<Vec<&str>> {
     if !word.contains('-') {
         return None;

@@ -151,8 +151,7 @@ impl Board {
         if !separates(&window, &window) {
             return publish(heard, false);
         }
-        // A delayed update can contain both sides, even when the decoder
-        // never saw the detector's map (for example, on a server).
+        // A delayed update can straddle a pause the decoder couldn't see.
         for (index, segment) in heard.segment.split_by_source(separates).enumerate() {
             let span = segment.span().filter(|_| heard.span.is_some());
             let window = span.clone().unwrap_or_else(|| heard.window.clone());

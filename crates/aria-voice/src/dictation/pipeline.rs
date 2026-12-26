@@ -775,7 +775,7 @@ where
         let result = if control.is_cancelled() || !control.finish() {
             Err(DictationError::Cancelled)
         } else if settings.own_voice_only || !settings.history_enabled || !settings.route.saves() {
-            // A failed decode never submitted its disputed words to the speaker gate.
+            // The disputed words haven't passed speaker verification.
             result.map_err(without_review)
         } else {
             result

@@ -7,7 +7,7 @@ pub(super) struct Opening {
     pub(super) words: usize,
     /// How many words differ between those and the expected ones.
     pub(super) revised: usize,
-    /// How many expected words no decode word stands for.
+    /// A first word clipped by the window doesn't count as missing.
     pub(super) missing: usize,
     /// Earliest decode word matched to any expected word (one-to-one or spelling).
     pub(super) first_said: Option<usize>,
@@ -464,11 +464,9 @@ impl Spelling {
     }
 }
 
-/// `said_again[at]`: how many `waiting` words the decode says again, in
-/// order, from word `at` on. A decode word says one waiting word at most.
-/// The two have the same spoken text and overlap in audio. Past `through`,
-/// where the expected words end, their edges may drift apart. `spoken` and
-/// `said` are the spoken text of `waiting` and `decode`.
+/// Each entry counts ordered, one-to-one matches from that position in `decode`.
+/// Matching words must overlap in time unless the new word starts at or
+/// after `through`, where the timing can drift.
 fn said_again(
     waiting: &[Word],
     spoken: &[String],

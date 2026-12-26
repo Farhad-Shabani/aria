@@ -211,9 +211,8 @@ pub trait TextDelivery: Send + Sync + 'static {
         Ok(())
     }
 
-    /// Types the closing space: "open src" streamed before `notes` →
-    /// `open src notes`. Refuses unless the caret sits right after the typed
-    /// text with nothing selected. Marked text takes it without that check.
+    /// A closing space requires a bare caret immediately after the typed text.
+    /// Extending active marked text skips that check.
     fn deliver_closing_space(
         &self,
         prepared: &Self::Prepared,

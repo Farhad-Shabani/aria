@@ -150,8 +150,8 @@ impl Engine {
             };
             let retained_from = operation.retained_from().min(decoded_to);
             recording.release_before(retained_from);
-            // A measured segment can claim the entire transcript before its
-            // inferred tail arrives. Check that tail before sending the claim.
+            // A pending segment may still require speaker checks the client
+            // can't perform. Don't send the full transcript before it arrives.
             let hold_claim = timing == GroupedTiming::Unsupported
                 && completed.is_some()
                 && operation.has_pending_words();

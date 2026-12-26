@@ -2160,7 +2160,6 @@ fn a_discarded_prefix_ending_past_skipped_does_not_block_earlier_waiting_words()
 
 type SpokenWord = (&'static str, f32, f32);
 
-/// Words of 200 ms each, from `from` seconds on.
 fn spoken_from(from: f32, words: &[&'static str]) -> Vec<SpokenWord> {
     words
         .iter()
@@ -2179,8 +2178,6 @@ fn before_revision(out: &[SpokenWord], before: &[SpokenWord]) -> Agreement {
     agreement
 }
 
-/// What goes out once `out` was delivered, `before` was heard once, and each
-/// of `after` in turn, then the stream ends.
 fn typed_after(out: &[SpokenWord], before: &[SpokenWord], after: &[&[SpokenWord]]) -> String {
     let mut agreement = before_revision(out, before);
     let mut typed: Vec<String> = after
@@ -3342,8 +3339,7 @@ fn a_filename_joined_after_a_word_timed_late_keeps_its_suffix(
 
     assert_eq!(typed_after(&out, &before, &[&late]), "hyphen old now");
 }
-/// What is typed once `out` went out, `before` was heard, and each of `after`
-/// in turn.
+
 fn corrected_after(
     out: &[(&str, f32, f32)],
     before: &[(&str, f32, f32)],

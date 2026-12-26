@@ -225,8 +225,7 @@ fn shown_caret(
     confirm: impl FnOnce() -> Option<bool>,
 ) -> ShownCaret {
     let hidden = classes.iter().any(|class| class == TERMINAL_INPUT_CLASS);
-    // A screen highlight and unfinished input-method text can report the
-    // same range. Only an editor that can replace it gets a choice to bind.
+    // A screen highlight and unfinished marked text can report the same range.
     if selection.len > 0 && (hidden || range_writable() != Ok(true) || text_writable() != Ok(true))
     {
         return ShownCaret::Blocked;

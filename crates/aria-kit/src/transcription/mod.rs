@@ -1295,8 +1295,7 @@ pub struct TranscriptSegment {
     /// Where each word of `text` sits, in order, when every word was timed.
     /// Cleared whenever the text is rewritten.
     word_spans: Option<Box<[std::ops::Range<u64>]>>,
-    // After a rewrite the indices no longer align, but every source still
-    // has to pass admission before the rewritten segment can go out.
+    // A rewrite can invalidate word indices. Every source still needs a speaker check.
     inferred_sources: Box<[(usize, std::ops::Range<u64>)]>,
     boundary_before: HeardBoundary,
     dropped_words: DroppedWords,
@@ -1364,7 +1363,7 @@ impl TranscriptSegment {
         self.span.clone()
     }
 
-    /// Where each word sits, in order, when the recognizer timed each separately.
+    /// Audio spans in word order. Returns `None` if any timing was inferred.
     pub fn word_spans(&self) -> Option<&[std::ops::Range<u64>]> {
         if self.has_inferred_sources() {
             None
@@ -3092,8 +3091,7 @@ impl TranscriptSegment {
             let (first, word) = words.next()?;
             let mut last = word;
             let mut end = first + 1;
-            // Without individual timings no two words are known to be on
-            // the same side of the cut.
+            // Without timestamps, even adjacent words can straddle the cut.
             if let Some(mut left) = timings.next() {
                 while let Some(right) = timings.next_if(|right| !separates(left, right)) {
                     last = words.next()?.1;

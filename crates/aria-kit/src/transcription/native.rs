@@ -175,7 +175,7 @@ impl NativeState {
             return numbered(words, self.fed);
         }
         let groups = words.chunk_by(|left, right| {
-            // Emission bounds an untimed word from above, never from below.
+            // An untimed word may start long before the recognizer emits it.
             let from = if left.timed && right.timed {
                 left.window.start.min(right.window.start)
             } else {

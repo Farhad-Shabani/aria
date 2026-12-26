@@ -34,9 +34,6 @@ pub(super) fn split_extension(decoded: &mut Decoded, delivered: &[Word], cut: u6
     }
 }
 
-/// Splits a word of `decoded` that says delivered words and waiting ones
-/// together, as `inbox-route` after "inbox dash" went out. What it says past
-/// them becomes a word of its own.
 pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &[Word]) -> bool {
     if waiting.is_empty()
         && !delivered.last().is_some_and(Word::holds_digit_or_symbol)
@@ -52,8 +49,7 @@ pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &
         .iter()
         .chain(waiting)
         .collect();
-    // A decode often closes on a period where its window ends. It ends no
-    // sentence once a word joins across it.
+    // A period can mark the end of the audio window, not the sentence.
     let texts: Vec<&str> = run
         .iter()
         .enumerate()
@@ -82,7 +78,6 @@ pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &
             return None;
         }
         (1..=unsaid.max(1)).find_map(|out| {
-            // The decode already said the delivered word before this one.
             let is_said = out > unsaid;
             if is_closed && is_said {
                 return None;
@@ -111,9 +106,8 @@ pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &
                         (out..=run.len() - from).rev().find_map(|count| {
                             let rest = merged_parts.rest_after(&parts[from..from + count])?;
                             let opened = &merged.text[..merged.text.len() - rest.len()];
-                            // Typed words alone may only have been revised, as
-                            // "double" to `double-dash`, unless they end on a
-                            // symbol the word goes on from.
+                            // `double-dash` could just revise "double". A typed
+                            // separator or a waiting word supports a new suffix.
                             let is_new = count > out || !opened.ends_with(char::is_alphanumeric);
                             let suffix = rest.strip_prefix('.').unwrap_or(rest);
                             (is_new && suffix.starts_with(char::is_alphanumeric))
@@ -149,9 +143,6 @@ pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &
     false
 }
 
-/// Splits a word that spells letters, as `R-I-N-A`, where some were already
-/// heard apart. A recognizer writes them apart in one decode and hyphenated
-/// in the next.
 pub(super) fn split_spelled_letters(decoded: &mut Decoded, delivered: &[Word], waiting: &[Word]) {
     let mut at = 0;
     while at < decoded.words().len() {
@@ -188,8 +179,8 @@ fn include_source(source: &mut std::ops::Range<u64>, span: &std::ops::Range<u64>
     source.end = source.end.max(span.end);
 }
 
-// Match the same edge from the inside out. A letter that can move into
-// the gap while preserving the order has no unique measurement.
+// If a letter can move into the gap without changing the order,
+// its timing is ambiguous.
 fn fixed_edges<'a, I>(run: I, len: usize, prefix: usize, suffix: usize) -> (usize, usize)
 where
     I: DoubleEndedIterator<Item = &'a str> + Clone,
@@ -325,7 +316,7 @@ fn spelled_letters(word: &mut Word, delivered: &[Word], waiting: &[Word]) -> Opt
     {
         return None;
     }
-    // A gap places a letter in the text. Only the whole token bounds its speaker.
+    // The gap locates the letter in the text. Check the speaker over the whole token.
     if changed != 0 {
         let start = words
             .last()
@@ -377,8 +368,7 @@ pub(super) fn split_straddling(decoded: &mut Decoded, agreement: &Agreement) -> 
         let unsaid = unsaid_of(covered, &words[..at], word, delivered);
         // Its edges drift, so it may say a word it only touches.
         let touched = &delivered[delivered.len() - word.trailing_touched(delivered)..];
-        // A word that says only what one side holds has its timing run
-        // long into the other.
+        // A timestamp can cross the boundary even when the word doesn't.
         let only_runs_long = word.says_same(last)
             || next.is_some_and(|next| word.says_same(next))
             || agreement.repeats_number(word)
@@ -439,8 +429,7 @@ fn suffix_of<'a>(joined: &'a Word, typed: &[Word], next: Option<&Word>) -> Optio
                 .all(|s| s.chars().all(char::is_alphabetic) && !s.is_empty()))
         .then_some(rest);
     }
-    // Only spoken words can continue as spoken digits. A written prefix
-    // needs an attached suffix, which a separate word cannot express.
+    // A suffix must stay attached to a written number or symbol.
     if typed.iter().any(Word::holds_digit_or_symbol) {
         return None;
     }
@@ -464,8 +453,6 @@ fn unsaid_of<'a>(count: usize, before: &[Word], word: &Word, heard: &'a [Word]) 
     &heard[heard.len() - count..]
 }
 
-/// Whether the last of `decode` says `words` and nothing else, written with
-/// other hyphens and spaces or as a number.
 fn says_all_of(decode: &[Word], words: &[Word]) -> bool {
     let Some(last) = decode.last() else {
         return false;

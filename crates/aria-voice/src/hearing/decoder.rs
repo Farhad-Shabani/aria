@@ -141,8 +141,8 @@ fn decode<T: Recognizer>(
         operation.set_speech_map(speech);
         match next_heard_update_within(operation, recording, previews, horizon)? {
             Some(Pulled::Update(update)) => {
-                // Agreement can run ahead by a frame and a delegated stream
-                // has no horizon. A release needs every gap in its source.
+                // Recognition can outpace pause detection. Publishing too soon
+                // can hide a pause inside the segment.
                 let end = operation.decoded_to();
                 if board.pause.is_some()
                     && scored < end
