@@ -15,6 +15,9 @@ use crate::audio::{CANONICAL_SAMPLE_RATE, canonical_samples};
 
 /// No bars were fitted on less speech than this.
 pub(super) const LEAST_READ_SAMPLES: usize = canonical_samples(Duration::from_millis(500)) as usize;
+const CLEAR_OTHER_MIN_SAMPLES: usize = canonical_samples(Duration::from_secs(1)) as usize;
+// Margin below the doubt bar so borderline scores stay pending while open.
+const CLEAR_OTHER_MARGIN: f32 = 0.05;
 
 /// How a check's score reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +86,14 @@ pub(super) fn read(similarity: f32, scored: usize) -> Reading {
     }
 }
 
+pub(super) fn is_clearly_other(similarity: f32, scored: usize) -> bool {
+    if scored < CLEAR_OTHER_MIN_SAMPLES {
+        return false;
+    }
+    let (_, doubt) = bars(scored as f32 / CANONICAL_SAMPLE_RATE as f32);
+    similarity < doubt - CLEAR_OTHER_MARGIN
+}
+
 fn bars(seconds: f32) -> (f32, f32) {
     for pair in FITTED.windows(2) {
         let (before, after) = (&pair[0], &pair[1]);
@@ -129,5 +140,14 @@ mod tests {
     fn a_length_between_rows_reads_by_bars_between_theirs() {
         assert_eq!(read(0.367, samples(1.25)), Reading::Pending);
         assert_eq!(read(0.369, samples(1.25)), Reading::Owner);
+    }
+
+    #[test]
+    fn clearly_other_needs_one_second_and_margin_below_doubt() {
+        assert!(!is_clearly_other(0.0, samples(0.9)));
+        assert!(!is_clearly_other(0.20, samples(1.0)));
+        assert!(is_clearly_other(0.18, samples(1.0)));
+        assert!(!is_clearly_other(0.31, samples(1.5)));
+        assert!(is_clearly_other(0.29, samples(1.5)));
     }
 }

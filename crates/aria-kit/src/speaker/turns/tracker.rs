@@ -5,7 +5,7 @@ use super::{Embedding, Judgment, LabeledTurn, SpeakerTracker, Timeline, Turn};
 use crate::audio::canonical_samples;
 use crate::primitives::error_chain;
 use crate::segmentation::{Activity, ChunkShape, SegmentationError, Segmenter};
-use crate::speaker::changes::{Continuity, Evidence};
+use crate::speaker::changes::{Continuity, Evidence, Handoff};
 use crate::speaker::{Diarizer, Embedder, Label, Role, SpeakerName};
 use crate::voice_activity::{LEAD_IN_FRAMES, Progress, SpeechMap};
 
@@ -13,7 +13,7 @@ mod reading;
 #[cfg(test)]
 mod tests;
 
-use reading::{LEAST_READ_SAMPLES, Reading, read};
+use reading::{LEAST_READ_SAMPLES, Reading, is_clearly_other, read};
 
 /// How much new audio a turn takes before its voice is checked again.
 const CHECK_EVERY_SAMPLES: usize = canonical_samples(Duration::from_millis(500)) as usize;
@@ -31,6 +31,7 @@ const TURN_GAP_SAMPLES: usize = canonical_samples(crate::voice_activity::UTTERAN
 /// stable as the owner's. Measured on two live voices: a 1.5 s window
 /// ending in 0.4 s of another voice scored 0.46–0.47, in 0.5 s 0.43–0.44.
 const STABLE_THRESHOLD: f32 = 0.45;
+const OVERLAP_HANDOFF_SAMPLES: u64 = canonical_samples(Duration::from_millis(250));
 
 /// Cuts one recording into turns and judges each one. The diarizer scores
 /// whose voice a window is. The segmenter, when there is one, checks a
@@ -227,6 +228,7 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
         self.lead_in.clear();
         self.open = None;
         self.timeline.open = false;
+        self.timeline.open_doubted = false;
         self.timeline.reached = at;
         self.timeline.stable_to = at;
         if let Some(continuity) = &mut self.continuity {
@@ -337,15 +339,30 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
         };
     }
 
-    /// A window that scores this clearly as the owner's holds at most its
-    /// newest check of another voice, so the audio before that is stable.
-    fn advance_stable_to_check(&mut self, silence: usize, score: Option<f32>) {
+    fn advance_stable_to_check(
+        &mut self,
+        silence: usize,
+        score: Option<f32>,
+        hold_at: Option<u64>,
+    ) {
         if score.is_some_and(|score| score >= STABLE_THRESHOLD) {
-            let checked_to = self
-                .position()
-                .saturating_sub((silence + CHECK_EVERY_SAMPLES) as u64);
+            let voiced_end = self.position().saturating_sub(silence as u64);
+            let mut checked_to = voiced_end.saturating_sub(CHECK_EVERY_SAMPLES as u64);
+            if let Some(at) = hold_at {
+                checked_to = checked_to.min(at);
+            }
             self.timeline.stable_to = self.timeline.stable_to.max(checked_to);
         }
+    }
+
+    fn earliest_unverified_pause(&self, silence: usize) -> Option<u64> {
+        let voiced_end = self.position().saturating_sub(silence as u64);
+        self.scored
+            .pauses
+            .iter()
+            .filter(|pause| voiced_end.saturating_sub(pause.end) < LEAST_READ_SAMPLES as u64)
+            .map(|pause| pause.start)
+            .min()
     }
 
     /// Opens a turn a few frames before the frame that called it speech, as
@@ -377,6 +394,7 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
                 .saturating_sub(self.frame_samples as u64),
         });
         self.timeline.open = true;
+        self.timeline.open_doubted = false;
     }
 
     /// `silence` is how much of the turn's end is the silence that closed
@@ -394,6 +412,9 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
         }
         self.settle_unverified();
         self.timeline.open = self.open.is_some();
+        if !self.timeline.open {
+            self.timeline.open_doubted = false;
+        }
     }
 
     /// A turn that closed too short to judge by its voice is another voice's
@@ -473,31 +494,39 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
             return;
         };
         let spoken = spoken(&open.audio, silence);
+        let spoken_len = spoken.len();
         let input_end = self
             .position()
             .saturating_sub(silence.min(open.audio.len()) as u64);
-        let input = input_end.saturating_sub(spoken.len() as u64)..input_end;
+        let input = input_end.saturating_sub(spoken_len as u64)..input_end;
         let voice = score(self.diarizer, &mut self.timeline, spoken);
         let score = voice.as_ref().and_then(|voice| voice.owner);
         let matched_guest = voice
             .as_ref()
             .is_some_and(|voice| voice.matched_role == Some(Role::Guest));
-        let reading = score.map(|score| read(score, spoken.len()));
+        let reading = score.map(|score| read(score, spoken_len));
         let passed = reading == Some(Reading::Owner);
         let open = self.open.as_mut().expect("the checked turn is open");
         // An earlier check heard another voice in this turn, so a passing one
         // means the owner began partway through it.
-        let owner_began = passed && open.doubted;
+        let was_doubted = open.doubted;
+        let owner_began = passed && was_doubted;
         // Once doubted, the anchor stays on the voice that raised the doubt.
-        // A later window can reach into the owner's speech.
-        if voice.is_some() && !input.is_empty() && !open.doubted {
+        // A doubted split starts unanchored, so its first non-passing check sets the anchor.
+        if voice.is_some()
+            && !input.is_empty()
+            && (!was_doubted || (!passed && open.anchor.is_none()))
+        {
             open.anchor = Some(input.clone());
         }
         open.scored |= score.is_some();
         open.doubted |= matched_guest
             || reading == Some(Reading::Other)
             || score.is_some_and(|score| !score.is_finite());
-        let verdict = open.verdict(length, closing, self.diarizer.owners());
+        let owners = self.diarizer.owners();
+        let verdict = open.verdict(length, closing, owners);
+        let live_other =
+            owners > 0 && (matched_guest || score.is_some_and(|s| is_clearly_other(s, spoken_len)));
         if let Some(voice) = voice {
             let heard = self.assign_label(input, &voice);
             self.label_turn(&voice.embedding, heard);
@@ -515,23 +544,37 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
                 turn.judgment = judgment;
             }
         }
+        let still_pending = turn.judgment == Judgment::Pending;
+        self.timeline.open_doubted = still_pending && live_other;
         log_check(turn, score, length);
-        if owner_began {
+        if owner_began || (still_pending && was_doubted && !closing) {
             let doubted = self.timeline.turns.len() - 1;
-            self.propose_owner_start(silence);
-            // A split the segmenter could not verify leaves the doubted part
-            // behind the owner's proposed start.
-            if doubted + 1 < self.timeline.turns.len()
-                && self.timeline.turns[doubted].judgment == Judgment::Pending
-            {
-                self.timeline.turns[doubted].judgment = Judgment::Other;
+            let proposed = if owner_began {
+                self.propose_owner_start(silence);
+                true
+            } else if let Some((from, similarity)) = self.owner_since_a_pause(silence) {
+                // Recover an owner who started after a pause before the whole turn passes.
+                self.propose_owner(from, silence, Some(similarity));
+                true
+            } else {
+                false
+            };
+            if proposed {
+                // A split the segmenter could not verify leaves the doubted part
+                // behind the owner's proposed start.
+                if doubted + 1 < self.timeline.turns.len()
+                    && self.timeline.turns[doubted].judgment == Judgment::Pending
+                {
+                    self.timeline.turns[doubted].judgment = Judgment::Other;
+                }
+                return;
             }
-            return;
         }
         // The bar was measured on windows this long; a longer one dilutes
         // another voice at its end.
         if length <= RECENT_SAMPLES {
-            self.advance_stable_to_check(silence, score);
+            let hold_at = self.earliest_unverified_pause(silence);
+            self.advance_stable_to_check(silence, score, hold_at);
         }
     }
 
@@ -562,7 +605,7 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
             "speaker change watch"
         );
         let at = window.start;
-        let heard = self.assign_label(window, &voice);
+        let heard = self.assign_label(window.clone(), &voice);
         let label_changed = self
             .timeline
             .labels
@@ -572,34 +615,81 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
             self.split_label(at, heard.clone());
         }
         self.label_turn(&voice.embedding, heard);
+        let mut hold_before = None;
         match judged {
-            Judgment::Owner
-                if can_split
-                    && similarity
-                        .is_some_and(|score| read(score, recent_len) == Reading::Other) =>
-            {
-                // Not before audio an earlier check heard as the owner's.
+            Judgment::Owner if can_split => {
+                let recent_other =
+                    similarity.is_some_and(|score| read(score, recent_len) == Reading::Other);
                 let unstable = self
                     .position()
                     .saturating_sub(silence as u64)
                     .saturating_sub(self.timeline.stable_to);
-                let changed = recent_len.min(unstable as usize);
-                self.split(voiced_len - changed, Judgment::Pending, similarity, true);
-                return;
+                let recent_split = voiced_len - recent_len.min(unstable as usize);
+                let pause_check = self.check_pauses(silence);
+                let pause_cut = match pause_check {
+                    PauseCheck::Other(cut) => Some(cut),
+                    PauseCheck::Unverified(at) => {
+                        hold_before = Some(at);
+                        None
+                    }
+                    PauseCheck::Clear => None,
+                };
+                if pause_cut.is_some() || recent_other {
+                    let handoff = self.owner_overlap(&window);
+                    if matches!(handoff, Some(Handoff::Continuing)) || self.timeline.is_broken() {
+                        return;
+                    }
+                    let turns_before = self.timeline.turns.len();
+                    let (split_score, live_other, post_label) = match pause_cut {
+                        Some(ref cut) => (cut.score, cut.live_other, cut.label.clone()),
+                        None => (similarity, false, None),
+                    };
+                    match handoff {
+                        Some(Handoff::EndedAt(end_pos)) => {
+                            self.split_at(end_pos, Judgment::Pending, split_score, true);
+                        }
+                        _ => {
+                            let at = match &pause_cut {
+                                Some(cut) if recent_other => cut.split_at.min(recent_split),
+                                Some(cut) => cut.split_at,
+                                None => recent_split,
+                            };
+                            self.split(at, Judgment::Pending, split_score, true);
+                        }
+                    }
+                    if (handoff.is_some() || pause_cut.is_some())
+                        && self.timeline.turns.len() > turns_before
+                    {
+                        self.timeline.open_doubted = live_other;
+                        self.split_cut_in_label(post_label);
+                    }
+                    return;
+                }
             }
-            Judgment::Other
-                if can_split
-                    && similarity
-                        .is_some_and(|score| read(score, recent_len) == Reading::Owner) =>
-            {
-                if self.propose_owner_start(silence) {
+            Judgment::Other if can_split => {
+                let rose =
+                    similarity.is_some_and(|score| read(score, recent_len) == Reading::Owner);
+                if rose {
+                    if self.propose_owner_start(silence) {
+                        return;
+                    }
+                } else if let Some((from, post_score)) = self.owner_since_a_pause(silence) {
+                    self.propose_owner(from, silence, Some(post_score));
                     return;
                 }
             }
             Judgment::Pending | Judgment::Unverified | Judgment::Owner | Judgment::Other => {}
         }
-        if can_split && judged == Judgment::Owner {
-            self.advance_stable_to_check(silence, similarity);
+        if judged == Judgment::Owner {
+            if hold_before.is_none()
+                && similarity.is_some_and(|score| score >= STABLE_THRESHOLD)
+                && let Some(open) = self.open.as_mut()
+            {
+                open.anchor = Some(window);
+            }
+            if can_split {
+                self.advance_stable_to_check(silence, similarity, hold_before);
+            }
         }
     }
 
@@ -646,7 +736,7 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
             self.apply_change(judgment, range, voice);
         } else if !self.timeline.is_broken() {
             let anchor = self.open.as_ref().and_then(|open| open.anchor.clone());
-            self.split_at(candidate.start, Judgment::Pending, None);
+            self.split_at(candidate.start, Judgment::Pending, None, false);
             let from = self
                 .timeline
                 .turns
@@ -760,6 +850,7 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
     }
 
     fn apply_change(&mut self, judgment: Judgment, range: Range<u64>, voice: Scored) {
+        self.timeline.open_doubted = false;
         if judgment == Judgment::Owner {
             // Evidence from the pending turn's start judges all of it: none of
             // its audio has been let out, so nothing stable is revised.
@@ -778,12 +869,15 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
             if replace {
                 if let Some(open) = self.open.as_mut() {
                     open.proposed = None;
-                    open.anchor = None;
+                    open.anchor = Some(range.clone());
                     open.scored = true;
                     open.doubted = false;
                 }
             } else {
-                self.split_at(range.start, judgment, voice.owner);
+                self.split_at(range.start, judgment, voice.owner, false);
+                if let Some(open) = self.open.as_mut() {
+                    open.anchor = Some(range.clone());
+                }
             }
             let at = self
                 .timeline
@@ -802,7 +896,20 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
         }
     }
 
-    fn split_at(&mut self, at: u64, judgment: Judgment, similarity: Option<f32>) {
+    fn owner_overlap(&mut self, window: &Range<u64>) -> Option<Handoff> {
+        let anchor = self.open.as_ref()?.anchor.clone()?;
+        let continuity = self.continuity.as_mut()?;
+        match continuity.overlap(&anchor, window, OVERLAP_HANDOFF_SAMPLES) {
+            Ok(overlap) => overlap,
+            Err(error) => {
+                tracing::warn!(error = %error_chain(&error), "voice continuity could not check overlap");
+                self.timeline.break_off();
+                None
+            }
+        }
+    }
+
+    fn split_at(&mut self, at: u64, judgment: Judgment, similarity: Option<f32>, doubted: bool) {
         let Some(open) = self.open.as_ref() else {
             return;
         };
@@ -810,7 +917,7 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
         let from = at
             .saturating_sub(retained_from)
             .min(open.audio.len() as u64) as usize;
-        self.split(from, judgment, similarity, false);
+        self.split(from, judgment, similarity, doubted);
     }
 
     /// Who the audio over `span` sounds like: an enrolled voice, or, when
@@ -920,9 +1027,91 @@ impl<'a, E: Embedder, S: Segmenter> VoiceprintTracker<'a, E, S> {
         found
     }
 
+    fn split_cut_in_label(&mut self, post_label: Option<Label>) {
+        let Some(turn_start) = self.timeline.turns.last().map(|turn| turn.span.start) else {
+            return;
+        };
+        if self
+            .timeline
+            .labels
+            .last()
+            .is_some_and(|label| label.span.start < turn_start && label.label != post_label)
+        {
+            self.split_label(turn_start, post_label);
+        }
+    }
+
+    fn check_pauses(&mut self, silence: usize) -> PauseCheck {
+        let position = self.position();
+        let Some(open) = self.open.as_ref() else {
+            return PauseCheck::Clear;
+        };
+        let voiced = spoken(&open.audio, silence);
+        let earliest = voiced.len().saturating_sub(RECENT_SAMPLES);
+        let mut found: Option<PauseCut> = None;
+        let mut unverified: Option<u64> = None;
+        for pause in self.scored.pauses.clone() {
+            let behind_end =
+                usize::try_from(position.saturating_sub(pause.end)).unwrap_or(usize::MAX);
+            let Some(speech_start) = open
+                .audio
+                .len()
+                .checked_sub(behind_end)
+                .filter(|index| *index >= earliest)
+            else {
+                break;
+            };
+            let post_len = voiced.len().saturating_sub(speech_start);
+            if post_len < LEAST_READ_SAMPLES {
+                unverified = Some(pause.start);
+                continue;
+            }
+            let Some(voice) = score(self.diarizer, &mut self.timeline, &voiced[speech_start..])
+            else {
+                if found.is_some() {
+                    break;
+                }
+                unverified = Some(pause.start);
+                continue;
+            };
+            let matched_guest = voice.matched_role == Some(Role::Guest);
+            let reading = voice.owner.map(|s| read(s, post_len));
+            if matched_guest || reading == Some(Reading::Other) {
+                let behind_start =
+                    usize::try_from(position.saturating_sub(pause.start)).unwrap_or(usize::MAX);
+                let split_at = open.audio.len().saturating_sub(behind_start);
+                let live_other = self.diarizer.owners() > 0
+                    && (matched_guest
+                        || voice.owner.is_some_and(|s| is_clearly_other(s, post_len)));
+                let label = voice.name.filter(|_| matched_guest).map(Label::Enrolled);
+                found = Some(PauseCut {
+                    split_at,
+                    score: voice.owner,
+                    live_other,
+                    label,
+                });
+            } else if reading == Some(Reading::Owner) {
+                break;
+            } else {
+                if found.is_some() {
+                    break;
+                }
+                unverified = Some(pause.start);
+            }
+        }
+        if let Some(cut) = found {
+            PauseCheck::Other(cut)
+        } else if let Some(at) = unverified {
+            PauseCheck::Unverified(at)
+        } else {
+            PauseCheck::Clear
+        }
+    }
+
     /// Ends the open turn at `from`, an index into its audio, and opens a
     /// new turn there. `doubted` when `score` read as another voice.
     fn split(&mut self, from: usize, judgment: Judgment, score: Option<f32>, doubted: bool) {
+        self.timeline.open_doubted = false;
         let end = self.position();
         let Some(open) = self.open.as_mut() else {
             return;
@@ -964,6 +1153,19 @@ fn spoken(audio: &[f32], silence: usize) -> &[f32] {
 /// The last `samples` of `audio`, or all of it when shorter.
 fn tail(audio: &[f32], samples: usize) -> &[f32] {
     &audio[audio.len().saturating_sub(samples)..]
+}
+
+struct PauseCut {
+    split_at: usize,
+    score: Option<f32>,
+    live_other: bool,
+    label: Option<Label>,
+}
+
+enum PauseCheck {
+    Other(PauseCut),
+    Unverified(u64),
+    Clear,
 }
 
 struct Scored {

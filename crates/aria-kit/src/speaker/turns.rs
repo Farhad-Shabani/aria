@@ -99,6 +99,7 @@ pub struct Timeline {
     reached: u64,
     /// Whether the last turn is still open.
     open: bool,
+    open_doubted: bool,
     stable_to: u64,
     progress: Progress,
 }
@@ -279,6 +280,7 @@ impl Timeline {
             .last()
             .and_then(|turn| turn.label.as_ref()?.enrolled().cloned());
         Some(match turn.judgment {
+            Judgment::Pending if self.open_doubted => Speaker::Other(name),
             Judgment::Pending => Speaker::Pending(name),
             Judgment::Unverified => Speaker::Unverified,
             Judgment::Owner => Speaker::Owner(name),
