@@ -1370,14 +1370,6 @@ enum Placement {
     ByTiming(usize),
 }
 
-impl Placement {
-    fn first_new(&self) -> usize {
-        match self {
-            Self::ByText { first_new, .. } | Self::ByTiming(first_new) => *first_new,
-        }
-    }
-}
-
 struct UntimedLookback;
 
 #[derive(Default)]
@@ -1705,29 +1697,31 @@ impl Agreement {
         let Some(placement) = self.placement(current.words()) else {
             return (None, Standing::Ignored);
         };
-        let first_new = placement.first_new();
-        if matches!(placement, Placement::ByText { .. }) {
-            self.split_compound(&mut current, first_new);
-        }
+        let first_new = match placement {
+            Placement::ByText { first_new, .. } => {
+                self.split_compound(&mut current, first_new);
+                first_new
+            }
+            Placement::ByTiming(first_new) => first_new,
+        };
         let words = current.words();
+        let said = &words[first_new..];
         if let Some(conflict) = self.conflict()
-            && (restored
-                || !words[first_new..].iter().any(|word| {
-                    word.span.as_ref().is_some_and(|span| {
-                        span.start < conflict.disputed.end && conflict.disputed.start < span.end
-                    })
-                }))
+            && !said.iter().any(|word| {
+                word.span.as_ref().is_some_and(|span| {
+                    span.start < conflict.disputed.end && conflict.disputed.start < span.end
+                })
+            })
         {
             return (None, Standing::Ignored);
         }
-        if self.dropped_window(words, first_new)
+        let shared = lcp(self.waiting(), said);
+        if self.dropped_window(words, first_new, shared)
             && !self
                 .dropped
                 .as_deref()
                 .is_some_and(|last| last.len() == words.len() && lcp(last, words) == words.len())
         {
-            let said = &words[first_new..];
-            let shared = lcp(self.waiting(), said);
             // An omission elsewhere cannot undo a correction on this word's audio.
             if self.conflict().is_none()
                 && let Some((old, new)) = self.waiting().get(shared).zip(said.get(shared))
@@ -1767,15 +1761,14 @@ impl Agreement {
             }
         };
         let skipped = if words.iter().all(|word| word.span.is_some()) {
-            find_skipped(self.delivered.through(), &words[first_new..])
+            find_skipped(self.delivered.through(), said)
         } else {
             None
         };
-        let new = &words[first_new..];
         let shared = if restored || self.conflict().is_some() {
             0
         } else {
-            lcp(self.waiting(), new)
+            shared
         };
         let matched = first_new + shared;
         let agreed = first_new + self.confirmation.observe(shared);
@@ -2082,11 +2075,11 @@ impl Agreement {
         }
     }
 
-    fn dropped_window(&self, current: &[Word], first_new: usize) -> bool {
+    fn dropped_window(&self, current: &[Word], first_new: usize, shared: usize) -> bool {
         let candidate = self.candidate.words();
         let waiting = self.waiting();
         let said = &current[first_new..];
-        if candidate.is_empty() || !waiting.is_empty() && lcp(waiting, said) == waiting.len() {
+        if candidate.is_empty() || !waiting.is_empty() && shared == waiting.len() {
             return false;
         }
         if waiting.is_empty() {
@@ -2411,14 +2404,6 @@ impl Word {
         }
     }
 
-    fn with_text(&self, text: &str) -> Self {
-        Self {
-            text: text.to_owned(),
-            span: self.span.clone(),
-            inferred_from: self.inferred_from.clone(),
-        }
-    }
-
     fn middle(&self) -> Option<u64> {
         let span = self.span.as_ref()?;
         Some(span.start + (span.end - span.start) / 2)
@@ -2601,10 +2586,15 @@ fn lcp(previous: &[Word], current: &[Word]) -> usize {
 }
 
 fn says_same(left: &str, right: &str) -> bool {
-    left.trim_end_matches(MARKS)
+    if left
+        .trim_end_matches(MARKS)
         .eq_ignore_ascii_case(right.trim_end_matches(MARKS))
-        || SpokenParts::of(left).said_by(&SpokenParts::of(right))
-        || SpokenParts::of(right).said_by(&SpokenParts::of(left))
+    {
+        return true;
+    }
+    let left = SpokenParts::of(left);
+    let right = SpokenParts::of(right);
+    left.said_by(&right) || right.said_by(&left)
 }
 
 /// [`pieces_said`]. `None` without timings, since "in" after `check-in` may be
@@ -2658,7 +2648,7 @@ fn pieces_said<'a>(joined: &str, mut words: impl Iterator<Item = &'a str>) -> Op
         said = Some(word);
         count += 1;
     }
-    (count > 1).then_some(count)
+    Some(count)
 }
 
 /// How many opening words of `words` say `delivered`. Each word says one

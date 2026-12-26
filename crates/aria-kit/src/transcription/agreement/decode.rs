@@ -34,13 +34,6 @@ pub(super) fn split_extension(decoded: &mut Decoded, delivered: &[Word], cut: u6
     }
 }
 
-/// Whether what is left of a joined word reads as a word, as `rs` or `.rs`.
-fn opens_a_word(rest: &str) -> bool {
-    rest.strip_prefix('.')
-        .unwrap_or(rest)
-        .starts_with(char::is_alphanumeric)
-}
-
 /// Splits a word of `decoded` that says delivered words and waiting ones
 /// together, as `inbox-route` after "inbox dash" went out. What it says past
 /// them becomes a word of its own.
@@ -122,7 +115,9 @@ pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &
                             // "double" to `double-dash`, unless they end on a
                             // symbol the word goes on from.
                             let is_new = count > out || !opened.ends_with(char::is_alphanumeric);
-                            (is_new && opens_a_word(rest)).then_some((count, Some(rest)))
+                            let suffix = rest.strip_prefix('.').unwrap_or(rest);
+                            (is_new && suffix.starts_with(char::is_alphanumeric))
+                                .then_some((count, Some(rest)))
                         })
                     })?,
             };
@@ -173,8 +168,12 @@ pub(super) fn split_spelled_letters(decoded: &mut Decoded, delivered: &[Word], w
 }
 
 impl Word {
-    pub(super) fn with_text_from(&self, text: &str, joined: &Self) -> Self {
-        let mut word = self.with_text(text);
+    fn with_text_from(&self, text: &str, joined: &Self) -> Self {
+        let mut word = Self {
+            text: text.to_owned(),
+            span: self.span.clone(),
+            inferred_from: self.inferred_from.clone(),
+        };
         if let Some(source) = &mut word.inferred_from
             && let Some(span) = joined.inferred_from.as_ref().or(joined.span.as_ref())
         {
@@ -374,7 +373,8 @@ pub(super) fn split_straddling(decoded: &mut Decoded, agreement: &Agreement) -> 
         {
             return None;
         }
-        let unsaid = unsaid(&words[..at], word, delivered);
+        let covered = word.trailing_covered(delivered);
+        let unsaid = unsaid_of(covered, &words[..at], word, delivered);
         // Its edges drift, so it may say a word it only touches.
         let touched = &delivered[delivered.len() - word.trailing_touched(delivered)..];
         // A word that says only what one side holds has its timing run
@@ -450,13 +450,6 @@ fn suffix_of<'a>(joined: &'a Word, typed: &[Word], next: Option<&Word>) -> Optio
     )
 }
 
-/// The last `heard` words whose audio `word` covers and which `before`, the
-/// decode's words ahead of it, leaves unsaid.
-fn unsaid<'a>(before: &[Word], word: &Word, heard: &'a [Word]) -> &'a [Word] {
-    unsaid_of(word.trailing_covered(heard), before, word, heard)
-}
-
-/// [`unsaid`], for the last `count` of `heard`.
 fn unsaid_of<'a>(count: usize, before: &[Word], word: &Word, heard: &'a [Word]) -> &'a [Word] {
     if count == 0 {
         return &[];

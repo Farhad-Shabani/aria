@@ -1,4 +1,4 @@
-use super::{CARRIED_WORDS, HeardBoundary, Word, lcp, spoken_chars, without_closing_mark};
+use super::{CARRIED_WORDS, HeardBoundary, Word, spoken_chars, without_closing_mark};
 
 /// Delivered words a decode may hear again: carried words from before
 /// the cut followed by this buffer's own.
@@ -106,19 +106,8 @@ impl Delivered {
     /// worst.
     pub(super) fn retime(&mut self, retiming: &Retiming, words: &[Word]) {
         for &(delivered, said) in &retiming.pairs {
-            let (Some(was), Some(heard)) = (self.words.get(delivered..), words.get(said..)) else {
-                continue;
-            };
-            if lcp(was, heard) == 0 || heard[0].inferred_from.is_some() {
-                continue;
-            }
-            let Some(span) = &heard[0].span else {
-                continue;
-            };
-            self.words[delivered].span = Some(span.clone());
-            self.words[delivered].inferred_from = None;
-            if delivered + 1 == self.words.len() {
-                self.through = Some(span.end);
+            if let Some(word) = words.get(said) {
+                self.retime_word(delivered, word);
             }
         }
         if let Some(end) = retiming.last_end {
@@ -127,17 +116,22 @@ impl Delivered {
     }
 
     pub(super) fn retime_last(&mut self, word: &Word) {
-        let Some(last) = self.words.last_mut() else {
+        if let Some(last) = self.words.len().checked_sub(1) {
+            self.retime_word(last, word);
+        }
+    }
+
+    fn retime_word(&mut self, index: usize, heard: &Word) {
+        let (Some(word), Some(span)) = (self.words.get_mut(index), &heard.span) else {
             return;
         };
-        if lcp(std::slice::from_ref(last), std::slice::from_ref(word)) == 0 {
+        if heard.inferred_from.is_some() || !spoken_chars(&word.text).eq(spoken_chars(&heard.text))
+        {
             return;
         }
-        if let Some(span) = &word.span
-            && word.inferred_from.is_none()
-        {
-            last.span = Some(span.clone());
-            last.inferred_from = None;
+        word.span = Some(span.clone());
+        word.inferred_from = None;
+        if index + 1 == self.words.len() {
             self.through = Some(span.end);
         }
     }
