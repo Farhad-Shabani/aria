@@ -351,3 +351,13 @@ grep -qFx 'pipeline-short.jsonl accepted' regressed/verdicts.txt
 EXPECTED=measured bash "$script" "" revision long --report "$fixture/long-only"
 [[ -f long-only/candidate/long/pipeline-long.jsonl && -f long-only/candidate/long/pipeline-pause.jsonl ]] || exit 1
 [[ ! -d long-only/candidate/dictation && ! -d long-only/candidate/prose ]] || exit 1
+
+mkdir -p build/streaming-only/dictation
+cp build/accuracy/model-librispeech-small.jsonl build/accuracy/pipeline-librispeech-small.jsonl build/streaming-only/
+cp -R build/accuracy/short build/streaming-only/
+cp build/accuracy/dictation/*-streaming.jsonl build/streaming-only/dictation/
+if EXPECTED=original bash "$script" build/streaming-only revision small --report "$fixture/streaming-only" 2> errors; then
+    echo "accepted a saved baseline without complete dictation results" >&2
+    exit 1
+fi
+grep -q 'expected streaming and complete dictation results' errors
