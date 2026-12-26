@@ -77,9 +77,34 @@ enum Start {
     Over(Duration),
 }
 
+#[derive(Clone, Copy)]
+enum Gain {
+    Unity,
+    SelfDb(f32),
+    BelowOwnerDb(f32),
+}
+
+struct TurnSpec {
+    start: Start,
+    actor: Actor,
+    said: Said,
+    gain: Gain,
+}
+
+impl TurnSpec {
+    fn plain(start: Start, actor: Actor, said: Said) -> Self {
+        Self {
+            start,
+            actor,
+            said,
+            gain: Gain::Unity,
+        }
+    }
+}
+
 struct Scenario {
     name: &'static str,
-    turns: Vec<(Start, Actor, Said)>,
+    turns: Vec<TurnSpec>,
 }
 
 pub struct Request {
@@ -87,6 +112,7 @@ pub struct Request {
     pub librispeech: PathBuf,
     pub speaker_model: PathBuf,
     pub owners: usize,
+    pub stress: bool,
 }
 
 fn check_cancel(cancel: &CancelToken) -> Result<(), OwnVoiceError> {
@@ -281,7 +307,11 @@ pub fn write_corpus(
             similar: reader(similar, voices[2].1)?,
             enrollment_consistency: consistency,
         });
-        for scenario in scenarios() {
+        let mut suite = scenarios();
+        if request.stress {
+            suite.extend(stress_scenarios());
+        }
+        for scenario in suite {
             check_cancel(cancel)?;
             write_scenario(&scenario, &voices, &folder)?;
         }
@@ -497,7 +527,7 @@ fn write_scenario(
     let overlapping = scenario
         .turns
         .iter()
-        .any(|(start, _, _)| matches!(start, Start::Over(_)));
+        .any(|turn| matches!(turn.start, Start::Over(_)));
     if !overlapping {
         return write(folder, name, &mixed, placed, None);
     }
@@ -523,38 +553,51 @@ fn write_scenario(
 /// The scenario's audio and where each kept turn sits in it. A dropped
 /// turn's audio is left silent, so every layout of one script shares a clock.
 fn lay_out(
-    turns: &[(Start, Actor, Said)],
+    turns: &[TurnSpec],
     voices: &[(Actor, &Lines)],
     kept: impl Fn(Actor) -> bool,
 ) -> (Vec<f32>, Vec<Placed>) {
+    let owner_rms = voices
+        .iter()
+        .find(|(voice, _)| *voice == Actor::Owner)
+        .map_or(0.0, |(_, lines)| rms(&lines.long[0].samples));
     let mut audio: Vec<f32> = Vec::new();
     let mut placed = Vec::new();
     let mut latest_end = 0;
-    for &(start, actor, said) in turns {
+    for turn in turns {
         let lines = &voices
             .iter()
-            .find(|(voice, _)| *voice == actor)
+            .find(|(voice, _)| *voice == turn.actor)
             .expect("every actor has a voice")
             .1;
-        let utterance = match said {
+        let utterance = match turn.said {
             Said::Long(index) => &lines.long[index],
             Said::Short => &lines.short,
         };
-        let begin = match start {
+        let begin = match turn.start {
             Start::After(pause) => latest_end + canonical_samples(pause) as usize,
             Start::Over(overlap) => latest_end.saturating_sub(canonical_samples(overlap) as usize),
         };
         let end = begin + utterance.samples.len();
         audio.resize(audio.len().max(end), 0.0);
         latest_end = latest_end.max(end);
-        if !kept(actor) {
+        if !kept(turn.actor) {
             continue;
         }
+        let gain = match turn.gain {
+            Gain::Unity => 1.0,
+            Gain::SelfDb(db) => 10_f32.powf(db / 20.0),
+            Gain::BelowOwnerDb(db) => {
+                let target = owner_rms * 10_f32.powf(-db / 20.0);
+                let current = rms(&utterance.samples);
+                if current > 0.0 { target / current } else { 0.0 }
+            }
+        };
         for (sample, spoken) in audio[begin..end].iter_mut().zip(&utterance.samples) {
-            *sample += spoken;
+            *sample += spoken * gain;
         }
         placed.push(Placed {
-            owner: actor == Actor::Owner,
+            owner: turn.actor == Actor::Owner,
             text: utterance.text.clone(),
             start: seconds(begin),
             end: seconds(end),
@@ -562,6 +605,21 @@ fn lay_out(
     }
     audio.resize(latest_end + canonical_samples(TAIL) as usize, 0.0);
     (audio, placed)
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let power: f64 = samples
+        .iter()
+        .map(|&sample| {
+            let value = f64::from(sample);
+            value * value
+        })
+        .sum::<f64>()
+        / samples.len() as f64;
+    power.sqrt() as f32
 }
 
 fn write(
@@ -596,66 +654,109 @@ fn scenarios() -> Vec<Scenario> {
     use Said::{Long, Short};
     use Start::{After, Over};
     let ms = Duration::from_millis;
+    let plain = TurnSpec::plain;
     vec![
         Scenario {
             name: "owner_alone",
             turns: vec![
-                (After(LEAD_IN), Owner, Long(0)),
-                (After(ms(400)), Owner, Long(1)),
+                plain(After(LEAD_IN), Owner, Long(0)),
+                plain(After(ms(400)), Owner, Long(1)),
             ],
         },
         Scenario {
             name: "owner_short",
-            turns: vec![(After(LEAD_IN), Owner, Short)],
+            turns: vec![plain(After(LEAD_IN), Owner, Short)],
         },
         Scenario {
             name: "other_alone",
-            turns: vec![(After(LEAD_IN), Other, Long(0))],
+            turns: vec![plain(After(LEAD_IN), Other, Long(0))],
         },
         Scenario {
             name: "cut_in_paused",
             turns: vec![
-                (After(LEAD_IN), Owner, Long(0)),
-                (After(ms(1_000)), Other, Long(0)),
-                (After(ms(1_000)), Owner, Long(1)),
+                plain(After(LEAD_IN), Owner, Long(0)),
+                plain(After(ms(1_000)), Other, Long(0)),
+                plain(After(ms(1_000)), Owner, Long(1)),
             ],
         },
         Scenario {
             name: "cut_in_tight",
             turns: vec![
-                (After(LEAD_IN), Owner, Long(0)),
-                (After(ms(200)), Other, Long(0)),
-                (After(ms(200)), Owner, Long(1)),
+                plain(After(LEAD_IN), Owner, Long(0)),
+                plain(After(ms(200)), Other, Long(0)),
+                plain(After(ms(200)), Owner, Long(1)),
             ],
         },
         Scenario {
             name: "quick_reply",
             turns: vec![
-                (After(LEAD_IN), Owner, Long(0)),
-                (After(ms(300)), Other, Short),
-                (After(ms(300)), Owner, Long(1)),
+                plain(After(LEAD_IN), Owner, Long(0)),
+                plain(After(ms(300)), Other, Short),
+                plain(After(ms(300)), Owner, Long(1)),
             ],
         },
         Scenario {
             name: "other_first",
             turns: vec![
-                (After(LEAD_IN), Other, Long(0)),
-                (After(ms(300)), Owner, Long(0)),
+                plain(After(LEAD_IN), Other, Long(0)),
+                plain(After(ms(300)), Owner, Long(0)),
             ],
         },
         Scenario {
             name: "alike_cut_in",
             turns: vec![
-                (After(LEAD_IN), Owner, Long(0)),
-                (After(ms(300)), Similar, Long(0)),
-                (After(ms(300)), Owner, Long(1)),
+                plain(After(LEAD_IN), Owner, Long(0)),
+                plain(After(ms(300)), Similar, Long(0)),
+                plain(After(ms(300)), Owner, Long(1)),
             ],
         },
         Scenario {
             name: "overlap",
             turns: vec![
-                (After(LEAD_IN), Owner, Long(0)),
-                (Over(OVERLAP), Other, Long(0)),
+                plain(After(LEAD_IN), Owner, Long(0)),
+                plain(Over(OVERLAP), Other, Long(0)),
+            ],
+        },
+    ]
+}
+
+fn stress_scenarios() -> Vec<Scenario> {
+    use Actor::{Other, Owner};
+    use Said::{Long, Short};
+    use Start::{After, Over};
+    let ms = Duration::from_millis;
+    let with_gain = |start, actor, said, gain| TurnSpec {
+        start,
+        actor,
+        said,
+        gain,
+    };
+    vec![
+        Scenario {
+            name: "owner_soft",
+            turns: vec![
+                with_gain(After(LEAD_IN), Owner, Long(0), Gain::SelfDb(-15.0)),
+                with_gain(After(ms(400)), Owner, Long(1), Gain::SelfDb(-15.0)),
+            ],
+        },
+        Scenario {
+            name: "other_short",
+            turns: vec![TurnSpec::plain(After(LEAD_IN), Other, Short)],
+        },
+        Scenario {
+            name: "bg_voice_20db",
+            turns: vec![
+                with_gain(After(LEAD_IN), Other, Long(0), Gain::BelowOwnerDb(20.0)),
+                with_gain(Over(ms(2_000)), Owner, Long(0), Gain::Unity),
+                with_gain(Over(ms(1_500)), Other, Long(1), Gain::BelowOwnerDb(20.0)),
+            ],
+        },
+        Scenario {
+            name: "bg_voice_10db",
+            turns: vec![
+                with_gain(After(LEAD_IN), Other, Long(0), Gain::BelowOwnerDb(10.0)),
+                with_gain(Over(ms(2_000)), Owner, Long(0), Gain::Unity),
+                with_gain(Over(ms(1_500)), Other, Long(1), Gain::BelowOwnerDb(10.0)),
             ],
         },
     ]
@@ -763,12 +864,12 @@ mod tests {
     #[test]
     fn an_overlapping_turn_reaches_back_and_its_owner_layout_keeps_the_clock() {
         let turns = [
-            (
+            TurnSpec::plain(
                 Start::After(Duration::from_millis(500)),
                 Actor::Owner,
                 Said::Long(0),
             ),
-            (
+            TurnSpec::plain(
                 Start::Over(Duration::from_millis(250)),
                 Actor::Other,
                 Said::Short,
@@ -796,5 +897,24 @@ mod tests {
             owner_only[canonical_samples(Duration::from_millis(1_600)) as usize],
             0.0
         );
+    }
+
+    #[test]
+    fn below_owner_gain_matches_target_sir_relative_to_owner_rms() {
+        let mut voices = voices();
+        voices[0].1.long[0].samples = vec![0.4; 16_000];
+        voices[1].1.long[0].samples = vec![0.8; 16_000];
+        let refs: Vec<(Actor, &Lines)> = voices
+            .iter()
+            .map(|(actor, lines)| (*actor, lines))
+            .collect();
+        let turns = [TurnSpec {
+            start: Start::After(Duration::ZERO),
+            actor: Actor::Other,
+            said: Said::Long(0),
+            gain: Gain::BelowOwnerDb(20.0),
+        }];
+        let (mixed, _) = lay_out(&turns, &refs, |_| true);
+        assert!((mixed[0] - 0.04).abs() < 1e-5, "got {}", mixed[0]);
     }
 }

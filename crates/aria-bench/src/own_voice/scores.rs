@@ -55,6 +55,7 @@ struct Voice {
     id: u32,
     gender: Gender,
     profile: Vec<f32>,
+    openings: usize,
     /// By [`WINDOWS`], each window's embedding.
     windows: Vec<Vec<Vec<f32>>>,
 }
@@ -69,6 +70,7 @@ struct Bar {
 #[derive(Serialize)]
 struct WindowScores {
     seconds: f64,
+    attempted: usize,
     same: usize,
     different: usize,
     equal_error: Option<f64>,
@@ -107,18 +109,21 @@ pub fn measure(request: &Request, cancel: &CancelToken) -> Result<(), OwnVoiceEr
                 }
                 Err(error) => return Err(error),
             };
+            let embedded = windows(&archive, &mut scorer, &mut vad, speaker)?;
             voices.push(Voice {
                 id: speaker.id,
                 gender: speaker.gender,
                 profile,
-                windows: windows(&archive, &mut scorer, &mut vad, speaker)?,
+                openings: embedded.openings,
+                windows: embedded.by_length,
             });
         }
     }
+    let attempted: usize = voices.iter().map(|voice| voice.openings).sum();
     let summary: Vec<WindowScores> = WINDOWS
         .iter()
         .enumerate()
-        .map(|(index, window)| summarize(window.as_secs_f64(), &scored(&voices, index)))
+        .map(|(index, window)| summarize(window.as_secs_f64(), attempted, &scored(&voices, index)))
         .collect();
     print(&summary);
     let subsets: Vec<&str> = request.subsets.iter().map(|subset| subset.name()).collect();
@@ -136,6 +141,11 @@ pub fn measure(request: &Request, cancel: &CancelToken) -> Result<(), OwnVoiceEr
     Ok(())
 }
 
+struct EmbeddedWindows {
+    openings: usize,
+    by_length: Vec<Vec<Vec<f32>>>,
+}
+
 /// By [`WINDOWS`], the opening of each utterance outside the enrollment
 /// chapter, counted from where speech starts. LibriSpeech utterances open on
 /// silence, and a tracker's turn opens on speech.
@@ -144,7 +154,7 @@ fn windows(
     scorer: &mut impl Embedder,
     vad: &mut SileroVad,
     speaker: &Speaker,
-) -> Result<Vec<Vec<Vec<f32>>>, OwnVoiceError> {
+) -> Result<EmbeddedWindows, OwnVoiceError> {
     let longest = WINDOWS[WINDOWS.len() - 1];
     let mut openings = Vec::new();
     for (id, _) in speaker.chapters[1..]
@@ -175,7 +185,10 @@ fn windows(
         }
         windows.push(embeddings);
     }
-    Ok(windows)
+    Ok(EmbeddedWindows {
+        openings: openings.len(),
+        by_length: windows,
+    })
 }
 
 /// Every window of one length against every same-gender profile.
@@ -197,7 +210,7 @@ fn scored(voices: &[Voice], window: usize) -> Vec<Scored> {
     scored
 }
 
-fn summarize(seconds: f64, scored: &[Scored]) -> WindowScores {
+fn summarize(seconds: f64, attempted: usize, scored: &[Scored]) -> WindowScores {
     let accept = threshold_for_false_accept(scored, ERROR_RATE).map(|at| Bar {
         at,
         costs: rates_at(scored, at).false_reject,
@@ -208,6 +221,7 @@ fn summarize(seconds: f64, scored: &[Scored]) -> WindowScores {
     });
     WindowScores {
         seconds,
+        attempted,
         same: scored.iter().filter(|trial| trial.same_speaker).count(),
         different: scored.iter().filter(|trial| !trial.same_speaker).count(),
         equal_error: equal_error_rate(scored).map(|rates| rates.equal_error()),
@@ -218,8 +232,8 @@ fn summarize(seconds: f64, scored: &[Scored]) -> WindowScores {
 
 fn print(summary: &[WindowScores]) {
     println!(
-        "{:>5} {:>6} {:>7} {:>6}   accept (owner out)   doubt (others in)",
-        "heard", "owner", "others", "EER"
+        "{:>5} {:>6} {:>6} {:>7} {:>6}   accept (owner out)   doubt (others in)",
+        "heard", "owner", "cov", "others", "EER"
     );
     let bar = |bar: &Option<Bar>| {
         bar.as_ref().map_or("-".into(), |bar| {
@@ -227,10 +241,19 @@ fn print(summary: &[WindowScores]) {
         })
     };
     for window in summary {
+        let cov = if window.attempted > 0 {
+            format!(
+                "{:>5.1}%",
+                window.same as f64 / window.attempted as f64 * 100.0
+            )
+        } else {
+            "-".into()
+        };
         println!(
-            "{:>4.1}s {:>6} {:>7} {:>5.1}%   {:>18}   {:>17}",
+            "{:>4.1}s {:>6} {:>6} {:>7} {:>5.1}%   {:>18}   {:>17}",
             window.seconds,
             window.same,
+            cov,
             window.different,
             window.equal_error.unwrap_or(f64::NAN) * 100.0,
             bar(&window.accept),
