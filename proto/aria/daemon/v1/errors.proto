@@ -64,6 +64,8 @@ enum ErrorCode {
   // press can work. One that recorded while the load ran keeps its audio in
   // history.
   ERROR_CODE_SPEECH_MODEL_UNAVAILABLE = 111;
+  // Recognition withheld unresolved speech. Any earlier updates are partial.
+  ERROR_CODE_TRANSCRIPTION_INCOMPLETE = 113;
   ERROR_CODE_SYNTHESIS_FAILED = 200;
   ERROR_CODE_PLAYBACK_FAILED = 201;
   ERROR_CODE_SPEECH_TIMEOUT = 202;

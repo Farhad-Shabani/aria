@@ -54,6 +54,7 @@ fn message(code: RpcErrorCode) -> &'static str {
         RpcErrorCode::NoSpeech => "No speech detected. Check your mic.",
         RpcErrorCode::CaptureFailed => "Recording failed. Check your mic.",
         RpcErrorCode::TranscriptionFailed => "Transcription failed.",
+        RpcErrorCode::TranscriptionIncomplete => "Some speech could not be transcribed.",
         RpcErrorCode::DeliveryTargetChanged => "The window changed, so nothing was inserted.",
         RpcErrorCode::DeliveryInterrupted => "Focus moved, so typing stopped.",
         RpcErrorCode::ApplicationExcluded => "Aria is off in this app.",

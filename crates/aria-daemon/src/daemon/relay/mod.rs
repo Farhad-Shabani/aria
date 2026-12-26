@@ -544,6 +544,7 @@ pub(in crate::daemon) fn redacted(status: Status) -> Status {
         | RpcErrorCode::CaptureFailed
         | RpcErrorCode::NoSpeech
         | RpcErrorCode::TranscriptionFailed
+        | RpcErrorCode::TranscriptionIncomplete
         | RpcErrorCode::DeliveryFailed
         | RpcErrorCode::DeliveryTargetChanged
         | RpcErrorCode::DeliveryInterrupted
@@ -1109,6 +1110,7 @@ mod tests {
             RpcErrorCode::PermissionDenied,
             RpcErrorCode::SettingsInvalid,
             RpcErrorCode::TranscriptionFailed,
+            RpcErrorCode::TranscriptionIncomplete,
             RpcErrorCode::Unknown(999),
         ] {
             let status = redacted(failure_status(RpcFailure::new(code, path)));

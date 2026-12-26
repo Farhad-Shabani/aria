@@ -268,6 +268,12 @@ fn bounded_segment(
 }
 
 pub(super) fn recognition_failure(error: TranscriptionError) -> RpcFailure {
+    if error.unresolved().is_some() {
+        return RpcFailure::new(
+            RpcErrorCode::TranscriptionIncomplete,
+            "the transcription contains unresolved speech",
+        );
+    }
     let (code, message) = match error {
         TranscriptionError::Cancelled => (RpcErrorCode::Cancelled, "inference was cancelled"),
         TranscriptionError::NoSpeech => (RpcErrorCode::NoSpeech, "no speech was transcribed"),

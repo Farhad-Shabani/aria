@@ -706,6 +706,9 @@ fn recognition_error(error: RemoteClientError) -> TranscriptionError {
     match error {
         RemoteClientError::Cancelled => TranscriptionError::Cancelled,
         RemoteClientError::Rpc(RpcErrorCode::NoSpeech) => TranscriptionError::NoSpeech,
+        RemoteClientError::Rpc(RpcErrorCode::TranscriptionIncomplete) => {
+            TranscriptionError::incomplete(None)
+        }
         error @ (RemoteClientError::Config(_)
         | RemoteClientError::Storage(_)
         | RemoteClientError::PairingLock(_)
@@ -1662,6 +1665,27 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn unresolved_speech_crosses_the_wire_without_the_disputed_words() {
+        use crate::daemon::inference::engine::recognition_failure;
+        use aria_kit::transcription::layer;
+
+        let review = TranscriptSegment::new("private words", Some(10..20)).unwrap();
+        let failure = recognition_failure(TranscriptionError::incomplete(Some(review)));
+        assert!(!failure.message.contains("private words"));
+        let mut ordinary =
+            recognition_failure(TranscriptionError::Processing(layer::Error::TooLarge));
+        ordinary.message.clone_from(&failure.message);
+
+        let received = recognition_error(rpc_error(protocol::failure_status(failure)));
+        assert!(received.unresolved().unwrap().review().is_none());
+        assert!(!received.was_deferred_to_end());
+        assert!(matches!(
+            recognition_error(rpc_error(protocol::failure_status(ordinary))),
+            TranscriptionError::Inference { .. }
+        ));
     }
 
     #[test]
