@@ -119,8 +119,9 @@ Frame ranges start at zero and exclude the end frame.
 ## Parakeet agreement replay traces
 
 `crates/aria-kit/src/transcription/agreement/tests/fixtures/parakeet_traces.jsonl`
-holds RMS contours, VAD state sequences, and text hypotheses recorded from
-Streaming Dictation ASR (above) and [LibriSpeech `test-clean`](https://www.openslr.org/12)
-by Vassil Panayotov et al. (2015), both under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+holds RMS contours, VAD states, and text hypotheses. Six traces derive from
+Streaming Dictation ASR and [LibriSpeech `test-clean`](https://www.openslr.org/12)
+by Vassil Panayotov et al. (2015) under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 [`crates/aria-kit/THIRD-PARTY-NOTICES.md`](crates/aria-kit/THIRD-PARTY-NOTICES.md)
-holds its notice.
+holds its full notice.

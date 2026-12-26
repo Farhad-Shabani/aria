@@ -20,10 +20,11 @@ Only prose requires an exact match (`Read and/or write.`). The driver applies No
 
 For saved runs, use the folder from the `accuracy-check` artifact.
 CI measures it on Linux x64, so on another platform compare with the base commit instead.
-If the artifact lacks `short/`, compare with the base commit instead.
+If the artifact lacks `short/`, complete `dictation/` files, or `long/` (for `both` or `long`), compare with the base commit instead.
 
 Open `candidate/` in the printed run folder for LibriSpeech scores.
 The `short/` subfolder holds scores for phrases with and without a noisy lead-in.
+The `long/` subfolder holds scores for long and pause recordings.
 Find written scores in `dictation/` and `prose/`.
 Find baseline scores in `base/`. For a Git commit, `measured/` holds the base run.
 
@@ -121,10 +122,18 @@ target/release/aria-bench stt trace \
     --model build/models/parakeet/parakeet-ultra-w8 \
     --device cpu \
     --wav crates/aria-bench/corpus/dictation/codes.wav \
-    --out /tmp/trace.jsonl
+    --out build/bench/trace.jsonl
 ```
 
-The command prints how many traces it wrote to stderr. Run `cargo test --locked -p aria-kit --features silero --lib agreement::tests::recorded` to replay the checked-in fixture.
+The command prints how many traces it wrote to stderr. Run the offline replay test against the checked-in fixture:
+
+```sh
+cargo test \
+    --locked \
+    -p aria-kit \
+    --features silero \
+    --lib agreement::tests::recorded
+```
 
 ## Build a corpus
 
