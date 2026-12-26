@@ -39,9 +39,7 @@ impl Cleanup {
     }
 }
 
-/// The passes dictation runs on its text. Each released segment only loses
-/// its hesitations here, and `SegmentCorrector` drops its repeats. A
-/// transcript delivered whole gets every pass, but spliced text keeps its
+/// The passes dictation runs on a whole transcript. Spliced text keeps its
 /// repeats.
 /// What each press runs and its vocabulary come with the press.
 #[derive(Default)]
@@ -89,23 +87,6 @@ impl<L: Layer> Rewrites<L> {
         }
     }
 
-    /// Drops "um" and "uh" from `text`. Calls the layer directly rather than
-    /// through `Layered`, whose 64 KiB bound would stop deterministic cleanup
-    /// on a long transcript.
-    pub(crate) fn drop_hesitations(
-        &self,
-        text: &mut String,
-        cleanup: &Cleanup,
-        language: &Language,
-        cancel: &CancelToken,
-    ) -> Result<(), TranscriptionError> {
-        check_cancelled(cancel)?;
-        if cleanup.drops_fillers() {
-            RemoveHesitations.apply_in(text, language, cancel)?;
-        }
-        Ok(())
-    }
-
     /// Corrects the whole transcript once the press ends.
     pub(crate) fn finish(
         &self,
@@ -120,7 +101,7 @@ impl<L: Layer> Rewrites<L> {
             language,
         } = correction;
         let kept = kept.into();
-        let mut text = if cleanup.drops_fillers() && language.is_english() {
+        let mut text = if cleanup.drops_fillers() && RemoveHesitations.understands(language) {
             kept.into_text_without_fillers()
         } else {
             kept.into_text()

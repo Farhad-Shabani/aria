@@ -941,9 +941,7 @@ where
                     check_cancelled(&cancel).map_err(started)?;
                     published.publish_after_pause(Pause::Heard, Instant::now(), sinks)?;
                 }
-                let typed = self
-                    .rewritten(&heard, published, settings, &cancel)
-                    .map_err(started)?;
+                let typed = published.rewritten(&heard, &cancel).map_err(started)?;
                 let speaker = speaker.as_ref().and_then(Label::enrolled).cloned();
                 published.publish(heard, typed, speaker, sinks)
             })
@@ -1225,35 +1223,10 @@ where
                 None => timeline.owner_name(),
             }
             .cloned();
-            let typed = self
-                .rewritten(&heard, &mut published, settings, cancel)
-                .map_err(started)?;
+            let typed = published.rewritten(&heard, cancel).map_err(started)?;
             published.publish(heard, typed, speaker, sinks)?;
         }
         published.finish(finished, timeline.admitted_is_owner(), sinks)
-    }
-
-    /// What one released segment types now: its fillers dropped, the words
-    /// more speech may still change held back, and the rest corrected after
-    /// what the press typed before it.
-    fn rewritten<N: PressNames>(
-        &self,
-        heard: &Heard,
-        published: &mut Published<'_, N>,
-        settings: &DictationSettings,
-        cancel: &CancelToken,
-    ) -> Result<Option<Sourced>, TranscriptionError> {
-        let mut text = heard.segment.as_str().to_owned();
-        self.rewrites.drop_hesitations(
-            &mut text,
-            &settings.cleanup,
-            &settings.stt_language,
-            cancel,
-        )?;
-        // Nothing fails after this check: the words `push` takes back would
-        // be lost.
-        check_cancelled(cancel)?;
-        Ok(published.ends.push(&heard.segment, &text))
     }
 }
 
@@ -1330,9 +1303,9 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
         self.names.current.insert(next)
     }
 
-    fn push(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
+    fn push(&mut self, segment: &TranscriptSegment) -> Option<Sourced> {
         self.vocabulary();
-        let typed = self.corrector.push_sourced(segment, text);
+        let typed = self.corrector.push_sourced(segment, segment.as_str());
         self.deferred_since = self.corrector.is_holding().then(Instant::now);
         typed
     }
@@ -1428,10 +1401,10 @@ impl<'a, N: PressNames> Published<'a, N> {
         }
         .with_writing(settings.writing())
         .with_language(settings.stt_language.clone());
-        // The corrector drops repeats, since a stream can split one across
-        // two segments.
+        // The corrector drops fillers and repeats, since a stream can split
+        // a unit from its number or a repeat across two segments.
         let corrector = if settings.cleanup.drops_fillers() {
-            corrector.without_repeats()
+            corrector.without_hesitations().without_repeats()
         } else {
             corrector
         };
@@ -1457,6 +1430,17 @@ impl<'a, N: PressNames> Published<'a, N> {
                 started_at,
             },
         }
+    }
+
+    fn rewritten(
+        &mut self,
+        heard: &Heard,
+        cancel: &CancelToken,
+    ) -> Result<Option<Sourced>, TranscriptionError> {
+        // Nothing fails after this check: the words `push` takes back would
+        // be lost.
+        check_cancelled(cancel)?;
+        Ok(self.ends.push(&heard.segment))
     }
 
     /// Publishes what `heard` let through: `typed` may open with words deferred
@@ -3587,7 +3571,7 @@ mod tests {
         let heard = heard("turn left");
 
         published.delivery.provisional("uncommitted guess", &sinks);
-        publish_corrected(&mut published, heard, "turn left", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut sinks).unwrap();
 
         assert_eq!(log.entries(), ["prepare:Insert", "segment:turn left"]);
         drop(published);
@@ -4575,19 +4559,18 @@ mod tests {
         })).unwrap();
     }
 
-    /// Publishes `text` as streaming does: deferred words held, then
+    /// Publishes `heard` as streaming does: deferred words held, then
     /// corrected.
     fn publish_corrected<N: PressNames, S>(
         published: &mut Published<'_, N>,
         heard: Heard,
-        text: &str,
         sinks: &mut S,
     ) -> Result<(), DictationError>
     where
         S: TranscriptSink,
         S::Error: Into<DictationError>,
     {
-        let typed = published.ends.push(&heard.segment, text);
+        let typed = published.ends.push(&heard.segment);
         published.publish(heard, typed, None, sinks)
     }
 
@@ -4785,13 +4768,7 @@ mod tests {
         let mut read = ReadNames(|| in_turn(&mut reads, &[&first, &twenty]));
         let mut ends = switching(&mut read);
         let segment = TranscriptSegment::new("it is twenty", None).unwrap();
-        assert_eq!(
-            ends.push(&segment, segment.as_str())
-                .unwrap()
-                .punctuated
-                .text,
-            "it is"
-        );
+        assert_eq!(ends.push(&segment).unwrap().punctuated.text, "it is");
 
         let released = ends.release_paused().unwrap();
 
@@ -4808,13 +4785,7 @@ mod tests {
         let mut read = ReadNames(|| in_turn(&mut reads, &[&first, &twenty]));
         let mut ends = switching(&mut read);
         let segment = TranscriptSegment::new("it is twenty", None).unwrap();
-        assert_eq!(
-            ends.push(&segment, segment.as_str())
-                .unwrap()
-                .punctuated
-                .text,
-            "it is"
-        );
+        assert_eq!(ends.push(&segment).unwrap().punctuated.text, "it is");
 
         let end = ends.finish();
 
@@ -5618,6 +5589,23 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_split_from_its_number_stays() {
+        for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
+            let (_directory, capture) = judged_capture();
+            let log = CallLog::default();
+            let pipeline = DictationPipeline::new(
+                capture,
+                Transcription::stream(Stream::Native, Parts(&["um it is 5 mm", "wide mm"])),
+                (log.history(), log.cursor()),
+            );
+            let settings = with_cleanup(settings(mode, OutputMode::Insert), true, false);
+            let result = pipeline.run(settings).unwrap();
+            assert_eq!(result.text, "it is 5 mm wide", "{mode:?}");
+            assert_eq!(delivered(&log.entries()), "it is 5 mm wide", "{mode:?}");
+        }
+    }
+
+    #[test]
     fn completion_layers_are_ordered_optional_and_skip_streaming() {
         for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
             for enabled in [false, true] {
@@ -5897,14 +5885,8 @@ mod tests {
                 .start_recording(settings.delivery_mode, settings.route, &events)
                 .unwrap();
             let whole = Transcript::new("db2 run db2").unwrap();
-            for (text, corrected) in [
-                ("d b", None),
-                ("two", None),
-                ("run d b two", Some("run db2")),
-            ] {
-                let heard = heard(text);
-                publish_corrected(&mut published, heard, corrected.unwrap_or(text), &mut sinks)
-                    .unwrap();
+            for text in ["d b", "two", "run db2"] {
+                publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
             }
             assert_eq!(capture.should_stop(), fail);
             let result = published.finish(finished(whole), false, &mut sinks);
@@ -5958,7 +5940,7 @@ mod tests {
         published.delivery.provisional("turn lift", &sinks);
 
         let heard = heard("turn left");
-        publish_corrected(&mut published, heard, "turn left", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut sinks).unwrap();
         published.delivery.provisional("", &sinks);
         drop(published);
         drop(events);
@@ -5984,7 +5966,7 @@ mod tests {
             let mut published = start_stream(output, &mut sinks, &control, &events);
 
             published.delivery.provisional("world", &sinks);
-            publish_corrected(&mut published, heard("world"), "world", &mut sinks).unwrap();
+            publish_corrected(&mut published, heard("world"), &mut sinks).unwrap();
             published.delivery.provisional("", &sinks);
             run_paced(&mut published, &mut sinks);
 
@@ -6011,12 +5993,12 @@ mod tests {
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         let first = heard("open user underscore");
-        publish_corrected(&mut published, first, "open user underscore", &mut sinks).unwrap();
+        publish_corrected(&mut published, first, &mut sinks).unwrap();
         // A gate that hides its part leaves the deferred words showing.
         published.delivery.provisional("", &sinks);
         published.delivery.provisional("id", &sinks);
         let next = heard("id");
-        publish_corrected(&mut published, next, "id", &mut sinks).unwrap();
+        publish_corrected(&mut published, next, &mut sinks).unwrap();
         drop(published);
         drop(events);
 
@@ -6028,11 +6010,16 @@ mod tests {
     fn a_filler_only_segment_clears_the_provisional_caption() {
         let (events, snapshots) = caption_events();
         let control = ExecutionControl::for_test();
+        let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+        settings.cleanup.enabled = true;
+        settings.cleanup.fillers = true;
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        sinks.dictation_started(&settings, &control).unwrap();
+        let mut published =
+            Published::new(&settings, no_terms(), &control, &events, Instant::now());
 
         published.delivery.provisional("um", &sinks);
-        publish_corrected(&mut published, heard("um"), "", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("um"), &mut sinks).unwrap();
         drop(published);
         drop(events);
 
@@ -6055,13 +6042,7 @@ mod tests {
         published
             .delivery
             .provisional("open user underscore", &sinks);
-        publish_corrected(
-            &mut published,
-            heard("open user underscore"),
-            "open user underscore",
-            &mut sinks,
-        )
-        .unwrap();
+        publish_corrected(&mut published, heard("open user underscore"), &mut sinks).unwrap();
         published
             .publish_after_pause(Pause::Heard, Instant::now(), &mut sinks)
             .unwrap();
@@ -6099,7 +6080,7 @@ mod tests {
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         let heard = heard("twenty");
-        publish_corrected(&mut published, heard, "twenty", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut sinks).unwrap();
         published
             .publish_after_pause(Pause::Heard, Instant::now(), &mut sinks)
             .unwrap();
@@ -6118,7 +6099,7 @@ mod tests {
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         let heard = heard("open user underscore");
-        publish_corrected(&mut published, heard, "open user underscore", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut sinks).unwrap();
         drop(published);
         drop(events);
 
@@ -6167,7 +6148,7 @@ mod tests {
         sinks.dictation_started(&settings, &control).unwrap();
 
         let heard = heard("hello world");
-        publish_corrected(&mut published, heard, "hello world", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut sinks).unwrap();
         run_paced(&mut published, &mut sinks);
         drop(published);
         drop(events);
@@ -6203,7 +6184,7 @@ mod tests {
         let start = Instant::now();
         sinks.1.set_post_time(start);
         let text = "red green blue yellow";
-        publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+        publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
         sinks.1.set_post_time(start + elapsed);
         published
             .finish(finished(Transcript::new(text).unwrap()), false, &mut sinks)
@@ -6261,19 +6242,13 @@ mod tests {
         let mut sinks = paced_sinks(|log| PacedDelivery::lagging(log, Arc::clone(&pending)));
         sinks.dictation_started(&settings, &control).unwrap();
 
-        publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("red"), &mut sinks).unwrap();
         let mut now = Instant::now() + Duration::from_secs(1);
         published.delivery.advance(now, &mut sinks);
         assert!(sinks.1.backlog().unwrap().keep_placement);
 
         // Segment 2 arrives while segment 1's final keystroke still lags.
-        publish_corrected(
-            &mut published,
-            heard("blue green"),
-            "blue green",
-            &mut sinks,
-        )
-        .unwrap();
+        publish_corrected(&mut published, heard("blue green"), &mut sinks).unwrap();
         pending.store(false, std::sync::atomic::Ordering::Relaxed);
         now += Duration::from_millis(60);
         published.delivery.advance(now, &mut sinks);
@@ -6300,7 +6275,7 @@ mod tests {
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
         let start = Instant::now();
-        publish_corrected(&mut published, heard("red green"), "red green", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("red green"), &mut sinks).unwrap();
         published.delivery.provisional("blue", &sinks);
         let first = published.delivery.next_due(start, &sinks).unwrap();
         published.delivery.advance(first, &mut sinks);
@@ -6337,8 +6312,8 @@ mod tests {
         );
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
-        publish_corrected(&mut published, heard("hello"), "hello", &mut sinks).unwrap();
-        publish_corrected(&mut published, heard("world"), "world", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("hello"), &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("world"), &mut sinks).unwrap();
         published.delivery.provisional("again", &sinks);
         drop(published);
         drop(events);
@@ -6353,8 +6328,8 @@ mod tests {
         let mut sinks = paced_sinks(PacedDelivery::new);
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
 
-        publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
-        publish_corrected(&mut published, heard("green"), "green", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("red"), &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("green"), &mut sinks).unwrap();
         assert!(delivery_stages(stages.try_iter()).is_empty());
 
         run_paced(&mut published, &mut sinks);
@@ -6381,7 +6356,7 @@ mod tests {
         published.delivery.provisional("red", &sinks);
 
         let heard = heard("red");
-        publish_corrected(&mut published, heard, "red", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut sinks).unwrap();
         // The recording drains after the failure, so previews keep arriving.
         published.delivery.provisional("red green", &sinks);
         drop(published);
@@ -7823,7 +7798,7 @@ mod tests {
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         for text in ["red", "green"] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
 
         assert!(published.delivery.failure.is_none());
@@ -7952,7 +7927,7 @@ mod tests {
         let (mut published, mut sinks, _) = retry_stream(&control, &events, &[1, 2]);
         for text in ["red", "green"] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
 
         // The first retry is still refused. A second one within the interval
@@ -7984,9 +7959,9 @@ mod tests {
         let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
         let (mut published, mut sinks, pending) = retry_stream(&control, &events, &[]);
-        publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("red"), &mut sinks).unwrap();
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
-        publish_corrected(&mut published, heard("green"), "green", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("green"), &mut sinks).unwrap();
         let now = Instant::now();
         published.delivery.advance(now, &mut sinks);
         assert_eq!(sinks.held(), Held::OnField);
@@ -8009,7 +7984,7 @@ mod tests {
         let (events, stages) = stage_events();
         let (mut published, mut sinks, _) = retry_stream(&control, &events, &[0, 1]);
         for text in ["red", "green"] {
-            publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
         }
         published.delivery.advance(Instant::now(), &mut sinks);
         assert_eq!(sinks.held(), Held::Nothing);
@@ -8116,10 +8091,10 @@ mod tests {
             let control = ExecutionControl::for_test();
             let (events, stages) = stage_events();
             let (mut published, mut sinks, pending) = retry_stream(&control, &events, away);
-            publish_corrected(&mut published, heard("red"), "red", &mut sinks).unwrap();
+            publish_corrected(&mut published, heard("red"), &mut sinks).unwrap();
             pending.store(true, std::sync::atomic::Ordering::Relaxed);
             for text in ["green", "blue"] {
-                publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+                publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
             }
             assert_eq!(sinks.held(), Held::OnField);
             published
@@ -8157,7 +8132,7 @@ mod tests {
             sinks.dictation_started(&settings, &control).unwrap();
             for text in ["red", "green"] {
                 let heard = heard(text);
-                publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+                publish_corrected(&mut published, heard, &mut sinks).unwrap();
             }
 
             let result = published.finish(
@@ -8273,10 +8248,10 @@ mod tests {
             let mut published =
                 start_stream(OutputMode::InsertAndSubmit, &mut sinks, &control, &events);
             let first = if unsent { "hello" } else { "hello." };
-            publish_corrected(&mut published, heard(first), first, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard(first), &mut sinks).unwrap();
             pending.store(true, std::sync::atomic::Ordering::Relaxed);
             if unsent {
-                publish_corrected(&mut published, heard("world."), "world.", &mut sinks).unwrap();
+                publish_corrected(&mut published, heard("world."), &mut sinks).unwrap();
             }
             let result = published.finish(
                 finished(Transcript::new("unused").unwrap()),
@@ -8302,7 +8277,7 @@ mod tests {
         let mut sinks = (log.history(), Cursor::new(field));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         let heard = heard("we should.");
-        publish_corrected(&mut published, heard, "we should.", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut sinks).unwrap();
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
 
         published.publish_ends(&mut sinks).unwrap();
@@ -8327,7 +8302,7 @@ mod tests {
             let mut sinks = (CallLog::default().history(), Cursor::new(field));
             let mut published =
                 start_stream(OutputMode::InsertAndSubmit, &mut sinks, &control, &events);
-            publish_corrected(&mut published, heard("hello."), "hello.", &mut sinks).unwrap();
+            publish_corrected(&mut published, heard("hello."), &mut sinks).unwrap();
             run_paced(&mut published, &mut sinks);
             published
                 .finish(
@@ -8351,7 +8326,7 @@ mod tests {
         let field = AnswersInTurn::new(vec![None, Some(|| DeliveryError::CaretMoved)]);
         let mut sinks = (log.history(), Cursor::new(field));
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
-        publish_corrected(&mut published, heard("hello."), "hello.", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("hello."), &mut sinks).unwrap();
 
         let result = published
             .finish(
@@ -8380,7 +8355,7 @@ mod tests {
         ]));
         let mut published =
             start_stream(OutputMode::InsertAndSubmit, &mut sinks, &control, &events);
-        publish_corrected(&mut published, heard("hello."), "hello.", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("hello."), &mut sinks).unwrap();
 
         let result = published
             .finish(
@@ -8405,7 +8380,7 @@ mod tests {
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         for text in ["red", "green."] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
         assert_eq!(sinks.held(), Held::OnPerson);
 
@@ -8436,7 +8411,7 @@ mod tests {
         sinks.dictation_started(&settings, &control).unwrap();
         for text in ["red", "green"] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
 
         let result = published.finish(
@@ -8457,7 +8432,7 @@ mod tests {
         let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
         for text in ["red.", "green."] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
 
         let result = published.finish(
@@ -8474,10 +8449,10 @@ mod tests {
         let (events, stages) = stage_events();
         let (mut published, mut sinks, pending) = retry_stream(&control, &events, &[1, 3]);
         for text in ["red", "green", "blue"] {
-            publish_corrected(&mut published, heard(text), text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
         }
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
-        publish_corrected(&mut published, heard("gold"), "gold", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("gold"), &mut sinks).unwrap();
         pending.store(false, std::sync::atomic::Ordering::Relaxed);
         let start = Instant::now();
         published.delivery.advance(start, &mut sinks);
@@ -8504,16 +8479,16 @@ mod tests {
     fn a_streamed_segment_of_only_fillers_is_neither_typed_nor_kept() {
         let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+        let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+        settings.cleanup.enabled = true;
+        settings.cleanup.fillers = true;
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
         let mut sinks = (log.history(), log.cursor());
         sinks.dictation_started(&settings, &control).unwrap();
-        for (text, corrected) in [("um", Some("")), ("run", None)] {
-            let heard = heard(text);
-            publish_corrected(&mut published, heard, corrected.unwrap_or(text), &mut sinks)
-                .unwrap();
+        for text in ["um", "run"] {
+            publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
         }
         let whole = Transcript::new("um run").unwrap();
 
@@ -8529,7 +8504,9 @@ mod tests {
     fn a_mark_read_on_a_filler_cleanup_took_out_is_not_typed() {
         let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
-        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+        let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+        settings.cleanup.enabled = true;
+        settings.cleanup.fillers = true;
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
@@ -8539,18 +8516,18 @@ mod tests {
         // Each "?" was decoded on a filler that cleanup took out: a whole
         // segment while "twenty" was held, a segment's last word, and an
         // "hm" spelled like the "H&M" left before it.
-        for (text, cleaned, before) in [
-            ("we need twenty", "we need twenty", HeardBoundary::Unknown),
-            ("um", "", HeardBoundary::GoesOn),
-            ("copies", "copies", late("um")),
-            ("of the um", "of the", HeardBoundary::GoesOn),
-            ("file", "file", late("um")),
-            ("for H&M hm", "for H&M", HeardBoundary::GoesOn),
-            ("stores", "stores", late("hm")),
+        for (text, before) in [
+            ("we need twenty", HeardBoundary::Unknown),
+            ("um", HeardBoundary::GoesOn),
+            ("copies", late("um")),
+            ("of the um", HeardBoundary::GoesOn),
+            ("file", late("um")),
+            ("for H&M hm", HeardBoundary::GoesOn),
+            ("stores", late("hm")),
         ] {
             let mut heard = heard(text);
             heard.segment = heard.segment.with_boundary_before(before);
-            publish_corrected(&mut published, heard, cleaned, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
         let whole = Transcript::new("we need twenty copies of the file for H&M stores").unwrap();
 
@@ -8616,7 +8593,7 @@ mod tests {
         for (text, end) in [("first part", 1_600), ("second part", 16_000)] {
             let mut heard = heard(text);
             heard.span = Some(0..end);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
 
         let log = captured.text();
@@ -8654,7 +8631,7 @@ mod tests {
         ] {
             let mut heard = heard(text);
             heard.segment = heard.segment.with_boundary_before(ended_before);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
         let whole = Transcript::new("unused").unwrap();
 
@@ -8693,7 +8670,7 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let heard = heard("we should.");
-        publish_corrected(&mut published, heard, "we should.", &mut history).unwrap();
+        publish_corrected(&mut published, heard, &mut history).unwrap();
         assert!(control.cancel());
 
         published.publish_ends(&mut history).unwrap();
@@ -8733,7 +8710,7 @@ mod tests {
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let mut sink = FailingPeriod::default();
         let heard = heard("we should.");
-        publish_corrected(&mut published, heard, "we should.", &mut sink).unwrap();
+        publish_corrected(&mut published, heard, &mut sink).unwrap();
         let whole = Transcript::new("unused").unwrap();
 
         let result = published.finish(finished(whole), false, &mut sink).unwrap();
@@ -8755,7 +8732,7 @@ mod tests {
     {
         let mut published = Published::new(settings, no_terms(), control, events, Instant::now());
         let heard = heard("it is twenty");
-        publish_corrected(&mut published, heard, "it is twenty", sinks).unwrap();
+        publish_corrected(&mut published, heard, sinks).unwrap();
         published
     }
 
@@ -8804,7 +8781,7 @@ mod tests {
                 Published::new(&settings, no_terms(), &control, &events, Instant::now());
             for text in segments {
                 let heard = heard(text);
-                publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+                publish_corrected(&mut published, heard, &mut sinks).unwrap();
             }
             sinks
                 .1
@@ -8835,7 +8812,7 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
 
-        publish_corrected(&mut published, heard("we ship."), "we ship.", &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("we ship."), &mut sinks).unwrap();
         published.publish_ends(&mut sinks).unwrap();
         sinks.1.completed(Utterance::anonymous("we ship.")).unwrap();
 
@@ -8858,7 +8835,7 @@ mod tests {
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         for text in ["open src forward slash", "main"] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
             published
                 .publish_after_pause(Pause::Heard, Instant::now(), &mut sinks)
                 .unwrap();
@@ -8894,19 +8871,9 @@ mod tests {
         let log = CallLog::default();
         let mut sinks = (log.history(), log.cursor());
         let mut published = holding_twenty(&settings, &control, &events, &mut sinks);
-        let (_directory, capture) = capture();
-        let pipeline = DictationPipeline::new(
-            capture,
-            Transcription::stream(Stream::Native, Parts(&[])),
-            log.history(),
-        );
-        // Cancelled from its second check on: cleanup starts, then the stop lands.
-        let checks = std::sync::atomic::AtomicUsize::new(0);
-        let cancel = CancelToken::from_fn(move || {
-            checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 0
-        });
+        let cancel = CancelToken::from_fn(|| true);
 
-        let rewritten = pipeline.rewritten(&heard("one"), &mut published, &settings, &cancel);
+        let rewritten = published.rewritten(&heard("one"), &cancel);
 
         assert!(rewritten.is_err());
         assert!(published.ends.is_deferring());
@@ -9290,7 +9257,7 @@ mod tests {
         ] {
             let mut heard = heard(text);
             heard.segment = heard.segment.with_boundary_before(sentence_ended_before);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
 
         // The whole transcript, "I have twenty. one apple.", types the same.
@@ -9618,18 +9585,20 @@ mod tests {
         fn a_piece_marks_its_sources_per_word_only_while_cleanup_keeps_each_word() {
             use aria_kit::marks::Mark;
 
-            for (cleaned, per_word) in [("It is fine", true), ("it was fine", false)] {
+            for (text, per_word) in [("it is fine", true), ("it um fine", false)] {
                 let control = ExecutionControl::for_test();
                 let events = DictationEventEmitter::unsubscribed();
-                let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+                let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+                settings.cleanup.enabled = true;
+                settings.cleanup.fillers = true;
                 let mut published =
                     Published::new(&settings, no_terms(), &control, &events, Instant::now());
                 let log = CallLog::default();
                 let mut sinks = (log.history(), log.cursor());
-                let heard = heard("it is fine");
+                let heard = heard(text);
 
                 let seen = marks_of(|| {
-                    publish_corrected(&mut published, heard, cleaned, &mut sinks).unwrap();
+                    publish_corrected(&mut published, heard, &mut sinks).unwrap();
                 });
 
                 let pieces: Vec<&Mark> = seen
@@ -9641,7 +9610,7 @@ mod tests {
                     words: vec![0, 1, 2],
                     per_word,
                 };
-                assert_eq!(pieces, [&piece], "{cleaned}");
+                assert_eq!(pieces, [&piece], "{text}");
             }
         }
     }
@@ -9673,13 +9642,7 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let heard = heard("it is twenty one");
-        publish_corrected(
-            &mut published,
-            heard,
-            "it is twenty one",
-            &mut FailingNumber,
-        )
-        .unwrap();
+        publish_corrected(&mut published, heard, &mut FailingNumber).unwrap();
         let whole = Transcript::new("unused").unwrap();
 
         let result = published.finish(finished(whole), false, &mut FailingNumber);
@@ -9698,7 +9661,7 @@ mod tests {
         let mut sinks = (log.history(), log.cursor());
         for text in ["we should.", "And ship it."] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, text, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut sinks).unwrap();
         }
 
         assert_eq!(

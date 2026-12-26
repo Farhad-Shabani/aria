@@ -77,7 +77,10 @@ impl Word {
     }
 
     pub(super) fn ends_with_punctuation(&self) -> bool {
-        self.text.ends_with(|c: char| c.is_ascii_punctuation())
+        self.text
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_punctuation())
     }
 
     pub(super) fn capitalize(&mut self) {
