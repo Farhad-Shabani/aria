@@ -10,10 +10,7 @@ use objc2_app_kit::NSRunningApplication;
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
 
 use super::watch::{self, START_BUDGET};
-use super::{
-    EDIT_BUDGET, Insertion, RESTORE_BUDGET, SELECTION_IGNORED, element, field_focus,
-    single_selection,
-};
+use super::{EDIT_BUDGET, Insertion, RESTORE_BUDGET, SELECTION_IGNORED, element, field_focus};
 
 // VS Code can redraw its selection after the window regains focus.
 const REFOCUS_SETTLE: Duration = SELECTION_IGNORED.saturating_add(Duration::from_millis(100));
@@ -227,7 +224,7 @@ impl Waiting {
                 );
             },
             admit,
-            |field| single_selection(field, range, Instant::now() + RESTORE_BUDGET),
+            |field| element::single_selection(field, range, Instant::now() + RESTORE_BUDGET),
             |field| !watching() || input != input_counts() || collapse(field, range),
         )
     }

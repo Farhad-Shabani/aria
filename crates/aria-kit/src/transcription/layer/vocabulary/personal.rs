@@ -1,10 +1,10 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use crate::cancel::CancelToken;
-use crate::transcription::FavoredWords;
+use crate::transcription::sentences::WordEnd;
+use crate::transcription::{ClosingMark, FavoredWords};
 
 use super::super::claim::{Claimed, Place, Word};
 use super::super::deferred::MAX_DEFERRED_WORDS;
@@ -22,6 +22,13 @@ const FORM_OVERHEAD: usize = 256;
 const MAX_RESPELLINGS: usize = 4;
 
 type Forms = HashMap<char, Vec<(Vec<char>, String)>>;
+type Substitutions = Vec<(String, String)>;
+
+struct MatchedForm<'a> {
+    span: Range<usize>,
+    spoken_end: usize,
+    typed: &'a str,
+}
 
 /// Cloning shares the rules, so every matcher built from one set holds one
 /// copy of them.
@@ -324,11 +331,13 @@ impl PersonalRules {
     }
 
     #[cfg(test)]
-    fn apply(&self, text: &str) -> (String, Vec<(String, String)>) {
-        self.apply_checked(text, 0..text.len(), 0, &|_| {
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .unwrap_or_else(|never| match never {})
+    fn apply(&self, text: &str) -> (String, Substitutions) {
+        let (text, substitutions, _) = self
+            .apply_checked(text, 0..text.len(), 0, &|_| {
+                Ok::<_, std::convert::Infallible>(())
+            })
+            .unwrap_or_else(|never| match never {});
+        (text, substitutions)
     }
 
     pub(super) fn apply_checked<E>(
@@ -337,7 +346,7 @@ impl PersonalRules {
         span: Range<usize>,
         typed_len: usize,
         check: &impl Fn(usize) -> Result<(), E>,
-    ) -> Result<(String, Vec<(String, String)>), E> {
+    ) -> Result<(String, Substitutions, WordEnd), E> {
         check(0)?;
         let edges = WordEdges::of(text, span.clone(), typed_len);
         let text = &text[span];
@@ -345,16 +354,20 @@ impl PersonalRules {
         let mut output = String::with_capacity(text.len());
         let mut substitutions = Vec::new();
         let mut position = 0;
-        for (form, correct) in self.forms_typed(&chars, &|| check(0))? {
-            let between: String = chars[position..form.start].iter().collect();
-            check(output.len().saturating_add(between.len() + correct.len()))?;
+        for form in self.forms_typed(&chars, &|| check(0))? {
+            let between: String = chars[position..form.span.start].iter().collect();
+            check(
+                output
+                    .len()
+                    .saturating_add(between.len() + form.typed.len()),
+            )?;
             output.push_str(&between);
-            let original: String = chars[form.clone()].iter().collect();
-            if original != correct {
-                substitutions.push((original, correct.to_owned()));
+            position = form.span.end;
+            let original: String = chars[form.span].iter().collect();
+            if original != form.typed {
+                substitutions.push((original, form.typed.to_owned()));
             }
-            output.push_str(correct);
-            position = form.end;
+            output.push_str(form.typed);
         }
         let rest: String = chars[position..].iter().collect();
         check(output.len().saturating_add(rest.len()))?;
@@ -362,17 +375,20 @@ impl PersonalRules {
         let (output, fuzzy) =
             apply_fuzzy(&output, edges, &self.rules.terms, &self.rules.known, check)?;
         substitutions.extend(fuzzy);
-        Ok((output, substitutions))
+        let end = if position > 0 && position == chars.len() {
+            WordEnd::Spelling
+        } else {
+            WordEnd::Decoded
+        };
+        Ok((output, substitutions, end))
     }
 
-    /// The longest spoken form that starts at `position` between word
-    /// boundaries: its length in characters, and what it types.
     fn form_at<E>(
         &self,
         chars: &[char],
         position: usize,
         check: &impl Fn() -> Result<(), E>,
-    ) -> Result<Option<(usize, &str)>, E> {
+    ) -> Result<Option<MatchedForm<'_>>, E> {
         let first = chars[position]
             .to_lowercase()
             .next()
@@ -383,18 +399,38 @@ impl PersonalRules {
         for (form, correct) in forms {
             check()?;
             let end = position + form.len();
-            if boundary(chars, position)
-                && end <= chars.len()
-                && boundary(chars, end)
+            let ends_form = || match form.last() {
+                Some('.' | '!' | '?') => ClosingMark::ends_form(chars.get(end).copied()),
+                _ => boundary(chars, end),
+            };
+            if end <= chars.len()
+                && boundary(chars, position)
+                && ends_form()
                 && chars[position..end]
                     .iter()
                     .zip(form)
                     .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()))
             {
-                return Ok(Some((form.len(), correct)));
+                let shared = ClosingMark::shared_by(correct, chars[end..].iter().copied());
+                return Ok(Some(MatchedForm {
+                    span: position..end + usize::from(shared),
+                    spoken_end: end,
+                    typed: correct,
+                }));
             }
         }
         Ok(None)
+    }
+
+    pub(super) fn claims_last_mark(&self, text: &str) -> bool {
+        if self.rules.forms.is_empty() {
+            return false;
+        }
+        let chars: Vec<_> = text.chars().collect();
+        self.forms_typed(&chars, &|| super::no_check(0))
+            .unwrap_or_else(|never| match never {})
+            .last()
+            .is_some_and(|form| form.spoken_end == chars.len())
     }
 
     /// Claims each spoken form in the text no term claimed. A word a form ends inside is
@@ -433,15 +469,15 @@ impl PersonalRules {
         &self,
         chars: &[char],
         check: &impl Fn() -> Result<(), E>,
-    ) -> Result<Vec<(Range<usize>, &str)>, E> {
+    ) -> Result<Vec<MatchedForm<'_>>, E> {
         let mut forms = Vec::new();
         let mut position = 0;
         while position < chars.len() {
             check()?;
             match self.form_at(chars, position, check)? {
-                Some((length, typed)) => {
-                    forms.push((position..position + length, typed));
-                    position += length;
+                Some(form) => {
+                    position = form.span.end;
+                    forms.push(form);
                 }
                 None => position += 1,
             }
@@ -666,8 +702,8 @@ impl PersonalRules {
                 .collect::<Vec<_>>();
             ends_on_a_symbol(&words)
         };
-        if let Some((form, _)) = forms.iter().find(|(form, _)| waits(form)) {
-            claimed.defer_at(gap.start + offsets[form.start]);
+        if let Some(form) = forms.iter().find(|form| waits(&form.span)) {
+            claimed.defer_at(gap.start + offsets[form.span.start]);
         }
     }
 
@@ -776,17 +812,18 @@ impl PersonalRules {
                 .form_at(&chars, position, &|| Ok::<_, std::convert::Infallible>(()))
                 .unwrap_or_else(|never| match never {});
             let opens = place == Place::Start && text[..byte(position)].trim().is_empty();
-            let waits =
-                |length: usize| waits_on_a_symbol(&chars[position..position + length], opens);
-            let Some((length, typed)) = form.filter(|(length, _)| !waits(*length)) else {
+            let Some(form) =
+                form.filter(|form| !waits_on_a_symbol(&chars[position..form.span.end], opens))
+            else {
                 position += 1;
                 continue;
             };
-            forms.push(Word::claimed(
-                byte(position)..byte(position + length),
-                Cow::Borrowed(typed),
+            forms.push(Word::spelled(
+                byte(position)..byte(form.span.end),
+                form.typed,
+                form.spoken_end != form.span.end,
             ));
-            position += length;
+            position = form.span.end;
         }
         forms
     }

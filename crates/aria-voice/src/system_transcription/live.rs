@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aria_kit::audio::canonical_samples;
+use aria_kit::transcription::SentenceBoundary;
 
 use super::event::{LinePlacement, ParagraphJoin, SegmentSpeaker};
 use super::labels::Speakers;
@@ -70,11 +71,12 @@ impl<'a> Live<'a> {
         &mut self,
         utterance: Utterance<'_>,
         sentence_ended_before: Option<bool>,
+        closing: SentenceBoundary,
         embedding: Option<&[f32]>,
     ) -> io::Result<Shown> {
         let heard = utterance.speaker.cloned();
         self.transcript
-            .push(utterance, sentence_ended_before, embedding);
+            .push(utterance, sentence_ended_before, closing, embedding);
         let segments = self.transcript.segments();
         let index = segments.len() - 1;
         let follows = index
@@ -214,6 +216,7 @@ mod tests {
 
     use aria_kit::audio::CANONICAL_SAMPLE_RATE;
 
+    use super::super::transcript::testing::open_in_tempdir;
     use super::*;
     use crate::speaker::{Attribution, Revision};
 
@@ -240,6 +243,7 @@ mod tests {
                 Some(at * rate..(at + 1) * rate),
             ),
             None,
+            SentenceBoundary::after(text),
             None,
         )
         .unwrap()
@@ -274,8 +278,7 @@ mod tests {
 
     #[test]
     fn turns_the_tracker_heard_as_one_voice_come_apart_once_the_track_names_them() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, path) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         for (at, text) in [(8, "I think so"), (9, "Do you?"), (10, "of course")] {
             let waiting = push(&mut live, at, text, 3);
@@ -305,8 +308,7 @@ mod tests {
 
     #[test]
     fn a_segment_the_track_has_not_reached_waits_off_disk_with_no_speaker() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, path) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "Hello.", 1);
         let waiting = push(&mut live, 5, "Hi back.", 2);
@@ -334,8 +336,7 @@ mod tests {
 
     #[test]
     fn a_revision_leaves_what_set_in_the_lines_and_the_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, path) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "One.", 1);
         push(&mut live, 5, "Two.", 2);
@@ -378,8 +379,7 @@ mod tests {
     fn no_answer_writes_the_file_again() {
         use std::os::unix::fs::MetadataExt;
 
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, path) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "One.", 1);
         push(&mut live, 5, "Two.", 2);
@@ -406,8 +406,7 @@ mod tests {
 
     #[test]
     fn a_merge_reaches_followers_in_the_numbers_they_were_shown() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "One.", 1);
         push(&mut live, 5, "Two.", 2);
@@ -435,8 +434,7 @@ mod tests {
 
     #[test]
     fn a_voice_merged_into_one_never_shown_keeps_its_number() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "One.", 1);
         push(&mut live, 5, "Two.", 2);
@@ -472,8 +470,7 @@ mod tests {
 
     #[test]
     fn a_voice_keeps_its_number_when_the_track_hears_it_earlier_too() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, path) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "One.", 1);
         push(&mut live, 5, "Two.", 2);
@@ -531,8 +528,7 @@ mod tests {
 
     #[test]
     fn an_answer_past_a_lost_one_names_nothing_until_the_track_answers_again() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "One.", 1);
         push(&mut live, 5, "Two.", 1);
@@ -543,8 +539,7 @@ mod tests {
 
     #[test]
     fn without_a_track_a_segment_sets_as_heard() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, path) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::AsHeard);
 
         let first = push(&mut live, 0, "One.", 1);
@@ -563,14 +558,14 @@ mod tests {
 
     #[test]
     fn an_untimed_segment_sets_under_the_voice_beside_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "Timed.", 1);
         let heard = Label::Anonymous(1);
         live.push(
             Utterance::new("Untimed.", Some(&heard), 0, None),
             None,
+            SentenceBoundary::after("Untimed."),
             None,
         )
         .unwrap();
@@ -588,8 +583,7 @@ mod tests {
 
     #[test]
     fn a_track_that_stops_answering_leaves_every_segment_to_set_as_heard() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, path) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "Waiting.", 1);
 
@@ -648,8 +642,7 @@ mod tests {
 
     #[test]
     fn a_follower_never_sees_a_closed_line_that_set_change() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, path) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         let mut follower = ScriptedFollower::default();
         let spoken = ["One.", "Two.", "Three.", "Four.", "Five."];
@@ -701,8 +694,7 @@ mod tests {
 
     #[test]
     fn a_follower_holds_the_lines_live_would_send_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         let mut follower = ScriptedFollower::default();
         follower.hear("One.", &push(&mut live, 0, "One.", 1));
@@ -731,51 +723,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn text_waits_while_the_track_may_still_name_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
-        let mut live = Live::new(&mut file, Naming::ByTrack);
-        push(&mut live, 0, "One.", 1);
-        push(&mut live, 5, "Two.", 2);
-
-        let revised = live
-            .name(
-                Answer {
-                    attributions: Vec::from([Attribution::Pending, Attribution::Pending]),
-                    numbers_issued: 2,
-                    ..Answer::default()
-                },
-                |_| {},
-            )
-            .unwrap();
-
-        assert!(revised.is_none(), "no line set under the tracker's label");
-        assert!(matches!(
-            push(&mut live, 10, "Three.", 1).speaker,
-            SegmentSpeaker::Tentative(_)
-        ));
-    }
-
-    #[test]
-    fn text_the_track_names_nobody_in_sets_under_the_voice_beside_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
-        let mut live = Live::new(&mut file, Naming::ByTrack);
-        push(&mut live, 0, "Hello.", 1);
-        push(&mut live, 1, "Mm.", 1);
-
-        let revised = live
-            .name(
-                attributed(Vec::from([named(1), Attribution::Unnamed])),
-                |_| {},
-            )
-            .unwrap()
-            .expect("nothing more is coming for it");
-
-        assert_eq!(texts(&revised), [(Some("Speaker 1"), "Hello. Mm.")]);
-    }
-
     fn waiting(answers_to: Duration) -> Answer {
         Answer {
             attributions: Vec::from([Attribution::Pending]),
@@ -787,8 +734,7 @@ mod tests {
 
     #[test]
     fn text_still_pending_sets_once_the_track_hears_past_the_hold_through_silence() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "Early.", 1);
         let ended = Duration::from_secs(1);
@@ -812,14 +758,14 @@ mod tests {
 
     #[test]
     fn text_the_track_cannot_place_sets_under_the_trackers_voice_once_the_hold_is_over() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         // An engine that times no words leaves the track nothing to place.
         let heard = Label::Anonymous(1);
         live.push(
             Utterance::new("Untimed.", Some(&heard), 0, None),
             None,
+            SentenceBoundary::after("Untimed."),
             None,
         )
         .unwrap();
@@ -840,8 +786,7 @@ mod tests {
 
     #[test]
     fn a_waiting_segment_takes_the_mark_back_as_its_line_does_not_as_it_was_heard() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "It came in late.", 1);
         let rate = u64::from(CANONICAL_SAMPLE_RATE);
@@ -851,6 +796,7 @@ mod tests {
             .push(
                 Utterance::new("when it ended", Some(&heard), rate, Some(rate..2 * rate)),
                 Some(false),
+                SentenceBoundary::GoesOn,
                 None,
             )
             .unwrap();
@@ -871,8 +817,7 @@ mod tests {
 
     #[test]
     fn a_segment_the_track_may_still_name_holds_back_the_ones_after_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "Zero.", 1);
         push(&mut live, 10, "One.", 1);
@@ -908,8 +853,7 @@ mod tests {
 
     #[test]
     fn a_waiting_segment_joins_the_paragraph_heard_before_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "Hello", 1);
         live.name(answer(0, &[1]), |_| {})
@@ -935,8 +879,7 @@ mod tests {
 
     #[test]
     fn the_end_sets_what_waits_as_heard() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file, _) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "One.", 1);
         push(&mut live, 5, "Two.", 2);

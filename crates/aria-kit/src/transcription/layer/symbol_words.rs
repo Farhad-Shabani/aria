@@ -239,11 +239,15 @@ fn names(character: char) -> &'static [&'static str] {
 // Plain talk needs "forward slash" for `/`, but a listed name is said on
 // purpose, so "slash" names its `/` too: "src slash main" → `src/main`.
 pub(super) fn listed_names(character: char) -> Vec<&'static str> {
-    let names = names(character).iter().copied();
-    match character {
-        '/' => names.chain(["slash"]).collect(),
-        _ => names.collect(),
-    }
+    names(character)
+        .iter()
+        .copied()
+        .chain(short_name(character))
+        .collect()
+}
+
+fn short_name(character: char) -> Option<&'static str> {
+    (character == '/').then_some("slash")
 }
 
 pub(super) fn decimal_point_name(parts: &[&str], at: usize) -> Option<&'static str> {
@@ -272,38 +276,51 @@ pub(super) const DASH: &str = "dash";
 /// The symbol one word `name` stands for inside a written word: "dash" →
 /// `-`, "slash" → `/`.
 pub(super) fn named_by(name: &str) -> Option<char> {
-    if name == DASH {
-        return Some('-');
-    }
     SYMBOLS
         .iter()
-        .filter_map(|(symbol, ..)| symbol.chars().next())
-        .find(|symbol| listed_names(*symbol).contains(&name))
+        .find_map(|(symbol, names, _)| {
+            let character = symbol.chars().next()?;
+            (names.contains(&name) || short_name(character) == Some(name)).then_some(character)
+        })
+        .or_else(|| {
+            OTHER_SYMBOL_NAMES
+                .iter()
+                .find_map(|&(word, symbol)| (word == name).then_some(symbol))
+        })
 }
 
-/// Names of symbols missing from [`SYMBOLS`]: the "plus" of "C plus plus".
-const OTHER_SYMBOL_NAMES: [&str; 16] = [
-    "ampersand",
-    "asterisk",
-    "backtick",
-    "bang",
-    "colon",
-    "dollar",
-    "equals",
-    "hash",
-    "minus",
-    "percent",
-    "pipe",
-    "plus",
-    "quote",
-    "semicolon",
-    "star",
-    "tilde",
+// These names can explain a recognizer's spelling but never instruct
+// dictation to type a symbol or join the words around it.
+const OTHER_SYMBOL_NAMES: [(&str, char); 17] = [
+    (DASH, '-'),
+    ("ampersand", '&'),
+    ("asterisk", '*'),
+    ("backtick", '`'),
+    ("bang", '!'),
+    ("colon", ':'),
+    ("dollar", '$'),
+    ("equals", '='),
+    ("hash", '#'),
+    ("minus", '-'),
+    ("percent", '%'),
+    ("pipe", '|'),
+    ("plus", '+'),
+    ("quote", '"'),
+    ("semicolon", ';'),
+    ("star", '*'),
+    ("tilde", '~'),
 ];
 
 /// Whether lowercase `word` names a symbol.
 pub(super) fn names_a_symbol(word: &str) -> bool {
-    named_by(word).is_some() || OTHER_SYMBOL_NAMES.contains(&word)
+    named_by(word).is_some()
+}
+
+pub(super) fn has_spoken_name(character: char) -> bool {
+    is_symbol(character)
+        || OTHER_SYMBOL_NAMES
+            .iter()
+            .any(|&(_, symbol)| symbol == character)
 }
 
 /// The first name of `character`: `_` → "underscore".
@@ -405,6 +422,14 @@ mod tests {
     fn suffix_tables_are_sorted_for_their_search() {
         assert!(SUFFIXES.is_sorted());
         assert!(DOT_NAMES.is_sorted());
+    }
+
+    #[test]
+    fn recognizing_names_does_not_make_them_typing_commands() {
+        assert_eq!(named_by("plus"), Some('+'));
+        assert_eq!(leading_name(std::iter::once("plus")), None);
+        assert!(!is_symbol('+'));
+        assert!(listed_names('+').is_empty());
     }
 
     #[test]

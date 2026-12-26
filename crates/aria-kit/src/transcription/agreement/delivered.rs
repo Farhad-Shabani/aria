@@ -1,4 +1,4 @@
-use super::{CARRIED_WORDS, HeardBoundary, Word, lcp, spoken_chars, without_closing_mark};
+use super::{CARRIED_WORDS, HeardBoundary, Opening, Word, spoken_chars, without_closing_mark};
 
 /// Delivered words a decode may hear again: carried words from before
 /// the cut followed by this buffer's own.
@@ -22,13 +22,15 @@ pub(super) struct Expected<'a> {
 }
 
 impl Expected<'_> {
-    pub(super) fn retiming(&self, pairs: &[(usize, usize)], last_end: Option<u64>) -> Retiming {
+    pub(super) fn retiming(&self, opening: &Opening) -> Retiming {
         Retiming {
-            pairs: pairs
+            pairs: opening
+                .pairs
                 .iter()
                 .map(|&(was, said)| (self.offset + was, said))
                 .collect(),
-            last_end,
+            last_end: opening.last_matched_end,
+            confirmed: opening.revised == 0,
         }
     }
 }
@@ -36,6 +38,7 @@ impl Expected<'_> {
 pub(super) struct Retiming {
     pairs: Vec<(usize, usize)>,
     last_end: Option<u64>,
+    pub(super) confirmed: bool,
 }
 
 impl Delivered {
@@ -106,18 +109,8 @@ impl Delivered {
     /// worst.
     pub(super) fn retime(&mut self, retiming: &Retiming, words: &[Word]) {
         for &(delivered, said) in &retiming.pairs {
-            let (Some(was), Some(heard)) = (self.words.get(delivered..), words.get(said..)) else {
-                continue;
-            };
-            if lcp(was, heard) == 0 {
-                continue;
-            }
-            let Some(span) = &heard[0].span else {
-                continue;
-            };
-            self.words[delivered].span = Some(span.clone());
-            if delivered + 1 == self.words.len() {
-                self.through = Some(span.end);
+            if let Some(word) = words.get(said) {
+                self.retime_word(delivered, word);
             }
         }
         if let Some(end) = retiming.last_end {
@@ -126,14 +119,22 @@ impl Delivered {
     }
 
     pub(super) fn retime_last(&mut self, word: &Word) {
-        let Some(last) = self.words.last_mut() else {
+        if let Some(last) = self.words.len().checked_sub(1) {
+            self.retime_word(last, word);
+        }
+    }
+
+    fn retime_word(&mut self, index: usize, heard: &Word) {
+        let (Some(word), Some(span)) = (self.words.get_mut(index), &heard.span) else {
             return;
         };
-        if lcp(std::slice::from_ref(last), std::slice::from_ref(word)) == 0 {
+        if heard.inferred_from.is_some() || !spoken_chars(&word.text).eq(spoken_chars(&heard.text))
+        {
             return;
         }
-        if let Some(span) = &word.span {
-            last.span = Some(span.clone());
+        word.span = Some(span.clone());
+        word.inferred_from = None;
+        if index + 1 == self.words.len() {
             self.through = Some(span.end);
         }
     }
@@ -153,13 +154,14 @@ impl Delivered {
         }
     }
 
-    /// Keeps a closing mark on the word ending `before` only when `before`
-    /// matches this buffer's delivered words in place.
-    pub(super) fn boundary_before(&self, before: &[Word]) -> Option<HeardBoundary> {
-        let boundary = HeardBoundary::after(&before.last()?.text);
-        if boundary.ended() == Some(false) {
+    /// Keeps a closing mark only when the words before it match this
+    /// buffer's delivered words in place.
+    pub(super) fn boundary_before(&self, words: &[Word], at: usize) -> Option<HeardBoundary> {
+        let boundary = boundary_at(words, at)?;
+        if boundary.marked_word().is_none() {
             return Some(boundary);
         }
+        let before = &words[..at];
         let own = self.own();
         let in_place = own.len() == before.len()
             && own.iter().zip(before).all(|(delivered, heard)| {
@@ -171,4 +173,12 @@ impl Delivered {
             boundary.unmarked()
         })
     }
+}
+
+pub(super) fn boundary_at(words: &[Word], at: usize) -> Option<HeardBoundary> {
+    let (before, after) = words.split_at(at);
+    Some(HeardBoundary::between(
+        &before.last()?.text,
+        after.first().map(|word| word.text.as_str()),
+    ))
 }

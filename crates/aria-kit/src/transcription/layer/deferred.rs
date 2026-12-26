@@ -1,4 +1,4 @@
-use super::super::sentences::{RepeatEnd, SentenceBoundary, goes_on, without_closing_mark};
+use super::super::sentences::{RepeatEnd, SentenceBoundary, goes_on};
 use super::super::spacing::{Attachment, Caret, Ending, Spacing};
 use super::super::{DroppedWords, Sources};
 use super::correction::{CorrectionMode, CutContext, PhraseEdges, Preceding};
@@ -148,7 +148,7 @@ impl DeferredWords {
         if undeferred.text.is_empty() {
             return undeferred;
         }
-        let unmarked = without_closing_mark(&undeferred.text);
+        let unmarked = vocabulary.without_sentence_mark(&undeferred.text);
         let waits_from = scan.and_then(|scan| scan.waits_from);
         let from = vocabulary.spoken_deferred_from(
             unmarked,
@@ -232,7 +232,7 @@ impl DeferredWords {
         }
         self.repeats.record_break();
         let waits = self.deferred.as_ref().is_some_and(|deferred| {
-            let words = without_closing_mark(&deferred.words);
+            let words = vocabulary.without_sentence_mark(&deferred.words);
             symbols::ends_on_named_slash(words)
                 || letters::ends_on_a_letter_word(words, vocabulary)
                 || vocabulary.ends_on_filename_case_change(words, typed)
@@ -309,7 +309,7 @@ impl DeferredWords {
             return (undeferred, 0);
         };
         let words = if goes_on(boundary_before) {
-            without_closing_mark(&deferred.words)
+            vocabulary.without_sentence_mark(&deferred.words)
         } else {
             &deferred.words
         };
@@ -592,7 +592,7 @@ mod tests {
     #[case::a_lone_capital("so do I", "so do I")]
     fn each_step_says_which_words_it_defers(#[case] heard: &str, #[case] typed: &str) {
         let from = cut(
-            without_closing_mark(heard),
+            crate::transcription::without_closing_mark(heard),
             MAX_DEFERRED_WORDS,
             &VocabularyMatcher::default(),
         );

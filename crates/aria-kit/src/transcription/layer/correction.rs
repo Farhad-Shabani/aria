@@ -2,7 +2,8 @@ use std::ops::Range;
 
 use crate::cancel::CancelToken;
 
-use super::super::{Attachment, Language};
+use super::super::sentences::WordEnd;
+use super::super::{Attachment, Language, SentenceBoundary};
 use super::claim::{Claimed, Place};
 use super::{
     Layer, RemoveRepeats, TranscriptionError, VocabularyMatcher, check_cancelled, check_size,
@@ -21,7 +22,7 @@ pub struct JoinSymbols;
 impl Layer for JoinSymbols {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
         let vocabulary = VocabularyMatcher::default();
-        let corrected = vocabulary.correct_with(
+        let (corrected, _) = vocabulary.correct_with(
             text,
             |claimed| {
                 let reading = JoinContext {
@@ -279,27 +280,41 @@ impl Step {
     }
 }
 
+#[derive(Default)]
+struct Claims {
+    apart: Vec<usize>,
+    ends_on_symbol: bool,
+    end: WordEnd,
+}
+
 fn claim_each<'a>(
     steps: impl IntoIterator<Item = Step>,
     text: &str,
     reading: JoinContext<'a>,
     claimed: &mut Claimed<'a>,
-) -> (Vec<usize>, bool) {
-    let mut apart = Vec::new();
-    let mut ends_on_symbol = false;
+) -> Claims {
+    let mut result = Claims::default();
     for step in steps {
         match step {
-            Step::Forms => reading.vocabulary.claim_forms(text, reading.place, claimed),
+            Step::Forms => {
+                reading.vocabulary.claim_forms(text, reading.place, claimed);
+                // A later step can include the mark without making it part of the spelling.
+                result.end = claimed.spelling_end(text);
+            }
             Step::Letters => letters::claim(text, reading.vocabulary, claimed),
             Step::Numbers => {
+                let unclaimed = !claimed.claims_end(text);
                 let after_typed_symbol = reading.typed_len > 0 && reading.after_symbol;
-                ends_on_symbol = numbers::claim(
+                result.ends_on_symbol = numbers::claim(
                     text,
                     reading.vocabulary,
                     reading.phrases,
                     claimed,
                     after_typed_symbol,
                 );
+                if unclaimed && claimed.claims_end(text) {
+                    result.end = WordEnd::Number;
+                }
             }
             Step::WrittenNames => {
                 numbers::claim_written_names(text, reading.vocabulary, reading.phrases, claimed);
@@ -309,10 +324,10 @@ fn claim_each<'a>(
                     symbols::numbers_joined(text, reading, heard)
                 });
             }
-            Step::Symbols => apart = symbols::claim(text, reading, claimed),
+            Step::Symbols => result.apart = symbols::claim(text, reading, claimed),
         }
     }
-    (apart, ends_on_symbol)
+    result
 }
 
 /// What sits right before new dictated text. A spoken symbol at the
@@ -333,19 +348,32 @@ pub(super) enum Preceding<'a> {
 }
 
 impl<'a> Preceding<'a> {
-    /// The typed word a symbol that opens the new text may join, and
-    /// where the new text sits in its dictation.
-    fn read(self) -> (Option<&'a str>, Place) {
+    fn typed_word(self) -> Option<&'a str> {
         match self {
-            Self::Start | Self::Text("") | Self::AfterSymbol("") => (None, Place::Start),
-            Self::SentenceEnd => (None, Place::MidDictation),
-            Self::Text(before) | Self::AfterSymbol(before) => (
-                before
-                    .split_whitespace()
-                    .next_back()
-                    .filter(|_| !before.ends_with(char::is_whitespace)),
-                Place::MidDictation,
-            ),
+            Self::Text(text) | Self::AfterSymbol(text) if !text.ends_with(char::is_whitespace) => {
+                text.split_whitespace().next_back()
+            }
+            _ => None,
+        }
+    }
+
+    fn join_context<'b>(
+        self,
+        vocabulary: &'b VocabularyMatcher,
+        writing: Writing,
+        typed_len: usize,
+        phrases: &'b [Range<usize>],
+    ) -> JoinContext<'b> {
+        JoinContext {
+            vocabulary,
+            writing,
+            place: match self {
+                Self::Start | Self::Text("") | Self::AfterSymbol("") => Place::Start,
+                _ => Place::MidDictation,
+            },
+            after_symbol: matches!(self, Self::AfterSymbol(_)),
+            typed_len,
+            phrases,
         }
     }
 }
@@ -395,8 +423,8 @@ impl VocabularyMatcher {
         writing: Writing,
         language: &Language,
         edges: PhraseEdges,
-    ) -> (Option<Corrected>, bool) {
-        let (typed, _) = before.read();
+    ) -> (Option<Corrected>, bool, SentenceBoundary) {
+        let typed = before.typed_word();
         let lead = text.len() - text.trim_start().len();
         let attachment = |apart: &[usize], start: usize, corrected: &str| {
             let apart = apart.contains(&start)
@@ -411,32 +439,36 @@ impl VocabularyMatcher {
             }
         };
         let Some(typed) = typed else {
-            let (result, ends_on_symbol) = self.spoken(text, 0, before, writing, language, edges);
+            let (result, claims, boundary) = self.spoken(text, 0, before, writing, language, edges);
             return (
-                result.map(|(text, apart)| Corrected {
-                    attachment: attachment(&apart, lead, &text),
+                result.map(|text| Corrected {
+                    attachment: attachment(&claims.apart, lead, &text),
                     text,
                 }),
-                ends_on_symbol,
+                claims.ends_on_symbol,
+                boundary,
             );
         };
         // The typed word reads as the first word, so a symbol after it joins
         // it as it would any word. Whether a space still follows it says
         // whether one did.
         let read = format!("{typed} {text}");
-        let (spoken, ends_on_symbol) =
+        let (spoken, claims, boundary) =
             self.spoken(&read, typed.len(), before, writing, language, edges);
-        let (corrected, apart) = spoken.unwrap_or((read, Vec::new()));
+        let corrected = spoken.unwrap_or(read);
         let after = &corrected[typed.len()..];
         let (after, attachment) = match after.strip_prefix(' ') {
-            Some(after) => (after, attachment(&apart, typed.len() + 1 + lead, after)),
+            Some(after) => (
+                after,
+                attachment(&claims.apart, typed.len() + 1 + lead, after),
+            ),
             None => (after, Attachment::Joined),
         };
         let corrected = (attachment != Attachment::Auto || after != text).then(|| Corrected {
             text: after.to_owned(),
             attachment,
         });
-        (corrected, ends_on_symbol)
+        (corrected, claims.ends_on_symbol, boundary)
     }
 
     /// `text`, heard in `language`, corrected by every step that reads it,
@@ -452,21 +484,13 @@ impl VocabularyMatcher {
         writing: Writing,
         language: &Language,
         edges: PhraseEdges,
-    ) -> (Option<(String, Vec<usize>)>, bool) {
-        let mut result = (Vec::new(), false);
+    ) -> (Option<String>, Claims, SentenceBoundary) {
         let phrases = edges.spans(text, typed_len, self);
-        let corrected = self.correct_spoken_with(text, typed_len, |claimed| {
-            let reading = JoinContext {
-                vocabulary: self,
-                writing,
-                place: before.read().1,
-                after_symbol: matches!(before, Preceding::AfterSymbol(_)),
-                typed_len,
-                phrases: &phrases,
-            };
-            result = claim_each(steps(language), text, reading, claimed);
-        });
-        (corrected.map(|text| (text, result.0)), result.1)
+        let reading = before.join_context(self, writing, typed_len, &phrases);
+        let mut claimed = self.claimed_spoken(text, typed_len);
+        let result = claim_each(steps(language), text, reading, &mut claimed);
+        let (corrected, boundary) = self.typed_spoken(text, typed_len, &claimed, result.end);
+        (corrected, result, boundary)
     }
 
     /// Where the words at the end of dictated `text` that more speech may
@@ -478,8 +502,7 @@ impl VocabularyMatcher {
     /// partway through. Then every step defers more words until the cut
     /// stays put, or until more than `max_words` are deferred.
     pub(super) fn spoken_deferred_from(&self, text: &str, context: CutContext<'_>) -> usize {
-        let (typed, _) = context.before.read();
-        let Some(typed) = typed else {
+        let Some(typed) = context.before.typed_word() else {
             return self.deferred_from(text, 0, context);
         };
         let read = format!("{typed} {text}");
@@ -505,17 +528,9 @@ impl VocabularyMatcher {
         } = context;
         let unjoined = || steps(&mode.language).take_while(|step| !step.joins());
         let phrases = edges.spans(text, typed_len, self);
-        let reading = JoinContext {
-            vocabulary: self,
-            writing: mode.writing,
-            place: before.read().1,
-            after_symbol: matches!(before, Preceding::AfterSymbol(_)),
-            typed_len,
-            phrases: &phrases,
-        };
-        let mut claimed = self.claimed_spoken(text, typed_len, |claimed| {
-            claim_each(unjoined(), text, reading, claimed);
-        });
+        let reading = before.join_context(self, mode.writing, typed_len, &phrases);
+        let mut claimed = self.claimed_spoken(text, typed_len);
+        claim_each(unjoined(), text, reading, &mut claimed);
         // Outside the loop: where a name or a repeat starts doesn't move with
         // the cut.
         super::vocabulary::defer_unclosed_assignment(text, typed_len, max_words, &mut claimed);
@@ -529,9 +544,8 @@ impl VocabularyMatcher {
             // defer their end, as "two five oh" waits for more digits.
             let before = text[..from].trim_end();
             if typed_len < before.len() && before.len() < text.len() {
-                let ended = self.claimed_spoken(before, typed_len, |claimed| {
-                    claim_each(unjoined(), before, reading, claimed);
-                });
+                let mut ended = self.claimed_spoken(before, typed_len);
+                claim_each(unjoined(), before, reading, &mut ended);
                 // Held words that open on a dot join a number typed before
                 // them. So a number they leave as it is types now: `2026`
                 // before "dot summary dot". A number word types now only

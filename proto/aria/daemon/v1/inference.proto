@@ -42,6 +42,9 @@ message InferenceInfoRequest {}
 message InferenceInfoResponse {
   string engine_id = 1;
   repeated RecognitionStrategy strategies = 2;
+  // Whole decodes one context instead of reconciling streaming windows.
+  // Older hosts make no such promise.
+  bool full_context = 3;
 }
 
 enum RecognitionStrategy {
@@ -64,6 +67,9 @@ message InferenceStart {
   // "auto" or a supported language code.
   string language = 2;
   RecognitionStrategy strategy = 3;
+  // Older clients do not read inferred word indices or shared sources. When
+  // false, the host strips per-word spans on segments with inferred sources.
+  bool accepts_inferred_sources = 4;
 }
 
 message InferenceStop {}
@@ -91,6 +97,9 @@ message InferenceUpdate {
   // Present when this update completes recognition. The client waits for
   // Complete and clean response EOF before exposing this update.
   InferenceComplete completed = 4;
+  // Whether no words from audio decoded so far await release. Absent from
+  // older hosts, which decode as settled for open finalized updates.
+  optional bool words_settled = 7;
 }
 
 message InferenceSegment {
@@ -117,6 +126,11 @@ message InferenceSegment {
   // Present only when sentence_ended_before is false. Absent then, the sender
   // predates this field and may have heard one.
   optional bool comma_before = 8;
+  // Strictly increasing zero-based indices into words. These spans identify
+  // the source of a spelling, not an independent measurement of each word.
+  repeated uint32 inferred_word_indices = 9;
+  // Without aligned words, every word depends on all these source spans.
+  repeated InferenceSpan shared_sources = 10;
 }
 
 enum ClosingMark {

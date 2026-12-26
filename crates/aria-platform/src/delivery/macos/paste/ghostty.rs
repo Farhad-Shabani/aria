@@ -242,6 +242,26 @@ pub(super) fn confirmed_id(
 mod tests {
     use super::*;
     use crate::delivery::macos::{Paste, Route};
+    use crate::delivery::{CaretUpdate, CaretWatch, TargetFocus};
+
+    #[test]
+    fn a_surface_without_a_recording_cursor_can_still_watch_focus() {
+        let terminal = Paste::Ghostty(Terminal {
+            id: "surface".into(),
+            window: None,
+        });
+        let mut sample = terminal.recording_cursor(u32::MAX, Default::default());
+        let cancel = CancelToken::new();
+        let recording = sample(
+            &|| panic!("no focus check requested"),
+            &cancel,
+            CaretWatch::RecordingOnly,
+        )
+        .unwrap();
+        assert!(matches!(recording.caret, CaretUpdate::Unavailable));
+        let behind = sample(&|| false, &cancel, CaretWatch::FocusOnly).unwrap();
+        assert_eq!(behind.focus, TargetFocus::Unknown);
+    }
 
     #[test]
     fn ghostty_neither_splits_nor_resumes_a_paste_in_an_unpinned_pane() {

@@ -17,6 +17,7 @@ pub(super) enum Place {
 #[derive(Clone)]
 pub(super) struct Word<'a> {
     pub(super) span: Range<usize>,
+    pub(super) spelling: Option<Spelling>,
     /// What a claimed span types: a term's spelling, a spoken form's, a
     /// number's digits, or joined words.
     pub(super) claim: Option<Cow<'a, str>>,
@@ -26,6 +27,12 @@ pub(super) struct Word<'a> {
     /// The known name the word types, or makes once a version joins on:
     /// "P two" types `P2`, and "V thirteen" types `V 13` until "dot five".
     pub(super) known_name: Option<KnownName>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Spelling {
+    Whole,
+    SharedMark,
 }
 
 /// A text's words as the steps so far claimed them, and where more speech
@@ -186,6 +193,7 @@ impl<'a> Word<'a> {
     pub(super) fn plain(span: Range<usize>) -> Self {
         Self {
             span,
+            spelling: None,
             claim: None,
             joined: None,
             known_name: None,
@@ -194,10 +202,19 @@ impl<'a> Word<'a> {
 
     pub(super) fn claimed(span: Range<usize>, typed: Cow<'a, str>) -> Self {
         Self {
-            span,
             claim: Some(typed),
-            joined: None,
-            known_name: None,
+            ..Self::plain(span)
+        }
+    }
+
+    pub(super) fn spelled(span: Range<usize>, typed: &'a str, shared_mark: bool) -> Self {
+        Self {
+            spelling: Some(if shared_mark {
+                Spelling::SharedMark
+            } else {
+                Spelling::Whole
+            }),
+            ..Self::claimed(span, Cow::Borrowed(typed))
         }
     }
 

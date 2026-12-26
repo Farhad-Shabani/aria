@@ -528,7 +528,8 @@ mod tests {
     fn missing_initial_terminal_focus_keeps_the_pinned_pane_eligible() {
         let mut pane = Pane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2);
         pane.focus.process = u32::MAX;
-        let mut refresh = super::super::Paste::Tmux(pane).recording_cursor(u32::MAX);
+        let mut refresh =
+            super::super::Paste::Tmux(pane).recording_cursor(u32::MAX, Default::default());
         let cancel = CancelToken::new();
         let sample = refresh(
             &|| true,

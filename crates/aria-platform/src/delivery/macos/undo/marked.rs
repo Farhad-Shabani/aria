@@ -113,13 +113,11 @@ impl MarkedWords {
         }
     }
 
-    /// Returns once no thread is keeping the words. True when this call kept
-    /// them and they were still marked, so the caret is right after them.
-    pub(in crate::delivery::macos) fn keep(&self) -> bool {
+    pub(in crate::delivery::macos) fn keep(&self) {
         let composition = {
             let mut state = self.state();
             match std::mem::take(&mut *state) {
-                State::On(composition) if composition.is_empty() => return false,
+                State::On(composition) if composition.is_empty() => return,
                 State::On(composition) => {
                     *state = State::Keeping;
                     composition
@@ -128,14 +126,13 @@ impl MarkedWords {
                     *state = other;
                     drop(state);
                     self.await_keep();
-                    return false;
+                    return;
                 }
             }
         };
         let answer = composition.end(CompositionEnd::Keep);
         let outcome = answer.as_ref().map(|answer| answer.wait(ANSWER_BUDGET));
-        let was_marked = outcome == Some(CompositionOutcome::Applied);
-        if was_marked {
+        if outcome == Some(CompositionOutcome::Applied) {
             self.was_marked.store(true, Ordering::Release);
         }
         *self.state() = match outcome {
@@ -143,7 +140,6 @@ impl MarkedWords {
             Some(CompositionOutcome::Unconfirmed) | None => State::Unsettled(answer),
         };
         self.kept.notify_all();
-        was_marked
     }
 
     /// Waits for another thread that is keeping the words, for no longer than
@@ -269,7 +265,7 @@ mod tests {
     fn a_key_a_return_and_a_finish_each_keep_the_words_before_returning() {
         let stops: [fn(&DictationUndo); 3] = [
             |undo| assert!(undo.before_passing()),
-            |undo| assert!(undo.reserve_return().is_some()),
+            |undo| assert!(undo.reserve_return()),
             DictationUndo::discard,
         ];
         for stop in stops {
@@ -330,7 +326,7 @@ mod tests {
             release.send(()).unwrap();
             key.join().unwrap();
         });
-        assert_eq!(undo.reserve_return(), Some(false));
+        assert!(undo.reserve_return());
     }
 
     #[test]
@@ -415,7 +411,7 @@ mod tests {
         assert!(undo.before_passing());
 
         assert_eq!(undo.compose(" there"), Composed::Unconfirmed);
-        assert!(undo.reserve_return().is_none());
+        assert!(!undo.reserve_return());
     }
 
     #[test]

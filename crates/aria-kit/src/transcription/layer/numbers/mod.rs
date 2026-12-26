@@ -26,6 +26,21 @@ use super::number_words::{
 use super::symbol_words::{MAX_NAME_WORDS, is_symbol, leading_name};
 use super::vocabulary::{VocabularyMatcher, built_in};
 
+pub(in crate::transcription) fn retains_meridiem_period(text: &str, next: Option<&str>) -> bool {
+    text.strip_suffix('.')
+        .and_then(Meridiem::parse)
+        .is_some_and(|(_, form)| form == Form::Dotted && !form.drops_period(next))
+}
+
+impl Form {
+    fn drops_period(self, next: Option<&str>) -> bool {
+        self == Self::Dotted
+            && next
+                .and_then(|word| word.chars().find(|c| c.is_alphanumeric()))
+                .is_some_and(char::is_lowercase)
+    }
+}
+
 pub(super) fn claim_written_names(
     text: &str,
     vocabulary: &VocabularyMatcher,
@@ -312,18 +327,6 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         let part = self.part(index)?;
         let span = &self.words[index].span;
         Some(&self.text[span.start + part.lead.len()..span.end - part.trail.len()])
-    }
-
-    /// Whether the word at `index` opens on a lowercase letter.
-    fn opens_lowercase(&self, index: usize) -> bool {
-        self.words
-            .get(index)
-            .and_then(|word| {
-                self.text[word.span.clone()]
-                    .chars()
-                    .find(|c| c.is_alphanumeric())
-            })
-            .is_some_and(char::is_lowercase)
     }
 
     /// The word after `index`, when it reads on from it: neither claimed,
@@ -655,9 +658,14 @@ impl<'t, 'w, 'a> Scan<'t, 'w, 'a> {
         let lead = self.part(run.start).map_or("", |part| part.lead);
         let trail = self.part(run.end).map_or("", |part| part.trail);
         // Before a lowercase word, the period is the abbreviation's alone.
-        let trail = match form {
-            Form::Dotted if self.opens_lowercase(end) => trail.strip_prefix('.').unwrap_or(trail),
-            _ => trail,
+        let next = self
+            .words
+            .get(end)
+            .map(|word| &self.text[word.span.clone()]);
+        let trail = if form.drops_period(next) {
+            trail.strip_prefix('.').unwrap_or(trail)
+        } else {
+            trail
         };
         let text = format!("{lead}{}{trail}", meridiem.write(hour, minutes));
         Some(Written { end, text })

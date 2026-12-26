@@ -162,7 +162,7 @@ impl Session<'_> {
                 || capture.stopper().stop(),
             ),
             Err(TranscriptionError::Cancelled) if cancel.is_cancelled() => Ok(StopReason::Asked),
-            Err(error) => Err(SystemTranscriptionError::Transcription(error)),
+            Err(error) => Err(error.into()),
         };
         capture.stopper().stop();
         let finished = capture.finish();
@@ -210,13 +210,14 @@ impl Session<'_> {
         // stops early only when abandoned.
         let board = Board::new();
         let cancel = board.token(|| false);
-        let operation = match transcription.start_with(&Language::Automatic, &cancel) {
+        let mut operation = match transcription.start_with(&Language::Automatic, &cancel) {
             Ok(operation) => operation,
             Err(error) => {
                 end_capture();
-                return Err(SystemTranscriptionError::Transcription(error));
+                return Err(error.into());
             }
         };
+        operation.continue_after_conflicts();
         let from = recording.held_from();
         let speech = listening
             .vad
@@ -310,7 +311,12 @@ impl Session<'_> {
                         Event::Released(released) => self.write(released, live, track.as_deref()),
                         Event::Timeline(_) | Event::Preview(_) | Event::Idle => Ok(()),
                     })
-                    .map(|()| reason),
+                    .and_then(|()| {
+                        ended
+                            .transcript
+                            .map(|_| reason)
+                            .map_err(SystemTranscriptionError::from)
+                    }),
                 Err(error) => system_transcription_ended(error).map(|()| reason),
             };
         }
@@ -378,28 +384,28 @@ impl Session<'_> {
         track: Option<&VoiceThread<'_>>,
     ) -> Result<(), SystemTranscriptionError> {
         let heard = released.heard;
-        let mut text = heard.segment.as_str().to_owned();
-        if let Some(corrected) = self.vocabulary.correct(&text) {
-            text = corrected;
-        }
+        let decoded = heard.segment.as_str();
+        let (correction, closing) = self.vocabulary.correct_segment(decoded);
+        let text = correction.as_deref().unwrap_or(decoded);
         if let Some(track) = track {
             track.push_span(heard.span.clone());
         }
         let shown = live
             .push(
                 Utterance::new(
-                    &text,
+                    text,
                     released.speaker.as_ref(),
                     heard.window.start,
                     heard.span,
                 ),
                 heard.segment.sentence_ended_before(),
+                closing,
                 released.embedding.as_deref(),
             )
             .map_err(SystemTranscriptionError::Transcript)?;
         self.events
             .emit(SystemTranscriptionStage::SegmentTranscribed {
-                text: Arc::from(text.as_str()),
+                text: Arc::from(text),
                 speaker: shown.speaker,
                 at_seconds: canonical_duration(heard.window.start).as_secs(),
                 paragraph_join: Some(shown.join),
@@ -450,7 +456,7 @@ fn system_transcription_ended(error: HearingError) -> Result<(), SystemTranscrip
 
 fn system_transcription_error(error: HearingError) -> SystemTranscriptionError {
     match error {
-        HearingError::Transcription(error) => SystemTranscriptionError::Transcription(error),
+        HearingError::Transcription(error) => error.into(),
         HearingError::Tracking(error) => {
             SystemTranscriptionError::Transcription(TranscriptionError::Inference {
                 backend: "voice tracking",
@@ -471,10 +477,14 @@ fn emit_merge(events: &SystemTranscriptionEventEmitter, merged: crate::speaker::
 #[cfg(test)]
 mod tests {
     use crate::config::{SttConfig, SttDevice};
-    use crate::dictation::testing::{Hypotheses, Loud};
+    use crate::dictation::testing::{Hypotheses, Loud, timed};
     use crate::stt::{Cadence, Hypothesis};
+    use crate::system_transcription::{CatchUp, SystemTranscriptionEvent};
     use aria_kit::audio::{RecordingWriter, canonical_samples};
     use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term};
+    use aria_kit::transcription::{Heard, HeardBoundary, TranscriptSegment};
+
+    use super::super::transcript::testing::open_in_tempdir;
 
     use super::*;
 
@@ -569,9 +579,7 @@ mod tests {
         vad: Option<Loud>,
         vocabulary: &VocabularyMatcher,
     ) -> String {
-        let directory = tempfile::tempdir().expect("test directory is created");
-        let (mut sink, path) =
-            TranscriptFile::create(directory.path()).expect("the transcript file is created");
+        let (_directory, mut sink, path) = open_in_tempdir();
         let recording = RecordingReader::from_samples(audio);
         let track_audio = recording.fork();
         let transcription = Transcription::agreement(
@@ -607,9 +615,7 @@ mod tests {
     fn ending(audio: Vec<f32>, recording_end: RecordingEnd) -> StopReason {
         let (sent, received) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let directory = tempfile::tempdir().expect("test directory is created");
-            let (mut sink, _) =
-                TranscriptFile::create(directory.path()).expect("the transcript file is created");
+            let (_directory, mut sink, _) = open_in_tempdir();
             let (recording, mut writer) = aria_kit::audio::Recording::open();
             let track_audio = recording.fork();
             writer.push(&audio);
@@ -709,6 +715,67 @@ mod tests {
     }
 
     #[test]
+    fn a_dispute_before_a_long_gap_keeps_later_speech_and_reports_the_gap_at_stop() {
+        let (_directory, mut sink, path) = open_in_tempdir();
+        let (recording, mut push) = aria_kit::audio::Recording::open();
+        let track_audio = recording.fork();
+        push.push(&[0.5; 8_000]);
+        let writer = std::sync::Mutex::new(Some(push));
+        let transcription = Transcription::agreement(
+            Cadence::from_millis(500, 20_000),
+            Hypotheses(move |audio| {
+                if audio.contains(&0.25) {
+                    return Ok(Hypothesis::new("later speech"));
+                }
+                let mut next = writer.lock().unwrap();
+                if audio.len() < 32_000 {
+                    next.as_mut().unwrap().push(&[0.5; 8_000]);
+                } else if let Some(mut push) = next.take() {
+                    push.push(&vec![0.0; 64_000]);
+                    push.push(&[0.25; 16_000]);
+                    push.finish();
+                }
+                Ok(match audio.len() {
+                    8_000 | 16_000 => timed("code four", &[(0., 0.2), (0.2, 0.4)]),
+                    24_000 => timed("code four five", &[(0., 0.2), (0.2, 0.4), (0.4, 1.2)]),
+                    _ => timed("code 49%", &[(0., 0.2), (0.2, 1.6)]),
+                })
+            }),
+        );
+        let session = Session {
+            vocabulary: &VocabularyMatcher::default(),
+            events: &SystemTranscriptionEventEmitter::unsubscribed(),
+            speaker_model: SpeakerModel::Missing,
+        };
+        let result = session.transcribe_all(
+            recording,
+            &transcription,
+            Listening {
+                vad: Some(Loud),
+                diarizer: None,
+                track: None,
+            },
+            track_audio,
+            &mut sink,
+            || false,
+        );
+        drop(sink);
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(written.contains("code four"));
+        assert!(written.contains("later speech"));
+        assert!(!written.contains("49%"));
+        let error = result.unwrap_err();
+        assert!(matches!(
+            error,
+            SystemTranscriptionError::TranscriptionIncomplete
+        ));
+        assert_eq!(
+            aria_settings::rpc::RpcErrorCode::from(&error),
+            aria_settings::rpc::RpcErrorCode::TranscriptionIncomplete
+        );
+    }
+
+    #[test]
     fn a_session_spells_terms_as_the_vocabulary_does() {
         let vocabulary = VocabularyMatcher::compile(
             &[Term {
@@ -722,5 +789,73 @@ mod tests {
         let written = transcribed(&[0.5; 32_000], "aria dash s t t", None, &vocabulary);
 
         assert!(written.contains("aria-stt"), "transcript was: {written:?}");
+    }
+
+    #[test]
+    fn a_session_takes_back_only_decoded_marks_after_learned_spellings() {
+        let rules = PersonalRules::new(
+            vec!["example.org.".into(), "main.rs".into()],
+            vec![
+                ("endpoint".into(), "example.org.".into()),
+                ("filename".into(), "main.rs".into()),
+                ("address.".into(), "example.org.".into()),
+            ],
+        );
+        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        let (sender, events) = std::sync::mpsc::channel();
+        let session = Session {
+            vocabulary: &vocabulary,
+            events: &SystemTranscriptionEventEmitter::forwarded_by(move |event| {
+                sender.send(event).unwrap();
+            }),
+            speaker_model: SpeakerModel::Missing,
+        };
+        let (_directory, mut sink, path) = open_in_tempdir();
+        let mut live = Live::new(&mut sink, Naming::ByTrack);
+        let mut catch_up = CatchUp::default();
+        let mut at = 0;
+        for (text, boundary) in [
+            ("Use endpoint", HeardBoundary::Unknown),
+            ("or endpoint.", HeardBoundary::GoesOn),
+            ("or endpoint?", HeardBoundary::GoesOn),
+            ("or address.", HeardBoundary::GoesOn),
+            ("and open filename.", HeardBoundary::GoesOn),
+            ("and keep a.c.", HeardBoundary::GoesOn),
+            ("as written at endpoint.", HeardBoundary::GoesOn),
+            ("Next sentence.", HeardBoundary::Ended),
+        ] {
+            if boundary == HeardBoundary::Ended {
+                at += canonical_samples(Duration::from_secs(1));
+            }
+            let window = at..at + 1600;
+            at = window.end;
+            let released = Released {
+                heard: Heard {
+                    segment: TranscriptSegment::new(text, Some(window.clone()))
+                        .unwrap()
+                        .with_boundary_before(boundary),
+                    span: Some(window.clone()),
+                    window,
+                },
+                speaker: None,
+                embedding: None,
+            };
+            session.write(released, &mut live, None).unwrap();
+            let SystemTranscriptionEvent::Stage(stage) = events.try_recv().unwrap() else {
+                panic!("expected a segment");
+            };
+            catch_up.apply(&stage);
+        }
+        let Some(SystemTranscriptionStage::LinesRevised { lines, .. }) = catch_up.revision() else {
+            panic!("expected a catch-up revision");
+        };
+        let expected = "Use example.org. or example.org. or example.org. or example.org. and open main.rs and keep a.c. as written at example.org.";
+        assert_eq!(lines[0].text.as_ref(), expected);
+        assert_eq!(lines[1].text.as_ref(), "Next sentence.");
+        live.finish().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            format!("[00:00:00] {expected}\n\n[00:00:01] Next sentence.\n")
+        );
     }
 }

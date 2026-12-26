@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use aria_kit::audio::RecordingReader;
 use aria_kit::transcription::{
-    Heard, HeardUpdate, Horizon, Pulled, next_heard, next_heard_update_within,
+    DroppedWords, Heard, HeardUpdate, Horizon, Pulled, next_heard, next_heard_update_within,
 };
 use aria_kit::voice_activity::{SpeechMap, VoiceActivityDetector};
 
@@ -28,7 +28,7 @@ impl Utterances {
 
     // Trimming even a short initial pause shifts every later window.
     // A recognizer can lose a sentence when a window starts mid-word.
-    fn spans(&self, held: Range<u64>) -> Vec<Range<u64>> {
+    pub(crate) fn spans(&self, held: Range<u64>) -> Vec<Range<u64>> {
         if self.speech.is_broken() {
             return vec![held];
         }
@@ -50,46 +50,145 @@ impl Utterances {
         }
         spans
     }
+
+    pub(crate) fn operations<'a, T: Recognizer>(
+        first: Operation<'a, T>,
+        mut start: impl FnMut() -> Result<Operation<'a, T>, TranscriptionError>,
+    ) -> impl FnMut() -> Result<Operation<'a, T>, TranscriptionError> {
+        let served_by = first.served_by();
+        let mut first = Some(first);
+        move || {
+            if let Some(operation) = first.take() {
+                return Ok(operation);
+            }
+            let operation = start()?;
+            // A server can change engines between requests. Never upload the
+            // rest of this recording to a different engine.
+            if operation.served_by() != served_by {
+                return Err(TranscriptionError::incomplete(None));
+            }
+            Ok(operation)
+        }
+    }
 }
 
-/// Without a usable speech map, the decoder reads the whole recording.
-/// Only agreement streams can skip gaps after decoding starts.
-/// Other local engines can skip only leading silence.
-pub(crate) fn decode_saved<T: Recognizer>(
+pub(crate) fn decode_saved<'a, T: Recognizer, R: FromIterator<Transcript>>(
+    operation: Operation<'a, T>,
+    recording: &mut RecordingReader,
+    utterances: Option<&Utterances>,
+    start: impl FnMut() -> Result<Operation<'a, T>, TranscriptionError>,
+    mut segments: Option<&mut Vec<Heard>>,
+) -> Result<R, TranscriptionError> {
+    recording.fill().map_err(TranscriptionError::Capture)?;
+    let held = recording.held_from()..recording.held_to();
+    let spans = utterances.map(|utterances| utterances.spans(held.clone()));
+    // A horizon is a hard boundary only for agreement. Every other decoder
+    // must see a recording that actually ends there, including on the server.
+    let bounded = operation.honors_horizon();
+    let contexts = spans
+        .as_deref()
+        .filter(|_| !bounded)
+        .unwrap_or_else(|| std::slice::from_ref(&held));
+    let mut next = Utterances::operations(operation, start);
+    contexts
+        .iter()
+        .map(|source| {
+            let mut operation = next()?;
+            let mut phrase;
+            let reader = if source == &held && (held.start == 0 || operation.served_by().is_none())
+            {
+                &mut *recording
+            } else {
+                phrase = RecordingReader::from_samples(recording.span(source.clone()));
+                &mut phrase
+            };
+            let offset = source.start - reader.held_from();
+            let mut first = true;
+            let mut finalized = |heard: Heard| {
+                let Some(segments) = segments.as_deref_mut() else {
+                    return Ok(());
+                };
+                let mut heard = in_recording(heard, source, offset)?;
+                if first && !segments.is_empty() {
+                    heard.segment = heard.segment.with_dropped_words(DroppedWords::Before);
+                }
+                first = false;
+                segments.push(heard);
+                Ok(())
+            };
+            if bounded {
+                if let Some(utterances) = utterances {
+                    operation.set_speech_map(Arc::clone(&utterances.speech));
+                }
+                let spans = spans.as_deref().unwrap_or(contexts);
+                decode_through_gaps(&mut operation, reader, spans, &mut finalized)?;
+            }
+            while let Some(heard) = next_heard(&mut operation, reader)? {
+                finalized(heard)?;
+            }
+            let transcript = operation.finish(reader)?;
+            if first && segments.is_some() {
+                return Err(TranscriptionError::InvalidSegment);
+            }
+            Ok(transcript)
+        })
+        .collect()
+}
+
+fn in_recording(
+    mut heard: Heard,
+    source: &Range<u64>,
+    offset: u64,
+) -> Result<Heard, TranscriptionError> {
+    heard.segment = heard.segment.at_offset(offset)?;
+    if [heard.segment.span(), heard.segment.source_window()]
+        .into_iter()
+        .flatten()
+        .any(|span| span.start < source.start || span.start > span.end || span.end > source.end)
+    {
+        return Err(TranscriptionError::InvalidSegment);
+    }
+    if !heard.segment.has_word_timings() && heard.segment.source_window().is_none() {
+        heard.segment = heard.segment.with_source_window(source.clone())?;
+    }
+    if heard.span.is_some() {
+        heard.span = heard.segment.span();
+    }
+    heard.window = heard
+        .span
+        .clone()
+        .or_else(|| heard.segment.source_window())
+        .unwrap_or_else(|| source.clone());
+    Ok(heard)
+}
+
+fn decode_through_gaps<T: Recognizer>(
     operation: &mut Operation<'_, T>,
     recording: &mut RecordingReader,
-    utterances: Option<Utterances>,
+    spans: &[Range<u64>],
     mut finalized: impl FnMut(Heard) -> Result<(), TranscriptionError>,
-) -> Result<Transcript, TranscriptionError> {
-    recording.fill().map_err(TranscriptionError::Capture)?;
-    if let Some(utterances) = utterances {
-        let held = recording.held_from()..recording.held_to();
-        let spans = utterances.spans(held.clone());
-        operation.set_speech_map(utterances.speech);
-        for span in &spans {
-            if span.start > held.start {
-                operation.skip_before(recording, span.start)?;
-            }
-            if span.end == held.end {
-                break;
-            }
-            let horizon = Horizon::EndsAt(span.end);
-            while let Some(Pulled::Update(update)) =
-                next_heard_update_within(operation, recording, false, horizon)?
-            {
-                if let HeardUpdate::Finalized(heard) = update {
-                    finalized(heard)?;
-                }
+) -> Result<(), TranscriptionError> {
+    let end = recording.held_to();
+    for span in spans {
+        if span.start > operation.decoded_to() && !operation.skip_before(recording, span.start)? {
+            return Err(TranscriptionError::incomplete(None));
+        }
+        if span.end == end {
+            return Ok(());
+        }
+        let horizon = Horizon::EndsAt(span.end);
+        while let Some(Pulled::Update(update)) =
+            next_heard_update_within(operation, recording, false, horizon)?
+        {
+            if let HeardUpdate::Finalized(heard) = update {
+                finalized(heard)?;
             }
         }
-        if spans.last().is_none_or(|last| last.end < held.end) {
-            operation.skip_before(recording, held.end)?;
-        }
     }
-    while let Some(heard) = next_heard(operation, recording)? {
-        finalized(heard)?;
+    if !operation.skip_before(recording, end)? {
+        return Err(TranscriptionError::incomplete(None));
     }
-    operation.finish(recording)
+    Ok(())
 }
 
 #[cfg(test)]

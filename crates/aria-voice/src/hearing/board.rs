@@ -6,13 +6,14 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aria_kit::audio::RecordingWaker;
 use aria_kit::cancel::CancelToken;
 #[cfg(feature = "latency-bench")]
 use aria_kit::marks;
 use aria_kit::transcription::HeardUpdate;
+use aria_kit::voice_activity::SpeechMap;
 
 use super::turns::{Snapshot, TrackingError};
 
@@ -22,6 +23,7 @@ const UPDATES_KEPT: usize = 64;
 pub(crate) struct Board {
     state: Mutex<State>,
     changed: Condvar,
+    pub(super) pause: Option<Duration>,
     /// Set once nobody will read another update or snapshot. Kept outside
     /// the lock so the engines' cancel checks stay cheap; it is only ever
     /// set under the lock, so a waiter cannot miss it.
@@ -53,6 +55,7 @@ pub(super) struct Decoded {
     /// `None` when the decoder only skipped audio, advancing `decoded_to`.
     pub(super) update: Option<HeardUpdate>,
     pub(super) decoded_to: u64,
+    pub(super) pending: bool,
     /// The earliest audio a later segment can come from.
     pub(super) retained_from: u64,
 }
@@ -101,9 +104,14 @@ pub(super) struct Abandoned;
 
 impl Board {
     pub(crate) fn new() -> Arc<Self> {
+        Self::with_pause(None)
+    }
+
+    pub(crate) fn with_pause(pause: Option<Duration>) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
+            pause,
             abandoned: AtomicBool::new(false),
         })
     }
@@ -233,6 +241,13 @@ impl Board {
         walk(&self.lock()).snapshot.clone()
     }
 
+    pub(super) fn speech(&self) -> Option<Arc<SpeechMap>> {
+        self.lock()
+            .walk
+            .as_ref()
+            .map(|walk| Arc::clone(&walk.snapshot.speech))
+    }
+
     pub(super) fn walk_ending(&self) -> Option<Ending> {
         walk(&self.lock()).ended
     }
@@ -350,7 +365,6 @@ mod tests {
     use std::time::Duration;
 
     use aria_kit::audio::RecordingReader;
-    use aria_kit::voice_activity::SpeechMap;
 
     use super::*;
 
@@ -368,6 +382,7 @@ mod tests {
                 source_window: None,
             }),
             decoded_to: 0,
+            pending: false,
             retained_from: 0,
         }
     }

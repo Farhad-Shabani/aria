@@ -233,15 +233,13 @@ impl DictationUndo {
         result
     }
 
-    /// `None` when a Return must not follow the words. True when the caret is
-    /// known to be right after them.
-    pub(super) fn reserve_return(&self) -> Option<bool> {
-        let follows_words = self.0.marked.keep();
+    pub(super) fn reserve_return(&self) -> bool {
+        self.0.marked.keep();
         self.0.marked.settle();
         if self.0.marked.may_wait() {
-            return None;
+            return false;
         }
-        let reserved = self.update(|candidate| {
+        self.update(|candidate| {
             if matches!(candidate, Candidate::Removing { .. }) {
                 return false;
             }
@@ -249,8 +247,7 @@ impl DictationUndo {
             *candidate = Candidate::Discarded;
             self.0.selection_changed.notify_one();
             true
-        });
-        reserved.then_some(follows_words)
+        })
     }
 
     fn reserve_edit(&self) -> bool {
@@ -449,6 +446,13 @@ impl DictationUndo {
             }
             // WebKit can curl quotes without sending a value notification.
             self.value_changed(&focus.element, until);
+            if let Some(range) = focus.selection()
+                && element::single_selection(&focus.element, range, deadline) != Some(true)
+            {
+                return Err(caret::Refusal::Unreadable(
+                    "selection changed during the read",
+                ));
+            }
             focus
                 .check_focus(deadline)
                 .inspect_err(|error| self.discard_for(error.reason()))?;
@@ -922,11 +926,13 @@ impl Insertion {
             Instant::now,
             |read, until| match read {
                 Read::Focus => is_focused(until),
-                Read::Selection(range) => single_selection(&self.field, range, until) == Some(true),
+                Read::Selection(range) => {
+                    element::single_selection(&self.field, range, until) == Some(true)
+                }
                 Read::SettledSelection(range) => {
                     let ready = self.deletion == Deletion::SelectedText || is_focused(until);
                     thread::sleep(SETTLE);
-                    ready && single_selection(&self.field, range, until) == Some(true)
+                    ready && element::single_selection(&self.field, range, until) == Some(true)
                 }
                 Read::Text => self.matches(|range, expected| {
                     let unread = |reason| Instant::now() < until && undo.refused(reason);
@@ -1161,23 +1167,6 @@ fn matches_units(text: &cf::String, units: cf::Index, expected: &str) -> bool {
             .eq(expected.encode_utf16())
 }
 
-fn single_selection(field: &ax::UiElement, expected: cf::Range, deadline: Instant) -> Option<bool> {
-    element::limit(field, deadline).ok()?;
-    // AXSelectedTextRange alone can describe only the primary selection.
-    match field.attr_value(ax::attr::selected_text_ranges()) {
-        Ok(ranges) => {
-            let mut ranges = element::items(&ranges)?;
-            if element::ax_value(ranges.next()?)?.cf_range()? != expected || ranges.next().is_some()
-            {
-                return Some(false);
-            }
-        }
-        Err(error) if element::is_absent(error) => {}
-        Err(_) => return None,
-    }
-    Some(element::selection(field, deadline).ok()? == expected)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1286,19 +1275,19 @@ mod tests {
     #[test]
     fn a_phone_return_and_undo_cannot_both_edit_the_field() {
         let submitted = posted();
-        assert!(submitted.reserve_return().is_some());
+        assert!(submitted.reserve_return());
         assert!(submitted.take().is_none());
 
         let verifying = posted();
         let _insertion = take_insertion(&verifying);
-        assert!(verifying.reserve_return().is_some());
+        assert!(verifying.reserve_return());
         assert!(!verifying.reserve_edit());
 
         let removed = posted();
         let _insertion = take_insertion(&removed);
         assert!(removed.reserve_edit());
         removed.discard();
-        assert!(removed.reserve_return().is_none());
+        assert!(!removed.reserve_return());
     }
 
     #[test]
@@ -1502,7 +1491,7 @@ mod tests {
                         if expired {
                             now.set(deadline);
                         } else {
-                            assert!(undo.reserve_return().is_some());
+                            assert!(undo.reserve_return());
                         }
                     }
                     true

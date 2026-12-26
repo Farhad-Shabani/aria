@@ -20,6 +20,17 @@ pub(crate) const QUEUE_CAPACITY: usize = 16;
 pub(crate) const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const OUTPUT_POLL: Duration = Duration::from_millis(5);
 
+pub(in crate::daemon) fn precedes_incomplete(event: &crate::inference::Event) -> bool {
+    matches!(
+        event,
+        crate::inference::Event::Update {
+            update: aria_voice::stt::TranscriptUpdate::Finalized(_),
+            completed: None,
+            ..
+        }
+    )
+}
+
 /// Where inference keeps its private state under one home.
 pub struct Paths {
     directory: PathBuf,

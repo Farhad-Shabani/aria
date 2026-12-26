@@ -26,6 +26,7 @@ pub(crate) struct Start {
     pub(crate) engine: String,
     pub(crate) language: Language,
     pub(crate) strategy: Strategy,
+    pub(crate) accepts_inferred_sources: bool,
 }
 
 /// What a server runs. Every engine recognizes whole recordings, so
@@ -33,6 +34,7 @@ pub(crate) struct Start {
 pub(crate) struct Info {
     pub(crate) engine: String,
     pub(crate) strategy: Strategy,
+    pub(crate) full_context: bool,
 }
 
 #[derive(Clone)]
@@ -46,7 +48,8 @@ pub(crate) enum Event {
         update: TranscriptUpdate,
         retained_from: u64,
         decoded_to: u64,
-        completed: Option<Completion>,
+        words_settled: bool,
+        completed: Option<Box<Completion>>,
     },
     Complete(Completion),
 }

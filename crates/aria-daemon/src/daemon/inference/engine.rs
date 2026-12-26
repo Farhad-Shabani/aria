@@ -58,6 +58,7 @@ impl Engine {
     pub(in crate::daemon) fn info(&self) -> Info {
         Info {
             engine: self.name.to_owned(),
+            full_context: self.stream.is_some_and(Stream::supports_full_context),
             strategy: if self.stream.is_some() {
                 Strategy::Streaming
             } else {
@@ -134,6 +135,12 @@ impl Engine {
             let decoded_to = operation.decoded_to();
             let update = match update {
                 TranscriptUpdate::Finalized(segment) => {
+                    let segment =
+                        if segment.has_inferred_sources() && !start.accepts_inferred_sources {
+                            segment.without_word_timings()
+                        } else {
+                            segment
+                        };
                     TranscriptUpdate::Finalized(bounded_segment(segment, decoded_to)?)
                 }
                 provisional => provisional,
@@ -144,7 +151,8 @@ impl Engine {
                 update,
                 retained_from,
                 decoded_to,
-                completed,
+                words_settled: operation.words_settled(),
+                completed: completed.map(Box::new),
             };
             emit(event, events, OUTPUT_STALL_TIMEOUT, cancel)?;
         }
@@ -247,6 +255,10 @@ fn bounded_segment(
 
 pub(super) fn recognition_failure(error: TranscriptionError) -> RpcFailure {
     let (code, message) = match error {
+        TranscriptionError::Incomplete(_) => (
+            RpcErrorCode::TranscriptionIncomplete,
+            "the transcription contains unresolved speech",
+        ),
         TranscriptionError::Cancelled => (RpcErrorCode::Cancelled, "inference was cancelled"),
         TranscriptionError::NoSpeech => (RpcErrorCode::NoSpeech, "no speech was transcribed"),
         TranscriptionError::UnsupportedLanguage { .. } => (
@@ -286,6 +298,7 @@ mod tests {
             },
             retained_from: 0,
             decoded_to: 0,
+            words_settled: false,
             completed: None,
         }
     }
@@ -403,6 +416,7 @@ mod tests {
                 engine: "test".into(),
                 language: Language::Automatic,
                 strategy: Strategy::Streaming,
+                accepts_inferred_sources: false,
             })
             .unwrap();
         writer.push(&[0.5; 24_000]);
@@ -463,6 +477,7 @@ mod tests {
                 engine: "parakeet".into(),
                 language: Language::Automatic,
                 strategy: Strategy::Whole,
+                accepts_inferred_sources: false,
             })
             .unwrap();
         writer.push(&[0.5; 16_000]);

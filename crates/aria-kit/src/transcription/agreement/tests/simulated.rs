@@ -338,6 +338,7 @@ enum Arrival {
 
 struct Sim {
     run: Run,
+    incomplete_prefix: Option<String>,
     injected: Vec<Corruption>,
     truth: Vec<usize>,
 }
@@ -376,9 +377,10 @@ fn simulate(
     let mut injected = Vec::new();
     let mut last_retained = 0;
 
-    let run = run_within(
+    let mut state = AgreementState::new(cadence(max_buffer_ms), opening);
+    let (run, result) = try_run_within(
         horizon,
-        AgreementState::new(cadence(max_buffer_ms), opening),
+        &mut state,
         &mut recording,
         pace.as_ref(),
         |window| {
@@ -400,8 +402,32 @@ fn simulate(
         |state| retention_holds(seed, state, &mut last_retained),
     );
 
+    let incomplete_prefix = result.err().map(|error| {
+        assert!(
+            !injected.is_empty() && noise.timed,
+            "seed {seed}: {error:?}"
+        );
+        assert!(
+            state.finished && recording.reached_end(),
+            "seed {seed}: stopped early"
+        );
+        assert!(
+            run.final_transcript.is_none(),
+            "seed {seed}: completed despite a conflict"
+        );
+        let review = error
+            .unresolved()
+            .and_then(|pending| pending.review())
+            .unwrap_or_else(|| panic!("seed {seed}: {error:?}"));
+        assert!(
+            review.span().is_some(),
+            "seed {seed}: no source for the dispute"
+        );
+        state.transcript.join(" ")
+    });
     Sim {
         run,
+        incomplete_prefix,
         injected,
         truth,
     }
@@ -472,7 +498,11 @@ fn an_untimed_decoder_keeps_the_invariants_too() {
 }
 
 fn invariants_hold(seed: u64, sim: &Sim) {
-    let delivered = DeliveredNames::parse(sim.run.transcript());
+    let committed = sim
+        .incomplete_prefix
+        .as_deref()
+        .unwrap_or_else(|| sim.run.transcript());
+    let delivered = DeliveredNames::parse(committed);
     let junk_sources = sim
         .injected
         .iter()
@@ -482,13 +512,12 @@ fn invariants_hold(seed: u64, sim: &Sim) {
 
     assert_eq!(
         sim.run.segments.join(" "),
-        sim.run.transcript(),
+        committed,
         "seed {seed}: delivery and the final transcript disagree"
     );
     assert!(
         delivered.in_order_of(&sim.truth),
-        "seed {seed}: a word was duplicated or reordered: {}",
-        sim.run.transcript()
+        "seed {seed}: a word was duplicated or reordered: {committed}"
     );
     assert!(
         delivered.junk <= 2 * junk_sources,

@@ -21,7 +21,11 @@ mod correction;
 mod number_words;
 mod numbers;
 pub use correction::{Corrected, JoinSymbols, Writing};
-pub(super) use numbers::{SpokenWords, WrittenNumber, split_number_start, trailing_number_start};
+pub(super) use letter_words::{hyphenated_letters, is_capital};
+pub(super) use number_words::remaining_digits;
+pub(super) use numbers::{
+    SpokenWords, WrittenNumber, retains_meridiem_period, split_number_start, trailing_number_start,
+};
 mod removal;
 mod repeats;
 mod spoken_parts;
@@ -313,7 +317,7 @@ impl Output {
             // segments would need bounded holdback.
             let mut text = segment.as_str().to_owned();
             checked(layers, &mut text, Some(language), cancel)?;
-            segment.rewrite(text.trim().to_owned());
+            segment.rewrite(text.trim());
             if segment.as_str().is_empty() {
                 return Ok(());
             }
