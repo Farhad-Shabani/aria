@@ -67,8 +67,8 @@ message InferenceStart {
   // "auto" or a supported language code.
   string language = 2;
   RecognitionStrategy strategy = 3;
-  // Older clients would treat inferred sources as measured word timings.
-  // The host refuses those results unless the client can distinguish them.
+  // Older clients do not read inferred word indices or shared sources. When
+  // false, the host strips per-word spans on segments with inferred sources.
   bool accepts_inferred_sources = 4;
 }
 
@@ -97,9 +97,9 @@ message InferenceUpdate {
   // Present when this update completes recognition. The client waits for
   // Complete and clean response EOF before exposing this update.
   InferenceComplete completed = 4;
-  // True only if no words from audio decoded so far await release.
-  // Older hosts make no such promise.
-  bool words_settled = 7;
+  // Whether no words from audio decoded so far await release. Absent from
+  // older hosts, which decode as settled for open finalized updates.
+  optional bool words_settled = 7;
 }
 
 message InferenceSegment {

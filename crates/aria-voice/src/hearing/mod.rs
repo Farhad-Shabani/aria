@@ -569,7 +569,10 @@ impl<'scope> Hearing<'scope> {
         }
     }
 
-    pub(crate) fn pause(&self, wait: Duration) -> Pause {
+    pub(crate) fn pause(&self) -> Pause {
+        let Some(wait) = self.board.pause else {
+            return Pause::NotYet;
+        };
         if self.pending {
             return Pause::NotYet;
         }
@@ -1123,7 +1126,7 @@ mod tests {
             speech,
             None::<VoiceprintTracker<'_, Voice, LevelSegmenter>>,
         );
-        let board = Board::new();
+        let board = Board::with_pause(Some(WAIT));
         let cancel = board.token(|| false);
         let transcription = Transcription::agreement(Cadence::from_millis(500, 1_000), recognizer);
         let operation = transcription
@@ -1165,11 +1168,11 @@ mod tests {
                 }
             }
 
-            assert_eq!(hearing.pause(WAIT), Pause::NotYet);
+            assert_eq!(hearing.pause(), Pause::NotYet);
 
             let _ = release_next.send(());
             while hearing.next().unwrap().is_some() {}
-            assert_eq!(hearing.pause(WAIT), Pause::Heard);
+            assert_eq!(hearing.pause(), Pause::Heard);
             hearing.finish().unwrap();
         });
     }
@@ -1187,7 +1190,7 @@ mod tests {
             None::<VoiceprintTracker<'_, Voice, LevelSegmenter>>,
         );
         let recognizer = Hypotheses(|_: &[f32]| Ok(timed("twenty", &[(0.1, 0.9)])));
-        let board = Board::new();
+        let board = Board::with_pause(Some(WAIT));
         let cancel = board.token(|| false);
         let transcription = Transcription::agreement(Cadence::from_millis(500, 20_000), recognizer);
         let operation = transcription
@@ -1215,7 +1218,7 @@ mod tests {
 
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut said = Vec::new();
-            while hearing.pause(WAIT) != Pause::Heard {
+            while hearing.pause() != Pause::Heard {
                 assert!(Instant::now() < deadline, "no pause heard after {said:?}");
                 if let Some(Event::Released(released)) = hearing.next_until(Some(deadline)).unwrap()
                 {

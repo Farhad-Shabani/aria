@@ -117,7 +117,6 @@ impl Engine {
         }
         .map_err(recognition_failure)?;
         let mut budget = OutputBudget::default();
-        let mut closing = Vec::new();
         while let Some(update) = operation
             .next_update(&mut recording)
             .map_err(recognition_failure)?
@@ -136,44 +135,32 @@ impl Engine {
             let decoded_to = operation.decoded_to();
             let update = match update {
                 TranscriptUpdate::Finalized(segment) => {
-                    if segment.has_inferred_sources() && !start.accepts_inferred_sources {
-                        return Err(RpcFailure::new(
-                            RpcErrorCode::Unsupported,
-                            "upgrade the recognition client to verify inferred word sources",
-                        ));
-                    }
+                    let segment =
+                        if segment.has_inferred_sources() && !start.accepts_inferred_sources {
+                            segment.without_word_timings()
+                        } else {
+                            segment
+                        };
                     TranscriptUpdate::Finalized(bounded_segment(segment, decoded_to)?)
                 }
                 provisional => provisional,
             };
             let retained_from = operation.retained_from().min(decoded_to);
             recording.release_before(retained_from);
-            // A pending segment may still require speaker checks the client
-            // can't perform. Don't send the full transcript before it arrives.
-            let words_settled = operation.words_settled();
-            let hold_claim =
-                !start.accepts_inferred_sources && completed.is_some() && !words_settled;
             let event = Event::Update {
                 update,
                 retained_from,
                 decoded_to,
-                words_settled,
+                words_settled: operation.words_settled(),
                 completed: completed.map(Box::new),
             };
-            if hold_claim || !closing.is_empty() {
-                closing.push(event);
-            } else {
-                emit(event, events, OUTPUT_STALL_TIMEOUT, cancel)?;
-            }
+            emit(event, events, OUTPUT_STALL_TIMEOUT, cancel)?;
         }
         check_cancelled(cancel).map_err(recognition_failure)?;
         let transcript = operation
             .completed()
             .ok_or_else(|| recognition_failure(TranscriptionError::NoSpeech))?;
         within_limit(transcript.as_str().len())?;
-        for event in closing {
-            emit(event, events, OUTPUT_STALL_TIMEOUT, cancel)?;
-        }
         Ok(self.transcript(transcript.as_str()))
     }
 
@@ -267,13 +254,11 @@ fn bounded_segment(
 }
 
 pub(super) fn recognition_failure(error: TranscriptionError) -> RpcFailure {
-    if error.unresolved().is_some() {
-        return RpcFailure::new(
+    let (code, message) = match error {
+        TranscriptionError::Incomplete(_) => (
             RpcErrorCode::TranscriptionIncomplete,
             "the transcription contains unresolved speech",
-        );
-    }
-    let (code, message) = match error {
+        ),
         TranscriptionError::Cancelled => (RpcErrorCode::Cancelled, "inference was cancelled"),
         TranscriptionError::NoSpeech => (RpcErrorCode::NoSpeech, "no speech was transcribed"),
         TranscriptionError::UnsupportedLanguage { .. } => (
@@ -504,5 +489,23 @@ mod tests {
             .unwrap();
         assert_eq!(completion.text, "hello");
         assert_eq!(*lengths.lock().unwrap(), vec![32_000]);
+    }
+
+    #[test]
+    fn older_clients_receive_grouped_spans_instead_of_inferred_word_timings() {
+        let inferred = TranscriptSegment::new("one two", Some(0..160))
+            .unwrap()
+            .with_word_sources(vec![0..80, 80..160], vec![1])
+            .unwrap()
+            .with_source_window(0..160)
+            .unwrap();
+        assert!(inferred.has_inferred_sources());
+        let downgraded = inferred.without_word_timings();
+        assert_eq!(downgraded.as_str(), "one two");
+        assert_eq!(downgraded.span(), Some(0..160));
+        assert_eq!(downgraded.source_window(), Some(0..160));
+        assert!(downgraded.word_sources().is_none());
+        assert!(downgraded.inferred_sources().next().is_none());
+        assert!(downgraded.shared_sources().is_empty());
     }
 }

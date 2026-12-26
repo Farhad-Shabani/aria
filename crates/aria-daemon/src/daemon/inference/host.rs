@@ -366,7 +366,6 @@ pub(in crate::daemon) mod tests {
     use aria_kit::audio::{Recording, RecordingReader};
     use aria_kit::transcription::{Cadence, TimedWord, TranscriptUpdate};
     use aria_settings::config::ServerEndpoint;
-    use aria_settings::rpc::RpcErrorCode;
     use aria_voice::stt::{
         ChunkStream, Emitted, Hypothesis, Language, Recognizer, Stream as RecognitionStream,
         Streaming, Transcription, Whole, WindowOpening,
@@ -827,7 +826,7 @@ pub(in crate::daemon) mod tests {
     }
 
     #[tokio::test]
-    async fn an_older_client_gets_measured_words_but_no_claim_or_update_for_inferred_words() {
+    async fn an_older_client_gets_measured_words_and_grouped_spans_for_inferred_words() {
         let mut fixture = spelling_server().await;
         fixture.pair().await;
         let mut client =
@@ -857,11 +856,29 @@ pub(in crate::daemon) mod tests {
             send.send(stop()).await.unwrap();
             drop(send);
             if revise {
-                let status = responses.message().await.unwrap_err();
-                assert_eq!(
-                    crate::ipc::protocol::rpc_failure(&status).unwrap().code,
-                    RpcErrorCode::Unsupported
-                );
+                let first = responses.message().await.unwrap().unwrap();
+                let Event::Update {
+                    update: TranscriptUpdate::Finalized(first),
+                    ..
+                } = Event::try_from(first).unwrap()
+                else {
+                    panic!("expected the measured opening segment");
+                };
+                assert_eq!(first.as_str(), "P");
+                assert_eq!(first.word_spans(), Some(std::slice::from_ref(&(0..4000))));
+                let rest = responses.message().await.unwrap().unwrap();
+                let Event::Update {
+                    update: TranscriptUpdate::Finalized(rest),
+                    ..
+                } = Event::try_from(rest).unwrap()
+                else {
+                    panic!("expected the downgraded segment");
+                };
+                assert_eq!(rest.as_str(), "R S now");
+                assert_eq!(rest.span(), Some(0..20_000));
+                assert!(rest.word_sources().is_none());
+                assert!(rest.inferred_sources().next().is_none());
+                assert_eq!(completed(responses).await.unwrap().text, "P R S now");
             } else {
                 let update = responses.message().await.unwrap().unwrap();
                 let Event::Update {

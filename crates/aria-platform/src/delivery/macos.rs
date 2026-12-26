@@ -258,7 +258,6 @@ impl InsertionTarget {
         mut read: impl FnMut(u32, Instant) -> Result<caret::Focus, caret::Refusal>,
     ) -> Result<Option<LastLook>, DeliveryError> {
         let process = self.process;
-        check_pin()?;
         // Discard can still be keeping marked text. Only skip undo when no
         // work can intervene between the field read and the last look.
         let undo = self
@@ -266,6 +265,7 @@ impl InsertionTarget {
             .as_ref()
             .filter(|undo| !undo.is_discarded() || undo.marked().may_wait());
         if let Some(undo) = undo {
+            check_pin()?;
             match &self.route {
                 Route::Field(_) => {}
                 Route::Terminal(_) => undo.before_screen_post(process, || Backspace::Posted),
@@ -306,9 +306,9 @@ impl InsertionTarget {
             .inspect_err(|refusal| {
                 tracing::debug!(reason = refusal.reason(), "no text field has focus");
             });
-        let look = anchoring.look(focus, post, deadline)?;
+        let look = anchoring.look(focus, post, deadline);
         check_pin()?;
-        Ok(look)
+        look
     }
 }
 
@@ -1995,9 +1995,11 @@ mod tests {
         press.start(Ok(text_field(1)), &target.field);
         press.after_typing("go", Observation::OnNextPost);
         let switched = Cell::new(false);
+        let pin_checks = Cell::new(0usize);
         let result = target.check_focus_with(
             (&press, Post::Return),
             || {
+                pin_checks.set(pin_checks.get() + 1);
                 if switched.get() {
                     Err(DeliveryError::TargetChanged)
                 } else {
@@ -2013,6 +2015,7 @@ mod tests {
             },
         );
         assert!(matches!(result, Err(DeliveryError::TargetChanged)));
+        assert_eq!(pin_checks.get(), 1);
     }
 
     fn tmux_route() -> Route {

@@ -9,7 +9,6 @@ use aria_platform::delivery::{CaretSample, CaretUpdate, CaretWatch, Rect, Target
 use super::cursor::PACER_POLL;
 use super::{ActiveDictation, DictationEvent, DictationEventEmitter, ExecutionControl};
 
-const STOP_POLL: Duration = Duration::from_millis(50);
 const REFRESH: Duration = Duration::from_millis(250);
 const NATIVE_REFRESH: Duration = Duration::from_millis(500);
 
@@ -79,12 +78,25 @@ impl Drop for Feedback {
     }
 }
 
-pub(super) struct Tracking(mpsc::SyncSender<Instant>);
+pub(super) struct Tracking {
+    posts: Option<mpsc::SyncSender<Instant>>,
+    control: Arc<ExecutionControl>,
+}
 
 impl Tracking {
     pub(super) fn posted(&self) {
         // One pending read covers every post the app has applied by then.
-        let _ = self.0.try_send(Instant::now());
+        if let Some(posts) = &self.posts {
+            let _ = posts.try_send(Instant::now());
+            self.control.notify_watch();
+        }
+    }
+}
+
+impl Drop for Tracking {
+    fn drop(&mut self) {
+        self.posts.take();
+        self.control.notify_watch();
     }
 }
 
@@ -99,6 +111,7 @@ impl Feedback {
     ) -> Option<Tracking> {
         let mut sample = sample?;
         let worker = self.0.get_or_init(Worker::spawn).as_ref()?;
+        let tracking_control = Arc::clone(control);
         let control = Arc::clone(control);
         let active = ActiveDictation::new(Arc::clone(&control));
         let recording = control.recording_id();
@@ -162,22 +175,34 @@ impl Feedback {
                 if let Ok(post) = pending.or(before) {
                     until = until.map(|end| overlay.after_post(start, post, end));
                 }
+                let mut seen = control.watch_version();
                 while watch_mode(&active, &control) == Some(watch) {
-                    let left = until.map_or(STOP_POLL, |end| {
-                        end.saturating_duration_since(Instant::now())
-                    });
-                    if left.is_zero() {
-                        break;
+                    match posted.try_recv() {
+                        Ok(post) => {
+                            until = until.map(|end| overlay.after_post(start, post, end));
+                            continue;
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => return,
+                        Err(mpsc::TryRecvError::Empty) => {}
                     }
-                    match posted.recv_timeout(left.min(STOP_POLL)) {
-                        Ok(post) => until = until.map(|end| overlay.after_post(start, post, end)),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    }
+                    let wait = match until {
+                        Some(end) => {
+                            let left = end.saturating_duration_since(Instant::now());
+                            if left.is_zero() {
+                                break;
+                            }
+                            Some(left)
+                        }
+                        None => control.remaining(),
+                    };
+                    seen = control.wait_watch(seen, wait);
                 }
             }
         }));
-        Some(Tracking(posts))
+        Some(Tracking {
+            posts: Some(posts),
+            control: tracking_control,
+        })
     }
 }
 

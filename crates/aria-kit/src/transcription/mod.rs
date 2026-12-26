@@ -1354,7 +1354,7 @@ pub enum DroppedWords {
     Inside,
 }
 
-#[cfg(all(feature = "silero", not(target_family = "wasm")))]
+#[cfg(any(test, all(feature = "silero", not(target_family = "wasm"))))]
 pub(crate) enum WordTiming<'a> {
     Measured(&'a std::ops::Range<u64>),
     Inferred(&'a std::ops::Range<u64>),
@@ -1517,7 +1517,7 @@ impl TranscriptSegment {
         }
     }
 
-    #[cfg(all(feature = "silero", not(target_family = "wasm")))]
+    #[cfg(any(test, all(feature = "silero", not(target_family = "wasm"))))]
     pub(crate) fn word_timings(&self) -> Option<impl ExactSizeIterator<Item = WordTiming<'_>>> {
         let Timing::Words { spans, inferred } = &self.timing else {
             return None;
@@ -1642,6 +1642,20 @@ impl TranscriptSegment {
         }
         self.timing = Timing::Shared(sources.into());
         Ok(self)
+    }
+
+    pub fn without_word_timings(mut self) -> Self {
+        if let Timing::Shared(sources) = &self.timing
+            && let Some(shared) = envelope(self.span.iter().chain(sources.iter()).cloned())
+        {
+            self.span = Some(shared);
+        }
+        self.timing = if self.span.is_some() {
+            Timing::Grouped
+        } else {
+            Timing::Unaligned
+        };
+        self
     }
 
     pub fn bounded(self, audio_end: u64) -> Result<Self, TranscriptionError> {
@@ -1979,54 +1993,46 @@ pub enum TranscriptionError {
     #[error("transcript segment has invalid text or audio bounds")]
     InvalidSegment,
 
-    #[error("{}", processing_message(.0))]
+    #[error("transcript processing failed")]
     Processing(#[source] layer::Error),
+
+    #[error(transparent)]
+    Incomplete(#[from] Incomplete),
 }
 
 const UNRESOLVED: &str = "the transcription contains unresolved speech";
 
-fn processing_message(error: &layer::Error) -> &'static str {
-    if Incomplete::from_processing(error).is_some() {
-        UNRESOLVED
-    } else {
-        "transcript processing failed"
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("{UNRESOLVED}")]
 pub struct Incomplete {
-    review: Option<TranscriptSegment>,
+    review: Option<Box<TranscriptSegment>>,
     deferred_to_end: bool,
 }
 
 impl Incomplete {
-    // A new TranscriptionError variant would break callers that match every variant.
-    fn from_processing(error: &layer::Error) -> Option<&Self> {
-        match error {
-            layer::Error::Failed(cause) => cause.downcast_ref(),
-            layer::Error::TooLarge => None,
-        }
+    pub fn review(&self) -> Option<&TranscriptSegment> {
+        self.review.as_deref()
     }
 
-    pub fn review(&self) -> Option<&TranscriptSegment> {
-        self.review.as_ref()
+    pub fn without_review(mut self) -> Self {
+        self.review = None;
+        self
     }
 }
 
 impl TranscriptionError {
     pub fn incomplete(review: Option<TranscriptSegment>) -> Self {
-        Self::Processing(layer::Error::Failed(Box::new(Incomplete {
-            review,
+        Self::Incomplete(Incomplete {
+            review: review.map(Box::new),
             deferred_to_end: false,
-        })))
+        })
     }
 
     fn incomplete_at_end(review: Option<TranscriptSegment>) -> Self {
-        Self::Processing(layer::Error::Failed(Box::new(Incomplete {
-            review,
+        Self::Incomplete(Incomplete {
+            review: review.map(Box::new),
             deferred_to_end: true,
-        })))
+        })
     }
 
     pub fn was_deferred_to_end(&self) -> bool {
@@ -2035,7 +2041,7 @@ impl TranscriptionError {
 
     pub fn unresolved(&self) -> Option<&Incomplete> {
         match self {
-            Self::Processing(error) => Incomplete::from_processing(error),
+            Self::Incomplete(incomplete) => Some(incomplete),
             _ => None,
         }
     }
@@ -3316,7 +3322,6 @@ mod coordinator_tests {
     }
 }
 
-#[cfg(all(feature = "silero", not(target_family = "wasm")))]
 impl TranscriptSegment {
     pub fn word_sources(&self) -> Option<impl ExactSizeIterator<Item = &std::ops::Range<u64>>> {
         match &self.timing {
@@ -3388,7 +3393,7 @@ impl TranscriptSegment {
     }
 }
 
-#[cfg(all(test, feature = "silero", not(target_family = "wasm")))]
+#[cfg(test)]
 mod source_split_tests {
     use super::*;
 

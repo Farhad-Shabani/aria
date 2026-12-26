@@ -317,8 +317,8 @@ impl History {
             Err(_) if entry.complete => HistoryStatus::DeliveryFailed,
             Err(_) => HistoryStatus::TranscriptionFailed,
         };
-        if let Err(DictationError::Transcription(error)) = result
-            && let Some(review) = error.unresolved().and_then(|failure| failure.review())
+        if let Err(DictationError::TranscriptionIncomplete(incomplete)) = result
+            && let Some(review) = incomplete.review()
         {
             // Keep disputed text separate because it can repeat words already saved.
             let separator = if entry.text.is_empty() { "" } else { "\n" };
@@ -575,7 +575,7 @@ mod tests {
         use aria_voice::stt::TranscriptSegment;
 
         let mut sink = History::new(Arc::new(HistoryStore::new()), "test");
-        let error = DictationError::Transcription(TranscriptionError::incomplete(Some(
+        let error = DictationError::from(TranscriptionError::incomplete(Some(
             TranscriptSegment::new("4-9 now", None).unwrap(),
         )));
         for (prefix, expected) in [(None, "4-9 now"), (Some("code four"), "code four\n4-9 now")] {
@@ -586,7 +586,7 @@ mod tests {
             let entry = sink.finish_entry(Err(&error)).unwrap();
             assert_eq!(entry.text, expected);
             let failure = entry.error.unwrap();
-            assert_eq!(failure.code, RpcErrorCode::TranscriptionFailed);
+            assert_eq!(failure.code, RpcErrorCode::TranscriptionIncomplete);
             assert!(!failure.message.contains("4-9 now"));
         }
         sink.start(&settings());

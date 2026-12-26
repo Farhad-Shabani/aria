@@ -162,7 +162,7 @@ impl Session<'_> {
                 || capture.stopper().stop(),
             ),
             Err(TranscriptionError::Cancelled) if cancel.is_cancelled() => Ok(StopReason::Asked),
-            Err(error) => Err(SystemTranscriptionError::Transcription(error)),
+            Err(error) => Err(error.into()),
         };
         capture.stopper().stop();
         let finished = capture.finish();
@@ -214,7 +214,7 @@ impl Session<'_> {
             Ok(operation) => operation,
             Err(error) => {
                 end_capture();
-                return Err(SystemTranscriptionError::Transcription(error));
+                return Err(error.into());
             }
         };
         operation.continue_after_conflicts();
@@ -315,7 +315,7 @@ impl Session<'_> {
                         ended
                             .transcript
                             .map(|_| reason)
-                            .map_err(SystemTranscriptionError::Transcription)
+                            .map_err(SystemTranscriptionError::from)
                     }),
                 Err(error) => system_transcription_ended(error).map(|()| reason),
             };
@@ -456,7 +456,7 @@ fn system_transcription_ended(error: HearingError) -> Result<(), SystemTranscrip
 
 fn system_transcription_error(error: HearingError) -> SystemTranscriptionError {
     match error {
-        HearingError::Transcription(error) => SystemTranscriptionError::Transcription(error),
+        HearingError::Transcription(error) => error.into(),
         HearingError::Tracking(error) => {
             SystemTranscriptionError::Transcription(TranscriptionError::Inference {
                 backend: "voice tracking",
@@ -764,10 +764,15 @@ mod tests {
         assert!(written.contains("code four"));
         assert!(written.contains("later speech"));
         assert!(!written.contains("49%"));
+        let error = result.unwrap_err();
         assert!(matches!(
-            result,
-            Err(SystemTranscriptionError::Transcription(error)) if error.unresolved().is_some()
+            error,
+            SystemTranscriptionError::TranscriptionIncomplete
         ));
+        assert_eq!(
+            aria_settings::rpc::RpcErrorCode::from(&error),
+            aria_settings::rpc::RpcErrorCode::TranscriptionIncomplete
+        );
     }
 
     #[test]

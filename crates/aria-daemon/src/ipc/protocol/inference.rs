@@ -192,7 +192,7 @@ impl From<Event> for wire::InferenceResponse {
                 Body::Update(wire::InferenceUpdate {
                     retained_from_sample: retained_from,
                     decoded_to_sample: Some(decoded_to),
-                    words_settled,
+                    words_settled: Some(words_settled),
                     body: Some(body),
                     completed: completed.map(|claim| Box::new((*claim).into())),
                     provisional_source_window,
@@ -230,11 +230,18 @@ impl TryFrom<wire::InferenceResponse> for Event {
                         return Err(ProtocolError::InvalidInference);
                     }
                 };
+                let words_settled = value.words_settled.unwrap_or_else(|| {
+                    value.completed.is_none()
+                        && !matches!(
+                            &update,
+                            TranscriptUpdate::Provisional { text, .. } if !text.trim().is_empty()
+                        )
+                });
                 Ok(Self::Update {
                     update,
                     retained_from: value.retained_from_sample,
                     decoded_to,
-                    words_settled: value.words_settled,
+                    words_settled,
                     completed: value
                         .completed
                         .map(|claim| Completion::try_from(*claim).map(Box::new))
@@ -686,7 +693,7 @@ mod tests {
         let update = |retained_from, decoded_to, span: (u64, u64)| wire::InferenceUpdate {
             retained_from_sample: retained_from,
             decoded_to_sample: decoded_to,
-            words_settled: false,
+            words_settled: None,
             provisional_source_window: None,
             body: Some(wire::inference_update::Body::Finalized(
                 wire::InferenceSegment {
@@ -719,5 +726,57 @@ mod tests {
             let error = Event::try_from(response).err().unwrap();
             assert_eq!(error.to_string(), "invalid inference message");
         }
+    }
+
+    #[test]
+    fn older_host_updates_without_words_settled_keep_live_finalized_updates_settled() {
+        let mut finalized = wire::InferenceResponse::from(Event::Update {
+            update: TranscriptUpdate::Finalized(
+                TranscriptSegment::new("hello", Some(0..16)).unwrap(),
+            ),
+            retained_from: 0,
+            decoded_to: 16,
+            words_settled: false,
+            completed: None,
+        });
+        update_mut(&mut finalized).words_settled = None;
+        let Event::Update { words_settled, .. } = Event::try_from(finalized).unwrap() else {
+            panic!("finalized update expected");
+        };
+        assert!(words_settled);
+
+        let mut preview = wire::InferenceResponse::from(Event::Update {
+            update: TranscriptUpdate::Provisional {
+                text: "waiting".into(),
+                source_window: None,
+            },
+            retained_from: 0,
+            decoded_to: 16,
+            words_settled: true,
+            completed: None,
+        });
+        update_mut(&mut preview).words_settled = None;
+        let Event::Update { words_settled, .. } = Event::try_from(preview).unwrap() else {
+            panic!("preview update expected");
+        };
+        assert!(!words_settled);
+
+        let mut claiming = wire::InferenceResponse::from(Event::Update {
+            update: TranscriptUpdate::Finalized(
+                TranscriptSegment::new("hello", Some(0..16)).unwrap(),
+            ),
+            retained_from: 0,
+            decoded_to: 16,
+            words_settled: true,
+            completed: Some(Box::new(Completion {
+                text: "hello world".into(),
+                engine: "test".into(),
+            })),
+        });
+        update_mut(&mut claiming).words_settled = None;
+        let Event::Update { words_settled, .. } = Event::try_from(claiming).unwrap() else {
+            panic!("claiming update expected");
+        };
+        assert!(!words_settled);
     }
 }

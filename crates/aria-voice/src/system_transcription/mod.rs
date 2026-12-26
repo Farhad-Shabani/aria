@@ -100,11 +100,23 @@ pub enum SystemTranscriptionError {
         source: Option<Cause>,
     },
 
+    #[error("the transcription contains unresolved speech")]
+    TranscriptionIncomplete,
+
     #[error("transcription failed")]
     Transcription(#[source] TranscriptionError),
 
     #[error("failed to write the transcript file")]
     Transcript(#[source] std::io::Error),
+}
+
+impl From<TranscriptionError> for SystemTranscriptionError {
+    fn from(error: TranscriptionError) -> Self {
+        match error {
+            TranscriptionError::Incomplete(_) => Self::TranscriptionIncomplete,
+            error => Self::Transcription(error),
+        }
+    }
 }
 
 /// The category a client sees, whether the failure ends a `stop` call or
@@ -117,6 +129,7 @@ impl From<&SystemTranscriptionError> for RpcErrorCode {
             SystemTranscriptionError::Spawn(_) | SystemTranscriptionError::CaptureFailed { .. } => {
                 Self::SystemTranscriptionCaptureFailed
             }
+            SystemTranscriptionError::TranscriptionIncomplete => Self::TranscriptionIncomplete,
             SystemTranscriptionError::Transcription(_) => Self::TranscriptionFailed,
             SystemTranscriptionError::Transcript(_) => Self::Internal,
         }

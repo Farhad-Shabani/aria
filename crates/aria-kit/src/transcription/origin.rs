@@ -41,11 +41,7 @@ impl Origin {
     #[inline]
     pub(super) fn rewrite(&mut self, _: &str, _: &str) {}
 
-    #[cfg(all(
-        feature = "latency-bench",
-        feature = "silero",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(feature = "latency-bench")]
     pub(super) fn keeping(&self, keep: &[bool]) -> Self {
         if self.sources.pairing == Pairing::Merged {
             return self.clone();

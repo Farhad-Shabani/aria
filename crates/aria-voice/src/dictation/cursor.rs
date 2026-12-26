@@ -3172,6 +3172,10 @@ mod tests {
             fn target_process(&self, prepared: &OutputMode) -> Option<u32> {
                 self.delivery.target_process(prepared)
             }
+
+            fn return_support(&self, prepared: &OutputMode) -> ReturnSupport {
+                self.delivery.return_support(prepared)
+            }
         }
 
         fn piece(text: &str, piece: u64) -> Utterance<'_> {

@@ -997,11 +997,7 @@ where
                     }
                 }
                 act(event, &mut published, sinks)?;
-                published.publish_after_pause(
-                    hearing.pause(DEFERRED_WAIT),
-                    Instant::now(),
-                    sinks,
-                )?;
+                published.publish_after_pause(hearing.pause(), Instant::now(), sinks)?;
             }
             let ended = match hearing.finish() {
                 Ok(ended) => ended,
@@ -1067,7 +1063,7 @@ where
                         return Err(started(TranscriptionError::NoSpeech));
                     }
                     self.recover_unvoiced(whole, settings, favored, control)
-                        .map_err(started)?
+                        .map_err(|error| log_budgeted_decode_error(error, control, started_at))?
                         .into()
                 }
                 preview => {
@@ -1076,7 +1072,11 @@ where
                         match self.with_full_context(whole, settings, favored, control) {
                             Ok(Some(decoded)) => Ok(decoded),
                             Ok(None) => streamed,
-                            Err(error) if error.unresolved().is_some() => Err(error),
+                            Err(BudgetedDecodeError::Transcription(error))
+                                if error.unresolved().is_some() =>
+                            {
+                                Err(error)
+                            }
                             Err(error) => {
                                 check_execution(control)?;
                                 tracing::warn!(%error, "the whole decode failed");
@@ -1113,7 +1113,7 @@ where
         settings: &DictationSettings,
         favored: Option<FavoredWords>,
         control: &Arc<ExecutionControl>,
-    ) -> Result<Option<(Transcript, Vec<TranscriptSegment>)>, TranscriptionError> {
+    ) -> Result<Option<(Transcript, Vec<TranscriptSegment>)>, BudgetedDecodeError> {
         decode_within(control, half_budget(control), |cancel| {
             let Some(mut operation) = self
                 .transcription
@@ -1139,7 +1139,7 @@ where
         settings: &DictationSettings,
         favored: Option<FavoredWords>,
         control: &Arc<ExecutionControl>,
-    ) -> Result<Transcript, TranscriptionError> {
+    ) -> Result<Transcript, BudgetedDecodeError> {
         decode_within(control, half_budget(control), |cancel| {
             let mut operation = self
                 .transcription
@@ -1552,10 +1552,7 @@ impl<'a, N: PressNames> Published<'a, N> {
             return error;
         }
         // Withheld speech can continue the sentence after the supported words.
-        let unresolved = matches!(
-            &error,
-            DictationError::Transcription(cause) if cause.unresolved().is_some()
-        );
+        let unresolved = matches!(&error, DictationError::TranscriptionIncomplete(_));
         let published = if unresolved {
             self.delivery.preview = Preview::default();
             let held = self
@@ -1991,8 +1988,12 @@ const FULL_CONTEXT_MAX_BUDGET: Duration = Duration::from_secs(15);
 const PRIMARY_SPEAKER_BUDGET: Duration = Duration::from_secs(3);
 
 #[derive(Debug, thiserror::Error)]
-#[error("the whole-recording decode exceeded its {0:?} budget")]
-struct DecodeTimeout(Duration);
+enum BudgetedDecodeError {
+    #[error("the whole-recording decode exceeded its {0:?} budget")]
+    TimedOut(Duration),
+    #[error(transparent)]
+    Transcription(#[from] TranscriptionError),
+}
 
 fn half_budget(control: &ExecutionControl) -> Deadline {
     control.remaining().map_or_else(Deadline::never, |left| {
@@ -2004,17 +2005,14 @@ fn decode_within<T>(
     control: &Arc<ExecutionControl>,
     deadline: Deadline,
     decode: impl FnOnce(&CancelToken) -> Result<T, TranscriptionError>,
-) -> Result<T, TranscriptionError> {
+) -> Result<T, BudgetedDecodeError> {
     let press = Arc::clone(control);
     let cancel = CancelToken::from_fn(move || press.should_stop() || deadline.expired());
     match decode(&cancel) {
         Err(TranscriptionError::Cancelled) if deadline.expired() && !control.should_stop() => {
-            Err(TranscriptionError::Inference {
-                backend: "dictation",
-                source: aria_kit::backend::BackendError::engine(DecodeTimeout(deadline.timeout())),
-            })
+            Err(BudgetedDecodeError::TimedOut(deadline.timeout()))
         }
-        result => result,
+        result => result.map_err(BudgetedDecodeError::Transcription),
     }
 }
 
@@ -2072,13 +2070,35 @@ fn log_transcription_error(
         | TranscriptionError::Cancelled
         | TranscriptionError::NoSpeech
         | TranscriptionError::InvalidSegment
-        | TranscriptionError::Processing(_) => "transcription",
+        | TranscriptionError::Processing(_)
+        | TranscriptionError::Incomplete(_) => "transcription",
     };
     log_stage_error(
         stage,
         stage_started.elapsed(),
         map_transcription_error(error, control),
     )
+}
+
+fn log_budgeted_decode_error(
+    error: BudgetedDecodeError,
+    control: &ExecutionControl,
+    stage_started: Instant,
+) -> DictationError {
+    match error {
+        BudgetedDecodeError::TimedOut(limit) => log_stage_error(
+            "transcription",
+            stage_started.elapsed(),
+            if control.is_cancelled() {
+                DictationError::Cancelled
+            } else {
+                DictationError::TranscriptionTimeout(limit)
+            },
+        ),
+        BudgetedDecodeError::Transcription(error) => {
+            log_transcription_error(error, control, stage_started)
+        }
+    }
 }
 
 /// Complete delivery: the whole transcript reaches the sinks at once, history
@@ -2434,14 +2454,12 @@ fn log_stage_error(
 }
 
 fn without_review(error: DictationError) -> DictationError {
-    if let DictationError::Transcription(cause) = &error
-        && cause
-            .unresolved()
-            .is_some_and(|failure| failure.review().is_some())
-    {
-        return TranscriptionError::incomplete(None).into();
+    match error {
+        DictationError::TranscriptionIncomplete(incomplete) if incomplete.review().is_some() => {
+            DictationError::TranscriptionIncomplete(incomplete.without_review())
+        }
+        error => error,
     }
-    error
 }
 
 fn map_transcription_error(
@@ -3256,7 +3274,7 @@ mod tests {
             if whole.is_empty() {
                 assert!(matches!(
                     result,
-                    Err(DictationError::Transcription(error)) if error.unresolved().is_some()
+                    Err(DictationError::TranscriptionIncomplete(_))
                 ));
                 assert!(entries.iter().all(|entry| {
                     !entry.starts_with("completed") && entry != "submit" && entry != "return"
@@ -3291,7 +3309,7 @@ mod tests {
         let result = pipeline.run(settings);
         assert!(matches!(
             result,
-            Err(DictationError::Transcription(error)) if error.unresolved().is_some()
+            Err(DictationError::TranscriptionIncomplete(_))
         ));
         let entries = log.entries();
         assert_eq!(delivered(&entries), "it is 20");
@@ -3392,7 +3410,7 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Err(DictationError::Transcription(error)) if error.unresolved().is_some()
+            Err(DictationError::TranscriptionIncomplete(_))
         ));
     }
 
@@ -3495,7 +3513,7 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Err(DictationError::Transcription(error)) if error.unresolved().is_some()
+            Err(DictationError::TranscriptionIncomplete(_))
         ));
     }
 
@@ -3504,15 +3522,13 @@ mod tests {
         let control = ExecutionControl::for_test();
         let expired = Deadline::after(Duration::ZERO);
         let result = decode_within(&control, expired, check_cancelled);
-        assert!(matches!(
-            result,
-            Err(TranscriptionError::Inference { source: aria_kit::backend::BackendError::Engine(cause), .. })
-                if cause.is::<DecodeTimeout>()
-        ));
+        assert!(matches!(result, Err(BudgetedDecodeError::TimedOut(_))));
         assert!(control.cancel());
         assert!(matches!(
             decode_within(&control, expired, check_cancelled),
-            Err(TranscriptionError::Cancelled)
+            Err(BudgetedDecodeError::Transcription(
+                TranscriptionError::Cancelled
+            ))
         ));
     }
 
@@ -3561,7 +3577,7 @@ mod tests {
             } else {
                 assert!(matches!(
                     result,
-                    Err(DictationError::Transcription(error)) if error.unresolved().is_some()
+                    Err(DictationError::TranscriptionIncomplete(_))
                 ));
                 assert_eq!(segments(&log), ["segment:it is", "segment:20"]);
             }
@@ -4011,7 +4027,7 @@ mod tests {
                 _: &mut RecordingReader,
                 result: Result<(), &DictationError>,
             ) {
-                let Err(DictationError::Transcription(error)) = result else {
+                let Err(DictationError::TranscriptionIncomplete(error)) = result else {
                     panic!("expected an incomplete transcription")
                 };
                 assert!(!error_chain(error).contains(RAW));
@@ -4019,11 +4035,7 @@ mod tests {
                     error.to_string(),
                     "the transcription contains unresolved speech"
                 );
-                self.text = error
-                    .unresolved()
-                    .unwrap()
-                    .review()
-                    .map(|segment| segment.as_str().to_owned());
+                self.text = error.review().map(|segment| segment.as_str().to_owned());
             }
         }
 
@@ -4060,29 +4072,31 @@ mod tests {
             (own_voice_only(complete()), None),
         ] {
             let (events, stages) = stage_events();
-            let Err(DictationError::Transcription(error)) =
+            let Err(DictationError::TranscriptionIncomplete(error)) =
                 pipeline.run_observed(settings, &events)
             else {
                 panic!("expected an incomplete transcription")
             };
-            assert!(error.unresolved().unwrap().review().is_none());
+            assert!(error.review().is_none());
             assert_eq!(pipeline.sinks().0.text.take().as_deref(), expected);
             assert_eq!(
                 stages.try_iter().last(),
-                Some(DictationStage::Failed(RpcErrorCode::TranscriptionFailed))
+                Some(DictationStage::Failed(
+                    RpcErrorCode::TranscriptionIncomplete
+                ))
             );
         }
         let entries = log.entries();
         assert_eq!(delivered(&entries), "");
         assert!(!entries.iter().any(|entry| entry == "submit"));
-        let Err(DictationError::Transcription(error)) = pipeline.transcribed(
+        let Err(DictationError::TranscriptionIncomplete(error)) = pipeline.transcribed(
             &mut RecordingReader::from_samples(OWN_SPEECH),
             true,
             &CancelToken::never(),
         ) else {
             panic!("expected an incomplete retry")
         };
-        assert!(error.unresolved().unwrap().review().is_none());
+        assert!(error.review().is_none());
     }
 
     #[test]
@@ -6567,8 +6581,8 @@ mod tests {
 
             assert!(matches!(
                 result,
-                Err(DictationError::Transcription(error))
-                    if error.unresolved().is_some_and(|pending| pending.review().is_none())
+                Err(DictationError::TranscriptionIncomplete(pending))
+                    if pending.review().is_none()
             ));
             let entries = log.entries();
             assert_eq!(delivered(&entries), "P");
@@ -6630,8 +6644,8 @@ mod tests {
             } else {
                 assert!(matches!(
                     result,
-                    Err(DictationError::Transcription(error))
-                        if error.unresolved().is_some_and(|pending| pending.review().is_none())
+                    Err(DictationError::TranscriptionIncomplete(pending))
+                        if pending.review().is_none()
                 ));
                 assert!(entries.iter().all(|entry| {
                     !entry.starts_with("completed") && entry != "submit" && entry != "return"
@@ -6724,8 +6738,8 @@ mod tests {
         ] {
             assert!(matches!(
                 result,
-                Err(DictationError::Transcription(error))
-                    if error.unresolved().is_some_and(|pending| pending.review().is_none())
+                Err(DictationError::TranscriptionIncomplete(pending))
+                    if pending.review().is_none()
             ));
         }
         assert_eq!(log.entries(), ["prepare:InsertAndSubmit"]);
@@ -7038,7 +7052,7 @@ mod tests {
         assert_eq!(decoded.text.into_text(), "first");
         assert!(matches!(
             filter(mixed.clone(), untimed(mixed)),
-            Err(DictationError::Transcription(error)) if error.unresolved().is_some()
+            Err(DictationError::TranscriptionIncomplete(_))
         ));
     }
 
@@ -7417,7 +7431,7 @@ mod tests {
         );
         assert!(matches!(
             result,
-            Err(DictationError::Transcription(error)) if error.unresolved().is_some()
+            Err(DictationError::TranscriptionIncomplete(_))
         ));
         let uploads = uploads.lock().unwrap();
         assert_eq!(uploads.len(), 1);
@@ -11337,7 +11351,7 @@ mod tests {
             if dispute {
                 assert!(matches!(
                     result,
-                    Err(DictationError::Transcription(error)) if error.unresolved().is_some()
+                    Err(DictationError::TranscriptionIncomplete(_))
                 ));
             } else {
                 assert!(matches!(result, Err(DictationError::NoSpeech)));

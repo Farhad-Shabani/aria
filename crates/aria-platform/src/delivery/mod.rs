@@ -244,7 +244,7 @@ pub trait TextDelivery: Send + Sync + 'static {
     }
 
     fn return_support(&self, _prepared: &Self::Prepared) -> ReturnSupport {
-        ReturnSupport::OfferAndIntercept
+        ReturnSupport::Unavailable
     }
 
     /// Returns `Blocked` only when a check confirms the target refuses text in its app.

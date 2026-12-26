@@ -157,7 +157,7 @@ pub(super) fn still_serving(
 ) -> bool {
     match outcome {
         Ok(_)
-        | Err(TranscriptionError::Processing(_))
+        | Err(TranscriptionError::Processing(_) | TranscriptionError::Incomplete(_))
         | Err(TranscriptionError::Inference {
             source: BackendError::Unusable(_),
             ..

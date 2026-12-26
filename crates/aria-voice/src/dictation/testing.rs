@@ -220,6 +220,14 @@ impl TextDelivery for RecordingDelivery {
         (*prepared != OutputMode::Copy).then_some(TYPED_PROCESS)
     }
 
+    fn return_support(&self, prepared: &Self::Prepared) -> aria_platform::delivery::ReturnSupport {
+        if *prepared == OutputMode::Copy {
+            aria_platform::delivery::ReturnSupport::Unavailable
+        } else {
+            aria_platform::delivery::ReturnSupport::OfferAndIntercept
+        }
+    }
+
     fn press_return(
         &self,
         _prepared: &Self::Prepared,
