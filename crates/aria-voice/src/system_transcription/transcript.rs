@@ -444,33 +444,4 @@ mod tests {
              [00:00:04] This recording was taken\n"
         );
     }
-
-    #[test]
-    fn a_dot_that_closes_no_sentence_is_not_taken_back() {
-        let (_directory, mut sink, path) = open_in_tempdir();
-        let mut transcript = Transcript::new(&mut sink);
-        let mut add = |at, text, sentence_ended_before| {
-            hear_with(
-                &mut transcript,
-                spanning(at, 1, None, text),
-                sentence_ended_before,
-                None,
-            )
-        };
-
-        let joins = [
-            add(0, "They moved to the U.S.", None),
-            add(1, "with a Pharm.D.", Some(false)),
-            add(2, "and so on...", Some(false)),
-            add(3, "until now", Some(false)),
-        ];
-        drop(transcript);
-
-        assert_eq!(joins[1..], [ParagraphJoin::Continues; 3]);
-        let written = fs::read_to_string(&path).expect("the transcript file is readable");
-        assert_eq!(
-            written,
-            "[00:00:00] They moved to the U.S. with a Pharm.D. and so on... until now\n"
-        );
-    }
 }

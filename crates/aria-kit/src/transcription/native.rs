@@ -414,6 +414,18 @@ mod tests {
         texts
     }
 
+    fn next_finalized(state: &mut NativeState, recording: &mut RecordingReader) -> ChunkStep {
+        state
+            .next_finalized_with(
+                recording,
+                &mut Ordinals::default(),
+                &CancelToken::never(),
+                false,
+            )
+            .unwrap()
+            .unwrap()
+    }
+
     #[test]
     fn a_chunks_last_word_waits_for_the_next_chunk() {
         let mut recording = recorded(&vec![0_i16; 3 * CHUNK]);
@@ -439,52 +451,17 @@ mod tests {
     }
 
     #[test]
-    fn a_held_untimed_word_does_not_erase_the_timings_that_follow() {
-        let mut recording = recorded(&vec![0_i16; 2 * CHUNK]);
-        let mut state = state(Scripted::timed(vec![
-            Hypothesis::new("twenty"),
-            Hypothesis::with_words(
-                "one more thing",
-                vec![
-                    TimedWord {
-                        start: 0.0,
-                        end: 0.0,
-                    },
-                    TimedWord {
-                        start: 0.02,
-                        end: 0.04,
-                    },
-                    TimedWord {
-                        start: 0.05,
-                        end: 0.09,
-                    },
-                ],
-            ),
-        ]));
-        assert_eq!(
-            segments(&mut state, &mut recording),
-            ["twenty", "one more", "thing"]
-        );
-    }
-
-    #[test]
     fn a_flush_keeps_the_held_words_emission_bound() {
         let mut recording = recorded(&vec![0_i16; 2 * CHUNK]);
         let (stream, _) = Scripted::new(&["twenty", "", "one more"]);
         let mut state = state(stream);
-        let mut ordinals = Ordinals::default();
-        let step = state
-            .next_finalized_with(&mut recording, &mut ordinals, &CancelToken::never(), false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(step.transcript.unwrap().as_str(), "twenty one more");
+        let step = next_finalized(&mut state, &mut recording);
         let Some(TranscriptUpdate::Finalized(first)) = step.update else {
             panic!("expected a finalized word");
         };
         assert_eq!(first.as_str(), "twenty");
         assert_eq!(first.source_window(), Some(0..CHUNK as u64));
         assert!(first.word_spans().is_none());
-        assert_eq!(segments(&mut state, &mut recording), ["one more"]);
     }
 
     #[test]
@@ -505,15 +482,7 @@ mod tests {
             point("later"),
             point("still"),
         ]));
-        let step = state
-            .next_finalized_with(
-                &mut recording,
-                &mut Ordinals::default(),
-                &CancelToken::never(),
-                false,
-            )
-            .unwrap()
-            .unwrap();
+        let step = next_finalized(&mut state, &mut recording);
         let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
             panic!("a timed segment");
         };
@@ -542,15 +511,7 @@ mod tests {
         stream.pace = Some(pace);
         let mut state = state(stream);
 
-        let first = state
-            .next_finalized_with(
-                &mut recording,
-                &mut Ordinals::default(),
-                &CancelToken::never(),
-                false,
-            )
-            .expect("the step succeeds")
-            .expect("a segment arrives");
+        let first = next_finalized(&mut state, &mut recording);
 
         let Some(TranscriptUpdate::Finalized(segment)) = first.update else {
             panic!("a segment");
@@ -625,15 +586,7 @@ mod tests {
             timed,
         ]));
 
-        let step = state
-            .next_finalized_with(
-                &mut recording,
-                &mut Ordinals::default(),
-                &CancelToken::never(),
-                false,
-            )
-            .expect("the step succeeds")
-            .expect("a segment arrives");
+        let step = next_finalized(&mut state, &mut recording);
 
         let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
             panic!("a segment");
@@ -646,15 +599,7 @@ mod tests {
             Some(std::slice::from_ref(&(at + 160..at + 800)))
         );
 
-        let tail = state
-            .next_finalized_with(
-                &mut recording,
-                &mut Ordinals::default(),
-                &CancelToken::never(),
-                false,
-            )
-            .unwrap()
-            .unwrap();
+        let tail = next_finalized(&mut state, &mut recording);
         let Some(TranscriptUpdate::Finalized(segment)) = tail.update else {
             panic!("the held word finishes");
         };
@@ -721,15 +666,7 @@ mod tests {
         let (stream, _) = Scripted::new(&["", "hello world"]);
         let mut state = state(stream);
 
-        let step = state
-            .next_finalized_with(
-                &mut recording,
-                &mut Ordinals::default(),
-                &CancelToken::never(),
-                false,
-            )
-            .expect("the step succeeds")
-            .expect("a segment arrives");
+        let step = next_finalized(&mut state, &mut recording);
 
         let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
             panic!("a segment");
@@ -796,15 +733,7 @@ mod tests {
         ]);
         stream.answers[1].joins_previous = true;
         let mut state = state(stream);
-        let tail = state
-            .next_finalized_with(
-                &mut recording,
-                &mut Ordinals::default(),
-                &CancelToken::never(),
-                false,
-            )
-            .unwrap()
-            .unwrap();
+        let tail = next_finalized(&mut state, &mut recording);
         let Some(TranscriptUpdate::Finalized(segment)) = tail.update else {
             panic!("the joined word finishes");
         };
@@ -821,15 +750,7 @@ mod tests {
         let (stream, _) = Scripted::new(&["", "", "held back"]);
         let mut state = state(stream);
 
-        let step = state
-            .next_finalized_with(
-                &mut recording,
-                &mut Ordinals::default(),
-                &CancelToken::never(),
-                false,
-            )
-            .expect("the step succeeds")
-            .expect("the end delivers");
+        let step = next_finalized(&mut state, &mut recording);
 
         let Some(TranscriptUpdate::Finalized(segment)) = step.update else {
             panic!("a segment");

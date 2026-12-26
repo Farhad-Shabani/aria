@@ -2915,6 +2915,15 @@ mod tests {
         opening: &'static [f32],
     }
 
+    fn live_capture(opening: &'static [f32]) -> (Live, Writer) {
+        let writer = Writer::default();
+        let capture = Live {
+            writer: Arc::clone(&writer),
+            opening,
+        };
+        (capture, writer)
+    }
+
     impl AudioCapture for Live {
         fn start(
             &self,
@@ -2975,11 +2984,7 @@ mod tests {
         steps: &'static [(&'static [f32], &'static str)],
         last: Hypothesis,
     ) -> (Live, Scripted) {
-        let writer = Writer::default();
-        let capture = Live {
-            writer: Arc::clone(&writer),
-            opening,
-        };
+        let (capture, writer) = live_capture(opening);
         let engine = Scripted {
             writer,
             steps,
@@ -3143,9 +3148,11 @@ mod tests {
         }
     }
 
+    const SEPARATE_PHRASES: &[(f32, usize)] = &[(0.5, 48_000), (0.0, 80_000), (0.5, 48_000)];
+
     #[test]
     fn saved_native_transcription_opens_one_stream_per_continuous_phrase() {
-        let source = runs_of(&[(0.5, 48_000), (0.0, 80_000), (0.5, 48_000)]);
+        let source = runs_of(SEPARATE_PHRASES);
         let pipeline = DictationPipeline::new(
             (),
             Transcription::stream(Stream::Native, Parts(&["first", "second"])),
@@ -3164,7 +3171,7 @@ mod tests {
 
     #[test]
     fn saved_cleanup_preserves_repeats_across_a_skipped_pause() {
-        let source = runs_of(&[(0.5, 48_000), (0.0, 80_000), (0.5, 48_000)]);
+        let source = runs_of(SEPARATE_PHRASES);
         let pipeline = filtered_pipeline(
             (),
             diarizer(VoiceByLevel),
@@ -3201,11 +3208,7 @@ mod tests {
             (true, Some("")),
             (true, None),
         ] {
-            let writer = Writer::default();
-            let capture = Live {
-                writer: Arc::clone(&writer),
-                opening: SPEECH,
-            };
+            let (capture, writer) = live_capture(SPEECH);
             let engine = Hypotheses(move |audio| {
                 if audio.contains(&0.25) && !audio.contains(&0.5) {
                     return Ok(Hypothesis::new("later speech"));
@@ -3267,11 +3270,7 @@ mod tests {
 
     #[test]
     fn unresolved_speech_releases_deferred_words_without_a_sentence_end_or_return() {
-        let writer = Writer::default();
-        let capture = Live {
-            writer: Arc::clone(&writer),
-            opening: SPEECH,
-        };
+        let (capture, writer) = live_capture(SPEECH);
         let engine = Hypotheses(move |audio| {
             let mut next = writer.lock().unwrap();
             if audio.len() <= 16_000 {
@@ -3521,11 +3520,7 @@ mod tests {
     fn interrupted_recovery_keeps_the_supported_prefix_unless_the_press_was_cancelled() {
         for cancel in [false, true] {
             let control = ExecutionControl::for_test();
-            let writer = Writer::default();
-            let capture = Live {
-                writer: Arc::clone(&writer),
-                opening: SPEECH,
-            };
+            let (capture, writer) = live_capture(SPEECH);
             let engine = Hypotheses({
                 let control = Arc::clone(&control);
                 move |samples: &[f32]| {
@@ -7431,7 +7426,7 @@ mod tests {
 
     #[test]
     fn saved_phrase_timings_are_relative_to_the_original_recording() {
-        let source = runs_of(&[(0.5, 48_000), (0.0, 80_000), (0.5, 48_000)]);
+        let source = runs_of(SEPARATE_PHRASES);
         let decoded = decode_from(
             Transcription::complete(Hypotheses(|_| Ok(timed("word", &[(0.5, 1.0)])))),
             &source,
@@ -9536,9 +9531,12 @@ mod tests {
         );
     }
 
+    const LONG_MID_SENTENCE_PAUSE: &[(f32, usize)] =
+        &[(0.5, 24_000), (0.0, 96_000), (0.9, 24_000), (0.0, 8_000)];
+
     #[test]
     fn agreement_keeps_a_pause_the_detector_heard_before_the_first_release() {
-        let audio = runs_of(&[(0.5, 24_000), (0.0, 96_000), (0.9, 24_000), (0.0, 8_000)]);
+        let audio = runs_of(LONG_MID_SENTENCE_PAUSE);
         let model = Hypotheses(|samples: &[f32]| {
             Ok(if samples.contains(&0.5) {
                 timed("it is twenty", &[(0.0, 0.25), (0.25, 0.5), (0.5, 1.5)])
@@ -9652,7 +9650,7 @@ mod tests {
             let model = Operations(move |_: &CancelToken| {
                 source_for_segments("remote", segments.clone(), words, Arc::default())
             });
-            let audio = runs_of(&[(0.5, 24_000), (0.0, 96_000), (0.9, 24_000), (0.0, 8_000)]);
+            let audio = runs_of(LONG_MID_SENTENCE_PAUSE);
             let (result, log) = press(
                 Finished(audio),
                 Transcription::<_, Streaming>::delegated(model),
@@ -9781,7 +9779,7 @@ mod tests {
 
     #[test]
     fn a_native_word_held_through_six_seconds_of_silence_ends_the_number() {
-        let audio = runs_of(&[(0.5, 24_000), (0.0, 96_000), (0.9, 24_000), (0.0, 8_000)]);
+        let audio = runs_of(LONG_MID_SENTENCE_PAUSE);
         let (result, log) = press(
             Finished(audio),
             Transcription::stream(
@@ -10781,12 +10779,9 @@ mod tests {
 
     #[test]
     fn whole_decoding_names_the_voice_while_capture_is_open() {
-        let writer = Writer::default();
+        let (capture, writer) = live_capture(OWN_SPEECH);
         let pipeline = filtered_pipeline(
-            Live {
-                writer: Arc::clone(&writer),
-                opening: OWN_SPEECH,
-            },
+            capture,
             diarizer(Voice(OWN)),
             Transcription::complete(Answering("hello")),
             CallLog::default().history(),

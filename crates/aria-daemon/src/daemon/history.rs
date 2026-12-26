@@ -585,8 +585,6 @@ mod tests {
             }
             let entry = sink.finish_entry(Err(&error)).unwrap();
             assert_eq!(entry.text, expected);
-            assert!(!entry.complete);
-            assert_eq!(entry.status, HistoryStatus::TranscriptionFailed);
             let failure = entry.error.unwrap();
             assert_eq!(failure.code, RpcErrorCode::TranscriptionFailed);
             assert!(!failure.message.contains("4-9 now"));

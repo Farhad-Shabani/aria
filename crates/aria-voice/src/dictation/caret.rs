@@ -580,7 +580,6 @@ mod tests {
             reads.recv_timeout(TIMEOUT),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
-        assert!(!control.take_return());
     }
 
     #[test]

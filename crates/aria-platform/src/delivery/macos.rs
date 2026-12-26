@@ -1516,6 +1516,10 @@ mod tests {
         }
     }
 
+    fn delivery() -> MacOsTextDelivery {
+        MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap()
+    }
+
     #[test]
     fn leaving_during_prepare_never_binds_a_submission() {
         let target = prepared(
@@ -1523,7 +1527,7 @@ mod tests {
             text_field(1),
             PREPARED_TARGET + 1,
         );
-        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap();
+        let delivery = delivery();
         assert_eq!(
             delivery
                 .destination(&target)
@@ -1560,7 +1564,7 @@ mod tests {
         assert!(look(ShownCaret::Selection(cidre::cf::Range { loc: 0, len: 2 })).is_err());
     }
 
-    pub(super) fn composed(focus: caret::Focus) -> PreparedInsertion {
+    pub(super) fn composed(focus: caret::Focus, text: &str) -> PreparedInsertion {
         let (input_method, _asked) =
             input_method::testing::attached(|_| CompositionOutcome::Applied);
         let mut insertion = prepared(OutputMode::Insert, focus, PREPARED_TARGET)
@@ -1569,14 +1573,14 @@ mod tests {
         let undo = DictationUndo::default();
         undo.compose_with(input_method.compose_in(PREPARED_TARGET).unwrap());
         insertion.destination.undo = Some(undo);
-        assert!(insertion.destination.compose("hello").unwrap());
-        insertion.anchoring.borrow_mut().after_composing("hello");
+        assert!(insertion.destination.compose(text).unwrap());
+        insertion.anchoring.borrow_mut().after_composing(text);
         insertion
     }
 
     #[test]
     fn a_freshly_kept_composition_still_needs_the_caret_after_its_words() {
-        let insertion = composed(text_field(1));
+        let insertion = composed(text_field(1), "hello");
         let post = insertion.reserve_return(true).unwrap();
         let look = |loc, len| {
             insertion.destination.check_focus_with(
@@ -1597,7 +1601,7 @@ mod tests {
 
     #[test]
     fn text_only_targets_keep_their_process_but_cannot_take_return() {
-        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap();
+        let delivery = delivery();
         for shown in [ShownCaret::Element, ShownCaret::Unknown] {
             let target = prepared(
                 OutputMode::Insert,
@@ -1683,7 +1687,7 @@ mod tests {
 
     #[test]
     fn a_field_unread_at_the_start_sends_no_return() {
-        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap();
+        let delivery = delivery();
         let target = MacOsDeliveryTarget::prepare_with(
             OutputMode::InsertAndSubmit,
             || permitted(Ok(PREPARED_TARGET)),
@@ -1711,7 +1715,7 @@ mod tests {
     #[test]
     #[cfg(feature = "test-util")]
     fn undo_spends_the_phone_offer_even_when_the_caret_returns_to_its_start() {
-        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap();
+        let delivery = delivery();
         let undo = DictationUndo::default();
         let mut prepared = prepared(OutputMode::Insert, text_field(1), PREPARED_TARGET);
         prepared.0.as_mut().unwrap().destination.undo = Some(undo.clone());
@@ -1727,7 +1731,7 @@ mod tests {
 
     #[test]
     fn a_refused_return_stays_owed() {
-        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap();
+        let delivery = delivery();
         let target = prepared(OutputMode::InsertAndSubmit, text_field(1), PREPARED_TARGET);
 
         assert!(delivery.finish(&target, || false).is_err());
@@ -1984,7 +1988,7 @@ mod tests {
     #[test]
     fn switching_panes_during_the_caret_read_refuses_return() {
         let target = InsertionTarget {
-            route: Route::Terminal(None),
+            route: tmux_route(),
             ..keys()
         };
         let mut press = Anchoring::Pending;
@@ -2354,7 +2358,7 @@ mod tests {
     #[test]
     fn recording_caret_follows_only_the_field_delivery_binds() {
         let prepared = prepared(OutputMode::Insert, text_field(1), PREPARED_TARGET);
-        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap();
+        let delivery = delivery();
         let destination = delivery.destination(&prepared).unwrap();
         let mut focus = text_field(1);
         let elsewhere = text_field(2);
@@ -2444,8 +2448,7 @@ mod tests {
 
     #[test]
     fn deliver_rejects_an_already_cancelled_request() {
-        let delivery = MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default())
-            .expect("delivery should initialize");
+        let delivery = delivery();
         let target = prepared(OutputMode::Insert, text_field(1), PREPARED_TARGET);
 
         let result = delivery.deliver(&target, TEST_TRANSCRIPT, || true);

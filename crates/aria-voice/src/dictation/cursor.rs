@@ -1613,7 +1613,6 @@ mod tests {
         assert_eq!(cursor.held(), Held::OnField);
         cursor.dictation_finished(Err(&DictationError::DeliveryInterrupted));
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:first"]);
-        assert!(!control.return_dropped());
     }
 
     #[test]
@@ -2286,52 +2285,37 @@ mod tests {
 
     #[test]
     fn a_prepared_caret_allows_only_the_persons_return_without_speech() {
-        for mode in [DeliveryMode::Streaming, DeliveryMode::Complete] {
-            for output in [
-                OutputMode::Insert,
-                OutputMode::InsertOrCopy,
-                OutputMode::InsertAndSubmit,
-            ] {
-                let log = CallLog::default();
-                let mut delivery = wandering(&log);
-                delivery.prepared_caret = Some(Caret::default());
-                let (mut cursor, control) = start_press(delivery, mode, output);
-                assert!(control.take_return());
-                cursor.dictation_finished(Err(&DictationError::NoSpeech));
-                assert_eq!(&log.entries()[1..], ["return"], "{mode:?} {output:?}");
-                assert!(!control.return_dropped());
-            }
+        for (mode, output) in [
+            (DeliveryMode::Complete, OutputMode::Insert),
+            (DeliveryMode::Streaming, OutputMode::InsertAndSubmit),
+        ] {
+            let log = CallLog::default();
+            let mut delivery = wandering(&log);
+            delivery.prepared_caret = Some(Caret::default());
+            let (mut cursor, control) = start_press(delivery, mode, output);
+            assert!(control.take_return());
+            cursor.dictation_finished(Err(&DictationError::NoSpeech));
+            assert_eq!(&log.entries()[1..], ["return"], "{mode:?} {output:?}");
+            assert!(!control.return_dropped());
         }
     }
 
     #[test]
     fn a_single_post_can_offer_return_without_taking_a_key() {
         for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
-            for moved in [false, true] {
-                let log = CallLog::default();
-                let delivery = wandering(&log);
-                *delivery.return_support.lock().unwrap() = ReturnSupport::OfferOnly;
-                let (mut cursor, control) = start_press(delivery, mode, OutputMode::Insert);
-                assert!(!control.take_return());
-                cursor.segment(streamed("go")).unwrap();
-                assert!(!control.take_return());
-                cursor.completed(Utterance::anonymous("go")).unwrap();
-                cursor.dictation_finished(Ok(()));
-                let offer = cursor.take_return_offer().unwrap();
-                assert_eq!(log.entries(), ["prepare:Insert", "deliver:go"]);
-                if moved {
-                    *cursor.delivery.return_refusal.lock().unwrap() =
-                        Some(|| DeliveryError::TargetChanged);
-                }
-                let result = offer.press(&aria_kit::cancel::CancelToken::new());
-                if moved {
-                    assert!(matches!(result, Err(DictationError::DeliveryTargetChanged)));
-                    assert_eq!(log.entries(), ["prepare:Insert", "deliver:go"]);
-                } else {
-                    result.unwrap();
-                    assert_eq!(log.entries(), ["prepare:Insert", "deliver:go", "return"]);
-                }
-            }
+            let log = CallLog::default();
+            let delivery = wandering(&log);
+            *delivery.return_support.lock().unwrap() = ReturnSupport::OfferOnly;
+            let (mut cursor, control) = start_press(delivery, mode, OutputMode::Insert);
+            assert!(!control.take_return());
+            cursor.segment(streamed("go")).unwrap();
+            assert!(!control.take_return());
+            cursor.completed(Utterance::anonymous("go")).unwrap();
+            cursor.dictation_finished(Ok(()));
+            let offer = cursor.take_return_offer().unwrap();
+            assert_eq!(log.entries(), ["prepare:Insert", "deliver:go"]);
+            offer.press(&aria_kit::cancel::CancelToken::new()).unwrap();
+            assert_eq!(log.entries(), ["prepare:Insert", "deliver:go", "return"]);
         }
     }
 

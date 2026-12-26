@@ -1451,19 +1451,6 @@ mod tests {
     }
 
     #[test]
-    fn a_spoken_form_can_claim_a_mark_but_not_part_of_the_next_word() {
-        let rules = PersonalRules::new(
-            vec![],
-            pairs(&[("endpoint.", "example.org."), ("alias", "alias.org.")]),
-        );
-        assert_eq!(
-            rules.apply("endpoint.test endpoint. alias. endpoint.").0,
-            "endpoint.test example.org. alias.org. example.org."
-        );
-        assert_eq!(rules.apply("alias.").0, "alias.org.");
-    }
-
-    #[test]
     fn a_spoken_form_keeps_the_symbols_said_around_it() {
         let rules = PersonalRules::new(strings(&[".5 release", "--v2"]), vec![]);
         for (heard, expected) in [

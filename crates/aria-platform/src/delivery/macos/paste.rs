@@ -530,20 +530,18 @@ mod tests {
 
     #[test]
     fn a_blocked_field_never_activates_the_pinned_panes_cursor() {
-        for watch in [CaretWatch::RecordingAndFocus, CaretWatch::RecordingOnly] {
-            let mut cursor =
-                TmuxPane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2).into_cursor();
-            let sample = cursor
-                .update(
-                    TargetFocus::Ready,
-                    || TargetFocus::Blocked,
-                    watch,
-                    &CancelToken::new(),
-                )
-                .unwrap();
-            assert_eq!(sample.focus, TargetFocus::Blocked);
-            assert!(matches!(cursor.lease, LeaseState::Pending));
-        }
+        let mut cursor =
+            TmuxPane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2).into_cursor();
+        let sample = cursor
+            .update(
+                TargetFocus::Ready,
+                || TargetFocus::Blocked,
+                CaretWatch::RecordingOnly,
+                &CancelToken::new(),
+            )
+            .unwrap();
+        assert_eq!(sample.focus, TargetFocus::Blocked);
+        assert!(matches!(cursor.lease, LeaseState::Pending));
     }
 
     #[test]

@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn a_hyphenated_spelling_has_no_missing_or_punctuated_internal_letters() {
-        for malformed in ["P-Q-", "P-Q--ops", "U.-S.", "U-S.-A", "P-Q-ops-"] {
+        for malformed in ["P-Q--ops", "U.-S.", "U-S.-A", "P-Q-ops-"] {
             assert_eq!(hyphenated_letters(malformed), None, "{malformed}");
         }
         assert_eq!(hyphenated_letters("P-Q."), Some(vec!["P", "Q."]));

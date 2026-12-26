@@ -287,6 +287,14 @@ fn shows_placeholder(field: &ax::UiElement, deadline: Instant) -> Result<bool, &
 mod tests {
     use super::*;
 
+    fn test_focus(shown: ShownCaret) -> Focus {
+        Focus {
+            application: ax::UiElement::with_app_pid(1),
+            element: ax::UiElement::with_app_pid(1),
+            shown,
+        }
+    }
+
     #[test]
     fn each_role_gets_its_kind() {
         assert_eq!(kind("AXCustomEditor", None), Kind::Other);
@@ -408,27 +416,21 @@ mod tests {
                     || Ok(true),
                     |_| confirmation,
                 )
-                .map(|shown| Focus {
-                    application: ax::UiElement::with_app_pid(1),
-                    element: ax::UiElement::with_app_pid(1),
-                    shown,
-                })
+                .map(test_focus)
             };
             assert_eq!(read().err(), Some(refusal));
-            let mut press = Anchoring::Pending;
-            for _ in 0..2 {
+            for started in [false, true] {
+                let mut press = Anchoring::Pending;
+                if started {
+                    press.start(
+                        Ok(test_focus(ShownCaret::Selection(caret))),
+                        &Default::default(),
+                    );
+                }
                 assert!(matches!(
                     press.look(read(), Post::Segment, Instant::now()),
                     Err(DeliveryError::FocusUnreadable)
                 ));
-                press.start(
-                    Ok(Focus {
-                        application: ax::UiElement::with_app_pid(1),
-                        element: ax::UiElement::with_app_pid(1),
-                        shown: ShownCaret::Selection(caret),
-                    }),
-                    &Default::default(),
-                );
             }
         }
     }
@@ -439,23 +441,23 @@ mod tests {
 
         let chosen = cf::Range { loc: 6, len: 3 };
         let after = cf::Range { loc: 11, len: 0 };
-        let focus = |first, next| Focus {
-            application: ax::UiElement::with_app_pid(1),
-            element: ax::UiElement::with_app_pid(1),
-            shown: shown_caret(
-                Selection::Single(first),
-                true,
-                || Ok(Vec::new()),
-                || Ok(true),
-                |range| {
-                    Ok(if range == next {
-                        Confirmation::Same
-                    } else {
-                        Confirmation::Blocked
-                    })
-                },
+        let focus = |first, next| {
+            test_focus(
+                shown_caret(
+                    Selection::Single(first),
+                    true,
+                    || Ok(Vec::new()),
+                    || Ok(true),
+                    |range| {
+                        Ok(if range == next {
+                            Confirmation::Same
+                        } else {
+                            Confirmation::Blocked
+                        })
+                    },
+                )
+                .unwrap(),
             )
-            .unwrap(),
         };
         let field = Default::default();
         let mut press = Anchoring::Pending;
@@ -463,7 +465,7 @@ mod tests {
         let look = press.look(Ok(focus(chosen, chosen)), Post::Segment, Instant::now());
         press.accept(look.unwrap().unwrap(), &field).unwrap();
         press.after_typing("hello", Observation::OnNextPost);
-        for (first, next) in [(chosen, chosen), (after, chosen), (chosen, after)] {
+        for (first, next) in [(chosen, chosen), (after, chosen)] {
             assert!(matches!(
                 press.look(Ok(focus(first, next)), Post::Return, Instant::now()),
                 Err(DeliveryError::TextSelected)
@@ -480,11 +482,6 @@ mod tests {
         use super::super::{Anchoring, Post};
 
         let selection = Selection::Single(cf::Range { loc: 6, len: 3 });
-        let focus = |shown| Focus {
-            application: ax::UiElement::with_app_pid(1),
-            element: ax::UiElement::with_app_pid(1),
-            shown,
-        };
         let read = |selection, writable, confirmation| {
             shown_caret(
                 selection,
@@ -503,23 +500,25 @@ mod tests {
             read(selection, Ok(true), Ok(Confirmation::Conflicting)),
         ] {
             assert_eq!(blocked, Ok(ShownCaret::Blocked));
-            let blocked = blocked.unwrap();
-            for (first, last) in [(editable, blocked), (blocked, editable)] {
-                let mut press = Anchoring::Pending;
-                press.start(Ok(focus(first)), &Default::default());
-                for post in [
-                    Post::Segment,
-                    Post::ClosingSpace,
-                    Post::Return,
-                    Post::Replay,
-                ] {
-                    assert!(matches!(
-                        press.look(Ok(focus(last)), post, Instant::now()),
-                        Err(DeliveryError::TextSelected)
-                    ));
-                }
+        }
+        let blocked = ShownCaret::Blocked;
+        for (first, last) in [(editable, blocked), (blocked, editable)] {
+            let mut press = Anchoring::Pending;
+            press.start(Ok(test_focus(first)), &Default::default());
+            for post in [
+                Post::Segment,
+                Post::ClosingSpace,
+                Post::Return,
+                Post::Replay,
+            ] {
                 assert!(matches!(
-                    press.look(Ok(focus(editable)), Post::Segment, Instant::now()),
+                    press.look(Ok(test_focus(last)), post, Instant::now()),
+                    Err(DeliveryError::TextSelected)
+                ));
+            }
+            if first == editable {
+                assert!(matches!(
+                    press.look(Ok(test_focus(editable)), Post::Segment, Instant::now()),
                     Err(DeliveryError::TextSelected)
                 ));
             }

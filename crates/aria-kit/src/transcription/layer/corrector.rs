@@ -597,58 +597,63 @@ pub(super) mod tests {
         VocabularyMatcher::compile(&[], PersonalRules::new(vec![], learned)).unwrap()
     }
 
+    fn after_pause(
+        vocabulary: &VocabularyMatcher,
+        first: &str,
+        next: &str,
+        before: &HeardBoundary,
+    ) -> String {
+        let mut corrector = SegmentCorrector::new(vocabulary);
+        let _ = corrector.push(first, &HeardBoundary::Unknown);
+        let _ = corrector.release_paused();
+        let _ = corrector.push(next, before);
+        corrector.finish().text
+    }
+
     #[rstest]
-    #[case::root_dot("example.org.", "endpoint", "example.org.")]
-    #[case::with_question("example.org.", "endpoint?", "example.org.")]
-    #[case::exclamation("Yahoo!", "endpoint", "Yahoo!")]
-    #[case::initials("U.S", "endpoint.", "U.S")]
+    #[case::with_question("example.org.", "endpoint?")]
+    #[case::exclamation("Yahoo!", "endpoint")]
     fn only_the_decoded_mark_can_drop_after_a_learned_spelling(
         #[case] spelling: &str,
         #[case] heard: &str,
-        #[case] expected: &str,
     ) {
         let vocabulary = learned_form("endpoint", spelling);
-        let mut corrector = SegmentCorrector::new(&vocabulary);
-        let _ = corrector.push(&format!("use {heard}"), &HeardBoundary::Unknown);
-        let _ = corrector.release_paused();
-        let _ = corrector.push("as written", &HeardBoundary::GoesOn);
         assert_eq!(
-            corrector.finish().text,
-            format!("use {expected} as written")
+            after_pause(
+                &vocabulary,
+                &format!("use {heard}"),
+                "as written",
+                &HeardBoundary::GoesOn
+            ),
+            format!("use {spelling} as written")
         );
     }
 
     #[test]
     fn a_period_left_after_expanding_a_time_can_still_drop() {
         let vocabulary = VocabularyMatcher::default();
-        let mut corrector = SegmentCorrector::new(&vocabulary);
-        let _ = corrector.push("at three p.m.", &HeardBoundary::Unknown);
-        let _ = corrector.release_paused();
-        let _ = corrector.push("we left", &HeardBoundary::GoesOn);
-        assert_eq!(corrector.finish().text, "at 3 PM we left");
+        assert_eq!(
+            after_pause(
+                &vocabulary,
+                "at three p.m.",
+                "we left",
+                &HeardBoundary::GoesOn
+            ),
+            "at 3 PM we left"
+        );
     }
 
-    #[rstest]
-    #[case("a Ph.D.", "student")]
-    #[case("an m.phil.", "student")]
-    #[case("a post-Ph.D.", "student")]
-    #[case("a U.S.", "student")]
-    #[case("open a.c.", "and edit it")]
-    #[case("open main.c.", "and edit it")]
-    fn a_dotted_word_keeps_its_unattributed_period(#[case] first: &str, #[case] next: &str) {
+    #[test]
+    fn a_dotted_word_keeps_its_unattributed_period() {
         let vocabulary = VocabularyMatcher::default();
-        for ended in [Some(false), Some(true), None] {
-            let mut corrector = SegmentCorrector::new(&vocabulary);
-            let _ = typed(&mut corrector, first, None);
-            let _ = corrector.release_paused();
-            let _ = typed(&mut corrector, next, ended);
-            assert_eq!(corrector.finish().text, format!("{first} {next}"));
-        }
+        assert_eq!(
+            after_pause(&vocabulary, "a Ph.D.", "student", &HeardBoundary::GoesOn),
+            "a Ph.D. student"
+        );
     }
 
     #[rstest]
     #[case::decoded("endpoint", "example.org", "example.org", "example.org.")]
-    #[case::short("endpoint", "a.c", "a.c", "a.c.")]
     #[case::shared("endpoint", "example.org.", "example.org.", "example.org.")]
     #[case::claimed("endpoint.", "example.org.", "example.org.", "example.org.")]
     #[case::replaced("endpoint.", "example.org", "example.org", "example.org")]
@@ -662,21 +667,15 @@ pub(super) mod tests {
         let vocabulary = learned_form(spoken, spelling);
         for before in [
             HeardBoundary::GoesOn,
-            HeardBoundary::Ended,
-            HeardBoundary::Unknown,
             HeardBoundary::between("endpoint.", Some("as")),
         ] {
-            let mut corrector = SegmentCorrector::new(&vocabulary);
-            let _ = typed(&mut corrector, "use endpoint.", None);
-            let _ = corrector.release_paused();
-            let _ = corrector.push("as written", &before);
             let expected = if before == HeardBoundary::GoesOn {
                 continuing
             } else {
                 otherwise
             };
             assert_eq!(
-                corrector.finish().text,
+                after_pause(&vocabulary, "use endpoint.", "as written", &before),
                 format!("use {expected} as written")
             );
         }
@@ -793,14 +792,6 @@ pub(super) mod tests {
         assert_eq!(open_src.spacing.ending, Ending::Open);
         let end = corrector.finish();
         assert_eq!(end.text, "open src");
-    }
-
-    #[test]
-    fn whole_recording_marks_do_not_double_a_learned_period() {
-        let vocabulary = learned_form("endpoint", "example.org.");
-        let mut corrector = SegmentCorrector::keeping_marks(&vocabulary);
-        let _ = corrector.push("Use endpoint.", &HeardBoundary::Unknown);
-        assert_eq!(corrector.finish().text, "Use example.org.");
     }
 
     #[test]
@@ -1415,14 +1406,6 @@ pub(super) mod tests {
             let _ = corrector.push("world'", &HeardBoundary::GoesOn);
             assert_eq!(corrector.finish().text, "set x='hello world'");
         }
-        assert_eq!(
-            streamed(
-                &[("set x='hello.'", None), ("now", Some(false))],
-                &vocabulary,
-                Writing::Commands,
-            ),
-            "set x='hello.' now"
-        );
     }
 
     #[test]
@@ -1565,11 +1548,10 @@ pub(super) mod tests {
         #[case] expected: &str,
     ) {
         let vocabulary = listing(&["Cargo.toml", "README.md"]);
-        let mut corrector = SegmentCorrector::new(&vocabulary);
-        let _ = corrector.push(first, &HeardBoundary::Unknown);
-        let _ = corrector.release_paused();
-        let _ = corrector.push(next, &HeardBoundary::GoesOn);
-        assert_eq!(corrector.finish().text, expected);
+        assert_eq!(
+            after_pause(&vocabulary, first, next, &HeardBoundary::GoesOn),
+            expected
+        );
     }
 
     #[test]

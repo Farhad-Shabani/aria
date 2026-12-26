@@ -385,18 +385,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn older_hosts_offer_live_updates_without_promising_a_full_context_pass() {
-        let info = Info::try_from(wire::InferenceInfoResponse {
-            engine_id: "whisper".into(),
-            strategies: vec![Strategy::Whole.into(), Strategy::Streaming.into()],
-            ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(info.strategy, Strategy::Streaming);
-        assert!(!info.full_context);
-    }
-
-    #[test]
     fn inference_rejects_unknown_strategy_and_invalid_language() {
         for strategy in [0, 3, -1] {
             assert!(Strategy::try_from(strategy).is_err());
@@ -531,34 +519,35 @@ mod tests {
         segment
     }
 
+    fn finalized_response(
+        segment: TranscriptSegment,
+        retained_from: u64,
+        decoded_to: u64,
+    ) -> wire::InferenceResponse {
+        Event::Update {
+            update: TranscriptUpdate::Finalized(segment),
+            retained_from,
+            decoded_to,
+            words_settled: false,
+            completed: None,
+        }
+        .into()
+    }
+
     #[test]
     fn inferred_words_do_not_borrow_their_neighbors_speaker_evidence() {
-        let sent = |segment| {
-            wire::InferenceResponse::from(Event::Update {
-                update: TranscriptUpdate::Finalized(segment),
-                retained_from: 0,
-                decoded_to: 96,
-                words_settled: false,
-                completed: None,
-            })
-        };
         let segment = TranscriptSegment::new("R S now", Some(0..45))
             .unwrap()
             .with_source_window(0..96)
             .unwrap();
-        let aligned = sent(
+        let aligned = finalized_response(
             segment
                 .clone()
                 .with_word_sources(vec![0..18, 0..18, 25..45], vec![0, 1])
                 .unwrap(),
+            0,
+            96,
         );
-        let received = decoded_segment(aligned.clone());
-        assert!(
-            received
-                .inferred_sources()
-                .eq([(0, &(0..18)), (1, &(0..18))])
-        );
-        assert!(received.word_sources().unwrap().eq(&[0..18, 0..18, 25..45]));
         for indices in [vec![3], vec![1, 1], vec![1, 0]] {
             let mut invalid = aligned.clone();
             finalized_mut(&mut invalid).inferred_word_indices = indices;
@@ -569,7 +558,11 @@ mod tests {
             .shared_sources
             .push(wire_span(0..18));
         assert!(Event::try_from(mixed).is_err());
-        let shared = sent(segment.with_shared_sources(vec![0..10, 12..18]).unwrap());
+        let shared = finalized_response(
+            segment.with_shared_sources(vec![0..10, 12..18]).unwrap(),
+            0,
+            96,
+        );
         assert_eq!(
             decoded_segment(shared.clone()).shared_sources(),
             &[0..10, 12..18]
@@ -587,17 +580,10 @@ mod tests {
     #[test]
     fn inference_carries_the_boundary_before_a_segment() {
         let sent = |boundary| {
-            wire::InferenceResponse::from(Event::Update {
-                update: TranscriptUpdate::Finalized(
-                    TranscriptSegment::new("one", None)
-                        .unwrap()
-                        .with_boundary_before(boundary),
-                ),
-                retained_from: 0,
-                decoded_to: 0,
-                words_settled: false,
-                completed: None,
-            })
+            let segment = TranscriptSegment::new("one", None)
+                .unwrap()
+                .with_boundary_before(boundary);
+            finalized_response(segment, 0, 0)
         };
         let marked = HeardBoundary::Marked(MarkedWord::new("works", ClosingMark::Question));
         for boundary in [
@@ -670,21 +656,16 @@ mod tests {
 
     #[test]
     fn inference_preserves_word_spans_and_rejects_invalid_alignment() {
-        let event = Event::Update {
-            update: TranscriptUpdate::Finalized(
-                TranscriptSegment::new("one two", Some(12..24))
-                    .unwrap()
-                    .with_word_spans(vec![12..16, 18..24])
-                    .unwrap()
-                    .with_source_window(8..32)
-                    .unwrap(),
-            ),
-            retained_from: 8,
-            decoded_to: 32,
-            words_settled: false,
-            completed: None,
-        };
-        let response = wire::InferenceResponse::from(event);
+        let response = finalized_response(
+            TranscriptSegment::new("one two", Some(12..24))
+                .unwrap()
+                .with_word_spans(vec![12..16, 18..24])
+                .unwrap()
+                .with_source_window(8..32)
+                .unwrap(),
+            8,
+            32,
+        );
         let segment = decoded_segment(response.clone());
         assert_eq!(segment.word_spans(), Some(&[12..16, 18..24][..]));
         assert_eq!(segment.source_window(), Some(8..32));

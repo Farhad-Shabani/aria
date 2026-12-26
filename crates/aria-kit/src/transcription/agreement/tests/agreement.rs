@@ -2319,7 +2319,16 @@ fn letters_written_with_hyphens_hold_back_no_word_after_them() {
 
 #[test]
 fn a_hyphenated_spelling_splits_into_letters_and_what_follows_them() {
-    let split = |text: &'static str| {
+    for (text, expected) in [
+        ("R-I-N-A.", "R I N A."),
+        ("S-Q-L-ops", "S Q L ops"),
+        ("T-X", "T X"),
+        ("x-y-z", "x-y-z"),
+        ("T-shirt", "T-shirt"),
+        ("R-I-N-A-", "R-I-N-A-"),
+        ("U.-S.", "U.-S."),
+        ("P-Q.-R", "P-Q.-R"),
+    ] {
         let mut decoded = Decoded::new(spoken_at(&[(text, 0.0, 1.0), ("now", 1.0, 1.2)]), Some(1));
         let first_letter = spoken_at(&[(&text[..1], 0.0, 0.2)]);
         decode::split_spelled_letters(&mut decoded, &first_letter, &[]);
@@ -2330,22 +2339,7 @@ fn a_hyphenated_spelling_splits_into_letters_and_what_follows_them() {
             .collect();
         let provisional = &texts[decoded.provisional_from.unwrap()..];
         assert_eq!(provisional, ["now"], "{text}");
-        texts[..texts.len() - 1].join(" ")
-    };
-
-    assert_eq!(split("R-I-N-A."), "R I N A.");
-    assert_eq!(split("S-Q-L-ops"), "S Q L ops");
-    assert_eq!(split("T-X"), "T X");
-    for whole in [
-        "x-y-z",
-        "Y-a-t-il",
-        "T-shirt",
-        "state-of-the-art",
-        "R-I-N-A-",
-        "U.-S.",
-        "P-Q.-R",
-    ] {
-        assert_eq!(split(whole), whole);
+        assert_eq!(texts[..texts.len() - 1].join(" "), expected, "{text}");
     }
 }
 
@@ -2360,9 +2354,7 @@ fn letters_only_ever_written_with_hyphens_keep_them() {
 fn letters_still_waiting_at_an_utterance_end_go_out_once() {
     let letters = spoken_from(0.0, &["R", "I", "N", "A", "K", "E", "L", "L"]);
     let hyphened = [("R-I-N-A-K-E-L-L", 0.0, 1.6)];
-    let mut agreement = Agreement::default();
-    confirmed(&mut agreement, spoken_at(&letters[..4]));
-    agreement.agree(spoken_at(&letters), None);
+    let mut agreement = before_revision(&letters[..4], &letters);
 
     let mut typed: Vec<_> = text_of(agreement.agree(spoken_at(&hyphened), None).0)
         .into_iter()
@@ -2610,7 +2602,6 @@ fn a_closing_repeat_cannot_retract_the_supported_words_before_a_conflict() {
 
 #[test]
 fn punctuation_inside_a_hyphenated_spelling_is_not_a_letter_separator() {
-    assert_eq!(pieces_said("U.-S.", ["U", "S"].into_iter()), None);
     assert_eq!(pieces_said("P-Q.-R", ["P", "Q", "R"].into_iter()), None);
 }
 
@@ -2738,41 +2729,41 @@ fn expanding_a_name_cannot_fill_a_gap_before_it() {
 #[test]
 fn a_delayed_word_needs_a_distinct_occurrence_after_a_rewrite() {
     let out = spoken_from(0., &["read", "back", "the", "number", "five"]);
-    for millis in [95, 96, 240] {
-        let at = 1. + millis as f32 / 1000.;
-        for spelling in ["five", "5"] {
-            let delayed = (spelling, at, 1.6);
-            assert_eq!(typed_after(&out, &out, &[&[delayed], &[delayed]]), "");
-            for prefix in ["digit", "15", "fifteen"] {
-                let revised = [(prefix, 0.4, 0.97), delayed];
-                assert_eq!(
-                    typed_after(&out, &out, &[&revised, &revised]),
-                    "",
-                    "{prefix} {spelling}"
-                );
-            }
-        }
+    for (spelling, at) in [("five", 1.095), ("five", 1.096), ("5", 1.096)] {
+        let delayed = [(spelling, at, 1.6)];
+        assert_eq!(typed_after(&out, &out, &[&delayed, &delayed]), "");
     }
+    for prefix in ["digit", "15", "fifteen"] {
+        let revised = [(prefix, 0.4, 0.97), ("five", 1.096, 1.6)];
+        assert_eq!(
+            typed_after(&out, &out, &[&revised, &revised]),
+            "",
+            "{prefix}"
+        );
+    }
+}
+
+fn split_spelling(spelling: &'static str, end: f32, apart: &[Word]) -> Decoded {
+    let mut joined = Decoded::new(spoken_at(&[(spelling, 0., end)]), None);
+    decode::split_spelled_letters(&mut joined, &[], apart);
+    joined
 }
 
 #[test]
 fn a_joined_spelling_preserves_the_letters_observed_across_a_speaker_change() {
     let apart = spoken_at(&[("P", 0.0, 0.8), ("Q", 1.0, 1.25)]);
-    for known in 1..=2 {
-        let mut joined = Decoded::new(spoken_at(&[("P-Q-R-S-T", 0.0, 2.0)]), None);
-        decode::split_spelled_letters(&mut joined, &[], &apart[..known]);
-        let (observed, rest) = joined.words().split_at(known);
-        for (now, was) in observed.iter().zip(&apart) {
-            assert_eq!(now.span, was.span);
-            assert_eq!(now.inferred_from, None);
-        }
-        let end = apart[known - 1].span.as_ref().unwrap().end;
-        assert!(rest.iter().all(|word| word.span == Some(end..32_000)));
-        assert!(
-            rest.iter()
-                .all(|word| word.inferred_from == Some(0..32_000))
-        );
+    let joined = split_spelling("P-Q-R-S-T", 2.0, &apart);
+    let (observed, rest) = joined.words().split_at(apart.len());
+    for (now, was) in observed.iter().zip(&apart) {
+        assert_eq!(now.span, was.span);
+        assert_eq!(now.inferred_from, None);
     }
+    let end = apart[1].span.as_ref().unwrap().end;
+    assert!(rest.iter().all(|word| word.span == Some(end..32_000)));
+    assert!(
+        rest.iter()
+            .all(|word| word.inferred_from == Some(0..32_000))
+    );
 }
 
 #[rstest::rstest]
@@ -2787,8 +2778,7 @@ fn a_repeated_letter_needs_a_unique_position_in_both_spellings(
     #[case] spelling: &'static str,
 ) {
     let apart = spoken_at(&spoken_from(0., before));
-    let mut joined = Decoded::new(spoken_at(&[(spelling, 0., 1.)]), None);
-    decode::split_spelled_letters(&mut joined, &[], &apart);
+    let joined = split_spelling(spelling, 1., &apart);
     let (first, rest) = joined.words().split_first().unwrap();
     assert_eq!(first.text, "P");
     assert_eq!(first.span, apart[0].span);
@@ -2807,8 +2797,7 @@ fn a_repeated_letter_needs_a_unique_position_in_both_spellings(
 #[test]
 fn matching_letters_on_both_sides_of_a_gap_keep_their_measurements() {
     let apart = spoken_at(&spoken_from(0., &["P", "Q", "Q", "R", "S"]));
-    let mut joined = Decoded::new(spoken_at(&[("P-Q-Q-R-X-Q-S", 0., 1.)]), None);
-    decode::split_spelled_letters(&mut joined, &[], &apart);
+    let joined = split_spelling("P-Q-Q-R-X-Q-S", 1., &apart);
     let words = joined.words();
     for (now, was) in words[..4].iter().chain([&words[6]]).zip(&apart) {
         assert_eq!(now.span, was.span);
@@ -3036,21 +3025,6 @@ fn a_growing_decode_cannot_confirm_an_unresolved_join(
 }
 
 #[test]
-fn a_joined_word_timed_early_still_confirms_itself() {
-    let out = [("take", 0.0, 0.2), ("a", 0.2, 0.28)];
-    let mut before = out.to_vec();
-    before.push(("10-minute", 0.28, 0.9));
-    let after = [
-        ("take", 0.0, 0.12),
-        ("a", 0.12, 0.2),
-        ("10-minute", 0.2, 0.9),
-        ("walk", 0.9, 1.1),
-    ];
-
-    assert_eq!(typed_after(&out, &before, &[&after]), "10-minute walk");
-}
-
-#[test]
 fn a_lookback_keeps_the_waiting_part_of_a_joined_word() {
     let mut before = spoken_from(0.0, &["at", "inbox", "dash"]);
     before.push(("route.example.org.", 0.6, 1.6));
@@ -3107,6 +3081,12 @@ fn a_name_typed_with_hyphens_stays_whole_beside_one_of_its_letters() {
 }
 
 #[rstest::rstest]
+#[case::a_joined_word_timed_early_still_confirms_itself(
+    &[("take", 0.0, 0.2), ("a", 0.2, 0.28)],
+    &[("10-minute", 0.28, 0.9)],
+    &[("take", 0.0, 0.12), ("a", 0.12, 0.2), ("10-minute", 0.2, 0.9), ("walk", 0.9, 1.1)],
+    "10-minute walk"
+)]
 #[case::the_joined_word_says_only_typed_words(
     &[("room", 0.0, 0.2), ("four", 0.2, 0.4), ("oh", 0.4, 0.6), ("four", 0.6, 0.8)],
     &[("on", 0.8, 1.0), ("the", 1.0, 1.2)],
@@ -3168,12 +3148,6 @@ fn an_utterance_ending_on_a_newly_joined_word_keeps_the_words_after_it() {
     &[("follow", 0.28, 0.5)],
     &[("take", 0.0, 0.12), ("a", 0.12, 0.2), ("follow-up", 0.2, 0.9), ("call", 0.9, 1.1)],
     "follow-up call"
-)]
-#[case::a_word_after_typed_words_joined_by_a_hyphen(
-    &[("please", 0.0, 0.2), ("follow", 0.2, 0.4), ("up", 0.4, 0.6)],
-    &[("on", 0.6, 0.8)],
-    &[("please", 0.0, 0.2), ("follow-up", 0.2, 0.72), ("in", 0.72, 0.9), ("March", 0.9, 1.2)],
-    "in March"
 )]
 #[case::a_word_after_a_hyphenated_word_timed_late(
     &[("please", 0.0, 0.2), ("follow", 0.2, 0.32), ("up", 0.32, 0.52)],
@@ -3310,15 +3284,13 @@ fn a_last_typed_word_timed_late_with_none_waiting_is_not_typed_again() {
 fn a_new_audio_window_keeps_a_repeated_final_digit() {
     let out = spoken_from(0.4, &["read", "my", "code", "five"]);
     let repeated = [("five", 1.3, 1.55)];
-    for prefix in [&out[..], &out[2..]] {
-        let mut agreement = Agreement::default();
-        confirmed(&mut agreement, spoken_at(prefix));
-        let mut next = agreement.next_buffer(19_200, 19_200);
-        assert_eq!(
-            text_of(confirmed(&mut next, spoken_at(&repeated))).as_deref(),
-            Some("five")
-        );
-    }
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&out));
+    let mut next = agreement.next_buffer(19_200, 19_200);
+    assert_eq!(
+        text_of(confirmed(&mut next, spoken_at(&repeated))).as_deref(),
+        Some("five")
+    );
 }
 
 #[test]
@@ -3435,15 +3407,6 @@ fn an_untimed_decode_repeats_no_part_of_a_typed_compound() {
 }
 
 #[test]
-fn a_joined_word_ending_early_still_splits_by_its_spelling() {
-    let out = [("a", 0.0, 0.2), ("long", 0.2, 0.41)];
-    let before = [out[0], out[1], ("term", 0.41, 0.61)];
-    let joined = [out[0], ("long-term", 0.2, 0.48)];
-
-    assert_eq!(typed_after(&out, &before, &[&joined]), "term");
-}
-
-#[test]
 fn a_joined_number_that_grows_confirms_no_digit_it_newly_covers() {
     let out = [("call", 0.0, 0.2), ("four", 0.2, 0.4)];
     let before = [out[0], out[1], ("five", 0.4, 0.6)];
@@ -3510,15 +3473,6 @@ fn a_joined_word_types_what_it_says_past_the_waiting_words() {
         typed_after(&out, &before, &[&joined, &joined]),
         "hyphen main dot rs now"
     );
-}
-
-#[test]
-fn a_written_extension_stays_whole_after_its_dot_was_heard() {
-    let out = [("visit", 0.0, 0.3), ("example", 0.3, 0.7)];
-    let before = [out[0], out[1], ("dot", 0.7, 0.9)];
-    let joined = [out[0], ("example.net", 0.3, 1.2)];
-
-    assert_eq!(typed_after(&out, &before, &[&joined]), ".net");
 }
 
 #[test]

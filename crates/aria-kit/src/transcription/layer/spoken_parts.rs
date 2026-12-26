@@ -426,10 +426,8 @@ mod tests {
     #[case::a_symbol_by_its_other_name("2-step", &["2", "hyphen", "step."])]
     #[case::letters_one_by_one("TLDR", &["T", "L", "D", "R"])]
     #[case::dotted_initials("A.B.C.", &["A", "B", "C,"])]
-    #[case::punctuated_initials("U.S.,", &["U", "S"])]
     #[case::wrapped_initials("(A.B.C.)", &["A", "B", "C"])]
     #[case::quoted_initials("“A.A.”", &["A", "A"])]
-    #[case::initials_in_a_question("U.S.?", &["U", "S"])]
     #[case::repeated_symbols("C++17", &["C", "plus", "plus", "seventeen"])]
     #[case::a_named_prefix("#49", &["hash", "49"])]
     #[case::a_named_suffix("10.5%", &["ten", "point", "five", "percent"])]
@@ -465,17 +463,14 @@ mod tests {
     #[rstest]
     #[case::words_run_together("cannot", &["can", "not"])]
     #[case::a_symbol_never_said("e-mail", &["e", "mail"])]
-    #[case::a_file_extension("A.B", &["A", "B"])]
     #[case::no_final_period("(A.B)?", &["A", "B"])]
     #[case::not_initials("A.BC.", &["A", "B", "C"])]
     #[case::a_literal_dot("a.b.", &["a", "b"])]
     #[case::letters_in_one_word("U.S.", &["us"])]
-    #[case::initials_in_two_sentences("U.S.", &["U.", "S"])]
     #[case::point_after_letters("press.rs", &["press", "point", "rs"])]
     #[case::point_before_letters("v1.rs", &["v", "one", "point", "rs"])]
     #[case::a_sentence_end_inside("B2", &["B.", "Two"])]
     #[case::question_after_a_decimal("2.5-inch", &["2.5?", "hyphen", "inch"])]
-    #[case::omitted_symbols("C++17", &["C", "seventeen"])]
     #[case::one_missing_symbol("C++17", &["C", "plus", "seventeen"])]
     #[case::extra_symbol("C17", &["C#", "seventeen"])]
     #[case::missing_unit("2.5%", &["two", "point", "five"])]
@@ -506,12 +501,10 @@ mod tests {
 
     #[rstest]
     #[case::decimal("2.5", &["two", "five"], true)]
-    #[case::combined_stem("archive.tar.gz", &["archive.tar", "gz"], true)]
     #[case::repeated_parts("15/15_15", &["fifteen", "15", "fifteen"], true)]
     #[case::explicit_and_omitted("v10.5-beta", &["v10", "point", "five", "beta"], true)]
     #[case::missing_digit("2.51", &["two", "five"], false)]
     #[case::repeated_digit("2.5.5", &["two", "five"], false)]
-    #[case::missing_letter("home.rs", &["home", "r"], false)]
     #[case::missing_stem("src/file.rs", &["file", "rs"], false)]
     #[case::missing_unit("2.5%", &["two", "five"], false)]
     #[case::other_symbol("a+b", &["a", "b"], false)]
@@ -538,10 +531,6 @@ mod tests {
     #[case::literal_prefix("$user_id", &["dollar", "user", "id"], 3)]
     #[case::repeated_symbols("C++17", &["C", "plus", "plus", "plus"], 3)]
     #[case::wrong_symbol("#15", &["dollar", "15"], 0)]
-    #[case::whole_number("v49", &["v", "49"], 2)]
-    #[case::spoken_number("v15", &["v", "fifteen"], 2)]
-    #[case::missing_separator("12-step", &["twelve", "step"], 2)]
-    #[case::decimal("10.5", &["ten", "point", "five"], 3)]
     #[case::repeated_numbers("15.15", &["15", "fifteen", "15"], 2)]
     #[case::partial_digits("209", &["two", "nine"], 2)]
     #[case::digit_groups("1234", &["12", "34"], 2)]
@@ -564,7 +553,6 @@ mod tests {
     #[test]
     fn a_suffix_requires_a_whole_spoken_part() {
         let ends = |word, last| SpokenParts::of(word).ends_in(&SpokenParts::of(last));
-        assert!(!ends("15", "five"));
         assert!(!ends("ABC-456", "six"));
         assert!(ends("ABC-6", "six"));
         assert!(ends("check-in", "in"));

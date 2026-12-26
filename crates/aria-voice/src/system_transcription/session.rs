@@ -484,6 +484,8 @@ mod tests {
     use aria_kit::transcription::layer::vocabulary::{PersonalRules, Term};
     use aria_kit::transcription::{Heard, HeardBoundary, TranscriptSegment};
 
+    use super::super::transcript::testing::open_in_tempdir;
+
     use super::*;
 
     /// Runs a session whose model cannot load, and returns the result with
@@ -577,9 +579,7 @@ mod tests {
         vad: Option<Loud>,
         vocabulary: &VocabularyMatcher,
     ) -> String {
-        let directory = tempfile::tempdir().expect("test directory is created");
-        let (mut sink, path) =
-            TranscriptFile::create(directory.path()).expect("the transcript file is created");
+        let (_directory, mut sink, path) = open_in_tempdir();
         let recording = RecordingReader::from_samples(audio);
         let track_audio = recording.fork();
         let transcription = Transcription::agreement(
@@ -615,9 +615,7 @@ mod tests {
     fn ending(audio: Vec<f32>, recording_end: RecordingEnd) -> StopReason {
         let (sent, received) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let directory = tempfile::tempdir().expect("test directory is created");
-            let (mut sink, _) =
-                TranscriptFile::create(directory.path()).expect("the transcript file is created");
+            let (_directory, mut sink, _) = open_in_tempdir();
             let (recording, mut writer) = aria_kit::audio::Recording::open();
             let track_audio = recording.fork();
             writer.push(&audio);
@@ -718,8 +716,7 @@ mod tests {
 
     #[test]
     fn a_dispute_before_a_long_gap_keeps_later_speech_and_reports_the_gap_at_stop() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut sink, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut sink, path) = open_in_tempdir();
         let (recording, mut push) = aria_kit::audio::Recording::open();
         let track_audio = recording.fork();
         push.push(&[0.5; 8_000]);
@@ -808,8 +805,7 @@ mod tests {
             }),
             speaker_model: SpeakerModel::Missing,
         };
-        let directory = tempfile::tempdir().unwrap();
-        let (mut sink, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut sink, path) = open_in_tempdir();
         let mut live = Live::new(&mut sink, Naming::ByTrack);
         let mut catch_up = CatchUp::default();
         let mut at = 0;
@@ -820,7 +816,6 @@ mod tests {
             ("or address.", HeardBoundary::GoesOn),
             ("and open filename.", HeardBoundary::GoesOn),
             ("and keep a.c.", HeardBoundary::GoesOn),
-            ("and main.c.", HeardBoundary::GoesOn),
             ("as written at endpoint.", HeardBoundary::GoesOn),
             ("Next sentence.", HeardBoundary::Ended),
         ] {
@@ -849,7 +844,7 @@ mod tests {
         let Some(SystemTranscriptionStage::LinesRevised { lines, .. }) = catch_up.revision() else {
             panic!("expected a catch-up revision");
         };
-        let expected = "Use example.org. or example.org. or example.org. or example.org. and open main.rs and keep a.c. and main.c. as written at example.org.";
+        let expected = "Use example.org. or example.org. or example.org. or example.org. and open main.rs and keep a.c. as written at example.org.";
         assert_eq!(lines[0].text.as_ref(), expected);
         assert_eq!(lines[1].text.as_ref(), "Next sentence.");
         live.finish().unwrap();

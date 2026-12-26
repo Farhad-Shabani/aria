@@ -868,12 +868,12 @@ mod tests {
         detector.map().clone()
     }
 
-    fn phrase_board(seconds: &[bool]) -> Arc<Board> {
+    fn phrase_board(speech: SpeechMap) -> Arc<Board> {
         let board = Board::with_pause(Some(WAIT));
         board.start_walk(
             RecordingReader::from_samples(&[]).waker(),
             Snapshot {
-                speech: Arc::new(speech(seconds)),
+                speech: Arc::new(speech),
                 timeline: None,
             },
         );
@@ -895,7 +895,7 @@ mod tests {
 
     #[test]
     fn a_word_in_closing_silence_stays_before_the_pause_and_a_lead_in_opens_the_next_phrase() {
-        let board = phrase_board(&[true, false, false, true]);
+        let board = phrase_board(speech(&[true, false, false, true]));
         let resumed = 3 * SECOND;
         let first_utterance = board.snapshot().speech.utterance_after(0).unwrap();
         let closed = first_utterance.end().unwrap();
@@ -946,7 +946,7 @@ mod tests {
 
     #[test]
     fn an_instantaneous_opener_at_the_segment_end_crosses_the_pause_once() {
-        let board = phrase_board(&[true, false, false, true]);
+        let board = phrase_board(speech(&[true, false, false, true]));
         let resumed = 3 * SECOND;
         let late = resumed - 800..resumed;
         let next = resumed..resumed + 800;
@@ -975,7 +975,7 @@ mod tests {
 
     #[test]
     fn a_new_snapshot_can_reveal_a_pause_at_the_previous_segment_end() {
-        let board = phrase_board(&[true, false, false, true, false, false]);
+        let board = phrase_board(speech(&[true, false, false, true, false, false]));
         let end = 6 * SECOND;
         let mut reader = PhraseReader::new(&board);
         let mut phrases = Vec::new();
@@ -1008,7 +1008,9 @@ mod tests {
 
     #[test]
     fn overlapping_untimed_windows_cross_each_pause_once_without_retiming_the_audio() {
-        let board = phrase_board(&[true, false, false, true, true, false, false, true]);
+        let board = phrase_board(speech(&[
+            true, false, false, true, true, false, false, true,
+        ]));
         let mut reader = PhraseReader::new(&board);
         let mut phrases = Vec::new();
         for (text, window) in [

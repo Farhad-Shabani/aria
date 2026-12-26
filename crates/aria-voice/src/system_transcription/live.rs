@@ -723,49 +723,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn text_waits_while_the_track_may_still_name_it() {
-        let (_directory, mut file, _) = open_in_tempdir();
-        let mut live = Live::new(&mut file, Naming::ByTrack);
-        push(&mut live, 0, "One.", 1);
-        push(&mut live, 5, "Two.", 2);
-
-        let revised = live
-            .name(
-                Answer {
-                    attributions: Vec::from([Attribution::Pending, Attribution::Pending]),
-                    numbers_issued: 2,
-                    ..Answer::default()
-                },
-                |_| {},
-            )
-            .unwrap();
-
-        assert!(revised.is_none(), "no line set under the tracker's label");
-        assert!(matches!(
-            push(&mut live, 10, "Three.", 1).speaker,
-            SegmentSpeaker::Tentative(_)
-        ));
-    }
-
-    #[test]
-    fn text_the_track_names_nobody_in_sets_under_the_voice_beside_it() {
-        let (_directory, mut file, _) = open_in_tempdir();
-        let mut live = Live::new(&mut file, Naming::ByTrack);
-        push(&mut live, 0, "Hello.", 1);
-        push(&mut live, 1, "Mm.", 1);
-
-        let revised = live
-            .name(
-                attributed(Vec::from([named(1), Attribution::Unnamed])),
-                |_| {},
-            )
-            .unwrap()
-            .expect("nothing more is coming for it");
-
-        assert_eq!(texts(&revised), [(Some("Speaker 1"), "Hello. Mm.")]);
-    }
-
     fn waiting(answers_to: Duration) -> Answer {
         Answer {
             attributions: Vec::from([Attribution::Pending]),

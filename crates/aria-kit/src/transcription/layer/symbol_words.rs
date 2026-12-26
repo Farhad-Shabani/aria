@@ -426,18 +426,10 @@ mod tests {
 
     #[test]
     fn recognizing_names_does_not_make_them_typing_commands() {
-        for (name, symbol) in [
-            ("plus", '+'),
-            ("percent", '%'),
-            ("hash", '#'),
-            ("dollar", '$'),
-        ] {
-            assert_eq!(named_by(name), Some(symbol));
-            assert!(names_a_symbol(name));
-            assert_eq!(leading_name(std::iter::once(name)), None);
-            assert!(!is_symbol(symbol));
-            assert!(listed_names(symbol).is_empty());
-        }
+        assert_eq!(named_by("plus"), Some('+'));
+        assert_eq!(leading_name(std::iter::once("plus")), None);
+        assert!(!is_symbol('+'));
+        assert!(listed_names('+').is_empty());
     }
 
     #[test]

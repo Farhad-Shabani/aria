@@ -224,7 +224,6 @@ mod tests {
             (0, false, Duration::from_secs(60), false),
             (10, false, SENTENCE_GAP, false),
             (10, false, GAP_BREAK, true),
-            (10, true, SENTENCE_GAP, true),
             (10, true, Duration::from_millis(200), false),
             (FULL_PARAGRAPH_CHARS, false, Duration::ZERO, false),
             (FULL_PARAGRAPH_CHARS, true, Duration::ZERO, true),

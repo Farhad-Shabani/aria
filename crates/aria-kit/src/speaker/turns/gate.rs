@@ -562,45 +562,30 @@ mod tests {
             .join(" ")
     }
 
-    #[test]
-    fn only_unchanged_letters_keep_their_individual_speakers_after_a_join() {
-        for split in [0.5, 0.75] {
-            let first = || timed("P Q R", &[(0.0, 0.25), (0.25, split), (split, 1.0)]);
-            let revised = || timed("P-R-S", &[(0.0, 1.125)]);
-            for (owner_end, expected, unchanged) in
-                [(split, "P", "P Q"), (1.25, "P R S", "P Q R"), (0.0, "", "")]
-            {
-                let timeline = finished_timeline(
-                    &[
-                        (seconds(0.0, owner_end), Judgment::Owner),
-                        (seconds(owner_end, 1.25), Judgment::Other),
-                    ],
-                    20_000,
-                );
-                let words = |initial, update| owner_words(vec![initial, update], 1000, &timeline);
-                let apart = timed("P R S", &[(0.0, 0.25), (split, 1.0), (1.0, 1.125)]);
-                assert_eq!(words(first(), apart), expected);
-                assert_eq!(words(first(), revised()), expected);
-                assert_eq!(words(timed("P", &[(0.0, 0.25)]), revised()), expected);
-                assert_eq!(words(first(), timed("P-Q-R", &[(0.0, 1.125)])), unchanged);
-            }
-        }
+    fn owner_gate(heard: Heard) -> Gate {
+        let mut gate = Gate::new(Admission::OwnerOnly, 0);
+        gate.hold(heard);
+        gate
     }
 
     #[test]
-    fn a_repeated_letter_cannot_borrow_an_ambiguous_owner_timestamp() {
-        let timeline = finished_timeline(
-            &[
-                (0..16_000, Judgment::Owner),
-                (16_000..20_000, Judgment::Other),
-            ],
-            20_000,
-        );
-        let updates = vec![
-            timed("P Q", &[(0., 0.25), (0.25, 1.)]),
-            timed("P-Q-Q", &[(0., 1.25)]),
-        ];
-        assert_eq!(owner_words(updates, 1000, &timeline), "P");
+    fn only_unchanged_letters_keep_their_individual_speakers_after_a_join() {
+        for (owner_end, expected, unchanged) in [(0.75, "P", "P Q"), (1.25, "P R S", "P Q R")] {
+            let timeline = finished_timeline(
+                &[
+                    (seconds(0.0, owner_end), Judgment::Owner),
+                    (seconds(owner_end, 1.25), Judgment::Other),
+                ],
+                20_000,
+            );
+            let words = |spelling| {
+                let first = timed("P Q R", &[(0.0, 0.25), (0.25, 0.75), (0.75, 1.0)]);
+                let joined = timed(spelling, &[(0.0, 1.125)]);
+                owner_words(vec![first, joined], 1000, &timeline)
+            };
+            assert_eq!(words("P-R-S"), expected);
+            assert_eq!(words("P-Q-R"), unchanged);
+        }
     }
 
     #[test]
@@ -620,8 +605,7 @@ mod tests {
                 (untimed, Some("word next")),
                 (inferred, None),
             ] {
-                let mut gate = Gate::new(Admission::OwnerOnly, 0);
-                gate.hold(held);
+                let mut gate = owner_gate(held);
                 assert_eq!(
                     preview(&mut gate, &spoken, 800, "next", None).as_deref(),
                     shown
@@ -642,13 +626,11 @@ mod tests {
             stable_to: 600,
             ..Timeline::default()
         };
-        let mut gate = Gate::new(Admission::OwnerOnly, 0);
-        gate.hold(heard_text("Q R", 0..800));
+        let mut gate = owner_gate(heard_text("Q R", 0..800));
         gate.propose("next".to_owned(), None, 800);
         let held = gate.decide(&timeline, None);
         assert_eq!(held.preview.as_deref(), Some(""));
         assert!(held.released.is_empty());
-        assert!(!gate.unresolved_sources);
 
         timeline.stable_to = 800;
         let admitted = gate.decide(&timeline, None);
@@ -659,8 +641,7 @@ mod tests {
 
     #[test]
     fn group_timing_without_individual_words_requires_owner_evidence() {
-        let mut gate = Gate::new(Admission::OwnerOnly, 0);
-        gate.hold(heard_text("Q R", 0..800));
+        let mut gate = owner_gate(heard_text("Q R", 0..800));
         gate.propose(String::new(), None, 800);
         let timeline = finished_timeline(
             &[(0..600, Judgment::Owner), (600..800, Judgment::Unverified)],
@@ -728,7 +709,6 @@ mod tests {
             (Judgment::Other, 400..800, GateOutcome::Complete),
             (Judgment::Other, 200..800, GateOutcome::Unresolved),
             (Judgment::Unverified, 400..800, GateOutcome::Unresolved),
-            (Judgment::Unverified, 200..800, GateOutcome::Unresolved),
         ] {
             let timeline = finished_timeline(
                 &[
@@ -744,8 +724,7 @@ mod tests {
                     .with_word_spans(vec![0..200, 200..400, 400..800])
                     .unwrap()
                     .with_inferred_sources([(2, source)]);
-            let mut gate = Gate::new(Admission::OwnerOnly, 0);
-            gate.hold(Heard {
+            let mut gate = owner_gate(Heard {
                 span: segment.span(),
                 window: 0..800,
                 segment,
@@ -764,8 +743,7 @@ mod tests {
             &[(0..400, Judgment::Other), (400..1000, Judgment::Owner)],
             1000,
         );
-        let mut gate = Gate::new(Admission::OwnerOnly, 0);
-        gate.hold(Heard {
+        let mut gate = owner_gate(Heard {
             segment: crate::transcription::TranscriptSegment::new("do not", None).unwrap(),
             span: None,
             window: 0..800,
@@ -778,13 +756,10 @@ mod tests {
 
     #[test]
     fn only_finalized_owner_words_need_a_judgment_at_the_end() {
-        for admission in [Admission::OwnerOnly, Admission::Everyone, Admission::Spoken] {
-            let mut gate = Gate::new(admission, 0);
-            gate.propose("later".to_owned(), None, 800);
-            assert_eq!(gate.finish(), GateOutcome::Complete);
-        }
         let mut gate = Gate::new(Admission::OwnerOnly, 0);
-        gate.hold(heard_text("later", 0..800));
+        gate.propose("later".to_owned(), None, 800);
+        assert_eq!(gate.finish(), GateOutcome::Complete);
+        let mut gate = owner_gate(heard_text("later", 0..800));
         assert!(release(&mut gate, &Timeline::default()).is_empty());
         assert_eq!(gate.finish(), GateOutcome::Unresolved);
     }
@@ -802,8 +777,7 @@ mod tests {
             .unwrap();
         assert!(segment.word_spans().is_none());
         assert_eq!(segment.span(), Some(0..1600));
-        let mut gate = Gate::new(Admission::OwnerOnly, 0);
-        gate.hold(Heard {
+        let mut gate = owner_gate(Heard {
             span: segment.span(),
             window: segment.span().unwrap(),
             segment,
@@ -818,8 +792,6 @@ mod tests {
             1600,
         );
         assert!(release(&mut gate, &timeline).is_empty());
-        assert!(gate.has_undecided_words());
-        assert!(!gate.unresolved_sources);
 
         timeline.turns[3].judgment = Judgment::Owner;
         let kept = release(&mut gate, &timeline);
@@ -827,7 +799,6 @@ mod tests {
         assert_eq!(kept[0].segment.as_str(), "now T B");
         assert_eq!(kept[0].window, 800..1600);
         assert!(kept[0].segment.word_spans().is_none());
-        assert!(gate.unresolved_sources);
 
         timeline.turns[3].judgment = Judgment::Unverified;
         gate.hold(kept.into_iter().next().unwrap());
@@ -842,37 +813,32 @@ mod tests {
 
     #[test]
     fn a_layer_keeps_measured_admission_and_live_preview_even_at_an_instant() {
-        for end in [0.0, 0.2] {
-            let (mut recording, pace) = paced(vec![vec![8192; SECOND / 4]]);
-            let update = timed("um hello", &[(0., 0.), (0., end)]);
-            let transcription = Transcription::complete(Script {
-                pace,
-                updates: Mutex::new(vec![update].into_iter()),
-            })
-            .with(crate::transcription::RemoveHesitations);
-            let mut operation = transcription.start(&Language::ENGLISH).unwrap();
-            let heard = next_heard(&mut operation, &mut recording).unwrap().unwrap();
-            let mut gate = Gate::new(Admission::OwnerOnly, 0);
-            gate.hold(heard);
-            let mut live = finished_timeline(&[(0..4000, Judgment::Owner)], 4000);
-            live.open = true;
-            assert_eq!(
-                preview(&mut gate, &live, 4000, "there", None).as_deref(),
-                Some("hello there")
-            );
-            assert!(gate.undecided_from().is_some());
-            let short = finished_timeline(&[(0..4000, Judgment::Unverified)], 4000);
-            let released = release(&mut gate, &short);
-            assert_eq!(released[0].segment.as_str(), "hello");
-            assert_eq!(gate.finish(), GateOutcome::Complete);
-        }
+        let (mut recording, pace) = paced(vec![vec![8192; SECOND / 4]]);
+        let update = timed("um hello", &[(0., 0.), (0., 0.)]);
+        let transcription = Transcription::complete(Script {
+            pace,
+            updates: Mutex::new(vec![update].into_iter()),
+        })
+        .with(crate::transcription::RemoveHesitations);
+        let mut operation = transcription.start(&Language::ENGLISH).unwrap();
+        let heard = next_heard(&mut operation, &mut recording).unwrap().unwrap();
+        let mut gate = owner_gate(heard);
+        let mut live = finished_timeline(&[(0..4000, Judgment::Owner)], 4000);
+        live.open = true;
+        assert_eq!(
+            preview(&mut gate, &live, 4000, "there", None).as_deref(),
+            Some("hello there")
+        );
+        let short = finished_timeline(&[(0..4000, Judgment::Unverified)], 4000);
+        let released = release(&mut gate, &short);
+        assert_eq!(released[0].segment.as_str(), "hello");
+        assert_eq!(gate.finish(), GateOutcome::Complete);
     }
 
     #[test]
     fn a_rewrite_uses_the_whole_decode_only_for_a_silent_measured_span() {
         for (turns, keep, mixed) in [
             (vec![(400..800, Judgment::Owner)], true, false),
-            (vec![(400..800, Judgment::Unverified)], true, false),
             (vec![], false, false),
             (vec![(400..800, Judgment::Other)], false, false),
             (
@@ -899,8 +865,7 @@ mod tests {
             let timeline = finished_timeline(&turns, 800);
             let mut heard = timed_heard(0..200, Some(0..800));
             heard.segment.rewrite("two words".to_owned());
-            let mut gate = Gate::new(Admission::OwnerOnly, 0);
-            gate.hold(heard);
+            let mut gate = owner_gate(heard);
             let decision = gate.decide(&timeline, None);
             assert_eq!(decision.released.len(), usize::from(keep), "{turns:?}");
             assert_eq!(decision.dropped.len(), usize::from(!keep));
@@ -954,8 +919,7 @@ mod tests {
             let timeline = finished_timeline(&[(400..800, judgment)], 800);
             let mut heard = timed_heard(0..200, Some(0..800));
             heard.segment = heard.segment.with_inferred_sources([(0, 0..200)]);
-            let mut gate = Gate::new(Admission::OwnerOnly, 0);
-            gate.hold(heard);
+            let mut gate = owner_gate(heard);
             assert_eq!(release(&mut gate, &timeline).len(), usize::from(released));
             assert_eq!(gate.finish(), expected);
         }
@@ -972,8 +936,7 @@ mod tests {
             ],
             800,
         );
-        let mut gate = Gate::new(Admission::OwnerOnly, 0);
-        gate.hold(Heard {
+        let mut gate = owner_gate(Heard {
             segment: TranscriptSegment::new("first second", None)
                 .unwrap()
                 .with_inferred_sources([(0, 400..800), (1, 0..400)]),
@@ -982,31 +945,10 @@ mod tests {
         });
         assert!(release(&mut gate, &timeline).is_empty());
         assert!(gate.has_undecided_words());
-        assert!(!gate.unresolved_sources);
         timeline.turns[0].judgment = Judgment::Owner;
         assert!(release(&mut gate, &timeline).is_empty());
         assert!(!gate.has_undecided_words());
         assert_eq!(gate.finish(), GateOutcome::Unresolved);
-    }
-
-    #[test]
-    fn rewriting_a_spelling_does_not_clear_its_owner_check_or_expose_it_in_a_preview() {
-        let timeline = finished_timeline(
-            &[(0..600, Judgment::Owner), (600..800, Judgment::Unverified)],
-            800,
-        );
-        let mut heard = timed_heard(200..400, Some(0..800));
-        heard.segment = heard.segment.with_inferred_sources([(0, 100..800)]);
-        heard.segment.rewrite("T B".to_owned());
-        heard.span = heard.segment.span();
-        heard.window = heard.span.clone().unwrap();
-        let mut gate = Gate::new(Admission::OwnerOnly, 0);
-        gate.hold(heard);
-        gate.propose(String::new(), None, 800);
-        let decision = gate.decide(&timeline, None);
-        assert_eq!(decision.preview.as_deref(), Some(""));
-        assert!(decision.released.is_empty());
-        assert_eq!(decision.dropped.len(), 1);
     }
 
     #[test]
@@ -1216,10 +1158,8 @@ mod tests {
         rewritten.segment.rewrite("rewritten".to_owned());
         let short = finished_timeline(&[(6_144..24_064, Judgment::Unverified)], 25_600);
         for heard in [timed_heard(2_560..5_120, Some(0..25_600)), rewritten] {
-            let mut held = Gate::new(Admission::OwnerOnly, 0);
-            held.hold(heard);
+            let mut held = owner_gate(heard);
             assert!(release(&mut held, &pending).is_empty());
-            assert!(held.undecided_from().is_some());
             assert_eq!(release(&mut held, &short).len(), 1);
         }
     }

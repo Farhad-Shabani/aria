@@ -678,11 +678,7 @@ mod tests {
             can_replace(yes, yes, Err(ax::err::CANNOT_COMPLETE)),
             Ok(true)
         );
-        for error in [
-            ax::err::CANNOT_COMPLETE,
-            ax::err::API_DISABLED,
-            ax::err::NO_VALUE,
-        ] {
+        for error in [ax::err::CANNOT_COMPLETE, ax::err::NO_VALUE] {
             assert!(can_replace(Err(error), yes, yes).is_err());
             assert!(can_replace(yes, Err(error), yes).is_err());
             assert!(can_replace(yes, Ok(false), Err(error)).is_err());

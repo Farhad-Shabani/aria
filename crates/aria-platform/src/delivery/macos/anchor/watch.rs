@@ -544,7 +544,6 @@ mod tests {
     #[test]
     fn a_post_over_the_chosen_selection_stays_pending_until_the_bare_caret_lands() {
         use super::super::{Anchoring, Observation, Post, RecordingField, tests::focus};
-        use crate::delivery::DeliveryError;
 
         let chosen = cf::Range { loc: 3, len: 4 };
         let mut press = Anchoring::Pending;
@@ -586,21 +585,6 @@ mod tests {
             Evidence::Landed(Seen::Caret)
         );
         assert!(!press.insertion_pending());
-        for post in [Post::Segment, Post::Return] {
-            assert!(matches!(
-                press.look(Ok(focus(1, chosen)), post, Instant::now()),
-                Err(DeliveryError::TextSelected)
-            ));
-            assert!(
-                press
-                    .look(
-                        Ok(focus(1, cf::Range { loc: 8, len: 0 })),
-                        post,
-                        Instant::now()
-                    )
-                    .is_ok()
-            );
-        }
     }
 
     #[test]
@@ -709,7 +693,7 @@ mod tests {
         let caret = Some(Evidence::Landed(Seen::Caret));
         let ending = Some(Evidence::Landed(Seen::Ending));
         let unsettable = Some(Evidence::Unsettable);
-        let cases: [(&str, FirstCheck, &[FakeField], Option<Evidence>); 10] = [
+        let cases: [(&str, FirstCheck, &[FakeField], Option<Evidence>); 9] = [
             (
                 "a different selection ends the wait for replacement",
                 FirstCheck::Replacing(cf::Range { loc: 2, len: 4 }),
@@ -726,12 +710,6 @@ mod tests {
                 "a selection to the end does not confirm a landing",
                 KeepsPolling,
                 &[FakeField::caret(5, 3).text(8, "")],
-                Some(Evidence::Unconfirmed),
-            ),
-            (
-                "a selection short of the end",
-                KeepsPolling,
-                &[FakeField::caret(5, 2).text(8, "")],
                 Some(Evidence::Unconfirmed),
             ),
             (

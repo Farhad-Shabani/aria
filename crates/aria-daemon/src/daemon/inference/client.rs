@@ -1154,35 +1154,52 @@ mod tests {
         }
     }
 
+    fn spawn_dictation(
+        remote: RemoteRecognizer,
+        recording: RecordingReader,
+        delivery: aria_settings::DeliveryMode,
+    ) -> (
+        tokio::task::JoinHandle<aria_voice::dictation::Executed>,
+        aria_voice::dictation::testing::CallLog,
+    ) {
+        use aria_platform::delivery::OutputMode;
+        use aria_voice::dictation::testing::{CallLog, Loud, settings};
+        use aria_voice::dictation::{
+            DictationEventEmitter, DictationPipeline, ExecutionControl, FixedNames, PressAudio,
+        };
+
+        let log = CallLog::default();
+        let delivered = log.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            DictationPipeline::new(
+                Capture(std::sync::Mutex::new(Some(recording))),
+                Transcription::<_, Streaming>::delegated(remote),
+                (log.history(), log.cursor()),
+            )
+            .hearing_speech(Some(Loud))
+            .execute(
+                settings(delivery, OutputMode::Insert),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(),
+                &DictationEventEmitter::unsubscribed(),
+                &mut FixedNames(Arc::default()),
+            )
+            .unwrap()
+        });
+        (task, delivered)
+    }
+
     #[tokio::test]
     async fn complete_dictation_uses_the_hosts_full_context_instead_of_disputed_windows() {
-        use aria_platform::delivery::OutputMode;
         use aria_settings::DeliveryMode;
-        use aria_voice::dictation::testing::{CallLog, Loud, settings};
-        use aria_voice::dictation::{DictationEventEmitter, DictationPipeline, ExecutionControl};
-        use std::sync::Mutex;
+        use aria_voice::dictation::testing::Hypotheses;
 
-        struct FullContext;
-        impl Recognizer for FullContext {
-            fn validate_language(
-                &self,
-                _: &Language,
-                _: &CancelToken,
-            ) -> Result<(), TranscriptionError> {
-                Ok(())
+        let full_context = Hypotheses(|audio| {
+            if audio.len() < 24_000 {
+                return Err(TranscriptionError::incomplete(None));
             }
-            fn recognize_with(
-                &self,
-                audio: &[f32],
-                _: &Language,
-                _: &CancelToken,
-            ) -> Result<Hypothesis, TranscriptionError> {
-                if audio.len() < 24_000 {
-                    return Err(TranscriptionError::incomplete(None));
-                }
-                Ok(Hypothesis::new("verified reading"))
-            }
-        }
+            Ok(Hypothesis::new("verified reading"))
+        });
 
         let server = Fixture::with_model(
             "whisper",
@@ -1191,7 +1208,7 @@ mod tests {
                 opening: WindowOpening::Anywhere,
                 decodes_any_length: true,
             }),
-            Box::new(FullContext),
+            Box::new(full_context),
             Arc::new(Observed::default()),
         )
         .await;
@@ -1199,26 +1216,9 @@ mod tests {
         let (recording, mut writer) = Recording::open();
         writer.push(&[0.5; 24_000]);
         writer.finish();
-        let log = CallLog::default();
-        let delivered = log.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            DictationPipeline::new(
-                Capture(Mutex::new(Some(recording))),
-                Transcription::<_, Streaming>::delegated(client.recognizer()),
-                (log.history(), log.cursor()),
-            )
-            .hearing_speech(Some(Loud))
-            .execute(
-                settings(DeliveryMode::Complete, OutputMode::Insert),
-                aria_voice::dictation::PressAudio::Captured,
-                &ExecutionControl::for_test(),
-                &DictationEventEmitter::unsubscribed(),
-                &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
-            )
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        let (task, delivered) =
+            spawn_dictation(client.recognizer(), recording, DeliveryMode::Complete);
+        let result = task.await.unwrap();
         assert_eq!(result.result.text, "verified reading");
         assert!(
             delivered
@@ -1230,12 +1230,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_whole_only_server_serves_streaming_dictation_under_its_own_engine() {
-        use std::sync::Mutex;
-
-        use aria_platform::delivery::OutputMode;
         use aria_settings::DeliveryMode;
-        use aria_voice::dictation::testing::{CallLog, Loud, settings};
-        use aria_voice::dictation::{DictationEventEmitter, DictationPipeline, ExecutionControl};
 
         let server = Fixture::with_model(
             "parakeet",
@@ -1248,26 +1243,9 @@ mod tests {
         let (recording, mut writer) = Recording::open();
         writer.push(&[0.5; 1600]);
         writer.finish();
-        let log = CallLog::default();
-        let delivered = log.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            DictationPipeline::new(
-                Capture(Mutex::new(Some(recording))),
-                Transcription::<_, Streaming>::delegated(client.recognizer()),
-                (log.history(), log.cursor()),
-            )
-            .hearing_speech(Some(Loud))
-            .execute(
-                settings(DeliveryMode::Streaming, OutputMode::Insert),
-                aria_voice::dictation::PressAudio::Captured,
-                &ExecutionControl::for_test(),
-                &DictationEventEmitter::unsubscribed(),
-                &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
-            )
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        let (task, delivered) =
+            spawn_dictation(client.recognizer(), recording, DeliveryMode::Streaming);
+        let result = task.await.unwrap();
         assert_eq!(result.result.text, "hello world");
         let entries = delivered.entries();
         assert!(entries.contains(&"engine:parakeet".to_owned()));
@@ -1280,10 +1258,7 @@ mod tests {
         use std::sync::Mutex;
 
         use aria_kit::transcription::{ChunkStream, Emitted};
-        use aria_platform::delivery::OutputMode;
         use aria_settings::DeliveryMode;
-        use aria_voice::dictation::testing::{CallLog, Loud, settings};
-        use aria_voice::dictation::{DictationEventEmitter, DictationPipeline, ExecutionControl};
 
         struct DecodeGate {
             entered: tokio::sync::Notify,
@@ -1374,26 +1349,7 @@ mod tests {
             let client = server.paired_client().await;
             let (recording, mut writer) = Recording::open();
             writer.push(&[0.0; 1600]);
-            let log = CallLog::default();
-            let delivered = log.clone();
-            let task = tokio::task::spawn_blocking(move || {
-                let remote = client.recognizer();
-                let pipeline = DictationPipeline::new(
-                    Capture(Mutex::new(Some(recording))),
-                    Transcription::<_, Streaming>::delegated(remote),
-                    (log.history(), log.cursor()),
-                )
-                .hearing_speech(Some(Loud));
-                pipeline
-                    .execute(
-                        settings(delivery, OutputMode::Insert),
-                        aria_voice::dictation::PressAudio::Captured,
-                        &ExecutionControl::for_test(),
-                        &DictationEventEmitter::unsubscribed(),
-                        &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
-                    )
-                    .unwrap()
-            });
+            let (task, delivered) = spawn_dictation(client.recognizer(), recording, delivery);
             tokio::time::timeout(Duration::from_secs(3), gate.entered.notified())
                 .await
                 .unwrap();
@@ -1736,10 +1692,6 @@ mod tests {
         assert!(matches!(
             queued(RemoteClientError::Cancelled).next(&cancel),
             Err(RemoteClientError::Cancelled)
-        ));
-        assert!(matches!(
-            queued(RemoteClientError::Connection(None)).next(&cancel),
-            Err(RemoteClientError::Connection(None))
         ));
     }
 

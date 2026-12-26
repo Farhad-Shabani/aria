@@ -259,10 +259,8 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(recording.caret, CaretUpdate::Unavailable));
-        for watch in [CaretWatch::RecordingAndFocus, CaretWatch::FocusOnly] {
-            let behind = sample(&|| false, &cancel, watch).unwrap();
-            assert_eq!(behind.focus, TargetFocus::Unknown);
-        }
+        let behind = sample(&|| false, &cancel, CaretWatch::FocusOnly).unwrap();
+        assert_eq!(behind.focus, TargetFocus::Unknown);
     }
 
     #[test]

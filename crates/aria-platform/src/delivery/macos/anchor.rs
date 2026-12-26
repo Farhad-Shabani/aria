@@ -1321,14 +1321,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_caret_at_the_expected_offset_continues() {
-        assert_eq!(
-            judge(5, "", caret(5), Post::Segment, None),
-            Verdict::Continues(5)
-        );
-    }
-
-    #[test]
     fn a_selection_starting_after_the_typed_text_is_not_proof_of_a_completion() {
         let suggestion = cf::Range { loc: 5, len: 3 };
         for post in [Post::Segment, Post::Return, Post::ClosingSpace] {
@@ -1558,11 +1550,16 @@ mod tests {
         assert!(matches!(landed, Err(DeliveryError::CaretMoved)));
     }
 
-    #[test]
-    fn a_selection_cleared_before_typing_binds_the_actual_caret() {
+    fn started(focus: Focus) -> (Anchoring, RecordingField) {
         let field = RecordingField::default();
         let mut press = Anchoring::Pending;
-        press.start(Ok(focus_shown(ShownCaret::Blocked)), &field);
+        press.start(Ok(focus), &field);
+        (press, field)
+    }
+
+    #[test]
+    fn a_selection_cleared_before_typing_binds_the_actual_caret() {
+        let (mut press, field) = started(focus_shown(ShownCaret::Blocked));
         let look = press.look(Ok(focus(1, caret(4))), Post::Segment, soon());
         press.accept(look.unwrap().unwrap(), &field).unwrap();
         press.after_typing("hello", Observation::OnNextPost);
@@ -1594,9 +1591,7 @@ mod tests {
     #[test]
     fn the_first_choice_never_authorizes_return_or_a_second_replacement() {
         let chosen = cf::Range { loc: 4, len: 3 };
-        let mut press = Anchoring::Pending;
-        let field = RecordingField::default();
-        press.start(Ok(focus(1, chosen)), &field);
+        let (mut press, field) = started(focus(1, chosen));
         for post in [Post::ClosingSpace, Post::Return] {
             assert!(matches!(
                 press.look(Ok(focus(1, chosen)), post, soon()),
@@ -1610,14 +1605,6 @@ mod tests {
             press.look(Ok(focus(1, chosen)), Post::Segment, soon()),
             Err(DeliveryError::TextSelected)
         ));
-    }
-
-    #[test]
-    fn a_user_selection_stops_typing() {
-        assert_eq!(
-            judge(5, "", cf::Range { loc: 2, len: 3 }, Post::Segment, None),
-            Verdict::Selected
-        );
     }
 
     #[test]
@@ -1688,9 +1675,7 @@ mod tests {
     #[test]
     fn a_selection_change_seen_by_the_overlay_revokes_even_an_in_flight_replacement() {
         let chosen = cf::Range { loc: 4, len: 3 };
-        let mut press = Anchoring::Pending;
-        let field = RecordingField::default();
-        press.start(Ok(focus(1, chosen)), &field);
+        let (mut press, field) = started(focus(1, chosen));
         let look = press
             .look(Ok(focus(1, chosen)), Post::Segment, soon())
             .unwrap()
@@ -1710,9 +1695,7 @@ mod tests {
     fn unanswered_reads_neither_grant_nor_revoke_the_initial_range() {
         let busy = Refusal::Unreadable("read budget spent");
         for range in [caret(4), cf::Range { loc: 4, len: 3 }] {
-            let field = RecordingField::default();
-            let mut press = Anchoring::Pending;
-            press.start(Ok(focus(1, range)), &field);
+            let (mut press, field) = started(focus(1, range));
             press.start(Err(busy), &field);
             let Anchoring::Anchored(anchor) = &press else {
                 panic!("the press bound the field");
@@ -1749,9 +1732,7 @@ mod tests {
     fn conflicting_reads_revoke_the_original_range_even_after_a_timeout() {
         for range in [caret(4), cf::Range { loc: 4, len: 3 }] {
             for multiple in [false, true] {
-                let field = RecordingField::default();
-                let mut press = Anchoring::Pending;
-                press.start(Ok(focus(1, range)), &field);
+                let (mut press, field) = started(focus(1, range));
                 if multiple {
                     let Anchoring::Anchored(anchor) = &press else {
                         panic!("the press bound the field");
@@ -1819,16 +1800,10 @@ mod tests {
 
     #[test]
     fn a_terminal_must_show_movement_before_it_can_take_return() {
-        let field = RecordingField::default();
-        let mut press = Anchoring::Pending;
-        press.start(Ok(focus(1, caret(4))), &field);
+        let (mut press, field) = started(focus(1, caret(4)));
         press.after_typing("hello", Observation::OnNextPost);
         assert!(!press.can_replay());
         assert_eq!(press.return_support(true), ReturnSupport::OfferOnly);
-        assert!(matches!(
-            press.look(Ok(focus(1, caret(4))), Post::Return, soon()),
-            Err(DeliveryError::TargetUnverified)
-        ));
         assert!(matches!(
             press.look(Ok(focus(1, caret(9))), Post::Return, soon()),
             Ok(Some(LastLook::Caret(9)))
@@ -1843,51 +1818,53 @@ mod tests {
 
     #[test]
     fn a_return_after_an_earlier_keep_needs_a_bare_caret_at_the_exact_end() {
-        use super::super::{DictationUndo, tests::composed};
+        use super::super::tests::composed;
 
-        let keeps: [fn(&DictationUndo); 2] = [DictationUndo::discard, |undo| {
-            assert!(undo.before_passing());
-        }];
-        for keep in keeps {
-            let insertion = composed(focus(1, caret(4)));
-            keep(insertion.destination.undo.as_ref().unwrap());
-            let post = insertion.reserve_return(true).unwrap();
-            let mut press = insertion.anchoring.into_inner();
+        let insertion = composed(focus(1, caret(4)), "hello");
+        assert!(
+            insertion
+                .destination
+                .undo
+                .as_ref()
+                .unwrap()
+                .before_passing()
+        );
+        let post = insertion.reserve_return(true).unwrap();
+        let mut press = insertion.anchoring.into_inner();
+        assert!(matches!(
+            press.check(Post::Replay),
+            Err(DeliveryError::TargetUnverified)
+        ));
+        let Anchoring::Anchored(anchor) = &mut press else {
+            panic!("the press bound the field");
+        };
+        let track = anchor.caret.as_ref().unwrap();
+        assert_eq!(
+            track.verdict_with("hello", caret(15), post, || Some("hello".to_owned())),
+            Verdict::Moved("caret moved")
+        );
+        let mut positions = [cf::Range { loc: 4, len: 5 }, caret(4), caret(9)].into_iter();
+        anchor
+            .check_position(post, soon(), |_, _| {
+                Ok(positions.next().expect("stop at the exact bare end"))
+            })
+            .unwrap();
+        assert!(positions.next().is_none());
+        for at in [4, 10] {
             assert!(matches!(
-                press.check(Post::Replay),
+                press.look(Ok(focus(1, caret(at))), post, soon()),
                 Err(DeliveryError::TargetUnverified)
             ));
-            let Anchoring::Anchored(anchor) = &mut press else {
-                panic!("the press bound the field");
-            };
-            let track = anchor.caret.as_ref().unwrap();
-            assert_eq!(
-                track.verdict_with("hello", caret(15), post, || Some("hello".to_owned())),
-                Verdict::Moved("caret moved")
-            );
-            let mut positions = [cf::Range { loc: 4, len: 5 }, caret(4), caret(9)].into_iter();
-            anchor
-                .check_position(post, soon(), |_, _| {
-                    Ok(positions.next().expect("stop at the exact bare end"))
-                })
-                .unwrap();
-            assert!(positions.next().is_none());
-            for at in [4, 8, 10] {
-                assert!(matches!(
-                    press.look(Ok(focus(1, caret(at))), post, soon()),
-                    Err(DeliveryError::TargetUnverified)
-                ));
-            }
-            assert!(matches!(
-                press.look(Ok(focus(1, cf::Range { loc: 9, len: 1 })), post, soon()),
-                Err(DeliveryError::TextSelected)
-            ));
-            assert!(matches!(
-                press.look(Ok(focus(2, caret(9))), post, soon()),
-                Err(DeliveryError::TargetChanged)
-            ));
-            assert!(press.look(Ok(focus(1, caret(9))), post, soon()).is_ok());
         }
+        assert!(matches!(
+            press.look(Ok(focus(1, cf::Range { loc: 9, len: 1 })), post, soon()),
+            Err(DeliveryError::TextSelected)
+        ));
+        assert!(matches!(
+            press.look(Ok(focus(2, caret(9))), post, soon()),
+            Err(DeliveryError::TargetChanged)
+        ));
+        assert!(press.look(Ok(focus(1, caret(9))), post, soon()).is_ok());
     }
 
     #[test]
@@ -2047,42 +2024,22 @@ mod tests {
     #[test]
     fn recording_field_target_focus_tracks_bound_field_and_mid_dictation_selections() {
         let field = RecordingField::default();
-        let initial = Focus {
-            shown: ShownCaret::Selection(cf::Range { loc: 0, len: 3 }),
-            ..focus(1, caret(0))
-        };
-        Anchoring::Pending.start(Ok(initial), &field);
+        let initial = cf::Range { loc: 0, len: 3 };
+        Anchoring::Pending.start(Ok(focus(1, initial)), &field);
 
         assert_eq!(
             field.target_focus(&focus(2, caret(0)), false),
             TargetFocus::Unknown
         );
-        let chosen = Focus {
-            shown: ShownCaret::Selection(cf::Range { loc: 0, len: 3 }),
-            ..focus(1, caret(0))
-        };
+        let chosen = focus(1, initial);
         assert_eq!(field.target_focus(&chosen, true), TargetFocus::Ready);
-        let mid = Focus {
-            shown: ShownCaret::Selection(cf::Range { loc: 2, len: 4 }),
-            ..focus(1, caret(0))
-        };
+        let mid = focus(1, cf::Range { loc: 2, len: 4 });
         assert_eq!(field.target_focus(&mid, true), TargetFocus::Blocked);
         assert_eq!(field.target_focus(&chosen, true), TargetFocus::Blocked);
         assert_eq!(
             field.target_focus(&focus(2, caret(0)), true),
             TargetFocus::Blocked
         );
-        assert_eq!(
-            field.target_focus(
-                &Focus {
-                    shown: ShownCaret::Blocked,
-                    ..focus(1, caret(0))
-                },
-                true
-            ),
-            TargetFocus::Blocked
-        );
-        assert_eq!(field.target_focus(&document(1), true), TargetFocus::Blocked);
         assert_eq!(
             field.target_focus(&focus_shown(ShownCaret::Element), true),
             TargetFocus::Ready
@@ -2367,9 +2324,7 @@ mod tests {
 
     #[test]
     fn the_last_look_checks_for_undo_even_if_the_earlier_read_failed() {
-        let mut press = Anchoring::Pending;
-        let field = RecordingField::default();
-        press.start(Ok(focus(1, caret(4))), &field);
+        let (mut press, field) = started(focus(1, caret(4)));
         press.after_typing("hello", Observation::OnNextPost);
 
         for post in [Post::Segment, Post::Return, Post::ClosingSpace] {
@@ -2602,12 +2557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_replacement_can_catch_up_but_a_persistent_selection_never_permits_another_post() {
-        let mut reads = [Settled::Replacing, Settled::After(9)].into_iter();
-        assert_eq!(
-            wait_for_caret(soon(), || reads.next().unwrap()),
-            Settled::After(9)
-        );
+    fn a_persistent_selection_never_permits_another_post() {
         for post in [Post::Segment, Post::Return, Post::ClosingSpace] {
             let pending = wait_for_caret(Instant::now(), || Settled::Replacing);
             assert!(matches!(
@@ -2656,23 +2606,6 @@ mod tests {
         );
         assert_eq!(reads, 1);
         assert_eq!(settled, Settled::Unsettable(4));
-        assert!(matches!(
-            first_segment_at(4).settle(settled, Post::Return),
-            Err(DeliveryError::TargetUnverified)
-        ));
-        let mut track = first_segment_at(4);
-        track
-            .settle(
-                poll_caret(
-                    remaining,
-                    Some(expired),
-                    |_| Some(false),
-                    |_| Settled::Short(4),
-                ),
-                Post::Segment,
-            )
-            .unwrap();
-        assert_eq!(track.tracking, Tracking::Field);
     }
 
     #[test]

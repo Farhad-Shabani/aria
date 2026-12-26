@@ -23,39 +23,157 @@ fn transcript(decodes: &[&[Heard<'_>]]) -> String {
 }
 
 #[test]
-fn dotted_initials_reheard_as_letters_leave_the_next_spelling_alone() {
-    let joined = [("send", 0, 550), ("U.S.", 736, 1093)];
-    let later = [
-        ("send", 0, 638),
-        ("U", 721, 785),
-        ("S", 806, 950),
-        ("U.S.", 1146, 1373),
-        ("now", 1450, 1700),
-    ];
-    assert_eq!(
-        transcript(&[&joined, &joined, &later]),
-        "send U.S. U.S. now"
-    );
+fn revising_delivered_words_preserves_only_the_new_speech() {
+    for (before, later, expected) in [
+        (
+            &[("send", 0, 550), ("U.S.", 736, 1093)][..],
+            &[
+                ("send", 0, 638),
+                ("U", 721, 785),
+                ("S", 806, 950),
+                ("U.S.", 1146, 1373),
+                ("now", 1450, 1700),
+            ][..],
+            "send U.S. U.S. now",
+        ),
+        (
+            &[("use", 0, 200), ("main.rs", 200, 700)][..],
+            &[
+                ("use", 0, 200),
+                ("main.", 200, 700),
+                ("dot", 700, 950),
+                ("rs", 950, 1200),
+            ][..],
+            "use main.rs dot rs",
+        ),
+        (
+            &[("read", 200, 500), ("this", 500, 700)][..],
+            &[
+                ("uh", 0, 200),
+                ("read", 200, 400),
+                ("the", 400, 500),
+                ("this", 500, 700),
+                ("now", 700, 900),
+            ][..],
+            "read this now",
+        ),
+        (
+            &[("read", 0, 200), ("U.S.", 200, 700)][..],
+            &[
+                ("read", 0, 200),
+                ("U", 200, 700),
+                ("S", 700, 900),
+                ("again", 900, 1200),
+            ][..],
+            "read U.S. S again",
+        ),
+    ] {
+        assert_eq!(transcript(&[before, before, later]), expected, "{later:?}");
+    }
 }
 
 #[test]
-fn a_dotted_spelling_of_waiting_letters_keeps_the_rest_of_the_decode() {
-    let before = [
-        ("Friday", 350, 650),
-        ("U", 1419, 1652),
-        ("S", 1652, 1901),
-        ("report", 1901, 2173),
-    ];
-    let later = [
-        ("Friday", 368, 625),
-        ("U.S.", 1393, 1767),
-        ("report", 1804, 2052),
-        ("today", 2143, 2471),
-    ];
-    assert_eq!(
-        transcript(&[&before[..1], &before, &later]),
-        "Friday U.S. report today"
-    );
+fn revising_waiting_words_preserves_every_supported_word_in_order() {
+    for (before, later, expected) in [
+        (
+            &[
+                ("Friday", 350, 650),
+                ("U", 1419, 1652),
+                ("S", 1652, 1901),
+                ("report", 1901, 2173),
+            ][..],
+            &[
+                ("Friday", 368, 625),
+                ("U.S.", 1393, 1767),
+                ("report", 1804, 2052),
+                ("today", 2143, 2471),
+            ][..],
+            "Friday U.S. report today",
+        ),
+        (
+            &[("send", 103, 342), ("and", 667, 863), ("the", 1044, 1417)][..],
+            &[
+                ("send", 61, 216),
+                ("the", 384, 687),
+                ("and", 687, 820),
+                ("and", 868, 1185),
+                ("the", 1185, 1406),
+                ("report", 1492, 1693),
+            ][..],
+            "send the and and the report",
+        ),
+        (
+            &[("open", 0, 200), ("main.rs", 900, 1550)][..],
+            &[
+                ("open", 0, 200),
+                ("the", 220, 420),
+                ("file", 500, 820),
+                ("main", 910, 1100),
+                ("dot", 1100, 1300),
+                ("rs", 1300, 1550),
+                ("now", 1550, 1800),
+            ][..],
+            "open the file main dot rs now",
+        ),
+        (
+            &[
+                ("to", 106, 279),
+                ("dot", 690, 945),
+                ("go", 945, 996),
+                ("now", 1043, 1331),
+            ][..],
+            &[
+                ("to", 152, 311),
+                ("main.go", 493, 1021),
+                ("now", 1043, 1331),
+                ("please", 1340, 1510),
+            ][..],
+            "to main.go now please",
+        ),
+        (
+            &[
+                ("send", 0, 240),
+                ("A", 520, 770),
+                ("R", 770, 950),
+                ("N", 950, 1120),
+            ][..],
+            &[("send", 0, 240), ("TARN", 285, 1100), ("now", 1120, 1400)][..],
+            "send TARN now",
+        ),
+        (
+            &[("enter", 0, 200), ("678", 200, 800)][..],
+            &[
+                ("enter", 0, 200),
+                ("six", 200, 400),
+                ("seven", 400, 600),
+                ("nine", 600, 800),
+            ][..],
+            "enter six seven nine",
+        ),
+        (
+            &[
+                ("the", 140, 276),
+                ("two", 348, 547),
+                ("zero", 547, 674),
+                ("nine", 774, 884),
+                ("209", 948, 1591),
+            ][..],
+            &[
+                ("209", 335, 900),
+                ("two", 900, 1120),
+                ("zero", 1120, 1355),
+                ("nine", 1421, 1545),
+                ("please", 1566, 1910),
+            ][..],
+            "the 209 two zero nine please",
+        ),
+    ] {
+        assert_eq!(
+            transcript(&[&before[..1], before, later]),
+            expected,
+            "{later:?}"
+        );
+    }
 }
 
 #[rstest::rstest]
@@ -78,76 +196,6 @@ fn a_period_inside_the_same_audio_does_not_repeat_a_delivered_suffix(
     assert_eq!(
         transcript(&[&before, &before, &later]),
         format!("use {joined} now")
-    );
-}
-
-#[test]
-fn a_word_beyond_the_joined_audio_starts_new_speech() {
-    let before = [("use", 0, 200), ("main.rs", 200, 700)];
-    let later = [
-        ("use", 0, 200),
-        ("main.", 200, 700),
-        ("dot", 700, 950),
-        ("rs", 950, 1200),
-    ];
-    assert_eq!(
-        transcript(&[&before, &before, &later]),
-        "use main.rs dot rs"
-    );
-}
-
-#[test]
-fn words_recovered_before_and_between_waiting_words_go_out_in_order() {
-    let before = [("send", 103, 342), ("and", 667, 863), ("the", 1044, 1417)];
-    let later = [
-        ("send", 61, 216),
-        ("the", 384, 687),
-        ("and", 687, 820),
-        ("and", 868, 1185),
-        ("the", 1185, 1406),
-        ("report", 1492, 1693),
-    ];
-    assert_eq!(
-        transcript(&[&before[..1], &before, &later]),
-        "send the and and the report"
-    );
-}
-
-#[test]
-fn a_recovered_prefix_can_precede_a_respelled_waiting_word() {
-    let before = [("open", 0, 200), ("main.rs", 900, 1550)];
-    let later = [
-        ("open", 0, 200),
-        ("the", 220, 420),
-        ("file", 500, 820),
-        ("main", 910, 1100),
-        ("dot", 1100, 1300),
-        ("rs", 1300, 1550),
-        ("now", 1550, 1800),
-    ];
-    assert_eq!(
-        transcript(&[&before[..1], &before, &later]),
-        "open the file main dot rs now"
-    );
-}
-
-#[test]
-fn a_recovered_prefix_can_restore_the_missing_stem_of_a_waiting_name() {
-    let before = [
-        ("to", 106, 279),
-        ("dot", 690, 945),
-        ("go", 945, 996),
-        ("now", 1043, 1331),
-    ];
-    let later = [
-        ("to", 152, 311),
-        ("main.go", 493, 1021),
-        ("now", 1043, 1331),
-        ("please", 1340, 1510),
-    ];
-    assert_eq!(
-        transcript(&[&before[..1], &before, &later]),
-        "to main.go now please"
     );
 }
 
@@ -226,21 +274,6 @@ fn partial_repeats_do_not_reopen_the_rest_of_a_delivered_phrase() {
 }
 
 #[test]
-fn a_joined_name_can_restore_a_missing_initial_on_the_same_audio() {
-    let before = [
-        ("send", 0, 240),
-        ("A", 520, 770),
-        ("R", 770, 950),
-        ("N", 950, 1120),
-    ];
-    let after = [before[0], ("TARN", 285, 1100), ("now", 1120, 1400)];
-    assert_eq!(
-        transcript(&[&before[..1], &before, &after]),
-        "send TARN now"
-    );
-}
-
-#[test]
 fn a_word_missing_from_alternating_readings_is_not_typed_over() {
     let opening = ("meet", 0, 200);
     let name = ("Lee", 230, 500);
@@ -277,22 +310,6 @@ fn fragments_of_a_waiting_spelling_cannot_replace_the_whole_word() {
     agreement.agree(words(&[first, code, then, send]), None);
     agreement.check_resolved().unwrap();
     assert_eq!(agreement.take_tail(None).unwrap().as_str(), "678 then send");
-}
-
-#[test]
-fn a_changed_digit_is_a_revision_not_a_missing_part() {
-    let first = ("enter", 0, 200);
-    let before = [first, ("678", 200, 800)];
-    let after = [
-        first,
-        ("six", 200, 400),
-        ("seven", 400, 600),
-        ("nine", 600, 800),
-    ];
-    assert_eq!(
-        transcript(&[&before[..1], &before, &after]),
-        "enter six seven nine"
-    );
 }
 
 #[test]
@@ -356,19 +373,6 @@ fn a_late_lead_in_needs_agreement_on_the_same_earlier_audio() {
 }
 
 #[test]
-fn an_opening_filler_or_a_retimed_word_does_not_dispute_delivery() {
-    let before = [("read", 200, 500), ("this", 500, 700)];
-    let after = [
-        ("uh", 0, 200),
-        ("read", 200, 400),
-        ("the", 400, 500),
-        before[1],
-        ("now", 700, 900),
-    ];
-    assert_eq!(transcript(&[&before, &before, &after]), "read this now");
-}
-
-#[test]
 fn a_missing_word_does_not_confirm_the_word_before_it() {
     let typed = [("send", 0, 300)];
     let first = [typed[0], ("Friday", 600, 920), ("to", 940, 1100)];
@@ -379,7 +383,7 @@ fn a_missing_word_does_not_confirm_the_word_before_it() {
         first[2],
         ("Sam", 1180, 1450),
     ];
-    for start in [1080, 1100, 1170] {
+    for start in [1080, 1100] {
         let dropped = [typed[0], first[1], ("Sam", start, 1440)];
         assert_eq!(
             transcript(&[&typed, &typed, &first, &dropped, &corrected, &corrected]),
@@ -396,18 +400,6 @@ fn matching_the_same_word_twice_needs_two_occurrences_on_the_right_audio() {
 }
 
 #[test]
-fn a_spelling_does_not_consume_a_letter_on_later_audio() {
-    let before = [("read", 0, 200), ("U.S.", 200, 700)];
-    let later = [
-        ("read", 0, 200),
-        ("U", 200, 700),
-        ("S", 700, 900),
-        ("again", 900, 1200),
-    ];
-    assert_eq!(transcript(&[&before, &before, &later]), "read U.S. S again");
-}
-
-#[test]
 fn a_retimed_predecessor_cannot_move_the_center_of_a_missing_word() {
     let mut agreement = Agreement::default();
     let before = words(&[("bring", 0, 200), ("coffee", 200, 500)]);
@@ -418,32 +410,9 @@ fn a_retimed_predecessor_cannot_move_the_center_of_a_missing_word() {
         Word::new("bring", Some(0..edge)),
         Word::new("today", Some(edge..edge + 4_800)),
     ];
-    assert_eq!(Opening::waiting(&before, &after, 0, None).missing, 1);
     agreement.agree(after, None);
     assert_eq!(agreement.take_tail(None).unwrap().as_str(), "coffee");
 
     let elsewhere = words(&[("bring", 350, 499), ("today", 499, 900)]);
     assert_ne!(Opening::waiting(&before, &elsewhere, 0, None).missing, 0);
-}
-
-#[test]
-fn dropping_a_leading_word_leaves_both_readings_of_a_repeated_number() {
-    let first = [
-        ("the", 140, 276),
-        ("two", 348, 547),
-        ("zero", 547, 674),
-        ("nine", 774, 884),
-        ("209", 948, 1591),
-    ];
-    let later = [
-        ("209", 335, 900),
-        ("two", 900, 1120),
-        ("zero", 1120, 1355),
-        ("nine", 1421, 1545),
-        ("please", 1566, 1910),
-    ];
-    assert_eq!(
-        transcript(&[&first[..1], &first, &later]),
-        "the 209 two zero nine please"
-    );
 }

@@ -516,23 +516,36 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_full_output_queue_cannot_hide_the_terminal_failure() {
-        let (events, updates) = mpsc::channel(QUEUE_CAPACITY);
-        for _ in 0..QUEUE_CAPACITY {
+    fn queued_updates(
+        capacity: usize,
+        decoded_to: u64,
+        updates: impl IntoIterator<Item = aria_voice::stt::TranscriptUpdate>,
+    ) -> (mpsc::Sender<Event>, mpsc::Receiver<Event>) {
+        let (events, receiver) = mpsc::channel(capacity);
+        for update in updates {
             events
                 .try_send(Event::Update {
-                    update: aria_voice::stt::TranscriptUpdate::Provisional {
-                        text: "private text".into(),
-                        source_window: None,
-                    },
+                    update,
                     retained_from: 0,
-                    decoded_to: 0,
+                    decoded_to,
                     words_settled: false,
                     completed: None,
                 })
                 .unwrap();
         }
+        (events, receiver)
+    }
+
+    #[tokio::test]
+    async fn a_full_output_queue_cannot_hide_the_terminal_failure() {
+        let (_events, updates) = queued_updates(
+            QUEUE_CAPACITY,
+            0,
+            (0..QUEUE_CAPACITY).map(|_| aria_voice::stt::TranscriptUpdate::Provisional {
+                text: "private text".into(),
+                source_window: None,
+            }),
+        );
         let (finish, terminal) = oneshot::channel();
         let cancel = tokio_util::sync::CancellationToken::new();
         let mut output = Output::new(
@@ -562,27 +575,20 @@ mod tests {
     async fn incomplete_follows_the_finalized_prefix_but_not_the_preview() {
         use aria_voice::stt::{TranscriptSegment, TranscriptUpdate};
 
-        let (events, updates) = mpsc::channel(3);
         let finalized =
             |text| TranscriptUpdate::Finalized(TranscriptSegment::new(text, None).unwrap());
-        for update in [
-            finalized("first"),
-            TranscriptUpdate::Provisional {
-                text: "disputed".into(),
-                source_window: None,
-            },
-            finalized("second"),
-        ] {
-            events
-                .try_send(Event::Update {
-                    update,
-                    retained_from: 0,
-                    decoded_to: 160,
-                    words_settled: false,
-                    completed: None,
-                })
-                .unwrap();
-        }
+        let (events, updates) = queued_updates(
+            3,
+            160,
+            [
+                finalized("first"),
+                TranscriptUpdate::Provisional {
+                    text: "disputed".into(),
+                    source_window: None,
+                },
+                finalized("second"),
+            ],
+        );
         drop(events);
         let (finish, terminal) = oneshot::channel();
         assert!(
@@ -617,19 +623,14 @@ mod tests {
 
     #[tokio::test]
     async fn completion_follows_every_buffered_update() {
-        let (events, updates) = mpsc::channel(QUEUE_CAPACITY);
-        events
-            .try_send(Event::Update {
-                update: aria_voice::stt::TranscriptUpdate::Provisional {
-                    text: "words".into(),
-                    source_window: None,
-                },
-                retained_from: 0,
-                decoded_to: 0,
-                words_settled: false,
-                completed: None,
-            })
-            .unwrap();
+        let (events, updates) = queued_updates(
+            QUEUE_CAPACITY,
+            0,
+            [aria_voice::stt::TranscriptUpdate::Provisional {
+                text: "words".into(),
+                source_window: None,
+            }],
+        );
         drop(events);
         let (finish, terminal) = oneshot::channel();
         assert!(
@@ -671,19 +672,14 @@ mod tests {
     }
     #[tokio::test]
     async fn cancellation_holds_buffered_text_until_the_terminal_failure_arrives() {
-        let (events, updates) = mpsc::channel(QUEUE_CAPACITY);
-        events
-            .try_send(Event::Update {
-                update: aria_voice::stt::TranscriptUpdate::Provisional {
-                    text: "private words".into(),
-                    source_window: None,
-                },
-                retained_from: 0,
-                decoded_to: 0,
-                words_settled: false,
-                completed: None,
-            })
-            .unwrap();
+        let (_events, updates) = queued_updates(
+            QUEUE_CAPACITY,
+            0,
+            [aria_voice::stt::TranscriptUpdate::Provisional {
+                text: "private words".into(),
+                source_window: None,
+            }],
+        );
         let (finish, terminal) = oneshot::channel();
         let cancel = tokio_util::sync::CancellationToken::new();
         let mut output = Output::new(
