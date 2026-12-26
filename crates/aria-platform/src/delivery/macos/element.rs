@@ -209,16 +209,133 @@ pub(super) fn selection(
     field: &ax::UiElement,
     deadline: Instant,
 ) -> Result<cf::Range, &'static str> {
-    limit(field, deadline)?;
-    let selection = field
-        .attr_value(ax::attr::selected_text_range())
-        .map_err(|_| "no selection")?;
-    let selection = selection_range(&selection).ok_or("selection is not a range")?;
-    if selection.loc < 0 || selection.len < 0 || selection.loc.checked_add(selection.len).is_none()
-    {
-        return Err("selection out of range");
+    match shown_selection(field, deadline)? {
+        Selection::Single(range) => Ok(range),
+        Selection::Absent => Err("no selection"),
+        Selection::Multiple => Err("multiple selections"),
     }
-    Ok(selection)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Selection {
+    Absent,
+    Single(cf::Range),
+    Multiple,
+}
+
+pub(super) fn shown_selection(
+    field: &ax::UiElement,
+    deadline: Instant,
+) -> Result<Selection, &'static str> {
+    match primary_selection(field, deadline)? {
+        Some(range) => Ok(Selection::Single(range)),
+        None => Ranges::read(field, deadline)?.selection(),
+    }
+}
+
+fn primary_selection(
+    field: &ax::UiElement,
+    deadline: Instant,
+) -> Result<Option<cf::Range>, &'static str> {
+    limit(field, deadline)?;
+    match field.attr_value(ax::attr::selected_text_range()) {
+        Ok(value) => selection_range(&value).map(Some).ok_or("invalid selection"),
+        Err(error) if is_absent(error) => Ok(None),
+        Err(_) => Err("selection unreadable"),
+    }
+}
+
+enum Ranges {
+    Absent,
+    Empty,
+    One(cf::Range),
+    Multiple,
+}
+
+impl Ranges {
+    fn read(field: &ax::UiElement, deadline: Instant) -> Result<Self, &'static str> {
+        limit(field, deadline)?;
+        let value = match field.attr_value(ax::attr::selected_text_ranges()) {
+            Ok(value) => value,
+            Err(error) if is_absent(error) => return Ok(Self::Absent),
+            Err(_) => return Err("selection list unreadable"),
+        };
+        let mut ranges = items(&value).ok_or("invalid selection list")?;
+        let Some(first) = ranges.next() else {
+            return Ok(Self::Empty);
+        };
+        let first = selection_range(first).ok_or("invalid selection")?;
+        Ok(if ranges.next().is_some() {
+            Self::Multiple
+        } else {
+            Self::One(first)
+        })
+    }
+
+    fn selection(self) -> Result<Selection, &'static str> {
+        match self {
+            Self::One(range) => Ok(Selection::Single(range)),
+            Self::Absent => Ok(Selection::Absent),
+            Self::Multiple => Ok(Selection::Multiple),
+            Self::Empty => Err("no single caret"),
+        }
+    }
+
+    fn confirms(
+        self,
+        expected: cf::Range,
+        primary: impl FnOnce() -> Result<Option<cf::Range>, &'static str>,
+    ) -> Result<Confirmation, &'static str> {
+        let compare = |range: cf::Range| {
+            if range == expected {
+                Confirmation::Same
+            } else if range.len == 0 && expected.len == 0 {
+                Confirmation::Moved
+            } else {
+                Confirmation::Blocked
+            }
+        };
+        match self {
+            Self::Multiple => return Ok(Confirmation::Blocked),
+            Self::One(range) if range != expected => return Ok(compare(range)),
+            Self::Empty if expected.len > 0 => return Ok(Confirmation::Conflicting),
+            _ => {}
+        }
+        match primary()? {
+            Some(range) => Ok(compare(range)),
+            None if matches!(self, Self::One(_)) => Ok(Confirmation::Same),
+            None => Err("no selection"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Confirmation {
+    Same,
+    Moved,
+    Blocked,
+    // An empty list cannot authorize replacing selected text, but neither
+    // does it prove a selection left by undo has gone away.
+    Conflicting,
+}
+
+impl Confirmation {
+    fn is_same(self) -> Option<bool> {
+        match self {
+            Self::Same => Some(true),
+            Self::Blocked => Some(false),
+            Self::Moved | Self::Conflicting => None,
+        }
+    }
+}
+
+pub(super) fn confirm_selection(
+    field: &ax::UiElement,
+    expected: cf::Range,
+    deadline: Instant,
+) -> Result<Confirmation, &'static str> {
+    // AXSelectedTextRange alone can describe only the primary selection.
+    Ranges::read(field, deadline)?.confirms(expected, || primary_selection(field, deadline))
 }
 
 pub(super) fn single_selection(
@@ -226,25 +343,15 @@ pub(super) fn single_selection(
     expected: cf::Range,
     deadline: Instant,
 ) -> Option<bool> {
-    limit(field, deadline).ok()?;
-    // AXSelectedTextRange alone can describe only the primary selection.
-    match field.attr_value(ax::attr::selected_text_ranges()) {
-        Ok(ranges) => {
-            let mut ranges = items(&ranges)?;
-            if ax_value(ranges.next()?)?.cf_range()? != expected || ranges.next().is_some() {
-                return Some(false);
-            }
-        }
-        Err(error) if is_absent(error) => {}
-        Err(_) => return None,
-    }
-    Some(selection(field, deadline).ok()? == expected)
+    confirm_selection(field, expected, deadline).ok()?.is_same()
 }
 
 pub(super) fn is_selection_settable(
     field: &ax::UiElement,
     deadline: Instant,
 ) -> Result<bool, &'static str> {
+    // Tracking falls back to the field on an explicit false. An unsupported
+    // attribute cannot establish that the caret stays put as text lands.
     limit(field, deadline)?;
     field
         .is_settable(ax::attr::selected_text_range())
@@ -256,9 +363,44 @@ pub(super) fn is_selected_text_settable(
     deadline: Instant,
 ) -> Result<bool, &'static str> {
     limit(field, deadline)?;
-    field
-        .is_settable(ax::attr::selected_text())
-        .map_err(|_| "selected text settability unreadable")
+    writable(field.is_settable(ax::attr::selected_text()))
+}
+
+fn writable(result: Result<bool, os::Error>) -> Result<bool, &'static str> {
+    match result {
+        Ok(settable) => Ok(settable),
+        Err(error) if error == ax::err::ATTR_UNSUPPORTED => Ok(false),
+        Err(_) => Err("attribute settability unreadable"),
+    }
+}
+
+pub(super) fn can_replace_selection(
+    field: &ax::UiElement,
+    application: &ax::UiElement,
+    deadline: Instant,
+) -> Result<bool, &'static str> {
+    can_replace_with(
+        || {
+            limit(field, deadline)?;
+            writable(field.is_settable(ax::attr::selected_text_range()))
+        },
+        || is_selected_text_settable(field, deadline),
+        || {
+            limit(field, deadline)?;
+            Ok(writable(field.is_settable(ax::attr::value()))?
+                && has_ancestor(field, application, |role| role == "AXWebArea", deadline)?)
+        },
+    )
+}
+
+fn can_replace_with(
+    range_writable: impl FnOnce() -> Result<bool, &'static str>,
+    text_writable: impl FnOnce() -> Result<bool, &'static str>,
+    web_writable: impl FnOnce() -> Result<bool, &'static str>,
+) -> Result<bool, &'static str> {
+    // A web editor can accept keys and expose AXValue for writing without
+    // implementing AXSelectedText writes.
+    Ok(range_writable()? && (text_writable()? || web_writable()?))
 }
 
 pub(super) fn text(element: &ax::UiElement, deadline: Instant) -> Result<String, &'static str> {
@@ -283,7 +425,9 @@ pub(super) fn field_length(field: &ax::UiElement, deadline: Instant) -> Result<i
 /// The range an Accessibility selection attribute holds, or `None` when the
 /// application answered with another type.
 fn selection_range(value: &cf::Type) -> Option<cf::Range> {
-    ax_value(value)?.cf_range()
+    let range = ax_value(value)?.cf_range()?;
+    (range.loc >= 0 && range.len >= 0 && range.loc.checked_add(range.len).is_some())
+        .then_some(range)
 }
 
 #[allow(
@@ -474,6 +618,75 @@ mod tests {
         assert_eq!(actual.loc, range.loc);
         assert_eq!(actual.len, range.len);
         assert!(selection_range(&cf::String::from_str("wrong type")).is_none());
+    }
+
+    #[test]
+    fn an_empty_range_list_needs_a_stable_bare_primary_caret() {
+        let caret = cf::Range { loc: 3, len: 0 };
+        let next = cf::Range { loc: 4, len: 0 };
+        let chosen = cf::Range { loc: 3, len: 4 };
+        assert_eq!(
+            Ranges::Empty.confirms(caret, || Ok(Some(caret))),
+            Ok(Confirmation::Same)
+        );
+        assert_eq!(
+            Ranges::Empty.confirms(caret, || Ok(Some(next))),
+            Ok(Confirmation::Moved)
+        );
+        assert!(Ranges::Empty.confirms(caret, || Ok(None)).is_err());
+        let conflict = Ranges::Empty.confirms(chosen, || Ok(Some(chosen))).unwrap();
+        assert_eq!(conflict, Confirmation::Conflicting);
+        assert_eq!(conflict.is_same(), None);
+        assert_eq!(
+            Ranges::One(next).confirms(caret, || Ok(Some(caret))),
+            Ok(Confirmation::Moved)
+        );
+        assert_eq!(
+            Ranges::Multiple.confirms(caret, || Ok(Some(caret))),
+            Ok(Confirmation::Blocked)
+        );
+    }
+
+    #[test]
+    fn a_missing_primary_range_requires_one_independent_range_not_a_read_failure() {
+        let caret = cf::Range { loc: 3, len: 0 };
+        assert_eq!(Ranges::One(caret).selection(), Ok(Selection::Single(caret)));
+        assert_eq!(
+            Ranges::One(caret).confirms(caret, || Ok(None)),
+            Ok(Confirmation::Same)
+        );
+        assert_eq!(
+            Ranges::One(caret).confirms(caret, || Err("timeout")),
+            Err("timeout")
+        );
+        assert_eq!(Ranges::Multiple.selection(), Ok(Selection::Multiple));
+        assert!(Ranges::Empty.selection().is_err());
+        assert_eq!(Ranges::Absent.selection(), Ok(Selection::Absent));
+    }
+
+    #[test]
+    fn an_unsupported_write_blocks_replacement_but_a_failed_probe_is_unreadable() {
+        let can_replace = |range, text, web| {
+            can_replace_with(|| writable(range), || writable(text), || writable(web))
+        };
+        let yes = Ok(true);
+        let unsupported = Err(ax::err::ATTR_UNSUPPORTED);
+        assert_eq!(can_replace(unsupported, yes, yes), Ok(false));
+        assert_eq!(can_replace(yes, Ok(false), unsupported), Ok(false));
+        assert_eq!(can_replace(yes, unsupported, yes), Ok(true));
+        assert_eq!(
+            can_replace(yes, yes, Err(ax::err::CANNOT_COMPLETE)),
+            Ok(true)
+        );
+        for error in [
+            ax::err::CANNOT_COMPLETE,
+            ax::err::API_DISABLED,
+            ax::err::NO_VALUE,
+        ] {
+            assert!(can_replace(Err(error), yes, yes).is_err());
+            assert!(can_replace(yes, Err(error), yes).is_err());
+            assert!(can_replace(yes, Ok(false), Err(error)).is_err());
+        }
     }
 
     /// Walks a chain of roles, `None` marking a missing parent link.

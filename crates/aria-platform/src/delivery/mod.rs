@@ -112,6 +112,15 @@ pub enum Finished {
     Submitted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnSupport {
+    Unavailable,
+    // A requested Return can check landing at press time. Swallowing a real
+    // key cannot wait for that check.
+    OfferOnly,
+    OfferAndIntercept,
+}
+
 /// Where a delivery ended up. A request may allow either; a delivery did one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryOutcome {
@@ -166,9 +175,8 @@ pub trait TextDelivery: Send + Sync + 'static {
         should_cancel: impl Fn() -> bool,
     ) -> Result<Finished, DeliveryError>;
 
-    /// Presses the Return the person pressed while dictating, after the
-    /// last of the text. No default: a delivery that names a target process
-    /// takes the person's Return there, so it must say how it presses it.
+    /// Presses the person's Return after the text, or at the unchanged
+    /// starting caret when the recording held no speech.
     fn press_return(
         &self,
         prepared: &Self::Prepared,
@@ -226,14 +234,17 @@ pub trait TextDelivery: Send + Sync + 'static {
 
     /// The process `deliver` types into, so a key the person presses there
     /// can be told from one pressed in another app. `None` when it types
-    /// into no app, or the platform cannot tell. Naming one takes the
-    /// person's Return there, so `press_return` must press it.
+    /// into no app, or the platform cannot tell.
     fn target_process(&self, _prepared: &Self::Prepared) -> Option<u32> {
         None
     }
 
     fn target_application<'a>(&self, _prepared: &'a Self::Prepared) -> Option<&'a Application> {
         None
+    }
+
+    fn return_support(&self, _prepared: &Self::Prepared) -> ReturnSupport {
+        ReturnSupport::OfferAndIntercept
     }
 
     /// Returns `Blocked` only when a check confirms the target refuses text in its app.
@@ -304,6 +315,17 @@ pub enum CaretWatch {
     RecordingAndFocus,
     RecordingOnly,
     FocusOnly,
+    Paused,
+}
+
+impl CaretWatch {
+    pub fn shows_cursor(self) -> bool {
+        matches!(self, Self::RecordingAndFocus | Self::RecordingOnly)
+    }
+
+    pub fn checks_focus(self) -> bool {
+        matches!(self, Self::RecordingAndFocus | Self::FocusOnly)
+    }
 }
 
 pub struct CaretSample {

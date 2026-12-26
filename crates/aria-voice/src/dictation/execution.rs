@@ -580,6 +580,12 @@ impl ExecutionControl {
             || self.settlement.load(Ordering::Acquire) == Settlement::Cancelled as u8
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        self.settlement.load(Ordering::Acquire) == Settlement::Open as u8
+            && !self.caller.is_cancelled()
+            && !self.deadline_expired()
+    }
+
     /// Abandons the dictation. False when it was already ending, or its
     /// result was in.
     pub(crate) fn cancel(&self) -> bool {

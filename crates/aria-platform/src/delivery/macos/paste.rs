@@ -2,13 +2,14 @@
 //! asked for bracketed paste reads the text as text.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aria_primitives::cancel::CancelToken;
 use cidre::{ax, cf, os};
 
 use super::terminal::cursor::{Lease, Target};
-use super::{Undelivered, element, terminal};
+use super::{RecordingField, Surface, Undelivered, element, terminal};
 use crate::delivery::{CaretSample, CaretUpdate, CaretWatch, DeliveryError, TargetFocus};
 
 mod focus;
@@ -195,19 +196,19 @@ impl TmuxCursor {
     fn step(
         &mut self,
         in_front: &impl Fn() -> bool,
+        field_focus: impl FnOnce() -> TargetFocus,
         watch: CaretWatch,
         cancel: &CancelToken,
     ) -> Option<CaretSample> {
-        let show_cursor = watch != CaretWatch::FocusOnly;
-        if !show_cursor {
+        if !watch.shows_cursor() {
             self.lease = LeaseState::Disabled;
         }
-        if watch == CaretWatch::RecordingOnly && matches!(self.lease, LeaseState::Disabled) {
-            return None;
+        if !watch.checks_focus() && matches!(self.lease, LeaseState::Disabled) {
+            return Some(self.sample(TargetFocus::Unknown));
         }
         if !in_front() {
             self.suspend_or_disable(cancel);
-            return self.sample(watch, TargetFocus::Unknown);
+            return Some(self.sample(TargetFocus::Unknown));
         }
         let checked = self.focus.check_pane(&self.target, cancel);
         if cancel.is_cancelled() {
@@ -217,10 +218,27 @@ impl TmuxCursor {
         // cannot mark the terminal blocked.
         if !in_front() {
             self.suspend_or_disable(cancel);
-            return self.sample(watch, TargetFocus::Unknown);
+            return Some(self.sample(TargetFocus::Unknown));
         }
-        let focus = lookup_focus(checked);
-        if show_cursor {
+        self.update(lookup_focus(checked), field_focus, watch, cancel)
+    }
+
+    fn update(
+        &mut self,
+        pane: TargetFocus,
+        field_focus: impl FnOnce() -> TargetFocus,
+        watch: CaretWatch,
+        cancel: &CancelToken,
+    ) -> Option<CaretSample> {
+        let focus = if pane == TargetFocus::Ready {
+            field_focus()
+        } else {
+            pane
+        };
+        if cancel.is_cancelled() {
+            return None;
+        }
+        if watch.shows_cursor() {
             let lease_deadline = Instant::now() + CURSOR_BUDGET;
             match (&mut self.lease, focus) {
                 (LeaseState::Active(lease), TargetFocus::Ready | TargetFocus::Blocked) => {
@@ -242,18 +260,15 @@ impl TmuxCursor {
         if cancel.is_cancelled() {
             return None;
         }
-        self.sample(watch, focus)
+        Some(self.sample(focus))
     }
 
-    fn sample(&self, watch: CaretWatch, focus: TargetFocus) -> Option<CaretSample> {
+    fn sample(&self, focus: TargetFocus) -> CaretSample {
         let caret = match self.lease {
             LeaseState::Pending | LeaseState::Active(_) => CaretUpdate::Native,
             LeaseState::Disabled => CaretUpdate::Unavailable,
         };
-        if watch == CaretWatch::RecordingOnly && matches!(caret, CaretUpdate::Unavailable) {
-            return None;
-        }
-        Some(CaretSample { caret, focus })
+        CaretSample { caret, focus }
     }
 }
 
@@ -393,6 +408,7 @@ impl Paste {
     pub(super) fn recording_cursor(
         &self,
         process: u32,
+        field: Arc<RecordingField>,
     ) -> impl FnMut(&dyn Fn() -> bool, &CancelToken, CaretWatch) -> Option<CaretSample> + use<>
     {
         let mut cursor = Some(match self {
@@ -404,12 +420,11 @@ impl Paste {
                 cursor = None;
                 return None;
             }
+            let field_focus = || field.look(process, Surface::Paste, false, in_front).focus;
             let sample = match cursor.as_mut()? {
-                Cursor::Tmux(tmux) => tmux.step(&in_front, watch, cancel),
+                Cursor::Tmux(tmux) => tmux.step(&in_front, field_focus, watch, cancel),
                 Cursor::Ghostty(process, terminal) => {
-                    if watch == CaretWatch::RecordingOnly {
-                        None
-                    } else if !in_front() {
+                    if !watch.checks_focus() || !in_front() {
                         Some(CaretSample {
                             caret: CaretUpdate::Unavailable,
                             focus: TargetFocus::Unknown,
@@ -419,10 +434,12 @@ impl Paste {
                         if cancel.is_cancelled() {
                             None
                         } else {
-                            let focus = if in_front() {
-                                lookup_focus(checked)
-                            } else {
+                            let focus = if !in_front() {
                                 TargetFocus::Unknown
+                            } else if checked.is_ok() {
+                                field_focus()
+                            } else {
+                                lookup_focus(checked)
                             };
                             Some(CaretSample {
                                 caret: CaretUpdate::Unavailable,
@@ -484,6 +501,50 @@ impl Paste {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabling_the_cursor_lease_keeps_pane_and_field_focus_checks() {
+        let mut cursor =
+            TmuxPane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2).into_cursor();
+        cursor.lease = LeaseState::Disabled;
+        let cancel = CancelToken::new();
+        let recording = cursor
+            .step(
+                &|| panic!("no native cursor or focus check requested"),
+                || panic!("no field check requested"),
+                CaretWatch::RecordingOnly,
+                &cancel,
+            )
+            .unwrap();
+        assert!(matches!(recording.caret, CaretUpdate::Unavailable));
+        for watch in [CaretWatch::RecordingAndFocus, CaretWatch::FocusOnly] {
+            for (pane, field) in [
+                (TargetFocus::Blocked, TargetFocus::Ready),
+                (TargetFocus::Ready, TargetFocus::Blocked),
+            ] {
+                let sample = cursor.update(pane, || field, watch, &cancel).unwrap();
+                assert_eq!(sample.focus, TargetFocus::Blocked);
+            }
+        }
+    }
+
+    #[test]
+    fn a_blocked_field_never_activates_the_pinned_panes_cursor() {
+        for watch in [CaretWatch::RecordingAndFocus, CaretWatch::RecordingOnly] {
+            let mut cursor =
+                TmuxPane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2).into_cursor();
+            let sample = cursor
+                .update(
+                    TargetFocus::Ready,
+                    || TargetFocus::Blocked,
+                    watch,
+                    &CancelToken::new(),
+                )
+                .unwrap();
+            assert_eq!(sample.focus, TargetFocus::Blocked);
+            assert!(matches!(cursor.lease, LeaseState::Pending));
+        }
+    }
 
     #[test]
     fn terminals_that_take_typed_keys_count_as_terminals() {

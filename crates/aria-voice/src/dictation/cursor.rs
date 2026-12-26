@@ -11,8 +11,8 @@ use super::{
 };
 use aria_kit::transcription::Writing;
 use aria_platform::delivery::{
-    Application, Caret, DeliveryError, Finished, Input, OutputMode, Placement, TargetPolicy,
-    TextDelivery,
+    Application, Caret, DeliveryError, Finished, Input, OutputMode, Placement, ReturnSupport,
+    TargetFocus, TargetPolicy, TextDelivery,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -87,6 +87,9 @@ impl<D: TextDelivery> Target<D> {
         D::Prepared: 'static,
     {
         delivery.target_process(&self.prepared)?;
+        if delivery.return_support(&self.prepared) == ReturnSupport::Unavailable {
+            return None;
+        }
         let application = delivery.target_application(&self.prepared).cloned();
         let delivery = Arc::clone(delivery);
         Some(ReturnOffer::new(application, move |cancel| {
@@ -164,6 +167,7 @@ struct Session<D: TextDelivery> {
     retried: Option<Instant>,
     stage: Stage,
     delivered: Option<Delivered>,
+    return_process: Option<u32>,
 }
 
 #[derive(Default)]
@@ -235,18 +239,23 @@ impl<D: TextDelivery> Session<D> {
     ) -> Result<Self, DeliveryError> {
         let plan = Plan::from_settings(settings)?;
         let target = Target::prepare(&settings.target, plan.output(), delivery, control, watching)?;
-        let initial = if plan.waits_for_focus() {
-            // A Return taken during this read could land in a different field of the same app.
-            delivery.caret(&target.prepared)
-        } else {
-            delivery
-                .prepared_caret(&target.prepared)
-                .unwrap_or_default()
-        };
-        let armed = settings
+        let initial = delivery
+            .prepared_caret(&target.prepared)
+            .unwrap_or_else(|| {
+                if plan.waits_for_focus() {
+                    delivery.caret(&target.prepared)
+                } else {
+                    Caret::default()
+                }
+            });
+        let return_process = settings
             .return_sends
             .then(|| delivery.target_process(&target.prepared))
-            .flatten()
+            .flatten();
+        let armed = return_process
+            .filter(|_| {
+                delivery.return_support(&target.prepared) == ReturnSupport::OfferAndIntercept
+            })
             .map(|process| control.arm_return(process, delivery.initial_focus(&target.prepared)));
         let insertion = match delivery.paces(&target.prepared) {
             Some(input) if !matches!(plan, Plan::Complete(_)) => {
@@ -263,6 +272,7 @@ impl<D: TextDelivery> Session<D> {
             retried: None,
             stage: Stage::Typing(armed),
             delivered: None,
+            return_process,
         })
     }
 
@@ -275,7 +285,7 @@ impl<D: TextDelivery> Session<D> {
                 .type_due(now, &self.target, delivery, should_cancel(&self.control));
         match posted {
             Ok(Some((outcome, paced))) => {
-                self.posted(outcome);
+                self.posted(outcome, delivery);
                 Ok(paced)
             }
             Ok(None) => Ok(Paced::default()),
@@ -334,15 +344,28 @@ impl<D: TextDelivery> Session<D> {
         }
     }
 
-    fn posted(&mut self, outcome: DeliveryOutcome) {
+    fn posted(&mut self, outcome: DeliveryOutcome, delivery: &D) {
         if self.delivered.is_none()
             && outcome == DeliveryOutcome::Inserted
             && let Some(undo) = self.control.undo.get()
         {
             undo.inserted();
         }
-        if let Stage::Typing(Some(armed)) = &self.stage {
-            armed.resume();
+        if let Some(process) = self.return_process
+            && outcome == DeliveryOutcome::Inserted
+            && let Stage::Typing(armed) = &mut self.stage
+        {
+            // A terminal can show that its caret moves only after a post.
+            // Focus samples alone cannot establish that.
+            if delivery.return_support(&self.target.prepared) != ReturnSupport::OfferAndIntercept {
+                if let Some(armed) = armed {
+                    armed.hold_for_person();
+                }
+            } else if let Some(armed) = armed {
+                armed.resume();
+            } else {
+                *armed = Some(self.control.arm_return(process, TargetFocus::Ready));
+            }
         }
         self.retried = None;
         self.delivered = Some(Delivered {
@@ -425,7 +448,7 @@ impl<D: TextDelivery> Session<D> {
         );
         match posted {
             Ok((outcome, paced)) => {
-                self.posted(outcome);
+                self.posted(outcome, delivery);
                 return Ok(paced);
             }
             Err(error) if self.plan.keeps_queue(&error) => match next {
@@ -487,6 +510,7 @@ impl<D: TextDelivery> Session<D> {
         let closed = self.insertion.type_closing_space(&self.target, delivery);
         // Disarm first so the next Return reaches the app.
         let taken = self.disarm();
+        self.stage = Stage::Finished;
         let Some(delivered) = self.delivered else {
             return Ok(());
         };
@@ -527,8 +551,9 @@ impl<D: TextDelivery> Session<D> {
     }
 
     fn disarm(&mut self) -> Option<TakenReturn> {
-        match std::mem::replace(&mut self.stage, Stage::Finished) {
-            Stage::Typing(armed) => armed.and_then(ArmedReturn::finish),
+        self.return_process = None;
+        match &mut self.stage {
+            Stage::Typing(armed) => armed.take().and_then(ArmedReturn::finish),
             _ => None,
         }
     }
@@ -550,6 +575,9 @@ impl<D: TextDelivery> Session<D> {
     }
 
     fn finish_incomplete(mut self, result: Result<(), &DictationError>, delivery: &D) -> usize {
+        // Hearing has released the focus watch. Cleanup can still post words,
+        // but must neither take another key nor arm Return for the first time.
+        let taken = self.disarm();
         let queued = self.insertion.queued_segments();
         // Preserve the original error. Never submit a partial transcript.
         if result.is_err_and(|error| !matches!(error, DictationError::Cancelled))
@@ -561,10 +589,12 @@ impl<D: TextDelivery> Session<D> {
         }
         // Cancelling must not join the last word to the next one.
         let _ = self.insertion.type_closing_space(&self.target, delivery);
-        if let Some(taken) = self.disarm()
+        if let Some(taken) = taken
             && matches!(result, Err(DictationError::NoSpeech))
             && self.delivered.is_none()
-            && self.plan.waits_for_focus()
+            && queued == 0
+            && (self.plan.waits_for_focus()
+                || delivery.prepared_caret(&self.target.prepared).is_some())
         {
             self.press_return(taken, delivery);
         }
@@ -801,6 +831,8 @@ mod tests {
         return_refusal: std::sync::Mutex<Option<fn() -> DeliveryError>>,
         front: std::sync::Mutex<Option<Application>>,
         on_bind: Option<OnBind>,
+        prepared_caret: Option<Caret>,
+        return_support: std::sync::Mutex<ReturnSupport>,
         front_reads: std::sync::atomic::AtomicUsize,
         caret: std::sync::Mutex<Caret>,
         caret_reads: std::sync::atomic::AtomicUsize,
@@ -926,6 +958,10 @@ mod tests {
             prepared.application.as_ref()
         }
 
+        fn return_support(&self, _prepared: &PreparedField) -> ReturnSupport {
+            *self.return_support.lock().unwrap()
+        }
+
         fn initial_focus(&self, _prepared: &PreparedField) -> aria_platform::delivery::TargetFocus {
             if self.refusal.lock().unwrap().is_none()
                 && !self.selected.load(std::sync::atomic::Ordering::Relaxed)
@@ -960,6 +996,10 @@ mod tests {
             *self.caret.lock().unwrap()
         }
 
+        fn prepared_caret(&self, _prepared: &PreparedField) -> Option<Caret> {
+            self.prepared_caret
+        }
+
         fn follow_caret(&self, _prepared: &PreparedField) -> Result<Option<Caret>, DeliveryError> {
             if self.selected.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(DeliveryError::TextSelected);
@@ -981,6 +1021,8 @@ mod tests {
             return_refusal: std::sync::Mutex::new(None),
             front: std::sync::Mutex::new(None),
             on_bind: None,
+            prepared_caret: None,
+            return_support: std::sync::Mutex::new(ReturnSupport::OfferAndIntercept),
             front_reads: std::sync::atomic::AtomicUsize::new(0),
             caret: std::sync::Mutex::new(Caret::default()),
             caret_reads: std::sync::atomic::AtomicUsize::new(0),
@@ -1549,6 +1591,29 @@ mod tests {
             ]
         );
         assert!(control.return_dropped());
+    }
+
+    #[test]
+    fn failure_cleanup_lets_return_through_while_flushing_words() {
+        let log = CallLog::default();
+        let control = ExecutionControl::for_test();
+        let active = ActiveDictation::new(Arc::clone(&control));
+        let mut delivery = wandering(&log);
+        delivery.prepared_caret = Some(Caret::default());
+        delivery.on_bind = Some(Box::new(move |_| assert!(!active.take_return())));
+        let mut cursor = Cursor::new(delivery);
+        cursor
+            .dictation_started(
+                &settings(DeliveryMode::Streaming, OutputMode::Insert),
+                &control,
+            )
+            .unwrap();
+        cursor.delivery.set_pending(true);
+        cursor.segment(streamed("first")).unwrap();
+        assert_eq!(cursor.held(), Held::OnField);
+        cursor.dictation_finished(Err(&DictationError::DeliveryInterrupted));
+        assert_eq!(log.entries(), ["prepare:Insert", "deliver:first"]);
+        assert!(!control.return_dropped());
     }
 
     #[test]
@@ -2204,6 +2269,97 @@ mod tests {
 
         assert_eq!(log.entries(), ["prepare:Insert", "return"]);
         assert!(!control.return_dropped());
+    }
+
+    fn start_press(
+        delivery: Wandering,
+        mode: DeliveryMode,
+        output: OutputMode,
+    ) -> (Cursor<Wandering>, Arc<ExecutionControl>) {
+        let mut cursor = Cursor::new(delivery);
+        let control = ExecutionControl::for_test();
+        cursor
+            .dictation_started(&settings(mode, output), &control)
+            .unwrap();
+        (cursor, control)
+    }
+
+    #[test]
+    fn a_prepared_caret_allows_only_the_persons_return_without_speech() {
+        for mode in [DeliveryMode::Streaming, DeliveryMode::Complete] {
+            for output in [
+                OutputMode::Insert,
+                OutputMode::InsertOrCopy,
+                OutputMode::InsertAndSubmit,
+            ] {
+                let log = CallLog::default();
+                let mut delivery = wandering(&log);
+                delivery.prepared_caret = Some(Caret::default());
+                let (mut cursor, control) = start_press(delivery, mode, output);
+                assert!(control.take_return());
+                cursor.dictation_finished(Err(&DictationError::NoSpeech));
+                assert_eq!(&log.entries()[1..], ["return"], "{mode:?} {output:?}");
+                assert!(!control.return_dropped());
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_post_can_offer_return_without_taking_a_key() {
+        for mode in [DeliveryMode::Complete, DeliveryMode::Streaming] {
+            for moved in [false, true] {
+                let log = CallLog::default();
+                let delivery = wandering(&log);
+                *delivery.return_support.lock().unwrap() = ReturnSupport::OfferOnly;
+                let (mut cursor, control) = start_press(delivery, mode, OutputMode::Insert);
+                assert!(!control.take_return());
+                cursor.segment(streamed("go")).unwrap();
+                assert!(!control.take_return());
+                cursor.completed(Utterance::anonymous("go")).unwrap();
+                cursor.dictation_finished(Ok(()));
+                let offer = cursor.take_return_offer().unwrap();
+                assert_eq!(log.entries(), ["prepare:Insert", "deliver:go"]);
+                if moved {
+                    *cursor.delivery.return_refusal.lock().unwrap() =
+                        Some(|| DeliveryError::TargetChanged);
+                }
+                let result = offer.press(&aria_kit::cancel::CancelToken::new());
+                if moved {
+                    assert!(matches!(result, Err(DictationError::DeliveryTargetChanged)));
+                    assert_eq!(log.entries(), ["prepare:Insert", "deliver:go"]);
+                } else {
+                    result.unwrap();
+                    assert_eq!(log.entries(), ["prepare:Insert", "deliver:go", "return"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_only_surface_neither_takes_nor_offers_return() {
+        for moves in [false, true] {
+            let log = CallLog::default();
+            let delivery = wandering(&log);
+            *delivery.return_support.lock().unwrap() = ReturnSupport::Unavailable;
+            let (mut cursor, control) =
+                start_press(delivery, DeliveryMode::Streaming, OutputMode::Insert);
+            assert!(!control.take_return());
+            cursor.segment(streamed("go")).unwrap();
+            assert!(!control.take_return());
+            if moves {
+                *cursor.delivery.return_support.lock().unwrap() = ReturnSupport::OfferAndIntercept;
+            }
+            cursor.segment(streamed("now")).unwrap();
+            assert_eq!(control.take_return(), moves);
+            cursor.completed(Utterance::anonymous("go now")).unwrap();
+            cursor.dictation_finished(Ok(()));
+            assert_eq!(
+                &log.entries()[..3],
+                ["prepare:Insert", "deliver:go", "deliver: now"]
+            );
+            assert_eq!(log.entries().iter().any(|entry| entry == "return"), moves);
+            assert!(cursor.take_return_offer().is_none());
+        }
     }
 
     #[test]

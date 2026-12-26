@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use cidre::{arc, ax, cf};
 
 use super::super::{Caret, DeliveryError};
-use super::element;
+use super::element::{self, Confirmation, Selection};
 
 /// The whole read's budget. Past it, the text goes in without context.
-const READ_BUDGET: Duration = Duration::from_millis(100);
+pub(super) const READ_BUDGET: Duration = Duration::from_millis(100);
 /// UTF-16 units read before the caret: two characters, or one outside the BMP.
 const UNITS_BEFORE: cf::Index = 2;
 /// What web views report in place of an embedded object or image.
@@ -39,22 +39,6 @@ pub(super) enum ShownCaret {
     Unknown,
 }
 
-/// The caret of `process`'s focused field, with unknown surroundings when the
-/// field hides them, is secure, or answers too slowly.
-pub(super) fn read(process: u32) -> (Caret, Result<Focus, Refusal>) {
-    let deadline = Instant::now() + READ_BUDGET;
-    let focus = read_focus(process, deadline);
-    let caret = focus
-        .as_ref()
-        .map_err(|refusal| refusal.reason())
-        .and_then(|focus| context(focus, deadline))
-        .unwrap_or_else(|reason| {
-            tracing::debug!(reason, "caret context unknown");
-            Caret::default()
-        });
-    (caret, focus)
-}
-
 /// Refuses a focus that takes no text: a password field, a control, or
 /// anything in a web page or a list short of a text field.
 pub(super) fn read_focus(process: u32, deadline: Instant) -> Result<Focus, Refusal> {
@@ -70,28 +54,25 @@ pub(super) fn read_focus(process: u32, deadline: Instant) -> Result<Focus, Refus
         .ok_or(NoText("nothing has focus"))?;
     let role = element::role(&element, deadline).map_err(Unreadable)?;
     let subrole = element::subrole(&element, deadline).map_err(Unreadable)?;
-    let shown = match kind(&role, subrole.as_deref()) {
+    let text_field = match kind(&role, subrole.as_deref()) {
         Kind::Never => return Err(NoText("focus takes no text")),
-        Kind::Text => {
-            let classes = element::dom_classes(&element, deadline).map_err(Unreadable)?;
-            let selection = element::selection(&element, deadline).map_err(Unreadable)?;
-            shown_caret(
-                selection,
-                &classes,
-                || element::is_selection_settable(&element, deadline),
-                || element::is_selected_text_settable(&element, deadline),
-                || element::single_selection(&element, selection, deadline),
-            )
-        }
+        Kind::Text => true,
         Kind::Other => {
             if element::has_ancestor(&element, &application, takes_keys_only_in_text, deadline)
                 .map_err(Unreadable)?
             {
                 return Err(NoText("a page or a list takes keys only in a text field"));
             }
-            ShownCaret::Unknown
+            false
         }
     };
+    let shown = shown_caret(
+        element::shown_selection(&element, deadline).map_err(Unreadable)?,
+        text_field,
+        || element::dom_classes(&element, deadline),
+        || element::can_replace_selection(&element, &application, deadline),
+        |range| element::confirm_selection(&element, range, deadline),
+    )?;
     let focus = Focus {
         application,
         element,
@@ -115,10 +96,11 @@ impl Focus {
 
     // An element that lost focus still answers for itself.
     pub(super) fn check_focus(&self, deadline: Instant) -> Result<(), Refusal> {
-        let now =
-            element::focused_element(&self.application, deadline).map_err(Refusal::Unreadable)?;
+        let now = element::focus_of(&self.application, deadline)
+            .map_err(Refusal::Unreadable)?
+            .ok_or(Refusal::NoText("nothing has focus"))?;
         if !now.equal(&self.element) {
-            return Err(Refusal::Unreadable("focus moved during the read"));
+            return Err(Refusal::Changed("focus moved during the read"));
         }
         Ok(())
     }
@@ -142,21 +124,21 @@ pub(super) fn wake(process: u32) {
 pub(super) enum Refusal {
     /// Nothing that takes text has focus.
     NoText(&'static str),
-    /// The app didn't answer in time, or its answers disagreed.
+    Changed(&'static str),
     Unreadable(&'static str),
 }
 
 impl Refusal {
     pub(super) fn reason(self) -> &'static str {
         match self {
-            Self::NoText(reason) | Self::Unreadable(reason) => reason,
+            Self::NoText(reason) | Self::Changed(reason) | Self::Unreadable(reason) => reason,
         }
     }
 
     pub(super) fn into_error(self) -> DeliveryError {
         match self {
             Self::NoText(_) => DeliveryError::NoTextField,
-            Self::Unreadable(_) => DeliveryError::FocusUnreadable,
+            Self::Changed(_) | Self::Unreadable(_) => DeliveryError::FocusUnreadable,
         }
     }
 }
@@ -218,29 +200,36 @@ fn takes_keys_only_in_text(container: &str) -> bool {
 }
 
 fn shown_caret(
-    selection: cf::Range,
-    classes: &[String],
-    range_writable: impl FnOnce() -> Result<bool, &'static str>,
-    text_writable: impl FnOnce() -> Result<bool, &'static str>,
-    confirm: impl FnOnce() -> Option<bool>,
-) -> ShownCaret {
-    let hidden = classes.iter().any(|class| class == TERMINAL_INPUT_CLASS);
-    // A screen highlight and unfinished marked text can report the same range.
-    if selection.len > 0 && (hidden || range_writable() != Ok(true) || text_writable() != Ok(true))
-    {
-        return ShownCaret::Blocked;
+    selection: Selection,
+    text_field: bool,
+    classes: impl FnOnce() -> Result<Vec<String>, &'static str>,
+    can_replace: impl FnOnce() -> Result<bool, &'static str>,
+    confirm: impl FnOnce(cf::Range) -> Result<Confirmation, &'static str>,
+) -> Result<ShownCaret, Refusal> {
+    use Refusal::Unreadable;
+    let range = match selection {
+        Selection::Multiple => return Ok(ShownCaret::Blocked),
+        Selection::Absent if text_field => return Err(Unreadable("no selection")),
+        Selection::Absent => return Ok(ShownCaret::Unknown),
+        Selection::Single(range) => range,
+    };
+    let hidden = text_field
+        && classes()
+            .map_err(Unreadable)?
+            .iter()
+            .any(|class| class == TERMINAL_INPUT_CLASS);
+    if range.len > 0 && (!text_field || hidden || !can_replace().map_err(Unreadable)?) {
+        return Ok(ShownCaret::Blocked);
     }
-    if confirm() != Some(true) {
-        return ShownCaret::Blocked;
-    }
-    if hidden {
-        ShownCaret::Element
-    } else {
-        ShownCaret::Selection(selection)
+    match confirm(range).map_err(Unreadable)? {
+        Confirmation::Same if hidden => Ok(ShownCaret::Element),
+        Confirmation::Same => Ok(ShownCaret::Selection(range)),
+        Confirmation::Blocked | Confirmation::Conflicting => Ok(ShownCaret::Blocked),
+        Confirmation::Moved => Err(Refusal::Changed("caret moved during the read")),
     }
 }
 
-fn context(focus: &Focus, deadline: Instant) -> Result<Caret, &'static str> {
+pub(super) fn context(focus: &Focus, deadline: Instant) -> Result<Caret, &'static str> {
     let field = &focus.element;
     let selection = focus.selection().ok_or("no selection marks the caret")?;
     if shows_placeholder(field, deadline)? {
@@ -359,15 +348,89 @@ mod tests {
     fn a_web_terminal_exposes_a_position_only_without_a_selection() {
         let shown = |len| {
             shown_caret(
-                cf::Range { loc: 6, len },
-                &["xterm-helper-textarea".into()],
+                Selection::Single(cf::Range { loc: 6, len }),
+                true,
+                || Ok(vec!["xterm-helper-textarea".into()]),
                 || Ok(true),
-                || Ok(true),
-                || Some(true),
+                |_| Ok(Confirmation::Same),
             )
         };
-        assert_eq!(shown(0), ShownCaret::Element);
-        assert_eq!(shown(3), ShownCaret::Blocked);
+        assert_eq!(shown(0), Ok(ShownCaret::Element));
+        assert_eq!(shown(3), Ok(ShownCaret::Blocked));
+    }
+
+    #[test]
+    fn multiple_selections_block_even_in_a_document_that_can_hide_its_caret() {
+        let shown = |selection, text_field| {
+            shown_caret(
+                selection,
+                text_field,
+                || Err("no DOM"),
+                || Err("not a text field"),
+                |_| Err("no single range"),
+            )
+        };
+        for text_field in [true, false] {
+            assert_eq!(
+                shown(Selection::Multiple, text_field),
+                Ok(ShownCaret::Blocked)
+            );
+        }
+        assert_eq!(shown(Selection::Absent, false), Ok(ShownCaret::Unknown));
+        assert!(matches!(
+            shown(Selection::Absent, true),
+            Err(Refusal::Unreadable(_))
+        ));
+        let chosen = Selection::Single(cf::Range { loc: 4, len: 2 });
+        assert_eq!(shown(chosen, false), Ok(ShownCaret::Blocked));
+    }
+
+    #[test]
+    fn failed_confirmation_is_not_a_selection() {
+        use super::super::{Anchoring, Post};
+
+        let caret = cf::Range { loc: 4, len: 0 };
+        for (confirmation, refusal) in [
+            (
+                Err("read budget spent"),
+                Refusal::Unreadable("read budget spent"),
+            ),
+            (
+                Ok(Confirmation::Moved),
+                Refusal::Changed("caret moved during the read"),
+            ),
+        ] {
+            let read = || {
+                shown_caret(
+                    Selection::Single(caret),
+                    true,
+                    || Ok(Vec::new()),
+                    || Ok(true),
+                    |_| confirmation,
+                )
+                .map(|shown| Focus {
+                    application: ax::UiElement::with_app_pid(1),
+                    element: ax::UiElement::with_app_pid(1),
+                    shown,
+                })
+            };
+            assert_eq!(read().err(), Some(refusal));
+            let mut press = Anchoring::Pending;
+            for _ in 0..2 {
+                assert!(matches!(
+                    press.look(read(), Post::Segment, Instant::now()),
+                    Err(DeliveryError::FocusUnreadable)
+                ));
+                press.start(
+                    Ok(Focus {
+                        application: ax::UiElement::with_app_pid(1),
+                        element: ax::UiElement::with_app_pid(1),
+                        shown: ShownCaret::Selection(caret),
+                    }),
+                    &Default::default(),
+                );
+            }
+        }
     }
 
     #[test]
@@ -379,7 +442,20 @@ mod tests {
         let focus = |first, next| Focus {
             application: ax::UiElement::with_app_pid(1),
             element: ax::UiElement::with_app_pid(1),
-            shown: shown_caret(first, &[], || Ok(true), || Ok(true), || Some(first == next)),
+            shown: shown_caret(
+                Selection::Single(first),
+                true,
+                || Ok(Vec::new()),
+                || Ok(true),
+                |range| {
+                    Ok(if range == next {
+                        Confirmation::Same
+                    } else {
+                        Confirmation::Blocked
+                    })
+                },
+            )
+            .unwrap(),
         };
         let field = Default::default();
         let mut press = Anchoring::Pending;
@@ -403,28 +479,40 @@ mod tests {
     fn only_a_stable_writable_selection_can_be_chosen_for_replacement() {
         use super::super::{Anchoring, Post};
 
-        let selection = cf::Range { loc: 6, len: 3 };
+        let selection = Selection::Single(cf::Range { loc: 6, len: 3 });
         let focus = |shown| Focus {
             application: ax::UiElement::with_app_pid(1),
             element: ax::UiElement::with_app_pid(1),
             shown,
         };
-        let yes = Ok(true);
-        let unknown = Err("no answer");
-        let editable = shown_caret(selection, &[], || yes, || yes, || Some(true));
-        for (range, text, stable) in [
-            (Ok(false), yes, Some(true)),
-            (unknown, yes, Some(true)),
-            (yes, Ok(false), Some(true)),
-            (yes, unknown, Some(true)),
-            (yes, yes, Some(false)),
-            (yes, yes, None),
+        let read = |selection, writable, confirmation| {
+            shown_caret(
+                selection,
+                true,
+                || Ok(Vec::new()),
+                || writable,
+                |_| confirmation,
+            )
+        };
+        let stable = Ok(Confirmation::Same);
+        let editable = read(selection, Ok(true), stable).unwrap();
+        for blocked in [
+            read(Selection::Multiple, Ok(true), stable),
+            read(selection, Ok(false), stable),
+            read(selection, Ok(true), Ok(Confirmation::Blocked)),
+            read(selection, Ok(true), Ok(Confirmation::Conflicting)),
         ] {
-            let uncertain = shown_caret(selection, &[], || range, || text, || stable);
-            for (first, last) in [(editable, uncertain), (uncertain, editable)] {
+            assert_eq!(blocked, Ok(ShownCaret::Blocked));
+            let blocked = blocked.unwrap();
+            for (first, last) in [(editable, blocked), (blocked, editable)] {
                 let mut press = Anchoring::Pending;
                 press.start(Ok(focus(first)), &Default::default());
-                for post in [Post::Segment, Post::ClosingSpace, Post::Return] {
+                for post in [
+                    Post::Segment,
+                    Post::ClosingSpace,
+                    Post::Return,
+                    Post::Replay,
+                ] {
                     assert!(matches!(
                         press.look(Ok(focus(last)), post, Instant::now()),
                         Err(DeliveryError::TextSelected)
@@ -435,6 +523,12 @@ mod tests {
                     Err(DeliveryError::TextSelected)
                 ));
             }
+        }
+        for failed in [
+            read(selection, Err("no answer"), stable),
+            read(selection, Ok(true), Err("no answer")),
+        ] {
+            assert_eq!(failed, Err(Refusal::Unreadable("no answer")));
         }
     }
 
