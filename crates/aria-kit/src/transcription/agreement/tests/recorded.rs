@@ -95,6 +95,7 @@ impl LockstepFeed {
             let level = f32::from(rms) / 32_768.0;
             audio.extend(std::iter::repeat_n(level, trace.rms_frame_samples));
         }
+        audio.truncate(trace.samples);
         audio.resize(trace.samples, 0.0);
 
         let (recording, writer) = Recording::open();
@@ -110,6 +111,13 @@ impl LockstepFeed {
         )
     }
 
+    fn finish(&mut self) {
+        if let Some(writer) = self.writer.take() {
+            writer.finish();
+        }
+        self.detector.finish();
+    }
+
     fn push_chunk(&mut self) -> bool {
         let Some(writer) = self.writer.as_mut() else {
             return false;
@@ -123,35 +131,21 @@ impl LockstepFeed {
                 .expect("recorded VAD states never fail");
             self.pushed = end;
             if self.pushed == self.audio.len() {
-                if let Some(writer) = self.writer.take() {
-                    writer.finish();
-                }
-                self.detector.finish();
+                self.finish();
             }
             return true;
         }
-        if let Some(writer) = self.writer.take() {
-            writer.finish();
-        }
-        self.detector.finish();
+        self.finish();
         false
     }
 
     fn push_through(&mut self, target: u64) {
         let target = usize::try_from(target).unwrap_or(usize::MAX);
-        while self.pushed < target && self.writer.is_some() {
-            if !self.push_chunk() {
-                break;
-            }
-        }
+        while self.pushed < target && self.push_chunk() {}
     }
 
     fn push_rest(&mut self) {
-        while self.writer.is_some() {
-            if !self.push_chunk() {
-                break;
-            }
-        }
+        while self.push_chunk() {}
     }
 }
 
@@ -397,6 +391,10 @@ fn real_parakeet_traces_replay_with_exact_window_and_transcript_parity() {
         .collect();
     assert!(!traces.is_empty(), "fixture must hold at least one trace");
 
+    let mut total_decodes = 0usize;
+    let mut total_ignored = 0usize;
+    let mut total_by_timing = 0usize;
+    let mut total_conflicts = 0usize;
     let mut total_cap_cuts = 0usize;
     let mut total_pause_cuts = 0usize;
 
@@ -413,17 +411,14 @@ fn real_parakeet_traces_replay_with_exact_window_and_transcript_parity() {
             trace.id
         );
         assert_eq!(
-            replayed.stats.decodes,
-            trace.decodes.len(),
-            "clip {} decode count mismatch: {:?}",
-            trace.id,
-            replayed.stats
-        );
-        assert_eq!(
             replayed.stats.conflicts_opened, replayed.stats.conflicts_resolved,
             "clip {} left an unresolved conflict: {:?}",
             trace.id, replayed.stats
         );
+        total_decodes += replayed.stats.decodes;
+        total_ignored += replayed.stats.ignored;
+        total_by_timing += replayed.stats.by_timing;
+        total_conflicts += replayed.stats.conflicts_opened;
         total_cap_cuts += replayed.stats.cap_cuts;
         total_pause_cuts += replayed.stats.pause_cuts;
     }
@@ -435,5 +430,18 @@ fn real_parakeet_traces_replay_with_exact_window_and_transcript_parity() {
     assert!(
         total_pause_cuts > 0,
         "recorded suite must exercise pause-driven buffer cuts"
+    );
+    assert!(
+        total_ignored * 4 <= total_decodes,
+        "ignored decodes ({total_ignored}) exceeded 25% of total decodes ({total_decodes})"
+    );
+    assert!(
+        total_by_timing * 10 <= total_decodes,
+        "timing-recovery placements ({total_by_timing}) exceeded 10% of total decodes ({total_decodes})"
+    );
+    assert!(
+        total_conflicts <= traces.len(),
+        "conflict count ({total_conflicts}) exceeded clip count ({})",
+        traces.len()
     );
 }

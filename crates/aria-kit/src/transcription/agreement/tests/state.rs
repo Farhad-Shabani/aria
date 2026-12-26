@@ -949,4 +949,62 @@ fn agreement_stats_track_decode_transitions() {
     let stats = state.stats();
     assert_eq!(stats.conflicts_opened, 1, "{stats:?}");
     assert_eq!(stats.conflicts_resolved, 1, "{stats:?}");
+
+    // 4. Timing-recovery placement when a later decode rewrites the delivered prefix.
+    let (mut recording, pace) = paced(vec![vec![8_192; 6_400]; 3]);
+    let mut state = AgreementState::new(Cadence::from_millis(400, 5_000), WindowOpening::Anywhere);
+    let mut calls = 0usize;
+    let (_, result) = try_run_within(
+        Horizon::Unbounded,
+        &mut state,
+        &mut recording,
+        Some(&pace),
+        |_| {
+            calls += 1;
+            match calls {
+                1 | 2 => Hypothesis::with_words(
+                    "alpha beta gamma",
+                    vec![
+                        TimedWord {
+                            start: 0.0,
+                            end: 0.1,
+                        },
+                        TimedWord {
+                            start: 0.1,
+                            end: 0.2,
+                        },
+                        TimedWord {
+                            start: 0.2,
+                            end: 0.3,
+                        },
+                    ],
+                ),
+                _ => Hypothesis::with_words(
+                    "delta epsilon zeta eta",
+                    vec![
+                        TimedWord {
+                            start: 0.0,
+                            end: 0.1,
+                        },
+                        TimedWord {
+                            start: 0.1,
+                            end: 0.2,
+                        },
+                        TimedWord {
+                            start: 0.2,
+                            end: 0.3,
+                        },
+                        TimedWord {
+                            start: 0.4,
+                            end: 0.6,
+                        },
+                    ],
+                ),
+            }
+        },
+        |_| {},
+    );
+    result.unwrap();
+    let stats = state.stats();
+    assert!(stats.by_timing >= 1, "{stats:?}");
 }

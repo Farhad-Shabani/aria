@@ -835,6 +835,10 @@ impl AgreementState {
         let pause_end = match pause {
             BufferPause::None => None,
             BufferPause::Unbroken => {
+                #[cfg(test)]
+                if !decoded.words().is_empty() {
+                    self.stats.ignored += 1;
+                }
                 tracing::debug!("buffer holds only the pause; decode ignored");
                 return Ok(Decoded::default());
             }
@@ -845,12 +849,26 @@ impl AgreementState {
                 from: window.from,
                 pause_end,
             };
+            #[cfg(test)]
+            let raw_non_empty = !decoded.words().is_empty();
+            #[cfg(test)]
+            let had_conflict = self.buffer.agreement.conflict().is_some();
             match self
                 .buffer
                 .agreement
                 .split_lookback(decoded, lookback, closing)
             {
-                Ok(decoded) => decoded,
+                Ok(decoded) => {
+                    #[cfg(test)]
+                    if raw_non_empty
+                        && decoded.words().is_empty()
+                        && !had_conflict
+                        && self.buffer.agreement.conflict().is_some()
+                    {
+                        self.stats.ignored += 1;
+                    }
+                    decoded
+                }
                 Err(UntimedLookback) => {
                     // This buffer may end before another stride can recover the words.
                     tracing::debug!("lookback decode has an untimed word; buffers decode alone");
@@ -866,6 +884,10 @@ impl AgreementState {
             decoded
         };
         if crammed(decoded.words()) {
+            #[cfg(test)]
+            {
+                self.stats.ignored += 1;
+            }
             tracing::debug!(words = decoded.words().len(), "decode invented words");
             return Ok(Decoded::default());
         }
@@ -1383,7 +1405,15 @@ impl AgreementState {
         };
         let combined = if self.buffer.last_window != Some(window) && cut < end {
             let words = self.decode_window(recording, window, cancel, decode)?.words;
-            let words = if crammed(&words) { Vec::new() } else { words };
+            let words = if crammed(&words) {
+                #[cfg(test)]
+                {
+                    self.stats.ignored += 1;
+                }
+                Vec::new()
+            } else {
+                words
+            };
             let reheard = strip_delivered_overlap(&self.buffer.agreement.delivered, words);
             splice_reheard(reheard, after_words)
         } else {
