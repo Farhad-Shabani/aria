@@ -827,3 +827,126 @@ fn only_the_first_word_can_end_inside_the_models_timing_margin() {
         assert_eq!(hypothesis.words()[provisional].start, 0.25);
     }
 }
+
+#[test]
+fn agreement_stats_track_decode_transitions() {
+    // 1. Pause cut on silence after confirmed speech.
+    let mut batches = vec![loud_batch(); 3];
+    batches.extend(vec![quiet_batch(); 6]);
+    let (mut recording, pace) = paced(batches);
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
+    let mut calls = 0usize;
+    let (_, result) = try_run_within(
+        Horizon::Unbounded,
+        &mut state,
+        &mut recording,
+        Some(&pace),
+        |_| {
+            calls += 1;
+            Hypothesis::with_words(
+                "hello world",
+                vec![
+                    TimedWord {
+                        start: 0.0,
+                        end: 0.1,
+                    },
+                    TimedWord {
+                        start: 0.1,
+                        end: 0.2,
+                    },
+                ],
+            )
+        },
+        |_| {},
+    );
+    result.unwrap();
+    let stats = state.stats();
+    assert_eq!(stats.decodes, calls);
+    assert!(stats.pause_cuts >= 1, "{stats:?}");
+    assert_eq!(stats.cap_cuts, 0, "{stats:?}");
+
+    // 2. Cap cut and ignored dropped decode on continuous speech.
+    let (mut recording, pace) = paced(vec![loud_batch(); 5]);
+    let mut state = AgreementState::new(cadence(300), WindowOpening::Anywhere);
+    let mut calls = 0usize;
+    let (_, result) = try_run_within(
+        Horizon::Unbounded,
+        &mut state,
+        &mut recording,
+        Some(&pace),
+        |_| {
+            calls += 1;
+            match calls {
+                2 => Hypothesis::new("one"),
+                _ => Hypothesis::new("one two three four"),
+            }
+        },
+        |_| {},
+    );
+    result.unwrap();
+    let stats = state.stats();
+    assert!(stats.ignored >= 1, "{stats:?}");
+    assert!(stats.cap_cuts >= 1, "{stats:?}");
+
+    // 3. Conflict opened and resolved on a disputed word.
+    let (mut recording, pace) = paced(vec![vec![8_192; 6_400]; 5]);
+    let mut state = AgreementState::new(Cadence::from_millis(400, 5_000), WindowOpening::Anywhere);
+    let mut calls = 0usize;
+    let (_, result) = try_run_within(
+        Horizon::Unbounded,
+        &mut state,
+        &mut recording,
+        Some(&pace),
+        |_| {
+            calls += 1;
+            let code = TimedWord {
+                start: 0.0,
+                end: 0.2,
+            };
+            let four = TimedWord {
+                start: 0.2,
+                end: 0.4,
+            };
+            match calls {
+                1 | 2 => Hypothesis::with_words("code four", vec![code, four]),
+                3 => Hypothesis::with_words(
+                    "code four five",
+                    vec![
+                        code,
+                        four,
+                        TimedWord {
+                            start: 0.4,
+                            end: 0.8,
+                        },
+                    ],
+                ),
+                4 => Hypothesis::with_words(
+                    "code 49%",
+                    vec![
+                        code,
+                        TimedWord {
+                            start: 0.2,
+                            end: 1.0,
+                        },
+                    ],
+                ),
+                _ => Hypothesis::with_words(
+                    "code four five",
+                    vec![
+                        code,
+                        four,
+                        TimedWord {
+                            start: 0.4,
+                            end: 1.0,
+                        },
+                    ],
+                ),
+            }
+        },
+        |_| {},
+    );
+    result.unwrap();
+    let stats = state.stats();
+    assert_eq!(stats.conflicts_opened, 1, "{stats:?}");
+    assert_eq!(stats.conflicts_resolved, 1, "{stats:?}");
+}

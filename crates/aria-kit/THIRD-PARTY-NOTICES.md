@@ -304,3 +304,19 @@ SOFTWARE.
 Apache License 2.0 (`LICENSE-APACHE` in this crate).
 
 Source: <https://github.com/livekit/livekit-wakeword>
+
+## Parakeet agreement replay traces
+
+`src/transcription/agreement/tests/fixtures/parakeet_traces.jsonl` stores
+per-frame RMS contours, VAD state sequences, and Parakeet text hypotheses (no
+audio) recorded from public CC BY 4.0 recordings:
+
+- `codes`, `deploy`, and `server` from
+  [Streaming Dictation ASR](https://huggingface.co/datasets/hey-lemon/streaming-dictation-asr/tree/1aa347ee84acd5f8c83e8d0e23532c2e170062b6/data)
+  by Harras Mansoor, Muhammad Wisal, Hassan Bhatti and Masood Shakir (2026),
+  under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- `5142-33396-0001`, `2300-131720-noisy2db-45s`, and `121-121726-pause-40s`
+  from [LibriSpeech `test-clean`](https://www.openslr.org/12) by Vassil
+  Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur (2015), under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- `repeat` is recorded from Aria's own dictation fixture.

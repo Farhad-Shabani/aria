@@ -13,6 +13,7 @@ pub mod model;
 pub mod results;
 pub mod run;
 pub(crate) mod score;
+pub mod trace;
 
 pub(crate) fn create_run_directory(path: &Path) -> Result<(), PrivateDirectoryError> {
     if let Some(parent) = path.parent() {

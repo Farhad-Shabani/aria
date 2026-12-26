@@ -518,3 +518,6 @@ mod trimming;
 /// these hunt what no script anticipates — duplication, reordering,
 /// unbounded loss — across many trim and corruption patterns.
 mod simulated;
+
+#[cfg(all(feature = "silero", not(target_family = "wasm")))]
+mod recorded;

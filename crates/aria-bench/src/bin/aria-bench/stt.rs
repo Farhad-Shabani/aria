@@ -10,11 +10,14 @@ use aria_bench::speech::matrix::{Depths, Matrix, Shared};
 use aria_bench::speech::model::{self, ModelError};
 use aria_bench::speech::results::Results;
 use aria_bench::speech::run::{self, Event, JobOutcome, Rescored, RunDir, RunError, Summary};
+use aria_bench::speech::trace::{self, TraceError};
 use aria_bench_driver::{Delivery, DepthKind};
 use aria_kit::primitives::user_home;
 use aria_settings::config::{backend, model_folder};
+use aria_stt::parakeet::Device as ParakeetDevice;
 use aria_testkit::artifact::Provenance;
 use aria_testkit::stats::Decision;
+use aria_voice::stt::Language;
 use clap::{Args, Subcommand, ValueEnum};
 
 use crate::cli::{
@@ -44,6 +47,8 @@ pub(crate) enum Command {
     /// Fetch the models that runs name with `--model`.
     #[command(subcommand)]
     Model(ModelCommand),
+    /// Record per-stride ASR hypotheses and VAD contours for offline replay tests.
+    Trace(TraceCli),
 }
 
 #[derive(Subcommand)]
@@ -256,6 +261,29 @@ pub(crate) struct CheckCli {
     update: bool,
 }
 
+#[derive(Args)]
+pub(crate) struct TraceCli {
+    /// WAV files to trace, in output order.
+    #[arg(long = "wav", required = true)]
+    wavs: Vec<String>,
+
+    /// Parakeet model folder. Defaults to build/models/parakeet.
+    #[arg(long)]
+    model: Option<String>,
+
+    /// Where Parakeet runs. Defaults to cpu for deterministic traces.
+    #[arg(long, value_enum, default_value_t = DeviceArg::Cpu)]
+    device: DeviceArg,
+
+    /// Language code passed to Parakeet.
+    #[arg(long, default_value = "en")]
+    language: String,
+
+    /// Write JSONL output to this file instead of stdout.
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum DepthArg {
     Model,
@@ -290,6 +318,7 @@ pub(crate) fn run(command: &Command) -> ExitCode {
         Command::Check(cli) => check(cli).into(),
         Command::Corpus(CorpusCommand::Build(cli)) => build_corpus(cli).into(),
         Command::Model(ModelCommand::Fetch { backend }) => fetch_model(*backend).into(),
+        Command::Trace(cli) => trace_clips(cli).into(),
     };
     let exit = ended.result.unwrap_or_else(|failure| {
         crate::print_error(&failure.error);
@@ -366,6 +395,84 @@ fn fetch_model(backend: ModelArg) -> Result<Exit, Failure> {
         error => failed(error),
     })?;
     println!("{}", folder.display());
+    Ok(Exit::Clean)
+}
+
+fn trace_clips(cli: &TraceCli) -> Result<Exit, Failure> {
+    let root = workspace_root().map_err(usage)?;
+    let model = match &cli.model {
+        Some(path) => absolute(path).map_err(usage)?,
+        None => root.join(MODELS).join(model_folder::PARAKEET),
+    };
+    let device = match cli.device {
+        DeviceArg::Cpu => ParakeetDevice::Cpu,
+        DeviceArg::Gpu => ParakeetDevice::Gpu,
+        DeviceArg::Auto => {
+            if ParakeetDevice::Gpu.is_supported() {
+                ParakeetDevice::Gpu
+            } else {
+                ParakeetDevice::Cpu
+            }
+        }
+    };
+    let language: Language = cli
+        .language
+        .parse()
+        .map_err(|_| usage(anyhow::anyhow!("invalid language {}", cli.language)))?;
+    let interrupt = arm_interrupt()?;
+    let cancel = interrupt.token();
+    let wavs: Vec<PathBuf> = cli
+        .wavs
+        .iter()
+        .map(|path| absolute(path))
+        .collect::<anyhow::Result<_>>()
+        .map_err(usage)?;
+    let parakeet =
+        std::sync::Arc::new(trace::load_parakeet(&model, device, &cancel).map_err(failed)?);
+    let stream = trace::default_stream();
+
+    let mut lines = String::new();
+    for wav in &wavs {
+        let id = wav
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .ok_or_else(|| usage(anyhow::anyhow!("{} has no UTF-8 file stem", wav.display())))?
+            .to_owned();
+        let traced = trace::trace_wav(
+            id,
+            wav,
+            std::sync::Arc::clone(&parakeet),
+            stream,
+            &language,
+            &cancel,
+        )
+        .map_err(|error| match error {
+            TraceError::Audio { .. } => usage(error),
+            error => failed(error),
+        })?;
+        let line = serde_json::to_string(&traced)
+            .context("serializing trace JSONL")
+            .map_err(failed)?;
+        lines.push_str(&line);
+        lines.push('\n');
+    }
+
+    if let Some(out) = &cli.out {
+        if let Some(parent) = out.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))
+                .map_err(failed)?;
+        }
+        std::fs::write(out, &lines)
+            .with_context(|| format!("writing {}", out.display()))
+            .map_err(failed)?;
+        eprintln!("wrote {} trace(s) to {}", cli.wavs.len(), out.display());
+    } else {
+        print!("{lines}");
+    }
     Ok(Exit::Clean)
 }
 

@@ -145,6 +145,20 @@ pub struct AgreementState {
     /// Sustained speech peak seen across this stream, so adaptive thresholds
     /// help quiet speakers without amplifying long pauses after normal speech.
     press_peak: f32,
+    #[cfg(test)]
+    stats: AgreementStats,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AgreementStats {
+    pub(super) decodes: usize,
+    pub(super) ignored: usize,
+    pub(super) by_timing: usize,
+    pub(super) conflicts_opened: usize,
+    pub(super) conflicts_resolved: usize,
+    pub(super) cap_cuts: usize,
+    pub(super) pause_cuts: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -314,7 +328,14 @@ impl AgreementState {
             first_dispute: None,
             untimed: false,
             press_peak: 0.0,
+            #[cfg(test)]
+            stats: AgreementStats::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn stats(&self) -> AgreementStats {
+        self.stats
     }
 
     pub(super) fn continue_after_conflicts(&mut self) {
@@ -599,6 +620,10 @@ impl AgreementState {
             self.opening.first_word_tolerance(),
             decode,
         )?;
+        #[cfg(test)]
+        {
+            self.stats.decodes += 1;
+        }
         check_cancelled(cancel)?;
         if hypothesis.words().is_empty() && !hypothesis.as_str().is_empty() {
             self.untimed = true;
@@ -659,6 +684,8 @@ impl AgreementState {
             silence,
         };
         let first_decode = self.buffer.last_window.is_none();
+        #[cfg(test)]
+        let had_conflict = self.buffer.agreement.conflict().is_some();
         let (heard, decode_ms) =
             timed(|| self.decode_buffer(recording, window, pause, closing, cancel, decode));
         let heard = heard?;
@@ -691,6 +718,21 @@ impl AgreementState {
                         .flatten();
                     skipped
                 });
+        #[cfg(test)]
+        {
+            let has_conflict = self.buffer.agreement.conflict().is_some();
+            if !had_conflict && has_conflict {
+                self.stats.conflicts_opened += 1;
+            } else if had_conflict && !has_conflict {
+                self.stats.conflicts_resolved += 1;
+            }
+            if standing == Standing::Ignored && heard_count > 0 {
+                self.stats.ignored += 1;
+            }
+            if self.buffer.agreement.last_by_timing {
+                self.stats.by_timing += 1;
+            }
+        }
         if heard_count == 0 && !untimed {
             skipped = skipped_past(
                 &loudness,
@@ -715,6 +757,10 @@ impl AgreementState {
                 .map_or(conflict.start, |first| first.start.min(conflict.start));
             if cut <= self.buffer.start() {
                 return self.close_disputed_buffer(ordinals, None);
+            }
+            #[cfg(test)]
+            {
+                self.stats.cap_cuts += 1;
             }
             let lookback = self.lookback_before(cut, recording, &loudness);
             let agreement = self
@@ -907,6 +953,10 @@ impl AgreementState {
                 .or_else(|| loudness.trailing_pause()),
         };
         if let Some(pause) = pause {
+            #[cfg(test)]
+            {
+                self.stats.pause_cuts += 1;
+            }
             let cut = self.buffer.start() + pause.at as u64;
             let lookback = self.lookback_before(cut, recording, loudness);
             let agreement = self
@@ -971,6 +1021,10 @@ impl AgreementState {
         opened_in: BufferPause,
         first_decode: bool,
     ) -> Option<TranscriptSegment> {
+        #[cfg(test)]
+        {
+            self.stats.cap_cuts += 1;
+        }
         let skipped = self
             .skipped_speech(loudness)
             .filter(|&at| at.saturating_sub(CUT_OVERLAP_SAMPLES) > self.buffer.start());
@@ -1409,6 +1463,8 @@ struct Agreement {
     dropped: Option<Vec<Word>>,
     /// What the last decode made of the words waiting.
     waiting_words: WaitingWords,
+    #[cfg(test)]
+    last_by_timing: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1830,6 +1886,10 @@ impl Agreement {
         said_again: &mut usize,
         find_skipped: impl FnOnce(Option<u64>, &[Word]) -> Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
+        #[cfg(test)]
+        {
+            self.last_by_timing = false;
+        }
         let Some(Prepared {
             decoded: mut current,
             restored,
@@ -1917,6 +1977,10 @@ impl Agreement {
             }
             Placement::ByTiming(_) => {
                 self.timing_recovery = true;
+                #[cfg(test)]
+                {
+                    self.last_by_timing = true;
+                }
                 false
             }
         };
