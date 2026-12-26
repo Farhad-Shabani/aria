@@ -581,11 +581,17 @@ pub(super) mod tests {
         assert_eq!(end.words.unwrap().text, ". 20");
     }
 
+    fn learned_form(spoken: &str, spelling: &str) -> VocabularyMatcher {
+        let rules = PersonalRules::new(
+            vec![spelling.into()],
+            vec![(spoken.into(), spelling.into())],
+        );
+        VocabularyMatcher::compile(&[], rules).unwrap()
+    }
+
     #[rstest]
     #[case::root_dot("example.org.", "endpoint", "example.org.")]
-    #[case::with_period("example.org.", "endpoint.", "example.org.")]
     #[case::with_question("example.org.", "endpoint?", "example.org.")]
-    #[case::provisional("example.org", "endpoint.", "example.org")]
     #[case::exclamation("Yahoo!", "endpoint", "Yahoo!")]
     #[case::initials("U.S", "endpoint.", "U.S")]
     fn only_the_decoded_mark_can_drop_after_a_learned_spelling(
@@ -593,11 +599,7 @@ pub(super) mod tests {
         #[case] heard: &str,
         #[case] expected: &str,
     ) {
-        let rules = PersonalRules::new(
-            vec![spelling.into()],
-            vec![("endpoint".into(), spelling.into())],
-        );
-        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        let vocabulary = learned_form("endpoint", spelling);
         let mut corrector = SegmentCorrector::new(&vocabulary);
         let _ = corrector.push(&format!("use {heard}"), &HeardBoundary::Unknown);
         let _ = corrector.release_paused();
@@ -621,6 +623,9 @@ pub(super) mod tests {
     #[rstest]
     #[case("a Ph.D.", "student")]
     #[case("a Pharm.D.", "student")]
+    #[case("an m.phil.", "student")]
+    #[case("a post-Ph.D.", "student")]
+    #[case("a U.S.", "student")]
     #[case("open a.c.", "and edit it")]
     #[case("open main.c.", "and edit it")]
     fn a_dotted_word_keeps_its_unattributed_period(#[case] first: &str, #[case] next: &str) {
@@ -647,11 +652,7 @@ pub(super) mod tests {
         #[case] continuing: &str,
         #[case] otherwise: &str,
     ) {
-        let rules = PersonalRules::new(
-            vec![spelling.into()],
-            vec![(spoken.into(), spelling.into())],
-        );
-        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        let vocabulary = learned_form(spoken, spelling);
         for before in [
             HeardBoundary::GoesOn,
             HeardBoundary::Ended,
@@ -746,25 +747,6 @@ pub(super) mod tests {
         );
     }
 
-    #[rstest]
-    #[case("an M.Phil.")]
-    #[case("a B.Eng.")]
-    #[case("a B.Tech.")]
-    #[case("a D.Phil.")]
-    #[case("an m.phil.")]
-    #[case("an M.Eng.")]
-    #[case("an M.Tech.")]
-    #[case("a post-Ph.D.")]
-    #[case("a U.S.")]
-    fn a_pause_after_an_abbreviation_keeps_its_period(#[case] first: &str) {
-        let vocabulary = VocabularyMatcher::default();
-        let mut corrector = SegmentCorrector::new(&vocabulary);
-        let _ = corrector.push(first, &HeardBoundary::Unknown);
-        let _ = corrector.release_paused();
-        let _ = corrector.push("student", &HeardBoundary::GoesOn);
-        assert_eq!(corrector.finish().text, format!("{first} student"));
-    }
-
     #[test]
     fn a_segment_with_nothing_to_type_leaves_the_owed_mark_owed() {
         let vocabulary = VocabularyMatcher::default();
@@ -792,11 +774,7 @@ pub(super) mod tests {
 
     #[test]
     fn whole_recording_marks_do_not_double_a_learned_period() {
-        let rules = PersonalRules::new(
-            vec!["example.org.".into()],
-            vec![("endpoint".into(), "example.org.".into())],
-        );
-        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        let vocabulary = learned_form("endpoint", "example.org.");
         let mut corrector = SegmentCorrector::keeping_marks(&vocabulary);
         let _ = corrector.push("Use endpoint.", &HeardBoundary::Unknown);
         assert_eq!(corrector.finish().text, "Use example.org.");

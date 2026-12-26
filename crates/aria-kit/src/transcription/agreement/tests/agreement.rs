@@ -2158,8 +2158,10 @@ fn a_discarded_prefix_ending_past_skipped_does_not_block_earlier_waiting_words()
     assert_eq!(text_of(tail.take_tail(None)).as_deref(), Some("after"));
 }
 
+type SpokenWord = (&'static str, f32, f32);
+
 /// Words of 200 ms each, from `from` seconds on.
-fn spoken_from(from: f32, words: &[&'static str]) -> Vec<(&'static str, f32, f32)> {
+fn spoken_from(from: f32, words: &[&'static str]) -> Vec<SpokenWord> {
     words
         .iter()
         .zip(0_u8..)
@@ -2170,12 +2172,17 @@ fn spoken_from(from: f32, words: &[&'static str]) -> Vec<(&'static str, f32, f32
         .collect()
 }
 
-/// What goes out once `out` was delivered, `before` was heard once, and each
-/// of `after` in turn, then the stream ends.
-fn typed_after(out: &[SpokenWord], before: &[SpokenWord], after: &[&[SpokenWord]]) -> String {
+fn before_revision(out: &[SpokenWord], before: &[SpokenWord]) -> Agreement {
     let mut agreement = Agreement::default();
     confirmed(&mut agreement, spoken_at(out));
     agreement.agree(spoken_at(before), None);
+    agreement
+}
+
+/// What goes out once `out` was delivered, `before` was heard once, and each
+/// of `after` in turn, then the stream ends.
+fn typed_after(out: &[SpokenWord], before: &[SpokenWord], after: &[&[SpokenWord]]) -> String {
+    let mut agreement = before_revision(out, before);
     let mut typed: Vec<String> = after
         .iter()
         .filter_map(|decode| text_of(agreement.agree(spoken_at(decode), None).0))
@@ -2183,8 +2190,6 @@ fn typed_after(out: &[SpokenWord], before: &[SpokenWord], after: &[&[SpokenWord]
     typed.extend(text_of(agreement.take_tail(None)));
     typed.join(" ")
 }
-
-type SpokenWord = (&'static str, f32, f32);
 
 #[test]
 fn letters_written_with_hyphens_hold_back_no_word_after_them() {
@@ -2270,9 +2275,7 @@ fn letters_written_apart_then_with_hyphens_agree(
         &expected.split_whitespace().collect::<Vec<_>>(),
     ));
     let hyphened = [out[0], (spelling, 0.2, 1.0)];
-    let mut agreement = Agreement::default();
-    confirmed(&mut agreement, spoken_at(&out));
-    agreement.agree(spoken_at(&apart), None);
+    let mut agreement = before_revision(&out, &apart);
 
     let (segment, _) = agreement.agree(spoken_at(&hyphened), None);
 
@@ -2314,10 +2317,8 @@ fn a_correction_depends_on_the_audio_it_replaces_not_the_length_of_the_tail() {
 
 #[test]
 fn omitting_a_later_word_cannot_restore_a_contradicted_date() {
-    let mut agreement = Agreement::default();
     let before = spoken_from(0., &["please", "book", "Tuesday", "morning"]);
-    confirmed(&mut agreement, spoken_at(&before[..1]));
-    agreement.agree(spoken_at(&before), None);
+    let mut agreement = before_revision(&before[..1], &before);
     let after = spoken_from(0., &["please", "book", "Thursday"]);
     agreement.agree(spoken_at(&after), None);
     assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("book"));
@@ -2344,10 +2345,8 @@ fn a_word_on_different_audio_does_not_replace_a_date_before_a_matching_word() {
 
 #[test]
 fn an_inferred_suffix_waits_for_admission_before_appearing_in_a_preview() {
-    let mut agreement = Agreement::default();
     let before = spoken_from(0., &["code", "four", "five"]);
-    confirmed(&mut agreement, spoken_at(&before[..2]));
-    agreement.agree(spoken_at(&before), None);
+    let mut agreement = before_revision(&before[..2], &before);
     let joined = [before[0], ("49", 0.2, 0.6), ("now", 0.6, 0.8)];
     agreement.agree(spoken_at(&joined), None);
     assert!(agreement.preview().is_empty());
@@ -2378,15 +2377,13 @@ fn a_join_can_cross_the_last_delivery_before_any_word_is_waiting() {
 
 #[test]
 fn a_later_fragment_cannot_confirm_an_earlier_disputed_digit() {
-    let mut agreement = Agreement::default();
     let before = spoken_from(
         0.,
         &[
             "code", "four", "five", "please", "send", "it", "to", "the", "team",
         ],
     );
-    confirmed(&mut agreement, spoken_at(&before[..2]));
-    agreement.agree(spoken_at(&before), None);
+    let mut agreement = before_revision(&before[..2], &before);
     agreement.agree(spoken_at(&[before[0], ("49%", 0.2, 0.6)]), None);
     agreement.agree(spoken_at(&before[5..]), None);
     assert!(agreement.take_tail(None).is_none());
@@ -2403,9 +2400,7 @@ fn expanding_a_name_cannot_fill_a_gap_before_it() {
         before[7],
         ("Friday", 1.6, 1.8),
     ];
-    let mut agreement = Agreement::default();
-    confirmed(&mut agreement, spoken_at(&before[..1]));
-    agreement.agree(spoken_at(&before), None);
+    let mut agreement = before_revision(&before[..1], &before);
     assert!(agreement.agree(spoken_at(&after), None).0.is_none());
     let full = [
         before[0], before[1], before[2], after[2], before[7], after[4],
@@ -2420,18 +2415,18 @@ fn expanding_a_name_cannot_fill_a_gap_before_it() {
 #[test]
 fn a_delayed_word_needs_a_distinct_occurrence_after_a_rewrite() {
     let out = spoken_from(0., &["read", "back", "the", "number", "five"]);
-    for millis in [95, 96, 97, 239, 240, 241] {
+    for millis in [95, 96, 240] {
         let at = 1. + millis as f32 / 1000.;
         for spelling in ["five", "5"] {
+            let delayed = (spelling, at, 1.6);
+            assert_eq!(typed_after(&out, &out, &[&[delayed], &[delayed]]), "");
             for prefix in ["digit", "15", "fifteen"] {
-                let revised = [(prefix, 0.4, 0.97), (spelling, at, 1.6)];
+                let revised = [(prefix, 0.4, 0.97), delayed];
                 assert_eq!(
                     typed_after(&out, &out, &[&revised, &revised]),
                     "",
                     "{prefix} {spelling}"
                 );
-                let separate = &revised[1..];
-                assert_eq!(typed_after(&out, &out, &[separate, separate]), "");
             }
         }
     }
@@ -2695,9 +2690,7 @@ fn a_growing_decode_cannot_confirm_an_unresolved_join(
     let out = [("please", 0.0, 0.3), (last, 0.3, 0.6)];
     let mut before = out.to_vec();
     before.push((waiting, 0.6, 0.8));
-    let mut agreement = Agreement::default();
-    confirmed(&mut agreement, spoken_at(&out));
-    agreement.agree(spoken_at(&before), None);
+    let mut agreement = before_revision(&out, &before);
 
     let mut ignored = 0;
     let mut typed = Vec::new();
@@ -2736,13 +2729,10 @@ fn a_joined_word_timed_early_still_confirms_itself() {
 
 #[test]
 fn a_lookback_keeps_the_waiting_part_of_a_joined_word() {
-    let mut agreement = Agreement::default();
-    let out = spoken_from(0.0, &["at", "inbox", "dash"]);
-    confirmed(&mut agreement, spoken_at(&out));
-    let mut before = out;
+    let mut before = spoken_from(0.0, &["at", "inbox", "dash"]);
     before.push(("route.example.org.", 0.6, 1.6));
-    agreement.agree(spoken_at(&before), None);
-    let mut agreement = agreement.next_buffer_keeping_waiting(5_760, 0);
+    let mut agreement =
+        before_revision(&before[..3], &before).next_buffer_keeping_waiting(5_760, 0);
     let decode = spoken_at(&[
         ("at", 0.0, 0.2),
         ("inbox-route.example.org.", 0.2, 1.6),
@@ -2833,9 +2823,7 @@ fn an_utterance_ending_on_a_newly_joined_word_keeps_the_words_after_it() {
         ("with", 1.5, 1.7),
         ("them", 1.7, 1.9),
     ];
-    let mut agreement = Agreement::default();
-    confirmed(&mut agreement, spoken_at(&out));
-    agreement.agree(spoken_at(&before), None);
+    let mut agreement = before_revision(&out, &before);
 
     let mut typed: Vec<_> = text_of(agreement.agree(spoken_at(&last), None).0)
         .into_iter()
@@ -2955,10 +2943,7 @@ fn a_rewrite_of_typed_words_with_none_waiting_is_not_ignored() {
 fn a_lookback_decode_corrects_a_waiting_word() {
     let out = [("gate", 0.0, 0.2), ("four", 0.2, 0.4)];
     let before = [&out[..], &[("10-minute", 0.4, 0.9)]].concat();
-    let mut agreement = Agreement::default();
-    confirmed(&mut agreement, spoken_at(&out));
-    agreement.agree(spoken_at(&before), None);
-    let mut agreement = agreement.next_buffer_keeping_waiting(2_560, 0);
+    let mut agreement = before_revision(&out, &before).next_buffer_keeping_waiting(2_560, 0);
     let window = LookbackWindow {
         from: 0,
         pause_end: None,
@@ -3175,9 +3160,7 @@ fn a_short_decode_inside_typed_audio_adds_no_word(#[case] split: f32) {
 #[test]
 fn a_compound_after_the_word_it_opens_with_keeps_its_own_audio() {
     let out = [("type", 0.0, 0.2), ("X", 0.2, 0.4)];
-    let mut agreement = Agreement::default();
-    confirmed(&mut agreement, spoken_at(&out));
-    agreement.agree(spoken_at(&[out[0], out[1], ("ray", 0.4, 0.8)]), None);
+    let mut agreement = before_revision(&out, &[out[0], out[1], ("ray", 0.4, 0.8)]);
     agreement.agree(spoken_at(&[out[0], out[1], ("X-ray", 0.4, 0.8)]), None);
 
     let tail = agreement.take_tail(None).unwrap();

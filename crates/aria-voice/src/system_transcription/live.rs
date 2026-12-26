@@ -223,6 +223,12 @@ mod tests {
         SegmentSpeaker::Tentative(Some(Arc::from(format!("Speaker {number}"))))
     }
 
+    fn temporary_transcript() -> (tempfile::TempDir, TranscriptFile) {
+        let directory = tempfile::tempdir().unwrap();
+        let (file, _) = TranscriptFile::create(directory.path()).unwrap();
+        (directory, file)
+    }
+
     /// How many lines the file holds.
     fn filed(path: &std::path::Path) -> usize {
         let text = fs::read_to_string(path).unwrap();
@@ -566,8 +572,7 @@ mod tests {
 
     #[test]
     fn an_untimed_segment_sets_under_the_voice_beside_it() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file) = temporary_transcript();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "Timed.", 1);
         let heard = Label::Anonymous(1);
@@ -816,8 +821,7 @@ mod tests {
 
     #[test]
     fn text_the_track_cannot_place_sets_under_the_trackers_voice_once_the_hold_is_over() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file) = temporary_transcript();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         // An engine that times no words leaves the track nothing to place.
         let heard = Label::Anonymous(1);
@@ -845,8 +849,7 @@ mod tests {
 
     #[test]
     fn a_waiting_segment_takes_the_mark_back_as_its_line_does_not_as_it_was_heard() {
-        let directory = tempfile::tempdir().unwrap();
-        let (mut file, _) = TranscriptFile::create(directory.path()).unwrap();
+        let (_directory, mut file) = temporary_transcript();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         push(&mut live, 0, "It came in late.", 1);
         let rate = u64::from(CANONICAL_SAMPLE_RATE);

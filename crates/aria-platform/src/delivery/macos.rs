@@ -1682,6 +1682,17 @@ mod tests {
         }
     }
 
+    fn after_first_read(changed: impl Fn() -> Facts) -> impl Fn() -> Facts {
+        let first = Cell::new(true);
+        move || {
+            if first.replace(false) {
+                permitted(Ok(PREPARED_TARGET))
+            } else {
+                changed()
+            }
+        }
+    }
+
     /// An insertion that is not cancelled, so a test that is about the facts
     /// names only the facts.
     fn insertion(observe: impl Fn() -> Facts) -> Result<DeliveryOutcome, DeliveryError> {
@@ -1817,21 +1828,14 @@ mod tests {
 
     #[test]
     fn secure_input_during_the_focus_check_names_itself() {
-        let looks = Cell::new(0);
-        let observe = || {
-            looks.set(looks.get() + 1);
-            Facts {
-                trust: Trust::Trusted,
-                secure_input: looks.get() > 1,
-                frontmost: Ok(PREPARED_TARGET),
-            }
-        };
-
         let result = guard_with(
             &keys(),
             (&mut Anchoring::Pending, Post::Segment),
             &|| false,
-            observe,
+            after_first_read(|| Facts {
+                secure_input: true,
+                ..permitted(Ok(PREPARED_TARGET))
+            }),
             |_| Err(DeliveryError::NoTextField),
         );
 
@@ -2145,16 +2149,6 @@ mod tests {
 
     #[test]
     fn an_app_left_during_the_anchor_check_names_the_switch() {
-        let looks = Cell::new(0);
-        let observe = || {
-            looks.set(looks.get() + 1);
-            let frontmost = if looks.get() == 1 {
-                PREPARED_TARGET
-            } else {
-                PREPARED_TARGET + 1
-            };
-            permitted(Ok(frontmost))
-        };
         // An unbound press refuses the closing space.
         let mut anchoring = Anchoring::Pending;
 
@@ -2162,7 +2156,7 @@ mod tests {
             &keys(),
             (&mut anchoring, Post::ClosingSpace),
             &|| false,
-            observe,
+            after_first_read(|| permitted(Ok(PREPARED_TARGET + 1))),
             |_| panic!("the focus read ran after a refused anchor check"),
         );
 
@@ -2233,23 +2227,13 @@ mod tests {
 
     #[test]
     fn a_field_found_while_its_app_lost_focus_stays_unbound() {
-        let looks = Cell::new(0);
-        let observe = || {
-            looks.set(looks.get() + 1);
-            let frontmost = if looks.get() == 1 {
-                PREPARED_TARGET
-            } else {
-                PREPARED_TARGET + 1
-            };
-            permitted(Ok(frontmost))
-        };
         let mut anchoring = Anchoring::Pending;
 
         let result = guard_with(
             &keys(),
             (&mut anchoring, Post::Segment),
             &|| false,
-            observe,
+            after_first_read(|| permitted(Ok(PREPARED_TARGET + 1))),
             |_| Ok(Some(LastLook::Bind(text_field(1)))),
         );
 
