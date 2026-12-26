@@ -210,13 +210,14 @@ impl Session<'_> {
         // stops early only when abandoned.
         let board = Board::new();
         let cancel = board.token(|| false);
-        let operation = match transcription.start_with(&Language::Automatic, &cancel) {
+        let mut operation = match transcription.start_with(&Language::Automatic, &cancel) {
             Ok(operation) => operation,
             Err(error) => {
                 end_capture();
                 return Err(SystemTranscriptionError::Transcription(error));
             }
         };
+        operation.continue_after_conflicts();
         let from = recording.held_from();
         let speech = listening
             .vad
@@ -310,7 +311,12 @@ impl Session<'_> {
                         Event::Released(released) => self.write(released, live, track.as_deref()),
                         Event::Timeline(_) | Event::Preview(_) | Event::Idle => Ok(()),
                     })
-                    .map(|()| reason),
+                    .and_then(|()| {
+                        ended
+                            .transcript
+                            .map(|_| reason)
+                            .map_err(SystemTranscriptionError::Transcription)
+                    }),
                 Err(error) => system_transcription_ended(error).map(|()| reason),
             };
         }
@@ -471,7 +477,7 @@ fn emit_merge(events: &SystemTranscriptionEventEmitter, merged: crate::speaker::
 #[cfg(test)]
 mod tests {
     use crate::config::{SttConfig, SttDevice};
-    use crate::dictation::testing::{Hypotheses, Loud};
+    use crate::dictation::testing::{Hypotheses, Loud, timed};
     use crate::stt::{Cadence, Hypothesis};
     use crate::system_transcription::{CatchUp, SystemTranscriptionEvent};
     use aria_kit::audio::{RecordingWriter, canonical_samples};
@@ -708,6 +714,63 @@ mod tests {
         let vocabulary = VocabularyMatcher::default();
         assert!(!transcribed(&[0.0; 32_000], "hello", Some(Loud), &vocabulary).contains("hello"));
         assert!(transcribed(&[0.5; 32_000], "hello", Some(Loud), &vocabulary).contains("hello"));
+    }
+
+    #[test]
+    fn a_dispute_before_a_long_gap_keeps_later_speech_and_reports_the_gap_at_stop() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut sink, path) = TranscriptFile::create(directory.path()).unwrap();
+        let (recording, mut push) = aria_kit::audio::Recording::open();
+        let track_audio = recording.fork();
+        push.push(&[0.5; 8_000]);
+        let writer = std::sync::Mutex::new(Some(push));
+        let transcription = Transcription::agreement(
+            Cadence::from_millis(500, 20_000),
+            Hypotheses(move |audio| {
+                if audio.contains(&0.25) {
+                    return Ok(Hypothesis::new("later speech"));
+                }
+                let mut next = writer.lock().unwrap();
+                if audio.len() < 32_000 {
+                    next.as_mut().unwrap().push(&[0.5; 8_000]);
+                } else if let Some(mut push) = next.take() {
+                    push.push(&vec![0.0; 64_000]);
+                    push.push(&[0.25; 16_000]);
+                    push.finish();
+                }
+                Ok(match audio.len() {
+                    8_000 | 16_000 => timed("code four", &[(0., 0.2), (0.2, 0.4)]),
+                    24_000 => timed("code four five", &[(0., 0.2), (0.2, 0.4), (0.4, 1.2)]),
+                    _ => timed("code 49%", &[(0., 0.2), (0.2, 1.6)]),
+                })
+            }),
+        );
+        let session = Session {
+            vocabulary: &VocabularyMatcher::default(),
+            events: &SystemTranscriptionEventEmitter::unsubscribed(),
+            speaker_model: SpeakerModel::Missing,
+        };
+        let result = session.transcribe_all(
+            recording,
+            &transcription,
+            Listening {
+                vad: Some(Loud),
+                diarizer: None,
+                track: None,
+            },
+            track_audio,
+            &mut sink,
+            || false,
+        );
+        drop(sink);
+        let written = std::fs::read_to_string(path).unwrap();
+        assert!(written.contains("code four"));
+        assert!(written.contains("later speech"));
+        assert!(!written.contains("49%"));
+        assert!(matches!(
+            result,
+            Err(SystemTranscriptionError::Transcription(error)) if error.unresolved().is_some()
+        ));
     }
 
     #[test]

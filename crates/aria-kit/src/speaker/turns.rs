@@ -15,7 +15,7 @@ mod testing;
 mod tracker;
 
 pub use feed::{Ahead, TurnFeed};
-pub use gate::{Admission, Decision, Gate, Released};
+pub use gate::{Admission, Decision, Gate, GateOutcome, Released};
 pub use tracker::{NoSegmenter, OwnerTrackingError, VoiceprintTracker};
 
 /// Public items here stay unnameable outside this module.
@@ -138,6 +138,10 @@ impl Tally {
 
     fn wholly_admitted(self) -> bool {
         self.admitted > 0 && self.rejected == 0
+    }
+
+    fn is_mixed(self) -> bool {
+        self.admitted > 0 && self.rejected > 0
     }
 
     fn wholly_owner(self) -> bool {

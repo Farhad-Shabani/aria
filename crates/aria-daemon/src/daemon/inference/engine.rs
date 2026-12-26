@@ -14,7 +14,7 @@ use aria_voice::stt::{
     Recognizer, Stream, TranscriptSegment, TranscriptUpdate, Transcription, TranscriptionError,
 };
 
-use super::{GroupedTiming, OUTPUT_POLL, OUTPUT_STALL_TIMEOUT};
+use super::{OUTPUT_POLL, OUTPUT_STALL_TIMEOUT};
 use crate::inference::{Completion, Event, Info, MAX_TEXT_BYTES, Start, Strategy};
 
 pub(in crate::daemon) struct Engine {
@@ -58,6 +58,7 @@ impl Engine {
     pub(in crate::daemon) fn info(&self) -> Info {
         Info {
             engine: self.name.to_owned(),
+            full_context: self.stream.is_some_and(Stream::supports_full_context),
             strategy: if self.stream.is_some() {
                 Strategy::Streaming
             } else {
@@ -90,7 +91,6 @@ impl Engine {
     pub(in crate::daemon) fn recognize(
         &self,
         prepared: Prepared,
-        timing: GroupedTiming,
         events: &mpsc::Sender<Event>,
         cancel: &CancelToken,
     ) -> Result<Completion, RpcFailure> {
@@ -136,12 +136,10 @@ impl Engine {
             let decoded_to = operation.decoded_to();
             let update = match update {
                 TranscriptUpdate::Finalized(segment) => {
-                    if segment.has_inferred_sources()
-                        && (timing == GroupedTiming::Unsupported || segment.span().is_none())
-                    {
+                    if segment.has_inferred_sources() && !start.accepts_inferred_sources {
                         return Err(RpcFailure::new(
                             RpcErrorCode::Unsupported,
-                            "inference requires whole-span speaker verification",
+                            "upgrade the recognition client to verify inferred word sources",
                         ));
                     }
                     TranscriptUpdate::Finalized(bounded_segment(segment, decoded_to)?)
@@ -152,14 +150,15 @@ impl Engine {
             recording.release_before(retained_from);
             // A pending segment may still require speaker checks the client
             // can't perform. Don't send the full transcript before it arrives.
-            let hold_claim = timing == GroupedTiming::Unsupported
-                && completed.is_some()
-                && operation.has_pending_words();
+            let words_settled = operation.words_settled();
+            let hold_claim =
+                !start.accepts_inferred_sources && completed.is_some() && !words_settled;
             let event = Event::Update {
                 update,
                 retained_from,
                 decoded_to,
-                completed,
+                words_settled,
+                completed: completed.map(Box::new),
             };
             if hold_claim || !closing.is_empty() {
                 closing.push(event);
@@ -314,6 +313,7 @@ mod tests {
             },
             retained_from: 0,
             decoded_to: 0,
+            words_settled: false,
             completed: None,
         }
     }
@@ -431,6 +431,7 @@ mod tests {
                 engine: "test".into(),
                 language: Language::Automatic,
                 strategy: Strategy::Streaming,
+                accepts_inferred_sources: false,
             })
             .unwrap();
         writer.push(&[0.5; 24_000]);
@@ -438,12 +439,7 @@ mod tests {
         let (events, mut receiver) = mpsc::channel(32);
 
         engine
-            .recognize(
-                prepared,
-                GroupedTiming::Unsupported,
-                &events,
-                &CancelToken::never(),
-            )
+            .recognize(prepared, &events, &CancelToken::never())
             .unwrap();
 
         let Event::Update { decoded_to, .. } = receiver.try_recv().unwrap() else {
@@ -496,6 +492,7 @@ mod tests {
                 engine: "parakeet".into(),
                 language: Language::Automatic,
                 strategy: Strategy::Whole,
+                accepts_inferred_sources: false,
             })
             .unwrap();
         writer.push(&[0.5; 16_000]);
@@ -503,12 +500,7 @@ mod tests {
         let (events, _receiver) = mpsc::channel(32);
 
         let completion = engine
-            .recognize(
-                prepared,
-                GroupedTiming::Unsupported,
-                &events,
-                &CancelToken::never(),
-            )
+            .recognize(prepared, &events, &CancelToken::never())
             .unwrap();
         assert_eq!(completion.text, "hello");
         assert_eq!(*lengths.lock().unwrap(), vec![32_000]);

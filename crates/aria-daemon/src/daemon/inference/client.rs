@@ -10,13 +10,16 @@ use std::time::Duration;
 use aria_kit::audio::{CaptureError, RecordingReader, pcm16_from_f32};
 use aria_kit::backend::BackendError;
 use aria_kit::cancel::CancelToken;
-use aria_kit::transcription::{OperationSource, OperationStep, TranscriptUpdate};
+use aria_kit::transcription::{
+    OperationProgress, OperationSource, OperationStep, TranscriptUpdate,
+};
 use tonic::transport::Channel;
 
 use super::identity::{self, ClientIdentity, MAX_DOCUMENT_BYTES};
 use super::pairing::Forgotten;
 use super::{
-    GroupedTiming, OUTPUT_POLL, OUTPUT_STALL_TIMEOUT, OVERALL_TIMEOUT, Paths, QUEUE_CAPACITY, tls,
+    OUTPUT_POLL, OUTPUT_STALL_TIMEOUT, OVERALL_TIMEOUT, Paths, QUEUE_CAPACITY, precedes_incomplete,
+    tls,
 };
 use crate::inference::{
     Completion, Event, Info, MAX_AUDIO_SAMPLES, MAX_AUDIO_SECONDS, MAX_RESPONSE_BYTES,
@@ -130,6 +133,7 @@ pub(crate) struct RemoteRecognizer {
 struct Binding {
     engine: &'static str,
     strategy: Strategy,
+    full_context: bool,
 }
 
 /// Shared by every operation on a recognizer, so a press reuses one
@@ -226,7 +230,7 @@ impl RemoteRecognizer {
         })
     }
 
-    fn bind(&self, cancel: &CancelToken) -> Result<Binding, RemoteClientError> {
+    fn bind(&self, incremental: bool, cancel: &CancelToken) -> Result<Binding, RemoteClientError> {
         let channel = self.connection.channel.clone();
         let info =
             self.connection
@@ -249,7 +253,12 @@ impl RemoteRecognizer {
         }
         Ok(Binding {
             engine,
-            strategy: info.strategy,
+            strategy: if incremental {
+                info.strategy
+            } else {
+                Strategy::Whole
+            },
+            full_context: info.full_context,
         })
     }
 }
@@ -269,9 +278,9 @@ async fn stream(
     output: &mpsc::SyncSender<Event>,
 ) -> Result<(), RemoteClientError> {
     let (requests, outgoing) = tokio::sync::mpsc::channel(QUEUE_CAPACITY);
-    let progress = Arc::new(UploadProgress::default());
+    let progress = UploadProgress::default();
     let validator = ResponseValidator::new(start.engine.clone());
-    let uploading = upload(start, recording, requests, Arc::clone(&progress));
+    let uploading = upload(start, recording, requests, &progress);
     let receiving = receive(channel, outgoing, validator, &progress, output);
     let ((), terminal) = tokio::try_join!(uploading, receiving)?;
     for event in terminal {
@@ -295,7 +304,6 @@ async fn receive(
 ) -> Result<Vec<Event>, RemoteClientError> {
     let mut request = tonic::Request::new(tokio_stream::wrappers::ReceiverStream::new(outgoing));
     request.set_timeout(OVERALL_TIMEOUT);
-    GroupedTiming::advertise(&mut request);
     let mut responses = inference_client(channel)
         .recognize(request)
         .await
@@ -353,13 +361,6 @@ struct Claim {
     held: Vec<Event>,
 }
 
-#[cfg_attr(
-    feature = "latency-bench",
-    expect(
-        clippy::large_enum_variant,
-        reason = "word ordinals grow segments only in benchmark builds"
-    )
-)]
 enum Accepted {
     Forward(Event),
     Held,
@@ -388,8 +389,16 @@ impl ResponseValidator {
                 update,
                 retained_from,
                 decoded_to,
+                words_settled,
                 completed,
-            } => self.check_update(update, retained_from, decoded_to, completed, sent),
+            } => self.check_update(
+                update,
+                retained_from,
+                decoded_to,
+                words_settled,
+                completed.map(|claim| *claim),
+                sent,
+            ),
             Event::Complete(transcript) => self.check_complete(transcript, uploaded),
         }
     }
@@ -399,6 +408,7 @@ impl ResponseValidator {
         update: TranscriptUpdate,
         retained_from: u64,
         decoded_to: u64,
+        words_settled: bool,
         completed: Option<Completion>,
         sent: u64,
     ) -> Result<Accepted, RemoteClientError> {
@@ -432,11 +442,13 @@ impl ResponseValidator {
             update,
             retained_from,
             decoded_to,
+            words_settled,
             completed: None,
         };
         match &mut self.claim {
             Some(claim) => {
                 valid(claim.extends(&self.finalized, unchecked_from))?;
+                valid(!words_settled || claim.transcript.text.len() == self.finalized.len())?;
                 claim.held.push(event);
                 Ok(Accepted::Held)
             }
@@ -487,7 +499,7 @@ impl ResponseValidator {
             None => Vec::new(),
         };
         if let Some(Event::Update { completed, .. }) = terminal.first_mut() {
-            *completed = Some(transcript.clone());
+            *completed = Some(Box::new(transcript.clone()));
         }
         terminal.push(Event::Complete(transcript));
         Ok(Accepted::Finished(terminal))
@@ -515,11 +527,10 @@ fn valid(condition: bool) -> Result<(), RemoteClientError> {
     }
 }
 
-/// One remote operation running on the connection's runtime. Its result
-/// channel is separate so a failure preempts updates still queued.
 struct Session {
     events: Receiver<Event>,
     result: Receiver<Result<(), RemoteClientError>>,
+    after_prefix: Option<RpcErrorCode>,
     stop: CancelToken,
 }
 
@@ -549,6 +560,7 @@ impl Session {
         Self {
             events,
             result,
+            after_prefix: None,
             stop,
         }
     }
@@ -559,7 +571,19 @@ impl Session {
                 return Err(RemoteClientError::Cancelled);
             }
             if let Ok(Err(error)) = self.result.try_recv() {
-                return Err(error);
+                match error {
+                    RemoteClientError::Rpc(code @ RpcErrorCode::TranscriptionIncomplete) => {
+                        self.after_prefix = Some(code);
+                    }
+                    error => return Err(error),
+                }
+            }
+            if let Some(code) = self.after_prefix {
+                return self
+                    .events
+                    .try_iter()
+                    .find(precedes_incomplete)
+                    .ok_or(RemoteClientError::Rpc(code));
             }
             match self.events.recv_timeout(CANCEL_POLL) {
                 Ok(event) => return Ok(event),
@@ -582,7 +606,7 @@ impl Session {
         recording: &mut RecordingReader,
         previews: bool,
         cancel: &CancelToken,
-    ) -> Result<OperationStep, TranscriptionError> {
+    ) -> Result<OperationProgress, TranscriptionError> {
         loop {
             match self.next(cancel).map_err(recognition_error)? {
                 Event::Update {
@@ -593,6 +617,7 @@ impl Session {
                     update,
                     retained_from,
                     decoded_to,
+                    words_settled,
                     completed,
                 } => {
                     recording
@@ -608,20 +633,26 @@ impl Session {
                     let completed = completed
                         .map(|transcript| aria_voice::stt::Transcript::new(transcript.text))
                         .transpose()?;
-                    return Ok(OperationStep::Update {
-                        update,
-                        retained_from,
-                        decoded_to,
-                        completed,
+                    return Ok(OperationProgress {
+                        step: OperationStep::Update {
+                            update,
+                            retained_from,
+                            decoded_to,
+                            completed,
+                        },
+                        words_settled,
                     });
                 }
                 Event::Complete(transcript) => {
                     recording.fill().map_err(TranscriptionError::Capture)?;
                     let end = recording.held_to();
-                    return Ok(OperationStep::Complete {
-                        transcript: aria_voice::stt::Transcript::new(transcript.text)?,
-                        retained_from: end,
-                        decoded_to: end,
+                    return Ok(OperationProgress {
+                        step: OperationStep::Complete {
+                            transcript: aria_voice::stt::Transcript::new(transcript.text)?,
+                            retained_from: end,
+                            decoded_to: end,
+                        },
+                        words_settled: true,
                     });
                 }
             }
@@ -671,32 +702,34 @@ impl Recognizer for RemoteRecognizer {
         incremental: bool,
         cancel: &CancelToken,
     ) -> Result<Option<OperationSource>, TranscriptionError> {
-        let binding = self.bind(cancel).map_err(recognition_error)?;
-        let start = Start {
-            engine: binding.engine.to_owned(),
-            language: language.clone(),
-            strategy: if incremental {
-                binding.strategy
-            } else {
-                Strategy::Whole
-            },
-        };
+        let binding = self.bind(incremental, cancel).map_err(recognition_error)?;
+        let language = language.clone();
         let connection = Arc::clone(&self.connection);
         let cancel = cancel.clone();
         let mut session = None;
-        Ok(Some(OperationSource::new(
+        Ok(Some(OperationSource::with_progress(
             binding.engine,
-            move |recording, previews| {
+            move |recording, options| {
                 session
                     .get_or_insert_with(|| {
+                        let strategy = if options.prefer_full_context && binding.full_context {
+                            Strategy::Whole
+                        } else {
+                            binding.strategy
+                        };
                         Session::start(
                             &connection,
-                            start.clone(),
+                            Start {
+                                engine: binding.engine.to_owned(),
+                                language: language.clone(),
+                                strategy,
+                                accepts_inferred_sources: true,
+                            },
                             recording.fork_window(),
                             cancel.clone(),
                         )
                     })
-                    .step(recording, previews, &cancel)
+                    .step(recording, options.previews, &cancel)
             },
         )))
     }
@@ -741,13 +774,18 @@ async fn upload(
     start: Start,
     mut recording: RecordingReader,
     requests: tokio::sync::mpsc::Sender<wire::InferenceRequest>,
-    progress: Arc<UploadProgress>,
+    progress: &UploadProgress,
 ) -> Result<(), RemoteClientError> {
     use wire::inference_request::Body;
     if recording.held_from() != 0 {
         return Err(RemoteClientError::PartialAudio);
     }
-    send_request(&requests, Body::Start(start.into())).await?;
+    // Tonic can drop the request body before delivering the server's failure.
+    // Leave the verdict to `receive`; only an accepted Stop allows Complete.
+    let send = |body| requests.send(wire::InferenceRequest { body: Some(body) });
+    if send(Body::Start(start.into())).await.is_err() {
+        return Ok(());
+    }
     let mut position = 0;
     loop {
         recording
@@ -763,27 +801,21 @@ async fn upload(
                 .iter()
                 .flat_map(|sample| pcm16_from_f32(*sample).to_le_bytes())
                 .collect();
-            send_request(&requests, Body::Audio(bytes)).await?;
+            if send(Body::Audio(bytes)).await.is_err() {
+                return Ok(());
+            }
             progress.sent.store(end, Ordering::Release);
             position = end;
         }
         recording.release_before(position);
         if recording.reached_end() {
-            progress.finished.store(true, Ordering::Release);
-            return send_request(&requests, Body::Stop(wire::InferenceStop {})).await;
+            if send(Body::Stop(wire::InferenceStop {})).await.is_ok() {
+                progress.finished.store(true, Ordering::Release);
+            }
+            return Ok(());
         }
         tokio::time::sleep(CANCEL_POLL).await;
     }
-}
-
-async fn send_request(
-    requests: &tokio::sync::mpsc::Sender<wire::InferenceRequest>,
-    body: wire::inference_request::Body,
-) -> Result<(), RemoteClientError> {
-    requests
-        .send(wire::InferenceRequest { body: Some(body) })
-        .await
-        .map_err(|_| RemoteClientError::Connection(None))
 }
 
 pub(super) fn run<T>(
@@ -880,6 +912,86 @@ mod tests {
         assert!(text.starts_with(&first));
         assert_eq!(observed.native.load(Ordering::SeqCst), 1);
         assert_eq!(observed.calls.load(Ordering::SeqCst), 0);
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_stream_returns_its_prefix_while_capture_is_open() {
+        use aria_kit::transcription::{ChunkStream, Emitted};
+
+        struct Interrupted;
+        impl Recognizer for Interrupted {
+            fn validate_language(
+                &self,
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                Ok(())
+            }
+
+            fn recognize_with(
+                &self,
+                _: &[f32],
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<Hypothesis, TranscriptionError> {
+                panic!("the native decoder owns this recording")
+            }
+
+            fn open_stream(
+                &self,
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<Option<Box<dyn ChunkStream>>, TranscriptionError> {
+                Ok(Some(Box::new(Decoder(Some("stable disputed")))))
+            }
+        }
+
+        struct Decoder(Option<&'static str>);
+        impl ChunkStream for Decoder {
+            fn chunk_samples(&self) -> usize {
+                160
+            }
+
+            fn feed(&mut self, _: &[f32]) -> Result<Emitted, TranscriptionError> {
+                let Some(text) = self.0.take() else {
+                    let review = TranscriptSegment::new("disputed", Some(160..320)).unwrap();
+                    return Err(TranscriptionError::incomplete(Some(review)));
+                };
+                Ok(Emitted {
+                    words: Hypothesis::new(text),
+                    joins_previous: false,
+                })
+            }
+        }
+
+        let server = Fixture::with_model(
+            "whisper",
+            Some(Stream::Native),
+            Box::new(Interrupted),
+            Arc::new(Observed::default()),
+        )
+        .await;
+        let client = server.paired_client().await;
+        let (mut recording, mut writer) = Recording::open();
+        writer.push(&[0.5; 320]);
+        let task = tokio::task::spawn_blocking(move || {
+            let transcription = Transcription::<_, Streaming>::delegated(client.recognizer());
+            let mut operation = transcription.start(&Language::Automatic).unwrap();
+            let prefix = operation.next_finalized(&mut recording).unwrap().unwrap();
+            assert_eq!(prefix.as_str(), "stable");
+            let Err(error) = operation.next_finalized(&mut recording) else {
+                panic!("expected unresolved speech after the prefix")
+            };
+            assert!(error.unresolved().unwrap().review().is_none());
+            assert!(operation.completed().is_none());
+            assert!(!recording.reached_end());
+        });
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap();
+        writer.finish();
         server.stop().await;
     }
 
@@ -1040,6 +1152,80 @@ mod tests {
         ) -> Result<aria_kit::audio::RecordingReader, aria_kit::audio::CaptureError> {
             Ok(self.0.lock().unwrap().take().unwrap())
         }
+    }
+
+    #[tokio::test]
+    async fn complete_dictation_uses_the_hosts_full_context_instead_of_disputed_windows() {
+        use aria_platform::delivery::OutputMode;
+        use aria_settings::DeliveryMode;
+        use aria_voice::dictation::testing::{CallLog, Loud, settings};
+        use aria_voice::dictation::{DictationEventEmitter, DictationPipeline, ExecutionControl};
+        use std::sync::Mutex;
+
+        struct FullContext;
+        impl Recognizer for FullContext {
+            fn validate_language(
+                &self,
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                Ok(())
+            }
+            fn recognize_with(
+                &self,
+                audio: &[f32],
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<Hypothesis, TranscriptionError> {
+                if audio.len() < 24_000 {
+                    return Err(TranscriptionError::incomplete(None));
+                }
+                Ok(Hypothesis::new("verified reading"))
+            }
+        }
+
+        let server = Fixture::with_model(
+            "whisper",
+            Some(Stream::Agreement {
+                cadence: Cadence::from_millis(100, 500),
+                opening: WindowOpening::Anywhere,
+                decodes_any_length: true,
+            }),
+            Box::new(FullContext),
+            Arc::new(Observed::default()),
+        )
+        .await;
+        let client = server.paired_client().await;
+        let (recording, mut writer) = Recording::open();
+        writer.push(&[0.5; 24_000]);
+        writer.finish();
+        let log = CallLog::default();
+        let delivered = log.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            DictationPipeline::new(
+                Capture(Mutex::new(Some(recording))),
+                Transcription::<_, Streaming>::delegated(client.recognizer()),
+                (log.history(), log.cursor()),
+            )
+            .hearing_speech(Some(Loud))
+            .execute(
+                settings(DeliveryMode::Complete, OutputMode::Insert),
+                aria_voice::dictation::PressAudio::Captured,
+                &ExecutionControl::for_test(),
+                &DictationEventEmitter::unsubscribed(),
+                &mut aria_voice::dictation::FixedNames(std::sync::Arc::default()),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.result.text, "verified reading");
+        assert!(
+            delivered
+                .entries()
+                .contains(&"deliver:verified reading".to_owned())
+        );
+        server.stop().await;
     }
 
     #[tokio::test]
@@ -1279,7 +1465,8 @@ mod tests {
                 update,
                 retained_from,
                 decoded_to,
-                completed,
+                words_settled: false,
+                completed: completed.map(Box::new),
             };
             Ok(match self.accept(event, sent, false)? {
                 Accepted::Forward(event) => Some(event),
@@ -1309,6 +1496,22 @@ mod tests {
 
     fn finalized(text: &str, span: std::ops::Range<u64>) -> TranscriptUpdate {
         TranscriptUpdate::Finalized(TranscriptSegment::new(text, Some(span)).unwrap())
+    }
+
+    #[test]
+    fn a_completed_prefix_cannot_claim_the_rest_has_already_arrived() {
+        let mut responses = ResponseValidator::new("whisper");
+        let prefix = Event::Update {
+            update: finalized("twenty", 0..8),
+            retained_from: 0,
+            decoded_to: 16,
+            words_settled: true,
+            completed: Some(Box::new(transcript("twenty one"))),
+        };
+        assert!(matches!(
+            responses.accept(prefix, 16, true),
+            Err(RemoteClientError::Response)
+        ));
     }
 
     #[test]
@@ -1479,6 +1682,68 @@ mod tests {
     }
 
     #[test]
+    fn only_incomplete_preserves_the_queued_finalized_prefix() {
+        let queued = |error| {
+            let (sender, events) = mpsc::sync_channel(3);
+            let (finished, result) = mpsc::sync_channel(1);
+            for update in [
+                finalized("first", 0..1),
+                TranscriptUpdate::Provisional {
+                    text: "disputed".into(),
+                    source_window: None,
+                },
+                finalized("second", 1..2),
+            ] {
+                assert!(
+                    sender
+                        .try_send(Event::Update {
+                            update,
+                            retained_from: 0,
+                            decoded_to: 2,
+                            words_settled: false,
+                            completed: None,
+                        })
+                        .is_ok()
+                );
+            }
+            finished.send(Err(error)).unwrap();
+            Session {
+                events,
+                result,
+                after_prefix: None,
+                stop: CancelToken::new(),
+            }
+        };
+        let cancel = CancelToken::never();
+        let mut session = queued(RemoteClientError::Rpc(
+            RpcErrorCode::TranscriptionIncomplete,
+        ));
+        for expected in ["first", "second"] {
+            assert!(matches!(
+                session.next(&cancel),
+                Ok(Event::Update {
+                    update: TranscriptUpdate::Finalized(segment),
+                    ..
+                }) if segment.as_str() == expected
+            ));
+        }
+        assert!(matches!(
+            session.next(&cancel),
+            Err(RemoteClientError::Rpc(
+                RpcErrorCode::TranscriptionIncomplete
+            ))
+        ));
+        assert!(matches!(
+            queued(RemoteClientError::Cancelled).next(&cancel),
+            Err(RemoteClientError::Cancelled)
+        ));
+        assert!(matches!(
+            queued(RemoteClientError::Connection(None)).next(&cancel),
+            Err(RemoteClientError::Connection(None))
+        ));
+    }
+
+    #[test]
     fn a_disconnected_session_preserves_its_worker_error() {
         let (sender, events) = mpsc::sync_channel(1);
         let (finished, result) = mpsc::sync_channel(1);
@@ -1492,6 +1757,7 @@ mod tests {
         let mut session = Session {
             events,
             result,
+            after_prefix: None,
             stop: CancelToken::new(),
         };
         assert!(matches!(
@@ -1583,21 +1849,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_closed_upload_leaves_the_verdict_to_the_response_without_claiming_stop() {
+        for accepted in 0..=2 {
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+            let progress = UploadProgress::default();
+            let uploading = upload(
+                Start {
+                    engine: "whisper".into(),
+                    language: Language::Automatic,
+                    strategy: Strategy::Streaming,
+                    accepts_inferred_sources: true,
+                },
+                RecordingReader::from_samples(&[0.5]),
+                sender,
+                &progress,
+            );
+            let closing = async move {
+                for _ in 0..accepted {
+                    receiver.recv().await.unwrap();
+                }
+            };
+            let ((), result) = tokio::join!(biased; closing, uploading);
+            result.unwrap();
+            assert_eq!(
+                progress.sent.load(Ordering::Acquire),
+                u64::from(accepted == 2)
+            );
+            assert!(!progress.finished.load(Ordering::Acquire));
+        }
+    }
+
+    #[tokio::test]
     async fn upload_preserves_pcm_and_explicit_completion_with_bounded_chunks() {
         let samples: Vec<_> = (0..AUDIO_CHUNK_SAMPLES + 1)
             .map(|index| if index % 2 == 0 { 0.5 } else { -0.5 })
             .collect();
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
-        let progress = Arc::new(UploadProgress::default());
+        let progress = UploadProgress::default();
         let uploading = upload(
             Start {
                 engine: "test".into(),
                 language: Language::Automatic,
                 strategy: Strategy::Streaming,
+                accepts_inferred_sources: true,
             },
             RecordingReader::from_samples(&samples),
             sender,
-            Arc::clone(&progress),
+            &progress,
         );
         let collecting = async {
             let mut messages = Vec::new();

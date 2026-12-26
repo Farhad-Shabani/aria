@@ -4,7 +4,6 @@
 //! the caller's own clock, such as typing that falls due, sets a deadline.
 
 use std::collections::VecDeque;
-use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -13,7 +12,8 @@ use aria_kit::audio::RecordingWaker;
 use aria_kit::cancel::CancelToken;
 #[cfg(feature = "latency-bench")]
 use aria_kit::marks;
-use aria_kit::transcription::{Heard, HeardUpdate};
+use aria_kit::transcription::HeardUpdate;
+use aria_kit::voice_activity::SpeechMap;
 
 use super::turns::{Snapshot, TrackingError};
 
@@ -114,57 +114,6 @@ impl Board {
             pause,
             abandoned: AtomicBool::new(false),
         })
-    }
-
-    pub(crate) fn for_each_phrase<E>(
-        &self,
-        heard: Heard,
-        previous: &mut Option<Range<u64>>,
-        mut deliver: impl FnMut(Heard, bool) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let Some(wait) = self.pause else {
-            return deliver(heard, false);
-        };
-        let Some(speech) = self
-            .lock()
-            .walk
-            .as_ref()
-            .map(|walk| Arc::clone(&walk.snapshot.speech))
-        else {
-            return deliver(heard, false);
-        };
-        let separates = |left: &Range<u64>, right: &Range<u64>| {
-            let end = |window: &Range<u64>| window.end.max(window.start.saturating_add(1));
-            let window = left.start.min(right.start).saturating_add(1)..end(left).max(end(right));
-            super::resumptions(&speech, window, wait).next().is_some()
-        };
-        let mut publish = |heard: Heard, split: bool| {
-            let last = previous.replace(heard.window.clone());
-            let after_pause = split || last.is_some_and(|last| separates(&last, &heard.window));
-            deliver(heard, after_pause)
-        };
-        let mut window = heard.window.clone();
-        if heard.segment.word_spans().is_some() {
-            // An instantaneous last word can sit exactly at the span's end.
-            window.end = window.end.saturating_add(1);
-        }
-        if !separates(&window, &window) {
-            return publish(heard, false);
-        }
-        // A delayed update can straddle a pause the decoder couldn't see.
-        for (index, segment) in heard.segment.split_by_source(separates).enumerate() {
-            let span = segment.span().filter(|_| heard.span.is_some());
-            let window = span.clone().unwrap_or_else(|| heard.window.clone());
-            publish(
-                Heard {
-                    segment,
-                    span,
-                    window,
-                },
-                index != 0,
-            )?;
-        }
-        Ok(())
     }
 
     /// The token a hearing's engines and walk check: it stops once the
@@ -292,6 +241,13 @@ impl Board {
         walk(&self.lock()).snapshot.clone()
     }
 
+    pub(super) fn speech(&self) -> Option<Arc<SpeechMap>> {
+        self.lock()
+            .walk
+            .as_ref()
+            .map(|walk| Arc::clone(&walk.snapshot.speech))
+    }
+
     pub(super) fn walk_ending(&self) -> Option<Ending> {
         walk(&self.lock()).ended
     }
@@ -409,7 +365,6 @@ mod tests {
     use std::time::Duration;
 
     use aria_kit::audio::RecordingReader;
-    use aria_kit::voice_activity::SpeechMap;
 
     use super::*;
 

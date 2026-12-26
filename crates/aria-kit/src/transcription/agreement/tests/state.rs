@@ -358,6 +358,48 @@ fn a_cap_forced_cut_commits_every_word_exactly_once() {
 }
 
 #[test]
+fn a_cut_retains_the_sources_still_carried_into_the_next_reading() {
+    let mut state = AgreementState::new(cadence(5_000), ON_LEAD_IN);
+    let cut = 160_000;
+    let from = state.lookback_reach(cut);
+    let spelling = Word::new("A-B", Some(from - 1_000..from + 2_000));
+    let letter = spelling.inferred("B", from..from + 2_000);
+    state
+        .buffer
+        .agreement
+        .delivered
+        .push(std::slice::from_ref(&letter), &HeardBoundary::Unknown);
+    state.buffer.agreement = state.buffer.agreement.next_buffer(cut, from);
+    let retained = state.retained_from();
+    assert_eq!(retained, from - 1_000);
+    state.buffer.agreement.candidate = Decoded::new(vec![letter], None);
+    assert_eq!(state.retained_from(), retained);
+    state.skip_before(cut);
+    assert_eq!(state.retained_from(), cut);
+}
+
+#[test]
+fn a_mixed_timing_segment_keeps_every_source_across_a_cut() {
+    let mut state = AgreementState::new(cadence(5_000), ON_LEAD_IN);
+    state.buffer.agreement.start = 8_000;
+    state.decoded_end = 16_000;
+    let source = Word::new("joined", Some(3_000..10_000));
+    let words = [
+        source.inferred("tail", 8_000..10_000),
+        Word::new("now", None),
+    ];
+    let segment = state
+        .commit(&mut Ordinals::default(), segment_of(&words))
+        .unwrap();
+    let window = segment.source_window().unwrap();
+    assert_eq!(window, 3_000..16_000);
+    assert_eq!(
+        segment.with_source_window(window).unwrap().as_str(),
+        "tail now"
+    );
+}
+
+#[test]
 fn a_pending_segment_keeps_its_audio_from_being_released() {
     let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
     // What a cap-forced trim leaves behind: the buffer has moved past a

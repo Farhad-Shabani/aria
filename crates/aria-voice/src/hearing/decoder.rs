@@ -20,7 +20,7 @@ use aria_kit::transcription::{
 use aria_kit::voice_activity::SpeechMap;
 
 use super::board::{Board, Decoded, Ending};
-use super::{LeadingSilence, Phrase, SKIPPED_GAP, phrases, resumptions, start_with_lead_in};
+use super::{LeadingSilence, Phrase, SKIPPED_GAP, phrases, start_with_lead_in};
 use crate::stt::{Operation, Recognizer, Transcript, TranscriptionError};
 
 /// How much silence the decoder lets go of at a time while it waits for
@@ -124,18 +124,7 @@ fn decode<T: Recognizer>(
         speech.is_broken() || speech.is_finished() || speech.reached() >= end
     };
     loop {
-        let mut speech = heard(recording, board);
-        if let Some(wait) = board.pause
-            && let Some(end) = operation.next_native_chunk_end()
-        {
-            if !scored_through(&speech, end) {
-                wait_for_walk(recording, board, move |speech| scored_through(speech, end))?;
-                speech = board.snapshot().speech;
-            }
-            for at in resumptions(&speech, operation.decoded_to()..end, wait) {
-                operation.separate_native_at(at);
-            }
-        }
+        let speech = heard(recording, board);
         let scored = speech.reached();
         let horizon = horizon(&speech, heard_from);
         operation.set_speech_map(speech);
@@ -190,7 +179,7 @@ fn post<T: Recognizer>(
     let decoded = Decoded {
         update,
         decoded_to: operation.decoded_to(),
-        pending: operation.has_pending_words(),
+        pending: !operation.words_settled(),
         retained_from: operation.retained_from(),
     };
     // An abandoned board means nobody will read another update.

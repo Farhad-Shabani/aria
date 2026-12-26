@@ -31,6 +31,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let descriptor_path =
         PathBuf::from(std::env::var("OUT_DIR")?).join("aria_daemon_descriptor.bin");
     std::fs::write(&descriptor_path, descriptors.encode_to_vec())?;
-    tonic_prost_build::configure().compile_fds(descriptors)?;
+    // Keep the optional final transcript out of every in-flight update.
+    tonic_prost_build::configure()
+        .boxed(".aria.daemon.v1.InferenceUpdate.completed")
+        .compile_fds(descriptors)?;
     Ok(())
 }

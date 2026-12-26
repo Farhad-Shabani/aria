@@ -14,6 +14,7 @@ mod turns;
 
 use std::borrow::Borrow;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Arc;
 use std::thread::Scope;
 use std::time::{Duration, Instant};
@@ -21,8 +22,10 @@ use std::time::{Duration, Instant};
 use aria_kit::audio::{RecordingReader, canonical_duration, canonical_samples};
 use aria_kit::backend::BackendError;
 use aria_kit::cancel::CancelToken;
-use aria_kit::speaker::{Admission, Gate, Released, SpeakerTracker, Timeline, TurnFeed};
-use aria_kit::transcription::HeardUpdate;
+use aria_kit::speaker::{
+    Admission, Gate, GateOutcome, Released, SpeakerTracker, Timeline, TurnFeed,
+};
+use aria_kit::transcription::{Heard, HeardUpdate};
 use aria_kit::voice_activity::{LEAD_IN_FRAMES, SpeechMap, VoiceActivityDetector};
 
 use crate::stt::{Operation, Recognizer, Transcript, TranscriptionError};
@@ -90,12 +93,11 @@ fn words(gate: &Gate, events: &VecDeque<Event>) -> Words {
 }
 
 pub(crate) struct Ended {
-    pub(crate) transcript: Transcript,
+    pub(crate) transcript: Result<Transcript, TranscriptionError>,
     /// What hearing still owed once it ended: the walk's last timeline,
     /// which may land after the decoder's last update, then what the gate
     /// let out.
     pub(crate) events: Vec<Event>,
-    pub(crate) incomplete: bool,
     /// Every word typed was the owner's, judged on a whole recording.
     pub(crate) own_voice: bool,
 }
@@ -265,7 +267,7 @@ fn held_speech_before(speech: &SpeechMap, at: u64) -> bool {
 
 fn resumptions(
     speech: &SpeechMap,
-    window: std::ops::Range<u64>,
+    window: Range<u64>,
     wait: Duration,
 ) -> impl Iterator<Item = u64> {
     let wait = canonical_samples(wait);
@@ -280,6 +282,102 @@ fn resumptions(
                     .checked_sub(wait)
                     .is_some_and(|start| speech.speech(&(start..at)) == 0)
         })
+}
+
+pub(crate) struct PhraseReader<'a> {
+    board: &'a Board,
+    checked_to: Option<u64>,
+}
+
+impl<'a> PhraseReader<'a> {
+    pub(crate) fn new(board: &'a Board) -> Self {
+        Self {
+            board,
+            checked_to: None,
+        }
+    }
+
+    pub(crate) fn for_each<E>(
+        &mut self,
+        heard: Heard,
+        mut deliver: impl FnMut(Heard, bool) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let Some(wait) = self.board.pause else {
+            return deliver(heard, false);
+        };
+        let Some(speech) = self.board.speech() else {
+            return deliver(heard, false);
+        };
+        let window = heard.segment.span().unwrap_or_else(|| heard.window.clone());
+        let first = heard
+            .segment
+            .word_sources()
+            .and_then(|mut words| words.next());
+        let from = self.checked_to.unwrap_or(window.start);
+        let follows_words = self.checked_to.is_some();
+        let end = if first.is_some() {
+            // An instantaneous last word can sit exactly at the span's end.
+            window.end.saturating_add(1)
+        } else {
+            window.end
+        };
+        let mut pauses = resumptions(&speech, from..end, wait).peekable();
+        self.checked_to = Some(from.max(window.end));
+        if pauses.peek().is_none() {
+            return deliver(heard, false);
+        }
+        if first.is_none() {
+            // Untimed windows can include every earlier decode. Only newly
+            // covered speech on both sides leaves the cut inside these words.
+            let start = window.start.max(from);
+            if !pauses.any(|at| start < at && speech.speech(&(start..at)) > 0) {
+                return deliver(heard, follows_words);
+            }
+        }
+        let mut checked_end = window.end;
+        let mut advance = |word: &Range<u64>| {
+            // Closing silence still belongs to the earlier utterance. A
+            // word opening in the next one's lead-in belongs to that one.
+            let at = speech
+                .utterances_after(word.start)
+                .next()
+                .filter(|utterance| utterance.start() < word.end)
+                .map_or(word.start, |utterance| word.start.max(utterance.start()));
+            let mut crossed = false;
+            while let Some(pause) = pauses.next_if(|&pause| pause <= at) {
+                crossed = true;
+                // Only a consumed resumption excludes the endpoint from the next snapshot.
+                checked_end = checked_end.max(pause.saturating_add(1));
+            }
+            // A word can run past the next pause without starting a new phrase.
+            let next = pauses.peek().copied();
+            self.checked_to = Some(next.unwrap_or(checked_end));
+            (crossed, next.is_some())
+        };
+        let after_pause = if let Some(first) = first {
+            let (crossed, more) = advance(first);
+            if !more {
+                return deliver(heard, follows_words && crossed);
+            }
+            follows_words && crossed
+        } else {
+            follows_words
+        };
+        let parts = heard.segment.split_by_source(|_, right| advance(right).0);
+        for (index, segment) in parts.enumerate() {
+            let span = segment.span().filter(|_| heard.span.is_some());
+            let window = span.clone().unwrap_or_else(|| heard.window.clone());
+            deliver(
+                Heard {
+                    segment,
+                    span,
+                    window,
+                },
+                after_pause || index != 0,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// Requires decoding to reach the silence window and the speech map to cover
@@ -504,15 +602,20 @@ impl<'scope> Hearing<'scope> {
             trusted,
             ..
         } = self;
-        let transcript = decoder
-            .finish()
-            .unwrap_or_else(|| {
-                Err(TranscriptionError::Inference {
-                    backend: BACKEND,
-                    source: BackendError::Engine("the decoder panicked".into()),
-                })
+        let transcript = decoder.finish().unwrap_or_else(|| {
+            Err(TranscriptionError::Inference {
+                backend: BACKEND,
+                source: BackendError::Engine("the decoder panicked".into()),
             })
-            .map_err(HearingError::Transcription)?;
+        });
+        // Joining the walk before capture ends can wait forever. Only a
+        // dispute deferred to EOF still owes the gate its final snapshot.
+        let transcript = match transcript {
+            Err(error) if !error.was_deferred_to_end() => {
+                return Err(HearingError::Transcription(error));
+            }
+            result => result,
+        };
         let admission = gate.admission();
         let snapshot = match turns {
             Some(turns) if admission == Admission::OwnerOnly => Some(turns.finish()),
@@ -539,14 +642,19 @@ impl<'scope> Hearing<'scope> {
             }
             (Admission::OwnerOnly | Admission::Everyone, _) => (Vec::new(), false),
         };
-        let transcript = if unspoken > 0 {
-            tracing::debug!(
-                segments = unspoken,
-                "segments decoded before speech was heard dropped"
-            );
-            Transcript::new(trusted.join(" ")).map_err(HearingError::Transcription)?
-        } else {
-            transcript
+        let transcript = match gate.finish() {
+            GateOutcome::Unresolved | GateOutcome::MixedWithReleased => {
+                Err(TranscriptionError::incomplete(None))
+            }
+            GateOutcome::MixedOnly => transcript.and(Err(TranscriptionError::NoSpeech)),
+            GateOutcome::Complete if unspoken > 0 && transcript.is_ok() => {
+                tracing::debug!(
+                    segments = unspoken,
+                    "segments decoded before speech was heard dropped"
+                );
+                Ok(Transcript::new(trusted.join(" ")).map_err(HearingError::Transcription)?)
+            }
+            GateOutcome::Complete => transcript,
         };
         let events = last
             .map(Event::Timeline)
@@ -556,7 +664,6 @@ impl<'scope> Hearing<'scope> {
         Ok(Ended {
             transcript,
             events,
-            incomplete: gate.has_unresolved_sources(),
             own_voice,
         })
     }
@@ -629,7 +736,6 @@ impl<'scope> Hearing<'scope> {
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Range;
     use std::sync::Mutex;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, Instant};
@@ -637,7 +743,7 @@ mod tests {
     use aria_kit::audio::Recording;
     use aria_kit::speaker::{LevelSegmenter, VoiceprintTracker};
     use aria_kit::transcription::{
-        Heard, OperationSource, OperationStep, TranscriptSegment, TranscriptUpdate,
+        OperationSource, OperationStep, TranscriptSegment, TranscriptUpdate,
     };
     use aria_kit::voice_activity::SpeechDetector;
 
@@ -760,6 +866,185 @@ mod tests {
             detector.hear(&[level; SECOND as usize]).unwrap();
         }
         detector.map().clone()
+    }
+
+    fn phrase_board(seconds: &[bool]) -> Arc<Board> {
+        let board = Board::with_pause(Some(WAIT));
+        board.start_walk(
+            RecordingReader::from_samples(&[]).waker(),
+            Snapshot {
+                speech: Arc::new(speech(seconds)),
+                timeline: None,
+            },
+        );
+        board
+    }
+
+    fn timed(text: &str, spans: Vec<Range<u64>>) -> Heard {
+        let window = spans.iter().map(|span| span.start).min().unwrap()
+            ..spans.iter().map(|span| span.end).max().unwrap();
+        Heard {
+            segment: TranscriptSegment::new(text, Some(window.clone()))
+                .unwrap()
+                .with_word_spans(spans)
+                .unwrap(),
+            span: Some(window.clone()),
+            window,
+        }
+    }
+
+    #[test]
+    fn a_word_in_closing_silence_stays_before_the_pause_and_a_lead_in_opens_the_next_phrase() {
+        let board = phrase_board(&[true, false, false, true]);
+        let resumed = 3 * SECOND;
+        let first_utterance = board.snapshot().speech.utterance_after(0).unwrap();
+        let closed = first_utterance.end().unwrap();
+        let late = SECOND + 240..SECOND + 480;
+        let opening = resumed - 2_048..resumed + 800;
+        let next = resumed + 800..resumed + 1_600;
+        for updates in [
+            vec![timed(
+                "last first next",
+                vec![late.clone(), opening.clone(), next.clone()],
+            )],
+            vec![timed(
+                "last first next",
+                vec![closed..opening.start, opening.clone(), next.clone()],
+            )],
+            vec![
+                timed("last", std::iter::once(late.start..opening.end).collect()),
+                timed("first next", vec![opening.clone(), next.clone()]),
+            ],
+            vec![
+                timed("last", vec![late]),
+                timed("first", vec![opening]),
+                timed("next", vec![next]),
+            ],
+        ] {
+            let mut phrases = PhraseReader::new(&board);
+            let mut words = Vec::new();
+            for heard in updates {
+                phrases
+                    .for_each(heard, |heard, after_pause| {
+                        for (index, word) in heard.segment.as_str().split_whitespace().enumerate() {
+                            words.push((word.to_owned(), index == 0 && after_pause));
+                        }
+                        Ok::<_, ()>(())
+                    })
+                    .unwrap();
+            }
+            assert_eq!(
+                words,
+                [
+                    ("last".into(), false),
+                    ("first".into(), true),
+                    ("next".into(), false)
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_instantaneous_opener_at_the_segment_end_crosses_the_pause_once() {
+        let board = phrase_board(&[true, false, false, true]);
+        let resumed = 3 * SECOND;
+        let late = resumed - 800..resumed;
+        let next = resumed..resumed + 800;
+        let mut reader = PhraseReader::new(&board);
+        let mut phrases = Vec::new();
+        for heard in [
+            timed("late first", vec![late, resumed..resumed]),
+            timed("next", vec![next]),
+        ] {
+            reader
+                .for_each(heard, |heard, after_pause| {
+                    phrases.push((heard.segment.into_text(), after_pause));
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            phrases,
+            [
+                ("late".into(), false),
+                ("first".into(), true),
+                ("next".into(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_new_snapshot_can_reveal_a_pause_at_the_previous_segment_end() {
+        let board = phrase_board(&[true, false, false, true, false, false]);
+        let end = 6 * SECOND;
+        let mut reader = PhraseReader::new(&board);
+        let mut phrases = Vec::new();
+        let mut release = |heard| {
+            reader
+                .for_each(heard, |heard, after_pause| {
+                    phrases.push((heard.segment.into_text(), after_pause));
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+        };
+        let before = 0..SECOND;
+        let middle = 3 * SECOND..end;
+        release(timed("before", vec![before]));
+        release(timed("middle", vec![middle]));
+        board.publish(Snapshot {
+            speech: Arc::new(speech(&[true, false, false, true, false, false, true])),
+            timeline: None,
+        });
+        release(timed("after pair", vec![end..end + 800, 0..end + 800]));
+        assert_eq!(
+            phrases,
+            [
+                ("before".into(), false),
+                ("middle".into(), true),
+                ("after pair".into(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn overlapping_untimed_windows_cross_each_pause_once_without_retiming_the_audio() {
+        let board = phrase_board(&[true, false, false, true, true, false, false, true]);
+        let mut reader = PhraseReader::new(&board);
+        let mut phrases = Vec::new();
+        for (text, window) in [
+            ("before", 0..SECOND),
+            ("first pair", 0..4 * SECOND),
+            ("late", 0..4 * SECOND),
+            ("still together", SECOND..5 * SECOND),
+            ("another pair", 0..8 * SECOND),
+        ] {
+            let heard = Heard {
+                segment: TranscriptSegment::new(text, None)
+                    .unwrap()
+                    .with_source_window(window.clone())
+                    .unwrap(),
+                span: None,
+                window: window.clone(),
+            };
+            reader
+                .for_each(heard, |heard, after_pause| {
+                    assert_eq!(heard.window, window);
+                    assert!(heard.span.is_none());
+                    phrases.push((heard.segment.into_text(), after_pause));
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            phrases,
+            [
+                ("before".into(), false),
+                ("first pair".into(), true),
+                ("late".into(), false),
+                ("still together".into(), false),
+                ("another pair".into(), true),
+            ]
+        );
     }
 
     #[test]
@@ -1117,7 +1402,7 @@ mod tests {
                         written.push(released.heard.segment.as_str().to_owned());
                     }
                 }
-                let transcript = hearing.finish().unwrap().transcript;
+                let transcript = hearing.finish().unwrap().transcript.unwrap();
                 (written, transcript.as_str().to_owned())
             },
         );

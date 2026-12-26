@@ -356,14 +356,21 @@ impl AgreementState {
             .iter()
             .filter_map(TranscriptSegment::source_window)
             .map(|span| span.start);
-        let waiting = self
-            .buffer
-            .agreement
+        let agreement = &self.buffer.agreement;
+        let waiting = agreement
             .waiting()
             .iter()
-            .filter_map(|word| word.inferred_from.as_ref().or(word.span.as_ref()))
+            .flat_map(|word| word.span.iter().chain(&word.inferred_from))
+            .map(|span| span.start);
+        // A later spelling can reuse the source of a letter carried across a cut.
+        let carried = agreement
+            .delivered
+            .words()
+            .iter()
+            .filter_map(|word| word.inferred_from.as_ref())
             .map(|span| span.start);
         waiting
+            .chain(carried)
             .chain(pending)
             .fold(self.lookback_reach(self.buffer.start()), u64::min)
     }
@@ -858,9 +865,10 @@ impl AgreementState {
     ) -> Option<TranscriptSegment> {
         let mut segment = segment?;
         // A word kept from a lookback decode may open before the buffer.
-        let from = segment.span().map_or(self.buffer.start(), |span| {
-            span.start.min(self.buffer.start())
-        });
+        let from = segment
+            .source_spans()
+            .map(|span| span.start)
+            .fold(self.buffer.start(), u64::min);
         segment.source_window = Some(from..self.decoded_end);
         ordinals.number(&mut segment);
         self.transcript.push(segment.as_str().to_owned());

@@ -47,6 +47,9 @@ impl Origin {
         not(target_family = "wasm")
     ))]
     pub(super) fn keeping(&self, keep: &[bool]) -> Self {
+        if self.sources.pairing == Pairing::Merged {
+            return self.clone();
+        }
         Self {
             ordinal: self.ordinal,
             sources: Sources {

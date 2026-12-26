@@ -20,36 +20,15 @@ pub(crate) const QUEUE_CAPACITY: usize = 16;
 pub(crate) const OUTPUT_STALL_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const OUTPUT_POLL: Duration = Duration::from_millis(5);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::daemon) enum GroupedTiming {
-    Unsupported,
-    WholeSpan,
-}
-
-impl GroupedTiming {
-    const HEADER: &'static str = "aria-grouped-timing";
-    const WHOLE_SPAN: &'static str = "whole-span";
-
-    fn advertise<T>(request: &mut tonic::Request<T>) {
-        request.metadata_mut().insert(
-            Self::HEADER,
-            tonic::metadata::MetadataValue::from_static(Self::WHOLE_SPAN),
-        );
-    }
-
-    pub(in crate::daemon) fn from_request<T>(request: &tonic::Request<T>) -> Self {
-        if request
-            .metadata()
-            .get_all(Self::HEADER)
-            .iter()
-            .map(|value| value.as_bytes())
-            .eq([Self::WHOLE_SPAN.as_bytes()])
-        {
-            Self::WholeSpan
-        } else {
-            Self::Unsupported
+pub(in crate::daemon) fn precedes_incomplete(event: &crate::inference::Event) -> bool {
+    matches!(
+        event,
+        crate::inference::Event::Update {
+            update: aria_voice::stt::TranscriptUpdate::Finalized(_),
+            completed: None,
+            ..
         }
-    }
+    )
 }
 
 /// Where inference keeps its private state under one home.

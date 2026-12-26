@@ -15,7 +15,7 @@ use tonic::{Request, Response, Status};
 use crate::daemon::inference::engine::Engine;
 use crate::daemon::inference::identity::{self, Admission, ServerAccess};
 use crate::daemon::inference::{
-    GroupedTiming, IDLE_INPUT_TIMEOUT, OVERALL_TIMEOUT, QUEUE_CAPACITY,
+    IDLE_INPUT_TIMEOUT, OVERALL_TIMEOUT, QUEUE_CAPACITY, precedes_incomplete,
 };
 use crate::daemon::relay::presented;
 use crate::inference::{Completion, Event, MAX_AUDIO_BYTES, MAX_AUDIO_MESSAGE_BYTES, Start};
@@ -76,7 +76,6 @@ impl wire::inference_service_server::InferenceService for InferenceRpc {
             .map_err(|error| super::failed(RECOGNIZE, RpcFailure::from(error)))?;
         let cancel = admission.async_cancel().clone();
         let cancel_on_drop = cancel.clone().drop_guard();
-        let timing = GroupedTiming::from_request(&request);
         let mut requests = request.into_inner();
         let start = until(&cancel, deadline, read_start(&mut requests))
             .await
@@ -89,7 +88,7 @@ impl wire::inference_service_server::InferenceService for InferenceRpc {
         let (finish, terminal) = oneshot::channel();
         let engine = Arc::clone(&self.engine);
         let worker = self.jobs.spawn_blocking(move || {
-            let result = engine.recognize(prepared, timing, &events, &admission.blocking_cancel());
+            let result = engine.recognize(prepared, &events, &admission.blocking_cancel());
             (result, admission)
         });
         let supervising = cancel.clone();
@@ -171,8 +170,6 @@ fn worker_result(
     result
 }
 
-/// The response stream. A failure ends it at once and discards queued text.
-/// A success sends every queued update, then Complete.
 struct Output {
     updates: mpsc::Receiver<Event>,
     terminal: oneshot::Receiver<Result<Completion, RpcFailure>>,
@@ -183,7 +180,7 @@ struct Output {
 
 enum Stage {
     Streaming,
-    Draining(Box<wire::InferenceResponse>),
+    Draining(Result<Completion, RpcFailure>),
     Done,
 }
 
@@ -210,22 +207,16 @@ impl Stream for Output {
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         if let Stage::Streaming = self.stage {
             if let Poll::Ready(result) = Pin::new(&mut self.terminal).poll(context) {
+                self.updates.close();
+                let result = result.unwrap_or_else(|_| {
+                    Err(internal("the inference supervisor stopped unexpectedly"))
+                });
                 match result {
-                    Ok(Ok(transcript)) => {
-                        self.stage = Stage::Draining(Box::new(Event::Complete(transcript).into()));
-                    }
-                    failure => {
+                    Err(error) if error.code != RpcErrorCode::TranscriptionIncomplete => {
                         self.stage = Stage::Done;
-                        self.updates.close();
-                        let error = match failure {
-                            Ok(Err(error)) => super::failed(RECOGNIZE, error),
-                            _ => super::failed(
-                                RECOGNIZE,
-                                internal("the inference supervisor stopped unexpectedly"),
-                            ),
-                        };
-                        return Poll::Ready(Some(Err(error)));
+                        return Poll::Ready(Some(Err(super::failed(RECOGNIZE, error))));
                     }
+                    terminal => self.stage = Stage::Draining(terminal),
                 }
             } else if self.cancel.is_cancelled() {
                 // Cancelled text must not escape before the failure that ends it.
@@ -235,16 +226,21 @@ impl Stream for Output {
         if let Stage::Done = self.stage {
             return Poll::Ready(None);
         }
-        match self.updates.poll_recv(context) {
-            Poll::Ready(Some(event)) => Poll::Ready(Some(Ok(event.into()))),
-            Poll::Ready(None) => match std::mem::replace(&mut self.stage, Stage::Done) {
-                Stage::Draining(complete) => Poll::Ready(Some(Ok(*complete))),
-                streaming => {
-                    self.stage = streaming;
-                    Poll::Pending
-                }
-            },
-            Poll::Pending => Poll::Pending,
+        while let Some(event) = std::task::ready!(self.updates.poll_recv(context)) {
+            if !matches!(self.stage, Stage::Draining(Err(_))) || precedes_incomplete(&event) {
+                return Poll::Ready(Some(Ok(event.into())));
+            }
+        }
+        match std::mem::replace(&mut self.stage, Stage::Done) {
+            Stage::Draining(result) => Poll::Ready(Some(
+                result
+                    .map(|transcript| Event::Complete(transcript).into())
+                    .map_err(|error| super::failed(RECOGNIZE, error)),
+            )),
+            streaming => {
+                self.stage = streaming;
+                Poll::Pending
+            }
         }
     }
 }
@@ -532,6 +528,7 @@ mod tests {
                     },
                     retained_from: 0,
                     decoded_to: 0,
+                    words_settled: false,
                     completed: None,
                 })
                 .unwrap();
@@ -562,6 +559,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn incomplete_follows_the_finalized_prefix_but_not_the_preview() {
+        use aria_voice::stt::{TranscriptSegment, TranscriptUpdate};
+
+        let (events, updates) = mpsc::channel(3);
+        let finalized =
+            |text| TranscriptUpdate::Finalized(TranscriptSegment::new(text, None).unwrap());
+        for update in [
+            finalized("first"),
+            TranscriptUpdate::Provisional {
+                text: "disputed".into(),
+                source_window: None,
+            },
+            finalized("second"),
+        ] {
+            events
+                .try_send(Event::Update {
+                    update,
+                    retained_from: 0,
+                    decoded_to: 160,
+                    words_settled: false,
+                    completed: None,
+                })
+                .unwrap();
+        }
+        drop(events);
+        let (finish, terminal) = oneshot::channel();
+        assert!(
+            finish
+                .send(Err(RpcFailure::new(
+                    RpcErrorCode::TranscriptionIncomplete,
+                    "unresolved speech"
+                )))
+                .is_ok()
+        );
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let mut output = Output::new(updates, terminal, cancel.clone(), cancel.drop_guard());
+        for expected in ["first", "second"] {
+            let event = Event::try_from(output.next().await.unwrap().unwrap()).unwrap();
+            assert!(matches!(
+                event,
+                Event::Update {
+                    update: TranscriptUpdate::Finalized(segment),
+                    completed: None,
+                    ..
+                } if segment.as_str() == expected
+            ));
+        }
+        let status = output.next().await.unwrap().unwrap_err();
+        assert_eq!(
+            crate::ipc::protocol::rpc_failure(&status).unwrap().code,
+            RpcErrorCode::TranscriptionIncomplete
+        );
+        assert!(output.next().await.is_none());
+    }
+
+    #[tokio::test]
     async fn completion_follows_every_buffered_update() {
         let (events, updates) = mpsc::channel(QUEUE_CAPACITY);
         events
@@ -572,6 +626,7 @@ mod tests {
                 },
                 retained_from: 0,
                 decoded_to: 0,
+                words_settled: false,
                 completed: None,
             })
             .unwrap();
@@ -625,6 +680,7 @@ mod tests {
                 },
                 retained_from: 0,
                 decoded_to: 0,
+                words_settled: false,
                 completed: None,
             })
             .unwrap();

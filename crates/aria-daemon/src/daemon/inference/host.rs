@@ -627,6 +627,7 @@ pub(in crate::daemon) mod tests {
                 engine_id: "whisper".into(),
                 language: "auto".into(),
                 strategy: strategy as i32,
+                ..Default::default()
             })),
         }
     }
@@ -803,7 +804,10 @@ pub(in crate::daemon) mod tests {
                         "P Q R",
                         vec![word(0.0, 0.25), word(0.25, 0.5), word(0.5, 1.0)],
                     ),
-                    20_000 => Hypothesis::with_words("P-R-S", vec![word(0.0, 1.125)]),
+                    20_000 => Hypothesis::with_words(
+                        "P-R-S now",
+                        vec![word(0.0, 1.125), word(1.125, 1.25)],
+                    ),
                     _ => panic!("unexpected decode window"),
                 })
             }
@@ -878,7 +882,7 @@ pub(in crate::daemon) mod tests {
     }
 
     #[tokio::test]
-    async fn the_remote_recognizer_gets_the_whole_source_span_for_inferred_words() {
+    async fn remote_words_keep_their_sources_and_settle_only_after_the_tail() {
         let fixture = spelling_server().await;
         let client = fixture.paired_client().await;
         tokio::task::spawn_blocking(move || {
@@ -895,11 +899,25 @@ pub(in crate::daemon) mod tests {
             let first = operation.next_finalized(&mut recording).unwrap().unwrap();
             assert_eq!(first.as_str(), "P");
             assert_eq!(first.word_spans(), Some(std::slice::from_ref(&(0..4000))));
+            assert!(!operation.words_settled());
             let rest = operation.next_finalized(&mut recording).unwrap().unwrap();
-            assert_eq!(rest.as_str(), "R S");
-            assert_eq!(rest.span(), Some(0..18_000));
+            assert_eq!(rest.as_str(), "R S now");
+            assert_eq!(rest.span(), Some(0..20_000));
+            assert!(
+                rest.word_sources()
+                    .unwrap()
+                    .eq(&[0..18_000, 0..18_000, 18_000..20_000])
+            );
             assert_eq!(rest.word_spans(), None);
-            assert_eq!(operation.finish(&mut recording).unwrap().as_str(), "P R S");
+            assert!(
+                rest.inferred_sources()
+                    .eq([(0, &(0..18_000)), (1, &(0..18_000))])
+            );
+            assert!(operation.words_settled());
+            assert_eq!(
+                operation.finish(&mut recording).unwrap().as_str(),
+                "P R S now"
+            );
         })
         .await
         .unwrap();

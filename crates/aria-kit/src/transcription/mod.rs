@@ -62,6 +62,13 @@ const MAX_LANGUAGE_CODE_BYTES: usize = 64;
 /// Silence cutoff near -43 dBFS, used to reduce hallucinations on quiet audio.
 pub const SILENCE_FLOOR: f32 = 5e-5;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OperationRequest {
+    Live,
+    PreferFullContext,
+    Whole,
+}
+
 /// The contract every speech-to-text engine implements.
 ///
 /// An implementation must:
@@ -104,10 +111,8 @@ pub trait Recognizer: Send + Sync + 'static {
         Ok(None)
     }
 
-    /// Runs a whole operation on the recognizer's side, for one that decodes
-    /// elsewhere. Only [`Transcription::delegated`] calls it; `incremental`
-    /// says whether the mode streams. The default `None` fails that
-    /// transcription with [`TranscriptionError::NoDelegatedOperation`].
+    /// Opens an operation on the recognizer's side for [`Transcription::delegated`].
+    /// The default `None` makes startup fail with [`TranscriptionError::NoDelegatedOperation`].
     fn open_operation(
         &self,
         language: &Language,
@@ -158,6 +163,12 @@ pub enum Stream {
     },
     /// The engine's own stream, from [`Recognizer::open_stream`].
     Native,
+}
+
+impl Stream {
+    pub fn supports_full_context(self) -> bool {
+        <Streaming as sealed::Sealed>::full_context(self).is_some()
+    }
 }
 
 /// Shared construction contract: an engine name, configuration, validation, and loading.
@@ -489,12 +500,25 @@ pub enum OperationStep {
     },
 }
 
-type OperationCallback =
-    dyn FnMut(&mut RecordingReader, bool) -> Result<OperationStep, TranscriptionError> + Send;
+#[derive(Clone, Copy)]
+pub struct OperationOptions {
+    pub previews: bool,
+    pub prefer_full_context: bool,
+}
+
+pub struct OperationProgress {
+    pub step: OperationStep,
+    pub words_settled: bool,
+}
+
+type OperationCallback = dyn FnMut(&mut RecordingReader, OperationOptions) -> Result<OperationProgress, TranscriptionError>
+    + Send;
 
 pub struct OperationSource {
     served_by: &'static str,
     next: Box<OperationCallback>,
+    prefer_full_context: bool,
+    words_settled: bool,
     retained_from: u64,
     decoded_to: u64,
     completed: Option<Transcript>,
@@ -507,13 +531,33 @@ impl OperationSource {
     /// and fully before `Complete`.
     pub fn new(
         served_by: &'static str,
-        next: impl FnMut(&mut RecordingReader, bool) -> Result<OperationStep, TranscriptionError>
+        mut next: impl FnMut(&mut RecordingReader, bool) -> Result<OperationStep, TranscriptionError>
+        + Send
+        + 'static,
+    ) -> Self {
+        Self::with_progress(served_by, move |reader, options| {
+            Ok(OperationProgress {
+                step: next(reader, options.previews)?,
+                // A decoder without progress reports may still have a queued suffix.
+                words_settled: false,
+            })
+        })
+    }
+
+    pub fn with_progress(
+        served_by: &'static str,
+        next: impl FnMut(
+            &mut RecordingReader,
+            OperationOptions,
+        ) -> Result<OperationProgress, TranscriptionError>
         + Send
         + 'static,
     ) -> Self {
         Self {
             served_by,
             next: Box::new(next),
+            prefer_full_context: false,
+            words_settled: false,
             retained_from: 0,
             decoded_to: 0,
             completed: None,
@@ -530,15 +574,22 @@ impl OperationSource {
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
         while !self.finished {
             check_cancelled(cancel)?;
-            let step = (self.next)(recording, previews)?;
+            let progress = (self.next)(
+                recording,
+                OperationOptions {
+                    previews,
+                    prefer_full_context: self.prefer_full_context,
+                },
+            )?;
             check_cancelled(cancel)?;
-            match step {
+            match progress.step {
                 OperationStep::Update {
                     mut update,
                     retained_from,
                     decoded_to,
                     completed,
                 } => {
+                    self.words_settled = progress.words_settled;
                     self.retained_from = retained_from;
                     self.decoded_to = decoded_to;
                     if let Some(transcript) = completed {
@@ -562,6 +613,7 @@ impl OperationSource {
                     self.retained_from = retained_from;
                     self.decoded_to = decoded_to;
                     self.finished = true;
+                    self.words_settled = true;
                     return Ok(Some(ChunkStep {
                         update: None,
                         transcript: Some(transcript),
@@ -806,14 +858,16 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
         language: &'a Language,
         cancel: &CancelToken,
     ) -> Result<Operation<'a, T, L>, TranscriptionError> {
-        self.begin(language, cancel, || match self.plan {
-            Plan::Local(config) => M::strategy(config, &self.recognizer, language, cancel),
-            Plan::Delegated => self
-                .recognizer
-                .open_operation(language, M::INCREMENTAL, cancel)?
-                .map(Strategy::Delegated)
-                .ok_or(TranscriptionError::NoDelegatedOperation),
-        })
+        self.start_requested(language, cancel, OperationRequest::Live)
+    }
+
+    pub fn start_for_completion<'a>(
+        &'a self,
+        language: &'a Language,
+        cancel: &CancelToken,
+    ) -> Result<Operation<'a, T, L>, TranscriptionError> {
+        // Local previews can be replaced at Stop. A delegate gets one upload.
+        self.start_requested(language, cancel, OperationRequest::PreferFullContext)
     }
 
     /// Starts one decode of a whole recording using the best whole-recording
@@ -825,13 +879,35 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
         language: &'a Language,
         cancel: &CancelToken,
     ) -> Result<Operation<'a, T, L>, TranscriptionError> {
+        self.start_requested(language, cancel, OperationRequest::Whole)
+    }
+
+    fn start_requested<'a>(
+        &'a self,
+        language: &'a Language,
+        cancel: &CancelToken,
+        request: OperationRequest,
+    ) -> Result<Operation<'a, T, L>, TranscriptionError> {
+        let request = if M::INCREMENTAL {
+            request
+        } else {
+            OperationRequest::Whole
+        };
         self.begin(language, cancel, || match self.plan {
-            Plan::Local(config) => M::whole(config, &self.recognizer, language, cancel),
-            Plan::Delegated => self
-                .recognizer
-                .open_operation(language, M::INCREMENTAL, cancel)?
-                .map(Strategy::Delegated)
-                .ok_or(TranscriptionError::NoDelegatedOperation),
+            Plan::Local(config) => match request {
+                OperationRequest::Whole => M::whole(config, &self.recognizer, language, cancel),
+                OperationRequest::PreferFullContext | OperationRequest::Live => {
+                    M::strategy(config, &self.recognizer, language, cancel)
+                }
+            },
+            Plan::Delegated => {
+                let mut source = self
+                    .recognizer
+                    .open_operation(language, request != OperationRequest::Whole, cancel)?
+                    .ok_or(TranscriptionError::NoDelegatedOperation)?;
+                source.prefer_full_context = request == OperationRequest::PreferFullContext;
+                Ok(Strategy::Delegated(source))
+            }
         })
     }
 
@@ -949,32 +1025,24 @@ impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
         self.decoded_to
     }
 
-    pub fn has_pending_words(&self) -> bool {
+    pub fn honors_horizon(&self) -> bool {
+        matches!(self.strategy, Strategy::Agreement(_))
+    }
+
+    pub fn words_settled(&self) -> bool {
         if let Some(output) = &self.output
             && output.pending.iter().any(|update| match update {
                 TranscriptUpdate::Finalized(_) => true,
                 TranscriptUpdate::Provisional { text, .. } => !text.trim().is_empty(),
             })
         {
-            return true;
+            return false;
         }
         match &self.strategy {
-            Strategy::Agreement(state) => state.has_pending_words(),
-            Strategy::Native(state) => state.has_pending_words(),
-            Strategy::WholeRecording { .. } | Strategy::Delegated(_) => false,
-        }
-    }
-
-    pub fn next_native_chunk_end(&self) -> Option<u64> {
-        match &self.strategy {
-            Strategy::Native(state) => state.next_chunk_end(),
-            _ => None,
-        }
-    }
-
-    pub fn separate_native_at(&mut self, at: u64) {
-        if let Strategy::Native(state) = &mut self.strategy {
-            state.separate_at(at);
+            Strategy::Agreement(state) => !state.has_pending_words(),
+            Strategy::Native(state) => !state.has_pending_words(),
+            Strategy::WholeRecording { .. } => true,
+            Strategy::Delegated(source) => source.words_settled,
         }
     }
 
@@ -1293,16 +1361,25 @@ pub(crate) enum WordTiming<'a> {
 }
 
 #[derive(Clone)]
+enum Timing {
+    Unaligned,
+    // A delegated recognizer can send a group span without its inferred word sources.
+    Grouped,
+    Words {
+        spans: Box<[std::ops::Range<u64>]>,
+        inferred: Box<[usize]>,
+    },
+    // A rewrite invalidates word indices. Every resulting phrase needs every source.
+    Shared(std::sync::Arc<[std::ops::Range<u64>]>),
+}
+
+#[derive(Clone)]
 pub struct TranscriptSegment {
     text: String,
     span: Option<std::ops::Range<u64>>,
     // Bounds the possible source audio, including speech absent from the text.
     source_window: Option<std::ops::Range<u64>>,
-    /// Where each word of `text` sits, in order, when every word was timed.
-    /// Cleared whenever the text is rewritten.
-    word_spans: Option<Box<[std::ops::Range<u64>]>>,
-    // A rewrite can invalidate word indices. Every source still needs a speaker check.
-    inferred_sources: Box<[(usize, std::ops::Range<u64>)]>,
+    timing: Timing,
     boundary_before: HeardBoundary,
     dropped_words: DroppedWords,
     origin: Origin,
@@ -1319,9 +1396,12 @@ impl TranscriptSegment {
         }
         Ok(Self {
             text,
+            timing: if span.is_some() {
+                Timing::Grouped
+            } else {
+                Timing::Unaligned
+            },
             span,
-            word_spans: None,
-            inferred_sources: Box::default(),
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
             dropped_words: DroppedWords::Nowhere,
@@ -1334,8 +1414,7 @@ impl TranscriptSegment {
         (!text.is_empty()).then_some(Self {
             text,
             span,
-            word_spans: None,
-            inferred_sources: Box::default(),
+            timing: Timing::Unaligned,
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
             dropped_words: DroppedWords::Nowhere,
@@ -1350,8 +1429,10 @@ impl TranscriptSegment {
         Some(Self {
             text: texts.join(" "),
             span: Some(span),
-            word_spans: Some(words.iter().map(|(_, span)| span.clone()).collect()),
-            inferred_sources: Box::default(),
+            timing: Timing::Words {
+                spans: words.iter().map(|(_, span)| span.clone()).collect(),
+                inferred: Box::default(),
+            },
             source_window: None,
             boundary_before: HeardBoundary::Unknown,
             dropped_words: DroppedWords::Nowhere,
@@ -1371,15 +1452,22 @@ impl TranscriptSegment {
 
     /// Audio spans in word order. Returns `None` if any timing was inferred.
     pub fn word_spans(&self) -> Option<&[std::ops::Range<u64>]> {
-        if self.has_inferred_sources() {
-            None
-        } else {
-            self.word_spans.as_deref()
+        match &self.timing {
+            Timing::Words { spans, inferred } if inferred.is_empty() => Some(spans),
+            _ => None,
         }
     }
 
+    pub fn has_word_timings(&self) -> bool {
+        matches!(self.timing, Timing::Words { .. })
+    }
+
     pub fn has_inferred_sources(&self) -> bool {
-        !self.inferred_sources.is_empty()
+        match &self.timing {
+            Timing::Words { inferred, .. } => !inferred.is_empty(),
+            Timing::Unaligned => false,
+            Timing::Grouped | Timing::Shared(_) => true,
+        }
     }
 
     #[must_use]
@@ -1387,34 +1475,57 @@ impl TranscriptSegment {
         mut self,
         sources: impl IntoIterator<Item = (usize, std::ops::Range<u64>)>,
     ) -> Self {
-        self.inferred_sources = sources.into_iter().collect();
-        if let Some(span) = &mut self.span {
-            for (_, source) in &self.inferred_sources {
+        let sources = sources.into_iter().inspect(|(_, source)| {
+            if let Some(span) = &mut self.span {
                 span.start = span.start.min(source.start);
                 span.end = span.end.max(source.end);
+            }
+        });
+        if let Timing::Words { spans, inferred } = &mut self.timing {
+            *inferred = sources
+                .map(|(index, source)| {
+                    spans[index] = source;
+                    index
+                })
+                .collect();
+        } else {
+            let mut sources = sources.peekable();
+            if sources.peek().is_some() {
+                self.timing = Timing::Shared(sources.map(|(_, span)| span).collect());
             }
         }
         self
     }
 
-    pub(crate) fn inferred_sources(&self) -> impl Iterator<Item = (usize, &std::ops::Range<u64>)> {
-        self.inferred_sources.iter().map(|(i, span)| (*i, span))
+    pub fn inferred_sources(&self) -> impl Iterator<Item = (usize, &std::ops::Range<u64>)> {
+        let (spans, inferred) = match &self.timing {
+            Timing::Words { spans, inferred } => (spans.as_ref(), inferred.as_ref()),
+            _ => (&[][..], &[][..]),
+        };
+        inferred.iter().map(|&index| (index, &spans[index]))
+    }
+
+    pub fn shared_sources(&self) -> &[std::ops::Range<u64>] {
+        match &self.timing {
+            Timing::Shared(sources) => sources,
+            _ => &[],
+        }
     }
 
     #[cfg(all(feature = "silero", not(target_family = "wasm")))]
     pub(crate) fn word_timings(&self) -> Option<impl ExactSizeIterator<Item = WordTiming<'_>>> {
-        let mut sources = self.inferred_sources().peekable();
+        let Timing::Words { spans, inferred } = &self.timing else {
+            return None;
+        };
+        let mut inferred = inferred.iter().copied().peekable();
         Some(
-            self.word_spans
-                .as_ref()?
+            spans
                 .iter()
                 .enumerate()
-                .map(
-                    move |(i, span)| match sources.next_if(|(index, _)| *index == i) {
-                        Some((_, source)) => WordTiming::Inferred(source),
-                        None => WordTiming::Measured(span),
-                    },
-                ),
+                .map(move |(i, span)| match inferred.next_if_eq(&i) {
+                    Some(_) => WordTiming::Inferred(span),
+                    None => WordTiming::Measured(span),
+                }),
         )
     }
 
@@ -1455,18 +1566,18 @@ impl TranscriptSegment {
         self.source_window.clone()
     }
 
+    fn source_spans(&self) -> impl Iterator<Item = &std::ops::Range<u64>> {
+        self.span.iter().chain(self.shared_sources())
+    }
+
     pub fn with_source_window(
         mut self,
         window: std::ops::Range<u64>,
     ) -> Result<Self, TranscriptionError> {
         if window.start > window.end
             || self
-                .span
-                .as_ref()
-                .is_some_and(|span| span.start < window.start || span.end > window.end)
-            || self
-                .inferred_sources()
-                .any(|(_, span)| span.start < window.start || span.end > window.end)
+                .source_spans()
+                .any(|span| span.start < window.start || span.end > window.end)
         {
             return Err(TranscriptionError::InvalidSegment);
         }
@@ -1475,38 +1586,95 @@ impl TranscriptSegment {
     }
 
     pub fn with_word_spans(
+        self,
+        words: Vec<std::ops::Range<u64>>,
+    ) -> Result<Self, TranscriptionError> {
+        self.with_word_sources(words, Vec::new())
+    }
+
+    pub fn with_word_sources(
         mut self,
         words: Vec<std::ops::Range<u64>>,
+        inferred: Vec<usize>,
     ) -> Result<Self, TranscriptionError> {
         let Some(span) = &self.span else {
             return Err(TranscriptionError::InvalidSegment);
         };
-        if !self.inferred_sources.is_empty()
+        if matches!(self.timing, Timing::Shared(_))
+            || self.inferred_sources().next().is_some()
             || words.len() != self.text.split_whitespace().count()
+            || inferred.last().is_some_and(|&index| index >= words.len())
+            || inferred.windows(2).any(|pair| pair[0] >= pair[1])
             || words
                 .iter()
                 .any(|word| word.start > word.end || word.start < span.start || word.end > span.end)
         {
             return Err(TranscriptionError::InvalidSegment);
         }
-        self.word_spans = Some(words.into_boxed_slice());
+        self.timing = Timing::Words {
+            spans: words.into_boxed_slice(),
+            inferred: inferred.into_boxed_slice(),
+        };
         Ok(self)
     }
 
-    pub fn bounded(mut self, audio_end: u64) -> Result<Self, TranscriptionError> {
-        if let Some(window) = self.source_window.take() {
-            self.source_window = Some(bounded_span(window, audio_end)?);
+    pub fn with_shared_sources(
+        mut self,
+        sources: Vec<std::ops::Range<u64>>,
+    ) -> Result<Self, TranscriptionError> {
+        if !matches!(self.timing, Timing::Unaligned | Timing::Grouped)
+            || sources.is_empty()
+            || sources.iter().any(|source| {
+                source.start > source.end
+                    || self
+                        .span
+                        .iter()
+                        .chain(&self.source_window)
+                        .any(|outer| source.start < outer.start || source.end > outer.end)
+            })
+        {
+            return Err(TranscriptionError::InvalidSegment);
         }
-        if let Some(span) = self.span.take() {
-            self.span = Some(bounded_span(span, audio_end)?);
+        self.timing = Timing::Shared(sources.into());
+        Ok(self)
+    }
+
+    pub fn bounded(self, audio_end: u64) -> Result<Self, TranscriptionError> {
+        self.map_spans(|span| bounded_span(span.clone(), audio_end))
+    }
+
+    pub fn at_offset(self, offset: u64) -> Result<Self, TranscriptionError> {
+        if offset == 0 {
+            return Ok(self);
         }
-        if let Some(words) = &mut self.word_spans {
-            for span in words {
-                *span = bounded_span(span.clone(), audio_end)?;
-            }
-        }
-        for (_, span) in &mut self.inferred_sources {
-            *span = bounded_span(span.clone(), audio_end)?;
+        self.map_spans(|span| {
+            let shift = |sample: u64| {
+                sample
+                    .checked_add(offset)
+                    .ok_or(TranscriptionError::InvalidSegment)
+            };
+            Ok(shift(span.start)?..shift(span.end)?)
+        })
+    }
+
+    fn map_spans(
+        mut self,
+        map: impl Fn(&std::ops::Range<u64>) -> Result<std::ops::Range<u64>, TranscriptionError>,
+    ) -> Result<Self, TranscriptionError> {
+        let apply = |span: &mut std::ops::Range<u64>| {
+            *span = map(span)?;
+            Ok::<_, TranscriptionError>(())
+        };
+        self.source_window
+            .iter_mut()
+            .chain(&mut self.span)
+            .try_for_each(apply)?;
+        match &mut self.timing {
+            Timing::Words { spans, .. } => spans.iter_mut().try_for_each(apply)?,
+            Timing::Shared(sources) => std::sync::Arc::make_mut(sources)
+                .iter_mut()
+                .try_for_each(apply)?,
+            Timing::Grouped | Timing::Unaligned => {}
         }
         Ok(self)
     }
@@ -1516,13 +1684,13 @@ impl TranscriptSegment {
     /// it keeps none.
     #[cfg(all(feature = "silero", not(target_family = "wasm")))]
     pub(crate) fn keeping(&self, keep: &[bool]) -> Option<Self> {
-        let marks = self.word_spans.as_deref().map_or(1, <[_]>::len);
-        assert_eq!(keep.len(), marks, "one mark per word");
         let Some(timings) = self.word_timings() else {
+            assert_eq!(keep.len(), 1, "one mark per segment");
             return keep[0].then(|| self.clone());
         };
+        assert_eq!(keep.len(), timings.len(), "one mark per word");
         let mut words = Vec::new();
-        let mut sources = Vec::new();
+        let mut inferred = Vec::new();
         for ((text, timing), kept) in self.text.split_whitespace().zip(timings).zip(keep) {
             if !kept {
                 continue;
@@ -1530,15 +1698,18 @@ impl TranscriptSegment {
             let span = match timing {
                 WordTiming::Measured(span) => span,
                 WordTiming::Inferred(source) => {
-                    sources.push((words.len(), source.clone()));
+                    inferred.push(words.len());
                     source
                 }
             };
             words.push((text.to_owned(), span.clone()));
         }
         let mut segment = Self::timed(&words)?;
-        segment.inferred_sources = sources.into_boxed_slice();
+        if let Timing::Words { inferred: kept, .. } = &mut segment.timing {
+            *kept = inferred.into_boxed_slice();
+        }
         segment.source_window.clone_from(&self.source_window);
+        segment.dropped_words = self.dropped_words;
         // The reading describes the word before the first one.
         if keep[0] {
             segment.boundary_before.clone_from(&self.boundary_before);
@@ -1554,7 +1725,13 @@ impl TranscriptSegment {
     /// Rewrites the text, which leaves the word timings nothing to match.
     pub(crate) fn rewrite(&mut self, text: String) {
         if text != self.text {
-            self.word_spans = None;
+            if let Timing::Words { spans, inferred } = &self.timing {
+                self.timing = if inferred.is_empty() {
+                    Timing::Unaligned
+                } else {
+                    Timing::Shared(inferred.iter().map(|&index| spans[index].clone()).collect())
+                };
+            }
             self.origin.rewrite(&self.text, &text);
         }
         self.text = text;
@@ -1987,14 +2164,24 @@ mod operation_source_tests {
         assert_eq!(operation.retained_from(), 10);
         assert_eq!(operation.decoded_to(), 30);
         assert_eq!(operation.completed().unwrap().as_str(), "hello world");
+        assert!(!operation.words_settled());
         assert!(operation.next_update(&mut recording).unwrap().is_none());
+        assert!(operation.words_settled());
         assert_eq!(operation.retained_from(), 30);
         assert_eq!(operation.decoded_to(), 40);
         assert_eq!(
             operation.finish(&mut recording).unwrap().as_str(),
             "hello world"
         );
-        assert_eq!(*openings.lock().unwrap(), [true]);
+        let mut recording = RecordingReader::from_samples(&[0.5; 40]);
+        let mut whole = transcription
+            .start_whole(&Language::Automatic, &CancelToken::never())
+            .unwrap();
+        assert_eq!(
+            whole.finish(&mut recording).unwrap().as_str(),
+            "hello world"
+        );
+        assert_eq!(*openings.lock().unwrap(), [true, false]);
     }
 
     #[test]
@@ -2183,6 +2370,26 @@ mod segment_tests {
         for spans in [missing, vec![0..10, 20..31], vec![0..10, reversed]] {
             assert!(segment().with_word_spans(spans).is_err());
         }
+    }
+
+    #[test]
+    fn moving_a_saved_phrase_preserves_every_source_and_rejects_overflow() {
+        let mut segment = TranscriptSegment::new("one two", Some(1..10))
+            .unwrap()
+            .with_word_sources(vec![1..3, 2..10], vec![1])
+            .unwrap()
+            .with_source_window(0..12)
+            .unwrap();
+        let shifted = segment.clone().at_offset(20).unwrap();
+        assert_eq!(shifted.span(), Some(21..30));
+        assert_eq!(shifted.source_window(), Some(20..32));
+        assert!(shifted.inferred_sources().eq([(1, &(22..30))]));
+        assert!(segment.clone().at_offset(u64::MAX - 10).is_err());
+        segment.rewrite("12".to_owned());
+        assert_eq!(
+            segment.at_offset(20).unwrap().shared_sources(),
+            std::slice::from_ref(&(22..30))
+        );
     }
 
     #[test]
@@ -2609,7 +2816,7 @@ mod coordinator_tests {
         assert!(
             matches!(operation.next_update(&mut recording).expect("preview"), Some(TranscriptUpdate::Provisional { text, .. }) if text == "alpha beta")
         );
-        assert!(operation.has_pending_words());
+        assert!(!operation.words_settled());
         capture.push(&[0.5; 1600]);
         capture.finish();
         recording.fill().expect("capture ended");
@@ -2620,11 +2827,11 @@ mod coordinator_tests {
             operation.completed().expect("already complete").as_str(),
             "alpha beta gamma"
         );
-        assert!(operation.has_pending_words());
+        assert!(!operation.words_settled());
         assert!(
             matches!(operation.next_update(&mut recording).expect("tail"), Some(TranscriptUpdate::Finalized(segment)) if segment.as_str() == "gamma")
         );
-        assert!(!operation.has_pending_words());
+        assert!(operation.words_settled());
         assert!(
             matches!(operation.next_update(&mut recording).expect("clear"), Some(TranscriptUpdate::Provisional { text, .. }) if text.is_empty())
         );
@@ -3109,19 +3316,19 @@ mod coordinator_tests {
 
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 impl TranscriptSegment {
+    pub fn word_sources(&self) -> Option<impl ExactSizeIterator<Item = &std::ops::Range<u64>>> {
+        match &self.timing {
+            Timing::Words { spans, .. } => Some(spans.iter()),
+            _ => None,
+        }
+    }
+
     pub fn split_by_source(
         &self,
         mut separates: impl FnMut(&std::ops::Range<u64>, &std::ops::Range<u64>) -> bool,
     ) -> impl Iterator<Item = Self> {
         let mut words = self.text.split_whitespace().enumerate();
-        let mut timings = self
-            .word_timings()
-            .into_iter()
-            .flatten()
-            .map(|timing| match timing {
-                WordTiming::Measured(span) | WordTiming::Inferred(span) => span,
-            })
-            .peekable();
+        let mut timings = self.word_sources().into_iter().flatten().peekable();
         let mut inferred = self.inferred_sources().peekable();
         let offset = move |word: &str| word.as_ptr() as usize - self.text.as_ptr() as usize;
         #[cfg(feature = "latency-bench")]
@@ -3138,22 +3345,16 @@ impl TranscriptSegment {
                     left = right;
                 }
             }
-            let mut word_spans = self
-                .word_spans
-                .as_ref()
-                .map(|spans| Box::<[_]>::from(&spans[first..end]));
-            let inferred_sources: Box<[_]> =
-                std::iter::from_fn(|| inferred.next_if(|(i, _)| *i < end))
-                    .map(|(i, span)| (i - first, span.clone()))
+            let (timing, span) = if let Timing::Words { spans, .. } = &self.timing {
+                let spans = Box::<[_]>::from(&spans[first..end]);
+                let inferred: Box<[_]> = std::iter::from_fn(|| inferred.next_if(|(i, _)| *i < end))
+                    .map(|(i, _)| i - first)
                     .collect();
-            if let Some(spans) = &mut word_spans {
-                for (i, source) in &inferred_sources {
-                    spans[*i] = source.clone();
-                }
-            }
-            let span = word_spans
-                .as_ref()
-                .and_then(|spans| envelope(spans.iter().cloned()));
+                let span = envelope(spans.iter().cloned());
+                (Timing::Words { spans, inferred }, span)
+            } else {
+                (self.timing.clone(), self.span.clone())
+            };
             #[cfg(feature = "latency-bench")]
             let origin = if let Some(selected) = keep.get_mut(first..end) {
                 selected.fill(true);
@@ -3169,8 +3370,7 @@ impl TranscriptSegment {
                 text: self.text[offset(word)..offset(last) + last.len()].to_owned(),
                 span,
                 source_window: self.source_window.clone(),
-                word_spans,
-                inferred_sources,
+                timing,
                 boundary_before: if first == 0 {
                     self.boundary_before.clone()
                 } else {
@@ -3189,6 +3389,40 @@ impl TranscriptSegment {
 #[cfg(all(test, feature = "silero", not(target_family = "wasm")))]
 mod source_split_tests {
     use super::*;
+
+    #[cfg(feature = "latency-bench")]
+    #[test]
+    fn a_rewritten_phrase_keeps_all_contributing_ordinals_on_both_sides_of_a_cut() {
+        let mut segment = TranscriptSegment::new("first second third", None).unwrap();
+        Ordinals::default().number(&mut segment);
+        segment.rewrite("first last".to_owned());
+        let mut parts = segment.split_by_source(|_, _| true);
+        for word in ["first", "last"] {
+            let part = parts.next().unwrap();
+            assert_eq!(part.as_str(), word);
+            assert_eq!(part.word_ordinals(), [0, 1, 2]);
+            assert!(!part.sources_of(word).pairs_per_word());
+        }
+    }
+
+    #[test]
+    fn inferred_words_do_not_hide_an_instantaneous_word_at_the_cut() {
+        let segment = TranscriptSegment::new("before after", Some(0..100))
+            .unwrap()
+            .with_word_spans(vec![0..30, 100..100])
+            .unwrap()
+            .with_inferred_sources([(0, 0..40)]);
+        assert!(segment.has_word_timings());
+        assert!(segment.word_spans().is_none());
+        assert!(segment.word_sources().unwrap().eq(&[0..40, 100..100]));
+        let mut split = segment.split_by_source(|left, right| left.end < 100 && right.start >= 100);
+        let first = split.next().unwrap();
+        assert!(first.has_inferred_sources());
+        assert_eq!(first.span(), Some(0..40));
+        let second = split.next().unwrap();
+        assert_eq!(second.as_str(), "after");
+        assert_eq!(second.word_spans(), Some(std::slice::from_ref(&(100..100))));
+    }
 
     #[test]
     fn a_cut_preserves_measured_and_inferred_sources_and_the_opening_boundary() {
