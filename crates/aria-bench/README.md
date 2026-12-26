@@ -36,7 +36,8 @@ On `main`, CI also checks the full list.
 |---|---|---|
 | LibriSpeech sample and full list | `model`, `pipeline` | The upper bound of the paired 95% confidence interval for the word error rate (WER) increase exceeds 0.5 percentage points. |
 | [Short phrases](corpus/librispeech-short.tsv) with and without a noisy lead-in | `pipeline` | CI applies the LibriSpeech WER limit separately to each set. |
-| [Dictation](corpus/dictation/dictation.tsv) | `pipeline`, `vocabulary`, `cleaned` | More word, sentence ending or capitalization errors, or fewer exact name matches. |
+| [Dictation](corpus/dictation/dictation.tsv) | `pipeline`, `vocabulary`, `cleaned` (`streaming` and `complete`) | More word, sentence ending or capitalization errors, or fewer exact name matches. |
+| [Long](corpus/librispeech-long.tsv) and [pause](corpus/librispeech-pause.tsv) | `pipeline` | CI applies the LibriSpeech WER limit separately to each set on `main`. |
 | [Prose](corpus/dictation/prose.tsv) | `pipeline` | The Notes transcript differs from the expected text. |
 
 Inconclusive comparisons fail. One extra word error can make the small sample inconclusive.
@@ -52,6 +53,7 @@ CI measures the recordings in groups.
 | `sample` | LibriSpeech sample, short phrases, dictation and prose | Pull requests and `main` |
 | `lead3s` | Short phrases with a noisy lead-in | Pull requests and `main` |
 | `librispeech` | LibriSpeech full list | `main` |
+| `long` | Long and pause recordings | `main` |
 
 A pull request measures its groups one after another on one runner.
 On `main`, each group runs on its own runner, in parallel with the others.
@@ -107,6 +109,22 @@ For one driver and backend, `stt compare --markdown RUN_FOLDER` separates scores
 Use `0.001` for 0.1 percentage points. Failed recordings or too few pairs prevent a pass.
 For written accuracy, replace `--max-wer-increase 0` with `--check-written`.
 Every recording needs a written reference.
+
+## Record agreement replay traces
+
+`aria-bench stt trace` records per-stride Parakeet hypotheses, `128`-sample RMS
+frames, and `512`-sample VAD states into JSONL for offline `aria-kit` replay
+tests. Pass public benchmark recordings only.
+
+```sh
+target/release/aria-bench stt trace \
+    --model build/models/parakeet/parakeet-ultra-w8 \
+    --device cpu \
+    --wav crates/aria-bench/corpus/dictation/codes.wav \
+    --out /tmp/trace.jsonl
+```
+
+The command prints how many traces it wrote to stderr. Run `cargo test --locked -p aria-kit --features silero --lib agreement::tests::recorded` to replay the checked-in fixture.
 
 ## Build a corpus
 
