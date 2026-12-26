@@ -51,18 +51,20 @@ pub fn fetch_pinned(
     dest: &Path,
     stop: &impl Stop,
 ) -> Result<(), DownloadError> {
-    if dest.exists() {
-        trusted(dest)?;
-        let metadata = fs::metadata(dest).map_err(|source| DownloadError::Io {
-            action: "inspect",
-            path: dest.to_owned(),
-            source,
-        })?;
-        if metadata.len() == file.bytes && sha256(dest)? == file.sha256 {
-            return Ok(());
-        }
+    if dest.exists() && matches_file(dest, file.bytes, file.sha256)? {
+        return Ok(());
     }
     transfer(file, dest, false, &mut |_| ControlFlow::Continue(()), stop)
+}
+
+pub fn matches_file(path: &Path, bytes: u64, digest: &str) -> Result<bool, DownloadError> {
+    trusted(path)?;
+    let metadata = fs::metadata(path).map_err(|source| DownloadError::Io {
+        action: "inspect",
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(metadata.len() == bytes && sha256(path)? == digest)
 }
 
 fn transfer(
@@ -392,6 +394,15 @@ mod tests {
             args.windows(2).any(|pair| pair == ["--retry", "3"]),
             "{args:?}"
         );
+    }
+
+    #[test]
+    fn a_custom_file_of_the_same_size_does_not_match() {
+        let (_dir, _, part) = part_holding(b"weighty");
+        fs::set_permissions(&part, fs::Permissions::from_mode(PART_MODE)).unwrap();
+        assert!(!matches_file(&part, WEIGHTS.bytes, WEIGHTS.sha256).unwrap());
+        fs::write(&part, b"weights").unwrap();
+        assert!(matches_file(&part, WEIGHTS.bytes, WEIGHTS.sha256).unwrap());
     }
 
     #[test]

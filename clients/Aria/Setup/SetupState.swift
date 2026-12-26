@@ -153,11 +153,10 @@ final class SetupState: ObservableObject {
         }
     }
 
-    /// The wanted models that setup still has to fetch.
     static func plan(_ inspection: Aria_Setup_V1_Inspection, _ selections: Aria_Setup_V1_Selections)
         -> [Aria_Setup_V1_Model]
     {
-        wanted(inspection, selections).filter(\.needsDownload)
+        wanted(inspection, selections).filter { $0.needsDownload || $0.upgradeAvailable }
     }
 
     static func expressPlan(_ inspection: Aria_Setup_V1_Inspection, _ selections: Aria_Setup_V1_Selections)

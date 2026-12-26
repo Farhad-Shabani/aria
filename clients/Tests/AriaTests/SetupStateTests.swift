@@ -468,6 +468,16 @@ final class SetupStateTests: XCTestCase {
         XCTAssertFalse(SetupState.plan(inspection, inspection.defaults).map(\.id).contains("parakeet"))
     }
 
+    func testInstalledModelUpgradeIsOptional() {
+        var inspection = Self.freshMac()
+        inspection.models[0].files = .complete
+        inspection.models[0].upgradeAvailable = true
+        inspection.models[0].downloadByDefault = false
+
+        XCTAssertTrue(SetupState.plan(inspection, inspection.defaults).map(\.id).contains("parakeet"))
+        XCTAssertFalse(SetupState.expressPlan(inspection, inspection.defaults).map(\.id).contains("parakeet"))
+    }
+
     func testExpressPreviewMatchesTheDownloadRequest() async {
         var inspection = Self.freshMac()
         inspection.models[3].files = .complete

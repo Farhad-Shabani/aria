@@ -9,8 +9,8 @@ use aria_kit::backend::{ModelDownload, Unpack};
 
 use aria_settings::config::model_folder;
 
-use super::SetupError;
 use super::download;
+use super::{Outcome, SetupError};
 
 const MODEL_DIR_MODE: u32 = 0o755;
 
@@ -149,6 +149,66 @@ pub(super) fn present(models: &Path, asset: &Asset) -> bool {
         .all(|(relative, _)| models.join(relative).is_file())
 }
 
+pub(super) fn encoder_upgrade(
+    models: &Path,
+    asset: &Asset,
+) -> Result<Option<&'static ModelDownload>, SetupError> {
+    const ORIGINAL: &str = "4f04458dbde6d477c578de713e378243434b5ec86b17685a286228ce135a030f";
+    const ORIGINAL_BYTES: u64 = 879_150;
+    if asset.name != PARAKEET.name
+        || !matches!(
+            managed_folder(models, model_folder::PARAKEET)?,
+            Folder::Present
+        )
+    {
+        return Ok(None);
+    }
+    let Some((relative, encoder)) = asset
+        .files()
+        .find(|(_, file)| file.file_name == "encoder-model.onnx")
+    else {
+        return Ok(None);
+    };
+    let path = models.join(relative);
+    if !metadata(&path)?.is_some_and(|info| info.is_file() && info.len() == ORIGINAL_BYTES) {
+        return Ok(None);
+    }
+    Ok(
+        aria_kit::backend::download::matches_file(&path, ORIGINAL_BYTES, ORIGINAL)?
+            .then_some(encoder),
+    )
+}
+
+pub(super) fn upgrade_encoder(
+    models: &Path,
+    asset: &Asset,
+    meter: bool,
+    received: &mut dyn FnMut(u64) -> Result<(), SetupError>,
+) -> Result<Outcome, SetupError> {
+    let Some(file) = encoder_upgrade(models, asset)? else {
+        return Ok(Outcome::Present);
+    };
+    // A custom graph can take the original's place during the download.
+    let folder = models.join(model_folder::PARAKEET);
+    let staging = tempfile::tempdir_in(&folder).map_err(|source| SetupError::Io {
+        action: "stage the encoder in",
+        path: folder.clone(),
+        source,
+    })?;
+    let staged = staging.path().join(file.file_name);
+    download::fetch(file, &staged, meter, received)?;
+    if encoder_upgrade(models, asset)?.is_none() {
+        return Ok(Outcome::Present);
+    }
+    let dest = folder.join(file.file_name);
+    fs::rename(staged, &dest).map_err(|source| SetupError::Io {
+        action: "replace",
+        path: dest,
+        source,
+    })?;
+    Ok(Outcome::Downloaded)
+}
+
 pub(super) fn destination(models: &Path, asset: &Asset, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(models) else {
         return false;
@@ -225,6 +285,7 @@ pub(super) fn obtain(
             });
         }
     }
+    upgrade_encoder(models, asset, meter, received)?;
     let mut finished = 0;
     for (relative, file) in asset.files() {
         let dest = models.join(relative);

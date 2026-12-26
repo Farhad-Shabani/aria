@@ -22,6 +22,8 @@
 //! WAV in one call. Streaming runs at [`CADENCE`].
 
 mod splice;
+#[cfg(all(target_os = "macos", feature = "parakeet-gpu"))]
+mod weights;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -68,6 +70,7 @@ impl Device {
 }
 
 const BACKEND: &str = NAME;
+const ENCODER_WEIGHTS_FILE: &str = "encoder-model.onnx.data";
 const VOCABULARY_FILE: &str = "vocab.txt";
 
 /// Parakeet Ultra (post-trained TDT 0.6B v3) with 8-bit weight-only encoder
@@ -76,35 +79,35 @@ const VOCABULARY_FILE: &str = "vocab.txt";
 pub const MODEL: &[ModelDownload] = &[
     ModelDownload {
         file_name: "encoder-model.onnx",
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/encoder-model.onnx",
-        bytes: 879_150,
-        sha256: "4f04458dbde6d477c578de713e378243434b5ec86b17685a286228ce135a030f",
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/encoder-model.optimized.onnx",
+        bytes: 511_247,
+        sha256: "d47d9d86a1a49e38f60f9b2c7b736d3f2e5fd7b0689eb6feff23edc12d7e92e1",
         unpack: Unpack::Plain,
     },
     ModelDownload {
-        file_name: "encoder-model.onnx.data",
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/encoder-model.onnx.data",
+        file_name: ENCODER_WEIGHTS_FILE,
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/encoder-model.onnx.data",
         bytes: 727_875_584,
         sha256: "b7520ea8b7d6f590553e219e0b45effe3a209f1198042db080ad87de08a4afc1",
         unpack: Unpack::Plain,
     },
     ModelDownload {
         file_name: "decoder_joint-model.onnx",
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/decoder_joint-model.onnx",
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/decoder_joint-model.onnx",
         bytes: 7_806,
         sha256: "ab92b80a47ed601b277584827fffcc465fd3bc1187593568aeeaa05ed70ff710",
         unpack: Unpack::Plain,
     },
     ModelDownload {
         file_name: "decoder_joint-model.onnx.data",
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/decoder_joint-model.onnx.data",
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/decoder_joint-model.onnx.data",
         bytes: 72_514_072,
         sha256: "5d6873a9bf49b704270a3e3dcc6c71090e1edd3248c6499b5d3cadd9f23dbcec",
         unpack: Unpack::Plain,
     },
     ModelDownload {
         file_name: VOCABULARY_FILE,
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b86c5880df6b89e3c7d56a6ba2b4a416d91f0471/vocab.txt",
+        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/vocab.txt",
         bytes: 93_939,
         sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
         unpack: Unpack::Plain,
@@ -339,6 +342,8 @@ impl Engine for Parakeet {
         };
         let environment =
             environment().map_err(|source| load_error(BackendError::engine(source)))?;
+        #[cfg(all(target_os = "macos", feature = "parakeet-gpu"))]
+        let _held = (config.device == Device::Gpu).then(|| weights::HeldWeights::map(&directory));
         let model = ParakeetTDT::from_pretrained_with_joint_config(
             &directory,
             Some(graphs.encoder.with_environment(environment.clone())),
