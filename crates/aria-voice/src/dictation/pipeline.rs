@@ -4559,8 +4559,6 @@ mod tests {
         })).unwrap();
     }
 
-    /// Publishes `heard` as streaming does: deferred words held, then
-    /// corrected.
     fn publish_corrected<N: PressNames, S>(
         published: &mut Published<'_, N>,
         heard: Heard,
@@ -6010,9 +6008,11 @@ mod tests {
     fn a_filler_only_segment_clears_the_provisional_caption() {
         let (events, snapshots) = caption_events();
         let control = ExecutionControl::for_test();
-        let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        settings.cleanup.enabled = true;
-        settings.cleanup.fillers = true;
+        let settings = with_cleanup(
+            settings(DeliveryMode::Streaming, OutputMode::Insert),
+            true,
+            false,
+        );
         let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
         sinks.dictation_started(&settings, &control).unwrap();
         let mut published =
@@ -8479,9 +8479,11 @@ mod tests {
     fn a_streamed_segment_of_only_fillers_is_neither_typed_nor_kept() {
         let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
-        let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        settings.cleanup.enabled = true;
-        settings.cleanup.fillers = true;
+        let settings = with_cleanup(
+            settings(DeliveryMode::Streaming, OutputMode::Insert),
+            true,
+            false,
+        );
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
@@ -8504,9 +8506,11 @@ mod tests {
     fn a_mark_read_on_a_filler_cleanup_took_out_is_not_typed() {
         let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
-        let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-        settings.cleanup.enabled = true;
-        settings.cleanup.fillers = true;
+        let settings = with_cleanup(
+            settings(DeliveryMode::Streaming, OutputMode::Insert),
+            true,
+            false,
+        );
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
@@ -9588,9 +9592,11 @@ mod tests {
             for (text, per_word) in [("it is fine", true), ("it um fine", false)] {
                 let control = ExecutionControl::for_test();
                 let events = DictationEventEmitter::unsubscribed();
-                let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
-                settings.cleanup.enabled = true;
-                settings.cleanup.fillers = true;
+                let settings = with_cleanup(
+                    settings(DeliveryMode::Streaming, OutputMode::Insert),
+                    true,
+                    false,
+                );
                 let mut published =
                     Published::new(&settings, no_terms(), &control, &events, Instant::now());
                 let log = CallLog::default();

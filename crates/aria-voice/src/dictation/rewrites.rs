@@ -40,8 +40,7 @@ impl Cleanup {
 }
 
 /// The passes dictation runs on a whole transcript. Spliced text keeps its
-/// repeats.
-/// What each press runs and its vocabulary come with the press.
+/// repeats. What each press runs and its vocabulary come with the press.
 #[derive(Default)]
 pub struct Rewrites<L = ()> {
     /// Test-only layer run before `model`.

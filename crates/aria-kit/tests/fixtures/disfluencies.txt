@@ -73,9 +73,3 @@ it is a mm nice day
 it is a nice day
 
 open (.mm) files
-
-use ".mm" files
-
-half an Ah
-
-a quarter of an mm

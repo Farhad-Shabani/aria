@@ -44,11 +44,11 @@ Aria drops “um”, “uh”, and accidental repeats in English. To keep them, 
 aria settings set dictation.cleanup.enabled off
 ```
 
-When text isn't typed while you speak, **Clean up text** also applies spoken
-corrections in English. “Send it to Ali, scratch that, to Sara” becomes “Send it
-to Sara”. The cue must be “actually”, “scratch that”, “I mean”, or “no wait”.
-The correction must end the sentence. It can change one number, or one name
-after a repeated word such as “to”.
+When Aria doesn't type text while you speak, **Clean up text** also applies
+spoken corrections in English. “Send it to Ali, scratch that, to Sara” becomes
+“Send it to Sara”. The cue must be “actually”, “scratch that”, “I mean”, or “no
+wait”. The correction must end the sentence. It can change one number, or one
+name after a repeated word such as “to”.
 
 The setting turns fillers and corrections on or off together. To keep only one,
 set the other off in your settings file:

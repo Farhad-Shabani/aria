@@ -1926,33 +1926,28 @@ pub(super) mod tests {
     fn streamed_hesitations_follow_mark_timing_language_pauses_and_dropped_words() {
         let vocabulary = VocabularyMatcher::default();
 
-        // AsDecoded keeps closing marks, so "mm" after "5." drops even on GoesOn.
         let mut as_decoded = SegmentCorrector::keeping_marks(&vocabulary).without_hesitations();
         let _ = as_decoded.push("room 5.", &HeardBoundary::Unknown);
         let _ = as_decoded.push("mm is free", &HeardBoundary::GoesOn);
         assert_eq!(as_decoded.finish().text, "room 5. is free");
 
-        // Deferred with Unknown also keeps "5." closed, while bare "5" keeps "mm".
         let mut unknown_closed = SegmentCorrector::new(&vocabulary).without_hesitations();
         let _ = unknown_closed.push("room 5.", &HeardBoundary::Unknown);
         let _ = unknown_closed.push("mm is free", &HeardBoundary::Unknown);
         assert_eq!(unknown_closed.finish().text, "room 5. is free");
 
-        // Non-English leaves English fillers alone.
         let mut german = SegmentCorrector::new(&vocabulary)
             .with_language("de".parse().unwrap())
             .without_hesitations();
         let _ = german.push("um fünf", &HeardBoundary::Unknown);
         assert_eq!(german.finish().text, "um fünf");
 
-        // A pause breaks unit context so a later "mm" drops as a filler.
         let mut paused = SegmentCorrector::new(&vocabulary).without_hesitations();
         let _ = paused.push("it is 5", &HeardBoundary::Unknown);
         let _ = paused.release_paused();
         let _ = paused.push("mm okay", &HeardBoundary::Unknown);
         assert_eq!(paused.finish().text, "it is 5 okay");
 
-        // Dropped words between segments break unit context.
         let mut dropped = SegmentCorrector::new(&vocabulary).without_hesitations();
         let first = TranscriptSegment::new("it is 5", None).unwrap();
         let second = TranscriptSegment::new("mm okay", None)
@@ -1962,7 +1957,6 @@ pub(super) mod tests {
         let _ = dropped.push_sourced(&second, second.as_str());
         assert_eq!(dropped.finish().text, "it is 5 okay");
 
-        // Capitalization from a dropped leading filler carries into the next segment.
         let mut capitalized = SegmentCorrector::new(&vocabulary).without_hesitations();
         let _ = capitalized.push("Er,", &HeardBoundary::Unknown);
         let _ = capitalized.push("fine", &HeardBoundary::GoesOnAfterComma);

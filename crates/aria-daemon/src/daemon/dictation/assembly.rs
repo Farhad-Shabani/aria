@@ -1267,7 +1267,6 @@ pub(in crate::daemon::dictation) mod tests {
             &quiet,
         ]
         .concat();
-        // Cleanup would drop the second "heard" as a repeat.
         let mut settings = settings();
         settings.cleanup.enabled = false;
         for (stream, padded) in [

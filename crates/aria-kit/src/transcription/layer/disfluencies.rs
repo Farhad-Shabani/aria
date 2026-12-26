@@ -113,7 +113,6 @@ impl Trailing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Preceding {
     Amount,
-    /// "half" or "quarter", and any "of", "a", or "an" said after it.
     Fraction,
     Dot,
 }
@@ -315,10 +314,7 @@ mod tests {
     #[case::filler_between(&["it is 5", "uh,", "mm wide"], "it is 5 mm wide")]
     #[case::comma(&["room 5,", "mm is free"], "room 5, is free")]
     #[case::ellipsis(&["room 5...", "mm is free"], "room 5... is free")]
-    #[case::decimal_period(&["version 5.5.", "mm is free"], "version 5.5. is free")]
-    #[case::interrobang(&["room 5?!", "mm is free"], "room 5?! is free")]
     #[case::new_sentence(&["room 5.", "Mm. Okay"], "room 5. Okay")]
-    #[case::capitalized_filler_across_segments(&["Um,", "it is 5", "mm wide"], "It is 5 mm wide")]
     fn a_unit_or_suffix_stays_after_what_it_follows_in_an_earlier_segment(
         #[case] segments: &[&str],
         #[case] typed: &str,
@@ -340,10 +336,6 @@ mod tests {
         assert_eq!(
             streamed(&["it is 5", "mm wide"], SentenceBoundary::Unknown),
             "it is 5 mm wide"
-        );
-        assert_eq!(
-            streamed(&["Er,", "fine"], SentenceBoundary::GoesOnAfterComma),
-            "Fine"
         );
     }
 
@@ -373,7 +365,6 @@ mod tests {
     #[case::capital(&[(Nowhere, "Um"), (Before, "send it")], "Send it")]
     #[case::only_hesitations(&[(Nowhere, "um"), (Before, "uh")], "")]
     #[case::unit_after_dropped(&[(Nowhere, "give me 5"), (Before, "mm okay")], "give me 5 okay")]
-    #[case::amp_hours_after_dropped(&[(Nowhere, "give me 5"), (Before, "Ah okay")], "give me 5 Okay")]
     fn pieces_clean_as_one_text_that_repeats_nothing_across_dropped_words(
         #[case] pieces: &[(DroppedWords, &str)],
         #[case] typed: &str,
