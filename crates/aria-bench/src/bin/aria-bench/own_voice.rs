@@ -36,6 +36,9 @@ pub(crate) struct Cli {
     /// How many speakers take a turn as the owner, alternating female and male
     #[arg(long, default_value = "4")]
     owners: NonZeroUsize,
+    /// Include soft-owner, short-other, and background-voice stress scenarios
+    #[arg(long)]
+    stress: bool,
 }
 
 pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
@@ -45,6 +48,7 @@ pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
         librispeech: expand(&cli.librispeech)?,
         speaker_model: expand(&cli.speaker_model)?,
         owners: cli.owners.get(),
+        stress: cli.stress,
     };
     let interrupt = Interrupt::arm().context("failed to catch Ctrl-C")?;
     let owners = write_corpus(&request, &out, &interrupt.token())?;

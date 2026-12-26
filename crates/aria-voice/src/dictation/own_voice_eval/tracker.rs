@@ -33,6 +33,44 @@ pub(super) struct Admitted {
     /// Another voice's audio where the owner is not speaking over it.
     pub(super) other_exclusive_ms: f64,
     pub(super) other_exclusive_admitted_ms: f64,
+    pub(super) live_matching_ms: f64,
+    pub(super) live_total_ms: f64,
+    pub(super) owner_turns: usize,
+    pub(super) owner_missed: usize,
+    pub(super) other_turns: usize,
+    pub(super) other_missed: usize,
+}
+
+#[derive(Debug, Default, Clone)]
+pub(super) struct Timing {
+    pub(super) owner_onset_ms: Vec<f64>,
+    pub(super) other_detect_ms: Vec<f64>,
+}
+
+impl Timing {
+    pub(super) fn add(&mut self, other: &Self) {
+        self.owner_onset_ms.extend_from_slice(&other.owner_onset_ms);
+        self.other_detect_ms
+            .extend_from_slice(&other.other_detect_ms);
+    }
+
+    pub(super) fn owner_onset_p50(&self) -> String {
+        median_ms(&self.owner_onset_ms)
+    }
+
+    pub(super) fn other_detect_p50(&self) -> String {
+        median_ms(&self.other_detect_ms)
+    }
+
+    pub(super) fn quantile(values: &[f64], q: f64) -> Option<f64> {
+        if values.is_empty() {
+            return None;
+        }
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let index = ((sorted.len() - 1) as f64 * q).round() as usize;
+        Some(sorted[index])
+    }
 }
 
 impl Admitted {
@@ -41,6 +79,12 @@ impl Admitted {
         self.owner_admitted_ms += other.owner_admitted_ms;
         self.other_exclusive_ms += other.other_exclusive_ms;
         self.other_exclusive_admitted_ms += other.other_exclusive_admitted_ms;
+        self.live_matching_ms += other.live_matching_ms;
+        self.live_total_ms += other.live_total_ms;
+        self.owner_turns += other.owner_turns;
+        self.owner_missed += other.owner_missed;
+        self.other_turns += other.other_turns;
+        self.other_missed += other.other_missed;
     }
 
     pub(super) fn owner_kept(&self) -> String {
@@ -50,6 +94,18 @@ impl Admitted {
     pub(super) fn other_admitted(&self) -> String {
         percent(self.other_exclusive_admitted_ms, self.other_exclusive_ms)
     }
+
+    pub(super) fn live_right(&self) -> String {
+        percent(self.live_matching_ms, self.live_total_ms)
+    }
+}
+
+fn ms(samples: u64) -> f64 {
+    canonical_duration(samples).as_secs_f64() * 1_000.0
+}
+
+fn median_ms(values: &[f64]) -> String {
+    Timing::quantile(values, 0.5).map_or_else(|| "-".into(), |ms| format!("{ms:.0}ms"))
 }
 
 fn percent(part: f64, whole: f64) -> String {
@@ -59,7 +115,11 @@ fn percent(part: f64, whole: f64) -> String {
     format!("{:.1}%", part / whole * 100.0)
 }
 
-pub(super) fn evaluate(speaker: &SpeakerConfig, wav: &Path, truth: &Truth) -> (Value, Admitted) {
+pub(super) fn evaluate(
+    speaker: &SpeakerConfig,
+    wav: &Path,
+    truth: &Truth,
+) -> (Value, Admitted, Timing) {
     let capture = WavReplayCapture::new(Duration::from_secs(120), wav, ReplayPace::Immediate)
         .expect("the fixture is canonical PCM16 audio");
     let mut recording = capture
@@ -126,7 +186,7 @@ pub(super) fn evaluate(speaker: &SpeakerConfig, wav: &Path, truth: &Truth) -> (V
             .len() as u64
     };
     let mut total = Admitted::default();
-    let ms = |samples: u64| canonical_duration(samples).as_secs_f64() * 1_000.0;
+    let mut timing = Timing::default();
     let turns: Vec<Value> = truth
         .turns
         .iter()
@@ -137,23 +197,45 @@ pub(super) fn evaluate(speaker: &SpeakerConfig, wav: &Path, truth: &Truth) -> (V
             let exclusive = other_exclusive(&span, turn.owner, &regions);
             let exclusive_samples: u64 = exclusive.iter().map(|span| span.end - span.start).sum();
             let exclusive_admitted: u64 = exclusive.iter().map(&admitted).sum();
+            let live = live_regions(&span, &regions, &transitions);
             if turn.owner {
+                let role_live =
+                    live_for_spans(std::slice::from_ref(&span), Judgment::Owner, &transitions);
                 total.owner_ms += ms(source_samples);
                 total.owner_admitted_ms += ms(admitted_samples);
+                total.live_total_ms += ms(source_samples);
+                total.live_matching_ms += role_live.matching_role_ms;
+                total.owner_turns += 1;
+                if let Some(delay) = role_live.first_matching_role_delay_ms {
+                    timing.owner_onset_ms.push(delay);
+                } else {
+                    total.owner_missed += 1;
+                }
             } else {
                 total.other_exclusive_ms += ms(exclusive_samples);
                 total.other_exclusive_admitted_ms += ms(exclusive_admitted);
+                if exclusive_samples > 0 {
+                    let role_live = live_for_spans(&exclusive, Judgment::Other, &transitions);
+                    total.live_total_ms += ms(exclusive_samples);
+                    total.live_matching_ms += role_live.matching_role_ms;
+                    total.other_turns += 1;
+                    if let Some(delay) = role_live.first_matching_role_delay_ms {
+                        timing.other_detect_ms.push(delay);
+                    } else {
+                        total.other_missed += 1;
+                    }
+                }
             }
             json!({
                 "owner": turn.owner,
-                "source_ms": canonical_duration(source_samples).as_secs_f64() * 1_000.0,
-                "admitted_ms": canonical_duration(admitted_samples).as_secs_f64() * 1_000.0,
-                "other_exclusive_ms": canonical_duration(exclusive_samples).as_secs_f64() * 1_000.0,
-                "other_exclusive_admitted_ms": canonical_duration(exclusive_admitted).as_secs_f64() * 1_000.0,
+                "source_ms": ms(source_samples),
+                "admitted_ms": ms(admitted_samples),
+                "other_exclusive_ms": ms(exclusive_samples),
+                "other_exclusive_admitted_ms": ms(exclusive_admitted),
                 "owner_overlap_ms": if turn.owner { 0.0 } else {
-                    canonical_duration(source_samples - exclusive_samples).as_secs_f64() * 1_000.0
+                    ms(source_samples - exclusive_samples)
                 },
-                "live": live_regions(&span, &regions, &transitions),
+                "live": live,
             })
         })
         .collect();
@@ -165,7 +247,7 @@ pub(super) fn evaluate(speaker: &SpeakerConfig, wav: &Path, truth: &Truth) -> (V
         .into_iter()
         .map(|(at, state)| {
             json!({
-                "at_ms": canonical_duration(at).as_secs_f64() * 1_000.0,
+                "at_ms": ms(at),
                 "state": state,
             })
         })
@@ -176,7 +258,7 @@ pub(super) fn evaluate(speaker: &SpeakerConfig, wav: &Path, truth: &Truth) -> (V
         "turns": turns,
         "transitions": transitions,
     });
-    (tracking, total)
+    (tracking, total, timing)
 }
 
 fn other_exclusive(
@@ -195,6 +277,45 @@ fn other_exclusive(
             (!owner && from < to).then_some(from..to)
         })
         .collect()
+}
+
+struct LiveSummary {
+    matching_role_ms: f64,
+    first_matching_role_delay_ms: Option<f64>,
+}
+
+fn live_for_spans(
+    spans: &[Range<u64>],
+    expected: Judgment,
+    transitions: &[(u64, Option<Judgment>)],
+) -> LiveSummary {
+    let Some(origin) = spans.first().map(|span| span.start) else {
+        return LiveSummary {
+            matching_role_ms: 0.0,
+            first_matching_role_delay_ms: None,
+        };
+    };
+    let end = spans.last().map_or(origin, |span| span.end);
+    let mut matching = 0;
+    let mut first = None;
+    for (index, &(changed, state)) in transitions.iter().enumerate() {
+        let next = transitions.get(index + 1).map_or(end, |&(at, _)| at);
+        if state != Some(expected) {
+            continue;
+        }
+        for span in spans {
+            let from = changed.max(span.start);
+            let to = next.min(span.end);
+            if to > from {
+                matching += to - from;
+                first.get_or_insert(from - origin);
+            }
+        }
+    }
+    LiveSummary {
+        matching_role_ms: ms(matching),
+        first_matching_role_delay_ms: first.map(ms),
+    }
 }
 
 fn live_regions(
@@ -225,8 +346,8 @@ fn live_regions(
         }
     }
     json!({
-        "matching_role_ms": canonical_duration(matching).as_secs_f64() * 1_000.0,
-        "first_matching_role_delay_ms": first.map(|delay| canonical_duration(delay).as_secs_f64() * 1_000.0),
+        "matching_role_ms": ms(matching),
+        "first_matching_role_delay_ms": first.map(ms),
         "state_changes": changes,
     })
 }
@@ -313,4 +434,17 @@ fn overlap_is_owner_present_and_only_other_exclusive_time_can_be_typed() {
             "state_changes": 2,
         })
     );
+    let sample = |ms| canonical_samples(Duration::from_millis(ms));
+    let other_only = other_exclusive(
+        &(sample(0)..sample(300)),
+        false,
+        &[
+            (sample(0)..sample(100), true),
+            (sample(100)..sample(300), false),
+        ],
+    );
+    let owner_only_transitions = [(0, Some(Judgment::Owner))];
+    let summary = live_for_spans(&other_only, Judgment::Other, &owner_only_transitions);
+    assert_eq!(summary.matching_role_ms, 0.0);
+    assert_eq!(summary.first_matching_role_delay_ms, None);
 }

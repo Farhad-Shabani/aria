@@ -797,3 +797,149 @@ fn skipped_audio_is_unnamed_and_never_assigned_to_the_owner() {
     assert_eq!(timeline.speaker(&seconds(1.0, 2.0)), None);
     assert_eq!(timeline.admission(&seconds(3.0, 4.0)), Some(true));
 }
+
+const OVERLAP_LEVEL: f32 = 0.9;
+
+fn owner_or(other: f32) -> Models<impl Embedder> {
+    scored_by(move |window| {
+        Some(if window.iter().any(|sample| *sample >= 0.4) {
+            0.9
+        } else {
+            other
+        })
+    })
+}
+
+fn overlap_segmenter() -> impl Segmenter {
+    Segments(|chunk| {
+        Ok(chunk
+            .chunks_exact(160)
+            .map(|frame| {
+                if frame.iter().any(|sample| *sample >= 0.8) {
+                    Activity::SILENT.speaking(0).speaking(1)
+                } else if frame.iter().any(|sample| *sample >= 0.4) {
+                    Activity::SILENT.speaking(0)
+                } else if frame.iter().any(|sample| *sample >= 0.1) {
+                    Activity::SILENT.speaking(1)
+                } else {
+                    Activity::SILENT
+                }
+            })
+            .collect())
+    })
+}
+
+#[test]
+fn a_clearly_other_pending_turn_displays_as_other_live_while_staying_recoverable() {
+    let mut models =
+        Models::new(Diarizer::new(VoiceByLevel, owner())).with_segmenter(LevelSegmenter);
+    let mut voices = models.listen(Loud, 0);
+    voices.push(&audio(&[(OTHER_LEVEL, 1.0)])).unwrap();
+    assert_eq!(voices.timeline.speaking(), Some(Speaker::Other(None)));
+    assert_eq!(judgments(&voices), [Judgment::Pending]);
+    assert_eq!(voices.timeline.admission(&seconds(0.0, 1.0)), None);
+
+    voices
+        .push(&audio(&[(0.0, 0.2), (OWN_LEVEL, 1.5)]))
+        .unwrap();
+    voices.finish();
+    assert_eq!(judgments(&voices), [Judgment::Other, Judgment::Owner]);
+    assert_eq!(voices.timeline.admission(&seconds(0.0, 1.0)), Some(false));
+    assert_eq!(voices.timeline.admission(&seconds(1.2, 2.7)), Some(true));
+}
+
+#[test]
+fn another_voice_cutting_in_after_a_pause_splits_turn_and_label_at_pause_start() {
+    let mut models = owner_or(0.0);
+    let mut voices = models.listen(Loud, 0);
+    voices
+        .push(&audio(&[(OWN_LEVEL, 2.0), (0.0, 0.2), (OTHER_LEVEL, 0.3)]))
+        .unwrap();
+    assert!(voices.timeline.stable_to <= seconds(2.0, 2.0).start);
+
+    voices.push(&audio(&[(OTHER_LEVEL, 1.0)])).unwrap();
+    assert_eq!(voices.timeline.speaking(), Some(Speaker::Other(None)));
+    voices.finish();
+    assert_eq!(judgments(&voices), [Judgment::Owner, Judgment::Other]);
+    assert_eq!(voices.timeline.admission(&seconds(0.0, 2.0)), Some(true));
+    assert_eq!(voices.timeline.admission(&seconds(2.0, 3.5)), Some(false));
+    assert_eq!(
+        voices
+            .timeline
+            .speaker(&seconds(0.0, 2.0))
+            .map(SpeakerName::as_str),
+        Some("alex")
+    );
+    assert_eq!(voices.timeline.speaker(&seconds(2.0, 3.5)), None);
+}
+
+#[test]
+fn another_voice_with_inner_pause_walks_back_to_earliest_cut_in_pause() {
+    let mut models = owner_or(0.0);
+    let mut voices = models.listen(Loud, 0);
+    voices
+        .push(&audio(&[
+            (OWN_LEVEL, 2.0),
+            (0.0, 0.15),
+            (OTHER_LEVEL, 0.3),
+            (0.0, 0.15),
+            (OTHER_LEVEL, 0.6),
+        ]))
+        .unwrap();
+    voices.finish();
+    assert_eq!(judgments(&voices), [Judgment::Owner, Judgment::Other]);
+    assert_eq!(voices.timeline.admission(&seconds(0.0, 2.0)), Some(true));
+    assert_eq!(voices.timeline.admission(&seconds(2.15, 2.45)), Some(false));
+    assert_eq!(voices.timeline.admission(&seconds(2.6, 3.2)), Some(false));
+}
+
+#[test]
+fn the_owner_speaking_over_a_continuing_background_voice_is_admitted() {
+    let mut models = scored_by(|window| {
+        Some(if window.iter().any(|sample| *sample >= 0.8) {
+            0.65
+        } else {
+            0.1
+        })
+    })
+    .with_segmenter(overlap_segmenter());
+    let mut voices = models.listen(Loud, 0);
+    voices
+        .push(&audio(&[(OTHER_LEVEL, 1.5), (OVERLAP_LEVEL, 2.5)]))
+        .unwrap();
+    voices.finish();
+    assert_eq!(voices.timeline.admission(&seconds(0.0, 1.5)), Some(false));
+    assert_eq!(voices.timeline.admission(&seconds(2.0, 4.0)), Some(true));
+}
+
+#[test]
+fn an_owner_turn_survives_an_overlapping_voice_and_splits_when_the_owner_stops() {
+    let mut models = scored_by(|window| {
+        let only_owner = window
+            .iter()
+            .all(|sample| (*sample - OWN_LEVEL).abs() < 0.05);
+        Some(if only_owner { 0.9 } else { 0.1 })
+    })
+    .with_segmenter(overlap_segmenter());
+    let mut voices = models.listen(Loud, 0);
+    voices
+        .push(&audio(&[
+            (OWN_LEVEL, 2.0),
+            (OVERLAP_LEVEL, 2.0),
+            (OTHER_LEVEL, 2.0),
+        ]))
+        .unwrap();
+    voices.finish();
+    assert_eq!(voices.timeline.admission(&seconds(0.0, 4.0)), Some(true));
+    assert_eq!(voices.timeline.admission(&seconds(4.2, 6.0)), Some(false));
+}
+
+#[test]
+fn stability_holds_before_an_unverified_post_pause_segment_past_half_a_second() {
+    let mut models = owner_or(0.25);
+    let mut voices = models.listen(Loud, 0);
+    voices
+        .push(&audio(&[(OWN_LEVEL, 1.7), (0.0, 0.2), (OTHER_LEVEL, 0.6)]))
+        .unwrap();
+    assert!(voices.timeline.stable_to <= seconds(1.7, 1.7).start);
+}

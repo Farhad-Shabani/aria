@@ -93,13 +93,29 @@ impl<V: VoiceActivityDetector, K: SpeakerTracker> TurnFeed<V, K> {
         reached
     }
 
-    /// Paced by itself: the detector takes all the audio that has arrived,
-    /// the tracker at most `piece` of it. A tracker more than `max_lag`
-    /// behind the detector first skips to it.
-    pub fn hear_ahead(&mut self, piece: Duration, max_lag: Option<Duration>) -> Ahead {
-        let before = self.heard_to();
+    /// Scores available audio with the speech detector and finishes the map at capture end.
+    pub fn hear_speech_ahead(&mut self) -> Ahead {
+        let before = self.spoken_to;
         let filled = self.audio.fill_available();
         self.speak(filled, u64::MAX);
+        if self.tracker.is_none() {
+            self.release();
+        }
+        if self.audio.reached_end() {
+            self.speech.finish();
+            return Ahead::Ended;
+        }
+        if self.spoken_to != before {
+            Ahead::Heard
+        } else {
+            Ahead::Idle
+        }
+    }
+
+    /// Advances the tracker by at most `piece` of already-scored audio. A
+    /// tracker more than `max_lag` behind the detector first skips to it.
+    pub fn hear_voices_ahead(&mut self, piece: Duration, max_lag: Option<Duration>) -> Ahead {
+        let before = self.tracker.as_ref().map(SpeakerTracker::heard_to);
         if let Some(max_lag) = max_lag {
             self.catch_up(max_lag);
         }
@@ -109,13 +125,27 @@ impl<V: VoiceActivityDetector, K: SpeakerTracker> TurnFeed<V, K> {
         self.track_through(through);
         // Judged by what moved, not by why: a stage that stops hearing, for
         // whatever reason, cannot keep the feed spinning.
-        if self.heard_to() != before {
+        if self.tracker.as_ref().map(SpeakerTracker::heard_to) != before {
             return Ahead::Heard;
         }
-        if self.audio.ended_at().is_some() {
+        if self.audio.reached_end() {
             return Ahead::Ended;
         }
         Ahead::Idle
+    }
+
+    /// Paced by itself: the detector takes all the audio that has arrived,
+    /// the tracker at most `piece` of it. A tracker more than `max_lag`
+    /// behind the detector first skips to it.
+    pub fn hear_ahead(&mut self, piece: Duration, max_lag: Option<Duration>) -> Ahead {
+        let was_finished = self.speech.map().is_finished();
+        let speech = self.hear_speech_ahead();
+        let voices = self.hear_voices_ahead(piece, max_lag);
+        if speech == Ahead::Heard || (!was_finished && speech == Ahead::Ended) {
+            Ahead::Heard
+        } else {
+            voices
+        }
     }
 
     /// Waits up to `timeout` for audio not heard yet, for capture to end,
@@ -130,22 +160,27 @@ impl<V: VoiceActivityDetector, K: SpeakerTracker> TurnFeed<V, K> {
         self.audio.waker()
     }
 
-    /// Where the detector and the tracker will hear next.
-    fn heard_to(&self) -> (u64, Option<u64>) {
-        let tracked = self.tracker.as_ref().map(SpeakerTracker::heard_to);
-        (self.spoken_to, tracked)
+    /// Hears the rest of the recording with the speech detector, waiting for
+    /// capture to end, and marks the speech map finished.
+    pub fn finish_speech(&mut self) {
+        let filled = self.audio.fill();
+        self.speak(filled, u64::MAX);
+        self.speech.finish();
+    }
+
+    /// Runs the tracker through the remaining audio and judges any open turn.
+    pub fn finish_voices(&mut self) {
+        self.track_through(u64::MAX);
+        if let Some(tracker) = &mut self.tracker {
+            tracker.finish();
+        }
     }
 
     /// Hears the rest of the recording, waiting for capture to end, and
     /// judges what is still open, so every held segment can be decided.
     pub fn hear_rest(&mut self) {
-        let filled = self.audio.fill();
-        self.speak(filled, u64::MAX);
-        self.speech.finish();
-        self.track_through(u64::MAX);
-        if let Some(tracker) = &mut self.tracker {
-            tracker.finish();
-        }
+        self.finish_speech();
+        self.finish_voices();
     }
 
     /// Forgets the map, and the tracker's timeline, before `at`, though

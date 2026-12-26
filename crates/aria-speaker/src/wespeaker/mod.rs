@@ -43,10 +43,10 @@ pub const MODEL: &[ModelDownload] = &[ModelDownload {
 /// enrolled profile that can be compared against one.
 pub const EMBEDDING_DIM: usize = 256;
 
-/// Under half a second of voiced audio embeds too noisily to trust. Calibration knob.
-const MIN_WINDOW_SAMPLES: usize = 8_000;
-/// RMS below this is silence, not a voice. Calibration knob.
-const SILENCE_RMS: f32 = 0.002;
+// Under the 500 ms check window so brief consonant closures keep the first check.
+const MIN_WINDOW_SAMPLES: usize = 6_400;
+const NOISE_FLOOR_RMS: f32 = 0.0002;
+const RELATIVE_SPEECH_RATIO: f32 = 0.02;
 const FEATURES_INPUT: &str = "feats";
 const EMBEDDING_OUTPUT: &str = "embs";
 
@@ -96,18 +96,9 @@ impl Embedder for WeSpeaker {
     /// Silent stretches are cut before the features are taken. A pause inside
     /// the window would otherwise skew the per-bin mean subtraction.
     fn embed(&mut self, window: &[f32]) -> Result<Option<Vec<f32>>, SpeakerError> {
-        let voiced: Vec<f32> = window
-            .chunks(fbank::FRAME_LENGTH)
-            .filter(|chunk| {
-                let power = chunk.iter().map(|s| s * s).sum::<f32>() / chunk.len() as f32;
-                power.sqrt() >= SILENCE_RMS
-            })
-            .flatten()
-            .copied()
-            .collect();
-        if voiced.len() < MIN_WINDOW_SAMPLES {
+        let Some(voiced) = voiced_samples(window) else {
             return Ok(None);
-        }
+        };
         let features = fbank(&voiced);
         if features.is_empty() {
             return Ok(None);
@@ -118,6 +109,34 @@ impl Embedder for WeSpeaker {
     fn dimension(&self) -> usize {
         EMBEDDING_DIM
     }
+}
+
+fn voiced_samples(window: &[f32]) -> Option<Vec<f32>> {
+    let chunks: Vec<(&[f32], f32)> = window
+        .chunks(fbank::FRAME_LENGTH)
+        .filter_map(|chunk| {
+            let power = chunk.iter().map(|s| s * s).sum::<f32>() / chunk.len() as f32;
+            let rms = power.sqrt();
+            rms.is_finite().then_some((chunk, rms))
+        })
+        .collect();
+    if chunks.is_empty() {
+        return None;
+    }
+    let mut levels: Vec<f32> = chunks.iter().map(|&(_, rms)| rms).collect();
+    levels.sort_by(f32::total_cmp);
+    // 90th percentile avoids letting a single click set the threshold.
+    let active = levels[((levels.len() - 1) * 9) / 10];
+    if active < NOISE_FLOOR_RMS {
+        return None;
+    }
+    let threshold = (active * RELATIVE_SPEECH_RATIO).max(NOISE_FLOOR_RMS);
+    let voiced: Vec<f32> = chunks
+        .into_iter()
+        .filter(|&(_, rms)| rms >= threshold)
+        .flat_map(|(chunk, _)| chunk.iter().copied())
+        .collect();
+    (voiced.len() >= MIN_WINDOW_SAMPLES).then_some(voiced)
 }
 
 fn infer(
@@ -150,4 +169,38 @@ fn infer(
         ))));
     }
     Ok(values.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voiced_samples_adapts_to_level_and_strips_pauses() {
+        assert!(voiced_samples(&vec![0.001; 8_000]).is_some());
+        assert!(voiced_samples(&vec![0.0001; 8_000]).is_none());
+
+        let mut paused = vec![0.2; 8_000];
+        paused.extend(vec![0.003; 4_000]);
+        assert_eq!(voiced_samples(&paused).unwrap().len(), 8_000);
+
+        let mut closures = vec![0.05; 8_000];
+        closures[1_600..2_000].fill(0.0);
+        closures[5_200..5_600].fill(0.0);
+        assert_eq!(voiced_samples(&closures).unwrap().len(), 7_200);
+    }
+
+    #[test]
+    fn non_finite_frames_are_ignored_and_cannot_collapse_threshold() {
+        let mut audio = vec![0.1; 8_000];
+        audio.extend(vec![0.0005; 4_000]);
+        audio.extend(vec![f32::NAN; 2_000]);
+        audio.extend(vec![f32::INFINITY; 2_000]);
+
+        let voiced = voiced_samples(&audio).expect("finite speech frames still embed");
+        assert_eq!(voiced.len(), 8_000);
+        assert!(voiced.iter().all(|s| s.is_finite()));
+        assert!(voiced_samples(&vec![f32::NAN; 8_000]).is_none());
+        assert!(voiced_samples(&vec![f32::INFINITY; 8_000]).is_none());
+    }
 }

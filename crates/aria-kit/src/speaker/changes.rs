@@ -12,6 +12,12 @@ pub(super) enum Evidence {
     Unresolved,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Handoff {
+    Continuing,
+    EndedAt(u64),
+}
+
 pub(super) struct Continuity<S> {
     segmenter: S,
     shape: ChunkShape,
@@ -71,6 +77,21 @@ impl<S: Segmenter> Continuity<S> {
         }
     }
 
+    fn segment_through(&mut self, through: usize) -> Result<Vec<Activity>, SegmentationError> {
+        let mut input = self.audio[..through].to_vec();
+        input.resize(self.shape.samples, 0.0);
+        let frames = self.segmenter.segment(&input)?;
+        let expected = (self.shape.samples - self.shape.frame_size) / self.shape.frame_shift + 1;
+        if frames.len() != expected
+            || frames.iter().any(|frame| {
+                (self.shape.speakers..Activity::MAX_SPEAKERS).any(|local| frame.speaks(local))
+            })
+        {
+            return Err(invalid("segmentation returned an invalid activity grid"));
+        }
+        Ok(frames)
+    }
+
     pub(super) fn verify(
         &mut self,
         anchor: Option<&Range<u64>>,
@@ -87,47 +108,131 @@ impl<S: Segmenter> Continuity<S> {
             return Err(invalid("voice evidence is out of order"));
         }
         let through = (candidate.end - self.from) as usize;
-        let mut input = self.audio[..through].to_vec();
-        input.resize(self.shape.samples, 0.0);
-        let frames = self.segmenter.segment(&input)?;
-        let expected = (self.shape.samples - self.shape.frame_size) / self.shape.frame_shift + 1;
-        if frames.len() != expected
-            || frames.iter().any(|frame| {
-                (self.shape.speakers..Activity::MAX_SPEAKERS).any(|local| frame.speaks(local))
-            })
-        {
-            return Err(invalid("segmentation returned an invalid activity grid"));
-        }
+        let frames = self.segment_through(through)?;
         let activity = ChunkActivity {
             from: self.from,
             through: candidate.end,
             shape: self.shape,
             frames: &frames,
         };
-        let Some(current) = activity.single(candidate) else {
-            return Ok(Evidence::Unresolved);
-        };
         let retained_anchor = anchor.filter(|anchor| self.audio(anchor).is_ok());
+        let current = activity.single(candidate);
         let Some(anchor) = retained_anchor else {
-            return Ok(activity
-                .fresh(candidate)
-                .filter(|range| range.end - range.start >= fresh_samples as u64)
+            return Ok(current
+                .and_then(|_| {
+                    activity
+                        .fresh(candidate)
+                        .filter(|range| range.end - range.start >= fresh_samples as u64)
+                })
                 .map_or(Evidence::Unresolved, Evidence::Reassess));
         };
-        let reassess = anchor.start..candidate.end;
-        if activity.single(&reassess).is_some() {
-            return Ok(Evidence::Reassess(reassess));
+        if current.is_some() {
+            let reassess = anchor.start..candidate.end;
+            if activity.single(&reassess).is_some() {
+                return Ok(Evidence::Reassess(reassess));
+            }
         }
         let Some((previous, exclusive)) = activity.latest_exclusive(anchor) else {
             return Ok(Evidence::Unresolved);
         };
-        if previous == current || exclusive.end > candidate.start {
+        if exclusive.end > candidate.start {
             return Ok(Evidence::Unresolved);
         }
+        let replaced = match current {
+            Some(current) if current != previous => candidate.clone(),
+            Some(_) => return Ok(Evidence::Unresolved),
+            None => {
+                let Some(onset) = activity.new_speaker_onset(candidate, previous) else {
+                    return Ok(Evidence::Unresolved);
+                };
+                onset..candidate.end
+            }
+        };
         Ok(Evidence::Replaced {
             anchor: exclusive,
-            candidate: candidate.clone(),
+            candidate: replaced,
         })
+    }
+
+    pub(super) fn overlap(
+        &mut self,
+        anchor: &Range<u64>,
+        window: &Range<u64>,
+        min_handoff_samples: u64,
+    ) -> Result<Option<Handoff>, SegmentationError> {
+        if anchor.start >= anchor.end || window.start >= window.end || anchor.end > window.end {
+            return Err(invalid("empty or reversed voice evidence"));
+        }
+        if self.audio(anchor).is_err() || self.audio(window).is_err() {
+            return Ok(None);
+        }
+        let through = (window.end - self.from) as usize;
+        let frames = self.segment_through(through)?;
+        let activity = ChunkActivity {
+            from: self.from,
+            through: window.end,
+            shape: self.shape,
+            frames: &frames,
+        };
+        let Some((owner_local, exclusive)) = activity.latest_exclusive(anchor) else {
+            return Ok(None);
+        };
+        let scan = exclusive.end..window.end;
+        let scanned: Vec<_> = activity.within(&scan).collect();
+        let other_speaks = |frame: Activity| {
+            (0..self.shape.speakers).any(|local| local != owner_local && frame.speaks(local))
+        };
+        let mut saw_overlap = false;
+        let mut last_voiced_end = exclusive.end;
+        for (support, frame) in &scanned {
+            if frame.voices() == 0 {
+                continue;
+            }
+            last_voiced_end = support.end;
+            if frame.speaks(owner_local) && other_speaks(*frame) {
+                saw_overlap = true;
+            }
+        }
+        if !saw_overlap {
+            return Ok(None);
+        }
+        // Maximum-balance suffix finds the handoff without a single glitch frame resetting it.
+        let mut balance: i64 = 0;
+        let mut best_balance: i64 = 0;
+        let mut best_idx: Option<usize> = None;
+        for (idx, (_, frame)) in scanned.iter().enumerate().rev() {
+            if frame.voices() == 0 {
+                continue;
+            }
+            if frame.speaks(owner_local) {
+                balance -= 1;
+            } else if other_speaks(*frame) {
+                balance += 1;
+                if balance > best_balance {
+                    best_balance = balance;
+                    best_idx = Some(idx);
+                }
+            }
+        }
+        let tail_from = last_voiced_end.saturating_sub(min_handoff_samples.max(1));
+        let tail_has_overlap = scanned.iter().any(|(support, frame)| {
+            support.end > tail_from && frame.speaks(owner_local) && other_speaks(*frame)
+        });
+        let Some(split_idx) = best_idx else {
+            // Suppress voiceprint splits only while overlap continues at the tail.
+            // If only one slot stays active, the segmenter may have merged speakers.
+            return Ok(tail_has_overlap.then_some(Handoff::Continuing));
+        };
+        let owner_end = scanned[..split_idx]
+            .iter()
+            .rev()
+            .find(|(_, frame)| frame.speaks(owner_local))
+            .map_or(exclusive.end, |(support, _)| support.end);
+        if last_voiced_end.saturating_sub(owner_end) < min_handoff_samples {
+            Ok(tail_has_overlap.then_some(Handoff::Continuing))
+        } else {
+            Ok(Some(Handoff::EndedAt(owner_end)))
+        }
     }
 }
 
@@ -205,6 +310,50 @@ impl ChunkActivity<'_> {
             interrupted = false;
         }
         latest
+    }
+
+    fn new_speaker_onset(&self, span: &Range<u64>, previous: usize) -> Option<u64> {
+        let mut voiced = 0usize;
+        let mut counts = [0usize; Activity::MAX_SPEAKERS];
+        let mut first_start = [None; Activity::MAX_SPEAKERS];
+        for (support, activity) in self.within(span) {
+            if activity.voices() == 0 {
+                continue;
+            }
+            voiced += 1;
+            for local in 0..self.shape.speakers {
+                if local != previous && activity.speaks(local) {
+                    counts[local] += 1;
+                    first_start[local].get_or_insert(support.start);
+                }
+            }
+        }
+        if voiced == 0 {
+            return None;
+        }
+        let mut best: Option<(usize, usize)> = None;
+        let mut tied = false;
+        for (local, &count) in counts.iter().enumerate().take(self.shape.speakers) {
+            if count == 0 {
+                continue;
+            }
+            match best {
+                None => best = Some((local, count)),
+                Some((_, best_count)) if count > best_count => {
+                    best = Some((local, count));
+                    tied = false;
+                }
+                Some((_, best_count)) if count == best_count => {
+                    tied = true;
+                }
+                _ => {}
+            }
+        }
+        let (local, count) = best?;
+        if tied || count * 2 <= voiced {
+            return None;
+        }
+        first_start[local]
     }
 }
 
@@ -433,5 +582,47 @@ mod tests {
         malformed.push(0, &[0.2; 60]).unwrap();
 
         assert!(malformed.verify(Some(&(0..20)), &(40..60), 30).is_err());
+    }
+
+    #[test]
+    fn new_speaker_overlapping_anchor_voice_confirms_replacement() {
+        let continuing: &[&[usize]] = &[&[0], &[0], &[0, 1], &[0, 1], &[0, 1]];
+        let trims_leading_old: &[&[usize]] = &[&[0], &[0], &[0], &[0, 1], &[1], &[1]];
+        let single_glitch: &[&[usize]] = &[&[0], &[0], &[0], &[0, 1], &[0], &[0]];
+        for (voices, candidate, expected) in [
+            (continuing, 20..50, Some(20..50)),
+            (trims_leading_old, 20..60, Some(30..60)),
+            (single_glitch, 20..60, None),
+        ] {
+            let mut continuity = fixture(voices);
+            let evidence = continuity.verify(Some(&(0..20)), &candidate, 30).unwrap();
+            match expected {
+                Some(expected) => assert!(
+                    matches!(evidence, Evidence::Replaced { anchor, candidate } if anchor == (0..20) && candidate == expected)
+                ),
+                None => assert!(matches!(evidence, Evidence::Unresolved)),
+            }
+        }
+    }
+
+    #[test]
+    fn overlap_holds_while_anchored_speaker_continues_and_splits_at_handoff() {
+        let ongoing: &[&[usize]] = &[&[0], &[0], &[0, 1], &[0, 1], &[0, 1]];
+        let handed_off: &[&[usize]] = &[&[0], &[0], &[0, 1], &[0, 1], &[1], &[1]];
+        let with_stray_glitch: &[&[usize]] = &[&[0], &[0], &[0, 1], &[1], &[1], &[0], &[1], &[1]];
+        let merged_single_voice: &[&[usize]] = &[&[0], &[0], &[0], &[0], &[0]];
+        let unoverlapped_tail: &[&[usize]] = &[&[0], &[0], &[0, 1], &[0], &[0]];
+        let pre_exclusive_other: &[&[usize]] = &[&[0], &[1], &[1], &[0], &[0], &[0]];
+        for (voices, anchor, window, expected) in [
+            (ongoing, 0..20, 10..50, Some(Handoff::Continuing)),
+            (handed_off, 0..20, 10..60, Some(Handoff::EndedAt(40))),
+            (with_stray_glitch, 0..20, 10..80, Some(Handoff::EndedAt(30))),
+            (merged_single_voice, 0..20, 10..50, None),
+            (unoverlapped_tail, 0..20, 10..50, None),
+            (pre_exclusive_other, 0..40, 0..60, None),
+        ] {
+            let mut continuity = fixture(voices);
+            assert_eq!(continuity.overlap(&anchor, &window, 10).unwrap(), expected);
+        }
     }
 }

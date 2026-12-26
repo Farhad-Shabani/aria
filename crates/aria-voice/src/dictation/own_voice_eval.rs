@@ -362,7 +362,7 @@ fn the_tracker_keeps_the_owner_and_drops_other_voices() {
     let cases = cases();
     // Each run loads its own models, so as many run at once as there are cores.
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let mut results: Vec<(Value, tracker::Admitted)> = Vec::new();
+    let mut results: Vec<(Value, tracker::Admitted, tracker::Timing)> = Vec::new();
     for batch in cases.chunks(jobs(cores)) {
         std::thread::scope(|scope| {
             let runs: Vec<_> = batch
@@ -378,25 +378,70 @@ fn the_tracker_keeps_the_owner_and_drops_other_voices() {
         });
     }
     println!(
-        "{:<6} {:<14} {:>14} {:>14}",
-        "owner", "scenario", "owner kept", "other admitted"
+        "{:<6} {:<14} {:>10} {:>10} {:>10} {:>8} {:>8}",
+        "owner", "scenario", "owner kept", "other adm", "live right", "own p50", "oth p50"
     );
     let mut by_owner: BTreeMap<&str, tracker::Admitted> = BTreeMap::new();
+    let mut by_scenario: BTreeMap<&str, (tracker::Admitted, tracker::Timing)> = BTreeMap::new();
+    let mut pooled_timing = tracker::Timing::default();
     let mut rows = Vec::new();
-    for (case, (tracking, admitted)) in cases.iter().zip(results) {
+    for (case, (tracking, admitted, timing)) in cases.iter().zip(results) {
         println!(
-            "{:<6} {:<14} {:>14} {:>14}",
+            "{:<6} {:<14} {:>10} {:>10} {:>10} {:>8} {:>8}",
             case.owner,
             case.scenario,
             admitted.owner_kept(),
             admitted.other_admitted(),
+            admitted.live_right(),
+            timing.owner_onset_p50(),
+            timing.other_detect_p50(),
         );
         by_owner.entry(&case.owner).or_default().add(&admitted);
+        let entry = by_scenario.entry(&case.scenario).or_default();
+        entry.0.add(&admitted);
+        entry.1.add(&timing);
+        pooled_timing.add(&timing);
         rows.push(json!({
             "owner": case.owner,
             "scenario": case.scenario,
             "tracker": tracking,
         }));
+    }
+    println!(
+        "\nby scenario\n{:<16} {:>10} {:>10} {:>10} {:>8} {:>8} {:>8} {:>8}",
+        "scenario",
+        "owner kept",
+        "other adm",
+        "live right",
+        "own p50",
+        "oth p50",
+        "own miss",
+        "oth miss"
+    );
+    let mut scenario_summary = serde_json::Map::new();
+    for (scenario, (admitted, timing)) in &by_scenario {
+        println!(
+            "{:<16} {:>10} {:>10} {:>10} {:>8} {:>8} {:>3}/{:<4} {:>3}/{:<4}",
+            scenario,
+            admitted.owner_kept(),
+            admitted.other_admitted(),
+            admitted.live_right(),
+            timing.owner_onset_p50(),
+            timing.other_detect_p50(),
+            admitted.owner_missed,
+            admitted.owner_turns,
+            admitted.other_missed,
+            admitted.other_turns,
+        );
+        scenario_summary.insert(
+            (*scenario).to_owned(),
+            json!({
+                "admitted": admitted,
+                "owner_onset_p50_ms": tracker::Timing::quantile(&timing.owner_onset_ms, 0.5),
+                "owner_onset_p90_ms": tracker::Timing::quantile(&timing.owner_onset_ms, 0.9),
+                "other_detect_p50_ms": tracker::Timing::quantile(&timing.other_detect_ms, 0.5),
+            }),
+        );
     }
     let owners: Vec<tracker::Admitted> = by_owner.into_values().collect();
     let mut pooled = tracker::Admitted::default();
@@ -407,20 +452,27 @@ fn the_tracker_keeps_the_owner_and_drops_other_voices() {
     let admitted = owner_interval(&owners, |owner| {
         (owner.other_exclusive_admitted_ms, owner.other_exclusive_ms)
     });
+    let live = owner_interval(&owners, |owner| {
+        (owner.live_matching_ms, owner.live_total_ms)
+    });
     println!(
-        "{:<21} {:>14} {:>14}\n{:<21} {:>14} {:>14}",
+        "\n{:<16} {:>10} {:>10} {:>10} {:>8} {:>8}\n{:<16} {:>10} {:>10} {:>10}",
         "pooled",
         pooled.owner_kept(),
         pooled.other_admitted(),
+        pooled.live_right(),
+        pooled_timing.owner_onset_p50(),
+        pooled_timing.other_detect_p50(),
         "95% over owners",
         interval_text(kept),
         interval_text(admitted),
+        interval_text(live),
     );
     if let Some(output) = std::env::var_os("ARIA_OWN_VOICE_TRACKING_RESULTS") {
         aria_testkit::artifact::write_json(
             Path::new(&output),
             &json!({
-                "schema": 1,
+                "schema": 2,
                 "inputs": {
                     "corpus_sha256": aria_testkit::artifact::fingerprint(&required("ARIA_OWN_VOICE_CORPUS")).unwrap(),
                     "speaker_model_sha256": aria_testkit::artifact::fingerprint(&required("ARIA_TEST_SPEAKER_MODEL")).unwrap(),
@@ -429,6 +481,11 @@ fn the_tracker_keeps_the_owner_and_drops_other_voices() {
                 "pooled": pooled,
                 "owner_kept_ci95": kept,
                 "other_admitted_ci95": admitted,
+                "live_right_ci95": live,
+                "owner_onset_p50_ms": tracker::Timing::quantile(&pooled_timing.owner_onset_ms, 0.5),
+                "owner_onset_p90_ms": tracker::Timing::quantile(&pooled_timing.owner_onset_ms, 0.9),
+                "other_detect_p50_ms": tracker::Timing::quantile(&pooled_timing.other_detect_ms, 0.5),
+                "by_scenario": scenario_summary,
                 "provenance": aria_testkit::artifact::Provenance::capture().unwrap(),
                 "rows": rows,
             }),
