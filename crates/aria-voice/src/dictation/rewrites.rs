@@ -199,7 +199,21 @@ pub(crate) struct KeptText(Vec<(DroppedWords, String)>);
 
 impl From<Transcript> for KeptText {
     fn from(transcript: Transcript) -> Self {
-        Self(vec![(DroppedWords::Nowhere, transcript.into_text())])
+        std::iter::once(transcript).collect()
+    }
+}
+
+impl FromIterator<Transcript> for KeptText {
+    fn from_iter<T: IntoIterator<Item = Transcript>>(transcripts: T) -> Self {
+        let pieces = transcripts.into_iter().enumerate().map(|(i, transcript)| {
+            let before = if i == 0 {
+                DroppedWords::Nowhere
+            } else {
+                DroppedWords::Before
+            };
+            (before, transcript.into_text())
+        });
+        Self(pieces.collect())
     }
 }
 

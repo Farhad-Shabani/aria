@@ -120,13 +120,27 @@ fn decode<T: Recognizer>(
         tracing::info!("no speech detected in the recording; nothing is decoded");
         return Err(TranscriptionError::NoSpeech);
     }
+    let scored_through = |speech: &SpeechMap, end| {
+        speech.is_broken() || speech.is_finished() || speech.reached() >= end
+    };
     loop {
         let speech = heard(recording, board);
         let scored = speech.reached();
         let horizon = horizon(&speech, heard_from);
         operation.set_speech_map(speech);
         match next_heard_update_within(operation, recording, previews, horizon)? {
-            Some(Pulled::Update(update)) => post(board, operation, Some(update))?,
+            Some(Pulled::Update(update)) => {
+                // Recognition can outpace pause detection. Publishing too soon
+                // can hide a pause inside the segment.
+                let end = operation.decoded_to();
+                if board.pause.is_some()
+                    && scored < end
+                    && matches!(update, HeardUpdate::Finalized(_))
+                {
+                    wait_for_walk(recording, board, move |speech| scored_through(speech, end))?;
+                }
+                post(board, operation, Some(update))?;
+            }
             Some(Pulled::AtHorizon) => match horizon {
                 Horizon::EndsAt(end) => {
                     heard_from = end;
@@ -165,6 +179,7 @@ fn post<T: Recognizer>(
     let decoded = Decoded {
         update,
         decoded_to: operation.decoded_to(),
+        pending: !operation.words_settled(),
         retained_from: operation.retained_from(),
     };
     // An abandoned board means nobody will read another update.

@@ -48,6 +48,7 @@ impl TryFrom<wire::InferenceStart> for Start {
                 .parse()
                 .map_err(|_| ProtocolError::InvalidInference)?,
             strategy: value.strategy.try_into()?,
+            accepts_inferred_sources: value.accepts_inferred_sources,
         })
     }
 }
@@ -58,6 +59,7 @@ impl From<Start> for wire::InferenceStart {
             engine_id: value.engine,
             language: value.language.as_str().to_owned(),
             strategy: value.strategy.into(),
+            accepts_inferred_sources: value.accepts_inferred_sources,
         }
     }
 }
@@ -71,6 +73,7 @@ impl From<Info> for wire::InferenceInfoResponse {
         Self {
             engine_id: value.engine,
             strategies,
+            full_context: value.full_context,
         }
     }
 }
@@ -92,6 +95,7 @@ impl TryFrom<wire::InferenceInfoResponse> for Info {
         }
         Ok(Self {
             engine: value.engine_id,
+            full_context: value.full_context,
             strategy: if strategies.contains(&Strategy::Streaming) {
                 Strategy::Streaming
             } else {
@@ -133,6 +137,7 @@ impl From<Event> for wire::InferenceResponse {
                 update,
                 retained_from,
                 decoded_to,
+                words_settled,
                 completed,
             } => {
                 let mut provisional_source_window = None;
@@ -161,8 +166,20 @@ impl From<Event> for wire::InferenceResponse {
                             comma_before,
                             source_window: segment.source_window().map(wire_span),
                             words: segment
-                                .word_spans()
-                                .unwrap_or_default()
+                                .word_sources()
+                                .into_iter()
+                                .flatten()
+                                .cloned()
+                                .map(wire_span)
+                                .collect(),
+                            inferred_word_indices: segment
+                                .inferred_sources()
+                                .map(|(index, _)| {
+                                    u32::try_from(index).expect("text fits MAX_TEXT_BYTES")
+                                })
+                                .collect(),
+                            shared_sources: segment
+                                .shared_sources()
                                 .iter()
                                 .cloned()
                                 .map(wire_span)
@@ -175,8 +192,9 @@ impl From<Event> for wire::InferenceResponse {
                 Body::Update(wire::InferenceUpdate {
                     retained_from_sample: retained_from,
                     decoded_to_sample: Some(decoded_to),
+                    words_settled: Some(words_settled),
                     body: Some(body),
-                    completed: completed.map(Into::into),
+                    completed: completed.map(|claim| Box::new((*claim).into())),
                     provisional_source_window,
                 })
             }
@@ -212,11 +230,22 @@ impl TryFrom<wire::InferenceResponse> for Event {
                         return Err(ProtocolError::InvalidInference);
                     }
                 };
+                let words_settled = value.words_settled.unwrap_or_else(|| {
+                    value.completed.is_none()
+                        && !matches!(
+                            &update,
+                            TranscriptUpdate::Provisional { text, .. } if !text.trim().is_empty()
+                        )
+                });
                 Ok(Self::Update {
                     update,
                     retained_from: value.retained_from_sample,
                     decoded_to,
-                    completed: value.completed.map(TryInto::try_into).transpose()?,
+                    words_settled,
+                    completed: value
+                        .completed
+                        .map(|claim| Completion::try_from(*claim).map(Box::new))
+                        .transpose()?,
                 })
             }
         }
@@ -247,6 +276,10 @@ fn finalized(
 ) -> Result<TranscriptSegment, ProtocolError> {
     if segment.text.len() > MAX_TEXT_BYTES
         || segment
+            .shared_sources
+            .iter()
+            .any(|span| out_of_bounds(span, decoded_to))
+        || segment
             .source_window
             .as_ref()
             .is_some_and(|span| out_of_bounds(span, decoded_to))
@@ -260,14 +293,29 @@ fn finalized(
     let span = segment.span.map(|span| span.start_sample..span.end_sample);
     let mut finalized =
         TranscriptSegment::new(segment.text, span).map_err(|_| ProtocolError::InvalidInference)?;
-    if !segment.words.is_empty() {
+    if !segment.words.is_empty() || !segment.inferred_word_indices.is_empty() {
         let words = segment
             .words
             .into_iter()
             .map(|word| word.start_sample..word.end_sample)
             .collect();
+        let inferred = segment
+            .inferred_word_indices
+            .into_iter()
+            .map(|index| index as usize)
+            .collect();
         finalized = finalized
-            .with_word_spans(words)
+            .with_word_sources(words, inferred)
+            .map_err(|_| ProtocolError::InvalidInference)?;
+    }
+    if !segment.shared_sources.is_empty() {
+        let sources = segment
+            .shared_sources
+            .into_iter()
+            .map(|span| span.start_sample..span.end_sample)
+            .collect();
+        finalized = finalized
+            .with_shared_sources(sources)
             .map_err(|_| ProtocolError::InvalidInference)?;
     }
     if let Some(window) = segment.source_window {
@@ -353,6 +401,7 @@ mod tests {
                 engine_id: "whisper".into(),
                 language: "not a language".into(),
                 strategy: Strategy::Whole.into(),
+                ..Default::default()
             })
             .is_err()
         );
@@ -366,15 +415,17 @@ mod tests {
             ),
             retained_from: 8,
             decoded_to: 32,
-            completed: Some(Completion {
+            words_settled: true,
+            completed: Some(Box::new(Completion {
                 text: "words".into(),
                 engine: "whisper".into(),
-            }),
+            })),
         };
         let Event::Update {
             update,
             retained_from,
             decoded_to,
+            words_settled,
             completed,
         } = Event::try_from(wire::InferenceResponse::from(event)).unwrap()
         else {
@@ -387,6 +438,7 @@ mod tests {
         assert_eq!(segment.span(), Some(12..24));
         assert_eq!(retained_from, 8);
         assert_eq!(decoded_to, 32);
+        assert!(words_settled);
         assert_eq!(completed.unwrap().text, "words");
     }
 
@@ -400,6 +452,7 @@ mod tests {
                 },
                 retained_from: 8,
                 decoded_to: 32,
+                words_settled: false,
                 completed: None,
             };
             let response = wire::InferenceResponse::from(event);
@@ -443,6 +496,7 @@ mod tests {
             },
             retained_from: 8,
             decoded_to: 32,
+            words_settled: false,
             completed: None,
         });
         let reversed = std::ops::Range { start: 32, end: 8 };
@@ -472,19 +526,71 @@ mod tests {
         segment
     }
 
+    fn finalized_response(
+        segment: TranscriptSegment,
+        retained_from: u64,
+        decoded_to: u64,
+    ) -> wire::InferenceResponse {
+        Event::Update {
+            update: TranscriptUpdate::Finalized(segment),
+            retained_from,
+            decoded_to,
+            words_settled: false,
+            completed: None,
+        }
+        .into()
+    }
+
+    #[test]
+    fn inferred_words_do_not_borrow_their_neighbors_speaker_evidence() {
+        let segment = TranscriptSegment::new("R S now", Some(0..45))
+            .unwrap()
+            .with_source_window(0..96)
+            .unwrap();
+        let aligned = finalized_response(
+            segment
+                .clone()
+                .with_word_sources(vec![0..18, 0..18, 25..45], vec![0, 1])
+                .unwrap(),
+            0,
+            96,
+        );
+        for indices in [vec![3], vec![1, 1], vec![1, 0]] {
+            let mut invalid = aligned.clone();
+            finalized_mut(&mut invalid).inferred_word_indices = indices;
+            assert!(Event::try_from(invalid).is_err());
+        }
+        let mut mixed = aligned;
+        finalized_mut(&mut mixed)
+            .shared_sources
+            .push(wire_span(0..18));
+        assert!(Event::try_from(mixed).is_err());
+        let shared = finalized_response(
+            segment.with_shared_sources(vec![0..10, 12..18]).unwrap(),
+            0,
+            96,
+        );
+        assert_eq!(
+            decoded_segment(shared.clone()).shared_sources(),
+            &[0..10, 12..18]
+        );
+        let mut invalid = shared.clone();
+        finalized_mut(&mut invalid).inferred_word_indices.push(0);
+        assert!(Event::try_from(invalid).is_err());
+        let mut invalid = shared;
+        finalized_mut(&mut invalid)
+            .shared_sources
+            .push(wire_span(44..46));
+        assert!(Event::try_from(invalid).is_err());
+    }
+
     #[test]
     fn inference_carries_the_boundary_before_a_segment() {
         let sent = |boundary| {
-            wire::InferenceResponse::from(Event::Update {
-                update: TranscriptUpdate::Finalized(
-                    TranscriptSegment::new("one", None)
-                        .unwrap()
-                        .with_boundary_before(boundary),
-                ),
-                retained_from: 0,
-                decoded_to: 0,
-                completed: None,
-            })
+            let segment = TranscriptSegment::new("one", None)
+                .unwrap()
+                .with_boundary_before(boundary);
+            finalized_response(segment, 0, 0)
         };
         let marked = HeardBoundary::Marked(MarkedWord::new("works", ClosingMark::Question));
         for boundary in [
@@ -557,20 +663,16 @@ mod tests {
 
     #[test]
     fn inference_preserves_word_spans_and_rejects_invalid_alignment() {
-        let event = Event::Update {
-            update: TranscriptUpdate::Finalized(
-                TranscriptSegment::new("one two", Some(12..24))
-                    .unwrap()
-                    .with_word_spans(vec![12..16, 18..24])
-                    .unwrap()
-                    .with_source_window(8..32)
-                    .unwrap(),
-            ),
-            retained_from: 8,
-            decoded_to: 32,
-            completed: None,
-        };
-        let response = wire::InferenceResponse::from(event);
+        let response = finalized_response(
+            TranscriptSegment::new("one two", Some(12..24))
+                .unwrap()
+                .with_word_spans(vec![12..16, 18..24])
+                .unwrap()
+                .with_source_window(8..32)
+                .unwrap(),
+            8,
+            32,
+        );
         let segment = decoded_segment(response.clone());
         assert_eq!(segment.word_spans(), Some(&[12..16, 18..24][..]));
         assert_eq!(segment.source_window(), Some(8..32));
@@ -591,20 +693,16 @@ mod tests {
         let update = |retained_from, decoded_to, span: (u64, u64)| wire::InferenceUpdate {
             retained_from_sample: retained_from,
             decoded_to_sample: decoded_to,
+            words_settled: None,
             provisional_source_window: None,
             body: Some(wire::inference_update::Body::Finalized(
                 wire::InferenceSegment {
                     text: "private words".into(),
-                    sentence_ended_before: None,
-                    closing_mark_before: None,
-                    marked_word_before: None,
-                    comma_before: None,
-                    source_window: None,
-                    words: Vec::new(),
                     span: Some(wire::InferenceSpan {
                         start_sample: span.0,
                         end_sample: span.1,
                     }),
+                    ..Default::default()
                 },
             )),
             completed: None,
@@ -628,5 +726,57 @@ mod tests {
             let error = Event::try_from(response).err().unwrap();
             assert_eq!(error.to_string(), "invalid inference message");
         }
+    }
+
+    #[test]
+    fn older_host_updates_without_words_settled_keep_live_finalized_updates_settled() {
+        let mut finalized = wire::InferenceResponse::from(Event::Update {
+            update: TranscriptUpdate::Finalized(
+                TranscriptSegment::new("hello", Some(0..16)).unwrap(),
+            ),
+            retained_from: 0,
+            decoded_to: 16,
+            words_settled: false,
+            completed: None,
+        });
+        update_mut(&mut finalized).words_settled = None;
+        let Event::Update { words_settled, .. } = Event::try_from(finalized).unwrap() else {
+            panic!("finalized update expected");
+        };
+        assert!(words_settled);
+
+        let mut preview = wire::InferenceResponse::from(Event::Update {
+            update: TranscriptUpdate::Provisional {
+                text: "waiting".into(),
+                source_window: None,
+            },
+            retained_from: 0,
+            decoded_to: 16,
+            words_settled: true,
+            completed: None,
+        });
+        update_mut(&mut preview).words_settled = None;
+        let Event::Update { words_settled, .. } = Event::try_from(preview).unwrap() else {
+            panic!("preview update expected");
+        };
+        assert!(!words_settled);
+
+        let mut claiming = wire::InferenceResponse::from(Event::Update {
+            update: TranscriptUpdate::Finalized(
+                TranscriptSegment::new("hello", Some(0..16)).unwrap(),
+            ),
+            retained_from: 0,
+            decoded_to: 16,
+            words_settled: true,
+            completed: Some(Box::new(Completion {
+                text: "hello world".into(),
+                engine: "test".into(),
+            })),
+        });
+        update_mut(&mut claiming).words_settled = None;
+        let Event::Update { words_settled, .. } = Event::try_from(claiming).unwrap() else {
+            panic!("claiming update expected");
+        };
+        assert!(!words_settled);
     }
 }

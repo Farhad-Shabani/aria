@@ -229,6 +229,12 @@ pub enum DictationError {
     #[error("the speech model failed to load")]
     SpeechModelUnavailable,
 
+    #[error("the transcription contains unresolved speech")]
+    TranscriptionIncomplete(#[source] crate::stt::Incomplete),
+
+    #[error("the whole-recording decode exceeded its {0:?} budget")]
+    TranscriptionTimeout(Duration),
+
     #[error("transcription failed: {0}")]
     Transcription(#[source] crate::stt::TranscriptionError),
 
@@ -265,6 +271,7 @@ impl From<TranscriptionError> for DictationError {
             TranscriptionError::NoSpeech => Self::NoSpeech,
             TranscriptionError::ModelUnavailable => Self::SpeechModelUnavailable,
             TranscriptionError::Capture(error) => error.into(),
+            TranscriptionError::Incomplete(incomplete) => Self::TranscriptionIncomplete(incomplete),
             error => Self::Transcription(error),
         }
     }
@@ -316,9 +323,10 @@ impl From<&DictationError> for RpcErrorCode {
             DictationError::Capture(_) => Self::CaptureFailed,
             DictationError::NoSpeech => Self::NoSpeech,
             DictationError::SpeechModelUnavailable => Self::SpeechModelUnavailable,
-            DictationError::Transcription(_) | DictationError::Speaker(_) => {
-                Self::TranscriptionFailed
-            }
+            DictationError::TranscriptionIncomplete(_) => Self::TranscriptionIncomplete,
+            DictationError::Transcription(_)
+            | DictationError::TranscriptionTimeout(_)
+            | DictationError::Speaker(_) => Self::TranscriptionFailed,
             DictationError::Delivery(_) => Self::DeliveryFailed,
         }
     }
@@ -468,6 +476,7 @@ pub struct ExecutionControl {
     /// scope's late end says nothing after it.
     capture_abandoned: AtomicBool,
     terminal_announced: AtomicBool,
+    watch_wake: (std::sync::Mutex<u64>, std::sync::Condvar),
     #[cfg(target_os = "macos")]
     sound_muting: SoundMuting,
     #[cfg(target_os = "macos")]
@@ -499,6 +508,7 @@ impl ExecutionControl {
             capture_polled: AtomicBool::new(false),
             capture_abandoned: AtomicBool::new(false),
             terminal_announced: AtomicBool::new(false),
+            watch_wake: (std::sync::Mutex::new(0), std::sync::Condvar::new()),
             #[cfg(target_os = "macos")]
             sound_muting: _sound_muting,
             #[cfg(target_os = "macos")]
@@ -580,6 +590,12 @@ impl ExecutionControl {
             || self.settlement.load(Ordering::Acquire) == Settlement::Cancelled as u8
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        self.settlement.load(Ordering::Acquire) == Settlement::Open as u8
+            && !self.caller.is_cancelled()
+            && !self.deadline_expired()
+    }
+
     /// Abandons the dictation. False when it was already ending, or its
     /// result was in.
     pub(crate) fn cancel(&self) -> bool {
@@ -614,14 +630,50 @@ impl ExecutionControl {
     }
 
     fn settle(&self, settlement: Settlement) -> bool {
-        self.settlement
+        let settled = self
+            .settlement
             .compare_exchange(
                 Settlement::Open as u8,
                 settlement as u8,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
-            .is_ok()
+            .is_ok();
+        if settled {
+            self.notify_watch();
+        }
+        settled
+    }
+
+    pub(super) fn notify_watch(&self) {
+        let (lock, changed) = &self.watch_wake;
+        let mut version = lock.lock().unwrap_or_else(|p| p.into_inner());
+        *version = version.wrapping_add(1);
+        changed.notify_all();
+    }
+
+    pub(super) fn watch_version(&self) -> u64 {
+        *self.watch_wake.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn wait_watch(&self, seen: u64, timeout: Option<Duration>) -> u64 {
+        let (lock, changed) = &self.watch_wake;
+        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        if *guard != seen {
+            return *guard;
+        }
+        let guard = match timeout {
+            Some(wait) => {
+                changed
+                    .wait_timeout_while(guard, wait, |current| *current == seen)
+                    .unwrap_or_else(|p| p.into_inner())
+                    .0
+            }
+            None => changed
+                .wait_while(guard, |current| *current == seen)
+                .unwrap_or_else(|p| p.into_inner()),
+        };
+        *guard
     }
 
     /// Returns whether the operation has exhausted its total execution time.
@@ -703,14 +755,19 @@ impl ExecutionControl {
     }
 
     pub fn request_recording_stop(&self) -> bool {
-        self.recording_state
+        let stopped = self
+            .recording_state
             .compare_exchange(
                 RecordingState::Recording as u8,
                 RecordingState::StopRequested as u8,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
-            .is_ok()
+            .is_ok();
+        if stopped {
+            self.notify_watch();
+        }
+        stopped
     }
 
     fn recording_started(&self) -> bool {
@@ -731,6 +788,7 @@ impl ExecutionControl {
                     .next_epoch();
                 Some(next.0)
             });
+        self.notify_watch();
         ArmedReturn {
             control: Arc::clone(self),
         }
@@ -814,6 +872,7 @@ impl ExecutionControl {
             };
         if taken {
             self.request_recording_stop();
+            self.notify_watch();
         }
         taken
     }
@@ -975,6 +1034,9 @@ impl ArmedReturn {
                         _ => None,
                     }
                 });
+        if released.is_ok() {
+            self.control.notify_watch();
+        }
         released.is_ok_and(|raw| ReturnWord(raw).phase() == ReturnState::Taken)
     }
 }
@@ -1040,6 +1102,7 @@ impl Drop for RecordingGuard {
         self.control
             .recording_state
             .store(RecordingState::Finished as u8, Ordering::Release);
+        self.control.notify_watch();
     }
 }
 

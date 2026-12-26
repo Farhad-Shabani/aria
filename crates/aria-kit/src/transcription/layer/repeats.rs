@@ -856,7 +856,7 @@ mod tests {
     fn a_new_sentence_repeats_nothing() {
         let heard = [
             (HeardBoundary::Unknown, "call me then"),
-            (HeardBoundary::after("then."), "Then rest"),
+            (HeardBoundary::between("then.", Some("Then")), "Then rest"),
         ];
         assert_eq!(streamed_after(&heard), "call me then. Then rest");
     }

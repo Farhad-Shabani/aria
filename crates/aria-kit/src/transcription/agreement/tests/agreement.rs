@@ -1,5 +1,7 @@
 use super::*;
-use crate::transcription::{ClosingMark, MarkedWord};
+use crate::transcription::{ClosingMark, MarkedWord, SegmentCorrector, VocabularyMatcher};
+
+mod boundary;
 
 fn heard(list: &[&str]) -> Vec<Word> {
     list.iter().map(|word| Word::new(*word, None)).collect()
@@ -767,8 +769,8 @@ mod opening {
 
         let opening = Opening::of(&expected, true, &next, &decode, Some(12_800));
 
-        // No fragments go free.
-        assert_eq!((opening.words, opening.revised), (2, 1));
+        // The fragment isn't free, but "one" still belongs to "one more".
+        assert_eq!((opening.words, opening.revised), (1, 1));
     }
 
     #[test]
@@ -994,6 +996,37 @@ fn a_tail_after_typed_letters_run_together_keeps_its_new_words(
     confirmed(&mut agreement, letters);
     agreement.agree(merged, None);
     assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("now"));
+}
+
+#[rstest::rstest]
+#[case::split(&["read", "U.S."], &["read", "U", "S", "now"], "now")]
+#[case::joined(&["read", "A", "B", "C"], &["read", "A.B.C.", "now"], "now")]
+#[case::sentence_end(&["read", "U.S."], &["read", "U.", "S", "now"], "S now")]
+fn untimed_initials_match_only_within_a_sentence(
+    #[case] delivered: &[&str],
+    #[case] later: &[&str],
+    #[case] expected: &str,
+) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, heard(delivered));
+    agreement.agree(heard(later), None);
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some(expected)
+    );
+}
+
+#[rstest::rstest]
+#[case::one_occurrence(&["read", "U", "S", "again"])]
+#[case::two_occurrences(&["read", "U", "S", "S", "again"])]
+fn untimed_initials_leave_a_waiting_letter_to_be_confirmed(#[case] later: &[&str]) {
+    let mut agreement = Agreement::default();
+    agreement.agree(heard(&["read", "U.S."]), None);
+    agreement.agree(heard(&["read", "U.S.", "S", "again"]), None);
+
+    let (confirmed, _) = agreement.agree(heard(later), None);
+    assert_eq!(text_of(confirmed).as_deref(), Some("S again"));
+    assert!(agreement.take_tail(None).is_none());
 }
 
 #[test]
@@ -1281,6 +1314,7 @@ fn agreement_delivers_a_confirmed_prefix_once() {
 #[case::filename(&["cargo"], "cargo.toml", ".toml now?")]
 #[case::spoken_dot(&["cargo", "dot"], "cargo.toml", "toml now?")]
 #[case::multiple_dots(&["two"], "two.0.2.27", ".0.2.27 now?")]
+#[case::dotted_initials(&["A"], "A.B.C.,", ".B.C., now?")]
 fn a_joined_word_delivers_only_the_confirmed_extension(
     #[case] delivered: &[&str],
     #[case] joined: &str,
@@ -1306,10 +1340,11 @@ fn a_pending_extension_survives_an_ignored_decode_and_a_cut() {
     agreement.agree(spoken_at(&[("cargo.toml", 0.0, 1.0)]), None);
     agreement.agree(Vec::new(), None);
     let mut agreement = agreement.next_buffer_keeping_waiting(6_400, 0);
-    assert_eq!(agreement.preview(), ".toml");
+    assert!(agreement.preview().is_empty());
     let tail = agreement.take_tail(None).unwrap();
     assert_eq!(tail.as_str(), ".toml");
-    assert_eq!(tail.span(), Some(6_400..16_000));
+    assert_eq!(tail.span(), Some(0..16_000));
+    assert!(tail.word_spans().is_none());
 
     let revised = spoken_at(&[("cargo.lock", 0.0, 1.0), ("now", 1.0, 1.3)]);
     assert_eq!(
@@ -1436,8 +1471,6 @@ fn a_second_filename_brushing_the_first_keeps_its_stem() {
 #[rstest::rstest]
 #[case::same_audio(&["cargo"], "cargo.toml", 0.75)]
 #[case::longer_word(&["the"], "these", 1.6)]
-#[case::hyphen(&["double"], "double-dash", 1.6)]
-#[case::opening_on_an_earlier_word(&["e", "z", "e"], "e.z.e.n", 1.6)]
 fn a_revision_of_delivered_words_adds_no_extension(
     #[case] delivered: &[&str],
     #[case] joined: &str,
@@ -1449,6 +1482,25 @@ fn a_revision_of_delivered_words_adds_no_extension(
     assert_eq!(
         text_of(confirmed(&mut agreement, later)).as_deref(),
         Some("now")
+    );
+}
+
+#[rstest::rstest]
+#[case::hyphen(&["double"], "double-dash")]
+#[case::opening_on_an_earlier_word(&["e", "z", "e"], "e.z.e.n")]
+fn an_ambiguous_extension_blocks_completion_instead_of_silently_skipping_to_now(
+    #[case] delivered: &[&str],
+    #[case] joined: &str,
+) {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&said_after_open(delivered)));
+    let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, 1.6), ("now", 1.7, 2.0)]);
+    assert!(confirmed(&mut agreement, later).is_none());
+    assert!(agreement.take_tail(None).is_none());
+    let error = agreement.check_resolved().unwrap_err();
+    assert_eq!(
+        error.unresolved().unwrap().review().unwrap().as_str(),
+        format!("{joined} now")
     );
 }
 
@@ -1502,6 +1554,34 @@ fn a_word_goes_out_though_decodes_dispute_its_closing_mark() {
 }
 
 #[test]
+fn an_opening_needs_more_than_its_edges_to_omit_words() {
+    let first = spoken_from(0., &["hello", "important", "secret", "world"]);
+    let mut agreement = Agreement::default();
+    agreement.agree(spoken_at(&first), None);
+    assert!(
+        agreement
+            .agree(spoken_at(&[first[0], first[3]]), None)
+            .0
+            .is_none()
+    );
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("hello important secret world")
+    );
+}
+
+#[test]
+fn an_untimed_suffix_is_not_a_replacement_for_the_opening() {
+    let mut agreement = Agreement::default();
+    agreement.agree(heard(&["one", "two", "three", "four"]), None);
+    agreement.agree(heard(&["four"]), None);
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("one two three four")
+    );
+}
+
+#[test]
 fn a_shorter_decode_said_twice_running_replaces_the_one_in_force() {
     let mut agreement = Agreement::default();
     agreement.agree(
@@ -1529,6 +1609,30 @@ fn eight_words_are_invented_only_when_faster_than_anyone_speaks() {
 
     assert!(!crammed(&said(0.12)), "a fast phrase is speech");
     assert!(crammed(&said(0.05)));
+}
+
+#[test]
+fn a_streamed_time_keeps_only_the_period_the_formatter_would_keep() {
+    let vocabulary = VocabularyMatcher::default();
+    for (first, again, next, expected) in [
+        ("p.m.", "p.m.", "We", "at 3 PM. We left."),
+        ("a.m.", "a.m.", "we", "at 3 AM we left."),
+        ("p.m.", "p.m", "We", "at 3 PM We left."),
+        ("p.m", "p.m.", "We", "at 3 PM We left."),
+    ] {
+        let mut agreement = Agreement::default();
+        let mut corrector = SegmentCorrector::new(&vocabulary);
+        let first = confirmed(&mut agreement, heard(&["at", "three", first])).unwrap();
+        let _ = corrector.push_sourced(&first, first.as_str());
+        let _ = corrector.release_paused_sourced();
+        let rest = confirmed(
+            &mut agreement,
+            heard(&["at", "three", again, next, "left."]),
+        )
+        .unwrap();
+        let _ = corrector.push_sourced(&rest, rest.as_str());
+        assert_eq!(corrector.finish_sourced().text, expected);
+    }
 }
 
 #[test]
@@ -1810,7 +1914,7 @@ fn a_decode_collapsing_a_spoken_phone_number_is_not_dropped() {
 }
 
 #[test]
-fn a_tail_after_a_collapsed_number_keeps_the_word_after_it() {
+fn a_collapsed_number_cannot_supply_missing_digits_but_keeps_the_words_for_review() {
     let mut agreement = Agreement::default();
     confirmed(
         &mut agreement,
@@ -1835,9 +1939,30 @@ fn a_tail_after_a_collapsed_number_keeps_the_word_after_it() {
         None,
     );
 
+    assert!(agreement.take_tail(None).is_none());
+    assert_eq!(
+        agreement.conflict().unwrap().review.as_str(),
+        "5551234 when you land."
+    );
+    let complete = spoken_at(&[
+        ("Call", 0.0, 0.2),
+        ("me", 0.2, 0.3),
+        ("at", 0.3, 0.4),
+        ("five", 0.56, 0.88),
+        ("five", 0.88, 1.12),
+        ("five", 1.12, 1.40),
+        ("one", 1.4, 1.68),
+        ("two", 1.68, 1.96),
+        ("three", 1.96, 2.24),
+        ("four", 2.24, 2.52),
+        ("when", 2.52, 2.68),
+        ("you", 2.68, 2.84),
+        ("land.", 2.84, 3.),
+    ]);
+    agreement.agree(complete, None);
     assert_eq!(
         text_of(agreement.take_tail(None)).as_deref(),
-        Some("when you land.")
+        Some("five one two three four when you land.")
     );
 }
 
@@ -1969,11 +2094,11 @@ fn a_delivered_symbol_number_respelled_to_two_words_keeps_its_span(
 
 #[test]
 fn split_merged_expands_a_written_number_spanning_delivered_and_waiting_words() {
-    let last = spoken_at(&[("four", 0.0, 0.3)]).pop().unwrap();
+    let delivered = spoken_at(&[("four", 0.0, 0.3)]);
     let waiting = spoken_at(&[("fifty", 0.3, 0.6), ("later", 0.7, 1.0)]);
     let mut current = Decoded::new(spoken_at(&[("450", 0.0, 0.6), ("later", 0.7, 1.0)]), None);
 
-    assert!(decode::split_merged(&mut current, &last, &waiting));
+    decode::split_merged(&mut current, &delivered, &waiting, 0);
     let texts: Vec<&str> = current
         .words()
         .iter()
@@ -2138,4 +2263,1528 @@ fn a_discarded_prefix_ending_past_skipped_does_not_block_earlier_waiting_words()
         Some("before")
     );
     assert_eq!(text_of(tail.take_tail(None)).as_deref(), Some("after"));
+}
+
+type SpokenWord = (&'static str, f32, f32);
+
+fn spoken_from(from: f32, words: &[&'static str]) -> Vec<SpokenWord> {
+    words
+        .iter()
+        .zip(0_u8..)
+        .map(|(&word, index)| {
+            let start = from + 0.2 * f32::from(index);
+            (word, start, start + 0.2)
+        })
+        .collect()
+}
+
+fn before_revision(out: &[SpokenWord], before: &[SpokenWord]) -> Agreement {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(out));
+    agreement.agree(spoken_at(before), None);
+    agreement
+}
+
+fn typed_after(out: &[SpokenWord], before: &[SpokenWord], after: &[&[SpokenWord]]) -> String {
+    let mut agreement = before_revision(out, before);
+    let mut typed: Vec<String> = after
+        .iter()
+        .filter_map(|decode| text_of(agreement.agree(spoken_at(decode), None).0))
+        .collect();
+    typed.extend(text_of(agreement.take_tail(None)));
+    typed.join(" ")
+}
+
+#[test]
+fn letters_written_with_hyphens_hold_back_no_word_after_them() {
+    let letters = spoken_from(0.0, &["Copy", "B", "I", "L", "L", "I", "N", "G"]);
+    let hyphened = |rest: &[&'static str]| {
+        let mut words = vec![("Copy", 0.0, 0.2), ("B-I-L-L-I-N-G", 0.2, 1.6)];
+        words.extend(spoken_from(1.7, rest));
+        words
+    };
+
+    let typed = typed_after(
+        &letters,
+        &letters,
+        &[
+            &hyphened(&["dash"]),
+            &hyphened(&["dash", "O"]),
+            &hyphened(&["dash", "O", "P"]),
+        ],
+    );
+
+    assert_eq!(typed, "dash O P");
+}
+
+#[test]
+fn a_hyphenated_spelling_splits_into_letters_and_what_follows_them() {
+    for (text, expected) in [
+        ("R-I-N-A.", "R I N A."),
+        ("S-Q-L-ops", "S Q L ops"),
+        ("T-X", "T X"),
+        ("x-y-z", "x-y-z"),
+        ("T-shirt", "T-shirt"),
+        ("R-I-N-A-", "R-I-N-A-"),
+        ("U.-S.", "U.-S."),
+        ("P-Q.-R", "P-Q.-R"),
+    ] {
+        let mut decoded = Decoded::new(spoken_at(&[(text, 0.0, 1.0), ("now", 1.0, 1.2)]), Some(1));
+        let first_letter = spoken_at(&[(&text[..1], 0.0, 0.2)]);
+        decode::split_spelled_letters(&mut decoded, &first_letter, &[]);
+        let texts: Vec<_> = decoded
+            .words()
+            .iter()
+            .map(|word| word.text.clone())
+            .collect();
+        let provisional = &texts[decoded.provisional_from.unwrap()..];
+        assert_eq!(provisional, ["now"], "{text}");
+        assert_eq!(texts[..texts.len() - 1].join(" "), expected, "{text}");
+    }
+}
+
+#[test]
+fn letters_only_ever_written_with_hyphens_keep_them() {
+    let copied = [("Copy", 0.0, 0.2), ("U-S-A", 0.2, 0.8), ("now", 0.8, 1.0)];
+
+    assert_eq!(typed_after(&copied[..1], &copied, &[&copied]), "U-S-A now");
+}
+
+#[test]
+fn letters_still_waiting_at_an_utterance_end_go_out_once() {
+    let letters = spoken_from(0.0, &["R", "I", "N", "A", "K", "E", "L", "L"]);
+    let hyphened = [("R-I-N-A-K-E-L-L", 0.0, 1.6)];
+    let mut agreement = before_revision(&letters[..4], &letters);
+
+    let mut typed: Vec<_> = text_of(agreement.agree(spoken_at(&hyphened), None).0)
+        .into_iter()
+        .collect();
+    typed.extend(text_of(agreement.take_end(25_600)));
+
+    assert_eq!(typed.join(" "), "K E L L");
+}
+
+#[rstest::rstest]
+#[case("R-I-N-A", "R I N A")]
+#[case("S-Q-L-ops", "S Q L ops")]
+fn letters_written_apart_then_with_hyphens_agree(
+    #[case] spelling: &'static str,
+    #[case] expected: &'static str,
+) {
+    let out = [("Copy", 0.0, 0.2)];
+    let mut apart = out.to_vec();
+    apart.extend(spoken_from(
+        0.2,
+        &expected.split_whitespace().collect::<Vec<_>>(),
+    ));
+    let hyphened = [out[0], (spelling, 0.2, 1.0)];
+    let mut agreement = before_revision(&out, &apart);
+
+    let (segment, _) = agreement.agree(spoken_at(&hyphened), None);
+
+    assert_eq!(text_of(segment).as_deref(), Some(expected));
+}
+
+#[test]
+fn a_joined_spelling_can_revise_a_waiting_letter_with_shared_timing() {
+    let out = [("R", 0.0, 0.1), ("I", 0.1, 0.2)];
+    let before = [("R-I-N-A", 0.0, 0.5)];
+    let after = [("R-I-N-E", 0.0, 0.5)];
+    assert_eq!(typed_after(&out, &before, &[&after, &after]), "N E");
+}
+
+#[test]
+fn a_spelling_across_the_cut_is_not_decided_by_its_length() {
+    let out = [("send", 0., 0.2), ("T", 0.2, 0.4)];
+    let before = [out[0], out[1], ("A", 0.4, 0.6)];
+    for text in ["TB", "T-B"] {
+        let after = [out[0], (text, 0.2, 0.6), ("now", 0.6, 0.9)];
+        assert_eq!(typed_after(&out, &before, &[&after, &after]), "B now");
+    }
+    let standalone = [out[0], ("TB", 0.2, 0.6)];
+    assert_eq!(typed_after(&out[..1], &standalone, &[&standalone]), "TB");
+}
+
+#[test]
+fn a_correction_depends_on_the_audio_it_replaces_not_the_length_of_the_tail() {
+    let out = spoken_from(0., &["please", "tell", "the", "team", "to"]);
+    for n in [2, 3] {
+        let mut before = out.clone();
+        before.extend(spoken_from(1., &["book", "Tuesday", "morning"][..n]));
+        let after = spoken_from(1., &["book", "Thursday", "morning"][..n]);
+        let expected = ["book", "Thursday", "morning"][..n].join(" ");
+        assert_eq!(typed_after(&out, &before, &[&after]), expected);
+        assert_eq!(typed_after(&out, &before, &[&after, &after]), expected);
+    }
+}
+
+fn disputed_date() -> Agreement {
+    let before = spoken_from(0., &["please", "book", "Tuesday", "morning"]);
+    let mut agreement = before_revision(&before[..1], &before);
+    let after = spoken_from(0., &["please", "book", "Thursday"]);
+    agreement.agree(spoken_at(&after), None);
+    agreement
+}
+
+#[rstest::rstest]
+#[case("point.", "five")]
+#[case("point", "five.")]
+fn a_period_inside_a_delivered_amount_does_not_block_the_next_words(
+    #[case] point: &'static str,
+    #[case] five: &'static str,
+) {
+    let before = spoken_from(0., &["two", point, five, "percent", "today"]);
+    let after = [("2.5%", 0., 0.82), before[4], ("only", 1., 1.2)];
+    assert_eq!(typed_after(&before[..4], &before, &[&after]), "today only");
+}
+
+#[test]
+fn a_joined_stem_can_confirm_a_separately_heard_suffix() {
+    let before = spoken_from(0., &["open", "main", "dot", "rs", "old", "now"]);
+    let after = [before[0], ("main.rs-old", 0.2, 1.), before[5]];
+    assert_eq!(typed_after(&before[..4], &before, &[&after]), "old now");
+}
+
+#[rstest::rstest]
+#[case("209", "two", "nine")]
+#[case("209", "two", "zero")]
+#[case("example.com", "example", "com")]
+fn fragments_of_a_typed_word_do_not_repeat_on_the_same_audio(
+    #[case] joined: &'static str,
+    #[case] first: &'static str,
+    #[case] second: &'static str,
+) {
+    let out = [("read", 0., 0.2), (joined, 0.2, 0.8)];
+    let before = [out[0], out[1], ("now", 0.8, 1.0)];
+    let later = [
+        out[0],
+        (first, 0.2, 0.4),
+        (second, 0.4, 0.6),
+        before[2],
+        (second, 1.0, 1.2),
+    ];
+    assert_eq!(
+        typed_after(&out, &before, &[&later]),
+        format!("now {second}")
+    );
+}
+
+#[test]
+fn a_split_reading_can_resolve_a_join_without_a_word_at_its_midpoint() {
+    let out = [("code", 0., 0.2), ("four", 0.2, 0.4)];
+    let mut agreement = before_revision(&out, &out);
+    let joined = [out[0], ("491", 0.2, 1.0)];
+    agreement.agree(spoken_at(&joined), None);
+    assert!(agreement.check_resolved().is_err());
+    let apart = [out[0], out[1], ("nine", 0.4, 0.63), ("one", 0.78, 1.)];
+    agreement.agree(spoken_at(&apart), None);
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("nine one")
+    );
+    agreement.check_resolved().unwrap();
+}
+
+#[test]
+fn a_second_contradiction_retracts_support_even_when_the_old_dispute_is_missing() {
+    let mut agreement = disputed_date();
+    let sooner = spoken_from(0., &["please", "cancel"]);
+    agreement.agree(spoken_at(&sooner), None);
+    assert!(agreement.preview().is_empty());
+    assert!(agreement.take_tail(None).is_none());
+    let error = agreement.check_resolved().unwrap_err();
+    assert_eq!(
+        error.unresolved().unwrap().review().unwrap().as_str(),
+        "cancel"
+    );
+}
+
+#[test]
+fn later_disputes_cannot_erase_or_settle_earlier_ones() {
+    let mut agreement = disputed_date();
+    let later = spoken_at(&[("evening", 0.6, 0.8)]);
+    agreement.dispute(Dispute::Waiting(9_600..12_800), 2, &later);
+    assert_eq!(agreement.preview(), "book");
+    let correction = spoken_from(0., &["please", "book", "Thursday"]);
+    let _ = confirmed(&mut agreement, spoken_at(&correction));
+    assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("book"));
+    assert!(agreement.check_resolved().is_err());
+}
+
+#[test]
+fn continuing_past_a_dispute_delivers_later_speech_but_never_a_complete_transcript() {
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
+    state.continue_after_conflicts();
+    state.buffer.agreement = disputed_date();
+    state.decoded_end = 12_800;
+    let mut recording = recorded(&vec![8_192; 16_000]);
+    let mut ordinals = Ordinals::default();
+    let cancel = CancelToken::never();
+    let mut delivered = Vec::new();
+    let boundary = Pull {
+        previews: false,
+        horizon: Horizon::EndsAt(12_800),
+    };
+    let first = state
+        .next_within(
+            &mut recording,
+            &mut ordinals,
+            &cancel,
+            boundary,
+            |_| unreachable!(),
+        )
+        .unwrap();
+    let Some(Pulled::Update(ChunkStep {
+        update: Some(TranscriptUpdate::Finalized(prefix)),
+        transcript: None,
+    })) = first
+    else {
+        panic!("missing supported prefix")
+    };
+    assert_eq!(prefix.as_str(), "book");
+    assert_eq!(prefix.source_window(), Some(0..12_800));
+    let error = loop {
+        let pull = Pull {
+            previews: false,
+            horizon: Horizon::Unbounded,
+        };
+        match state.next_within(&mut recording, &mut ordinals, &cancel, pull, |_| {
+            Ok(Hypothesis::new("later"))
+        }) {
+            Ok(Some(Pulled::Update(step))) => {
+                assert!(step.transcript.is_none());
+                if let Some(TranscriptUpdate::Finalized(out)) = step.update {
+                    delivered.push(out.into_text());
+                }
+            }
+            Err(error) => break error,
+            _ => panic!("completion without reporting the dispute"),
+        }
+    };
+    assert_eq!(delivered, ["later"]);
+    assert_eq!(
+        error.unresolved().unwrap().review().unwrap().as_str(),
+        "Thursday"
+    );
+}
+
+#[test]
+fn omitting_a_later_word_cannot_restore_a_contradicted_date() {
+    let mut agreement = disputed_date();
+    assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("book"));
+    assert!(agreement.preview().is_empty());
+    let error = agreement.check_resolved().unwrap_err();
+    assert_eq!(
+        error.unresolved().unwrap().review().unwrap().as_str(),
+        "Thursday"
+    );
+}
+
+#[test]
+fn a_closing_repeat_cannot_retract_the_supported_words_before_a_conflict() {
+    let mut next = disputed_date().next_buffer_keeping_waiting(3_200, 0);
+    let late = Decoded::new(spoken_at(&[("please", 0., 0.85)]), None);
+    let rest = next
+        .split_lookback(
+            late,
+            LookbackWindow {
+                from: 0,
+                pause_end: None,
+            },
+            true,
+        )
+        .unwrap_or_else(|_| panic!("timed lookback"));
+    next.agree_decoded(rest, None);
+    assert_eq!(next.preview(), "book");
+    assert_eq!(text_of(next.take_tail(None)).as_deref(), Some("book"));
+    assert!(next.check_resolved().is_err());
+}
+
+#[test]
+fn punctuation_inside_a_hyphenated_spelling_is_not_a_letter_separator() {
+    assert_eq!(pieces_said("P-Q.-R", ["P", "Q", "R"].into_iter()), None);
+}
+
+#[test]
+fn touching_a_disputed_date_does_not_settle_it_even_on_repetition() {
+    let mut agreement = disputed_date();
+    let mut later = spoken_at(&[
+        ("please", 0., 0.2),
+        ("book", 0.2, 0.4),
+        ("morning", 0.6, 0.8),
+    ]);
+    later[2].span.as_mut().unwrap().start -= 1;
+    assert!(confirmed(&mut agreement, later).is_none());
+    assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("book"));
+    assert!(agreement.check_resolved().is_err());
+}
+
+#[test]
+fn a_disputed_utterance_cannot_emit_supported_words_after_the_horizon() {
+    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
+    state.buffer.agreement = disputed_date();
+    state.decoded_end = 12_800;
+    let mut recording = recorded(&[0; 12_800]);
+    let error = state
+        .next_within(
+            &mut recording,
+            &mut Ordinals::default(),
+            &CancelToken::never(),
+            Pull {
+                previews: true,
+                horizon: Horizon::EndsAt(3_200),
+            },
+            |_| unreachable!(),
+        )
+        .err()
+        .expect("date remains disputed");
+    assert_eq!(
+        error.unresolved().unwrap().review().unwrap().as_str(),
+        "Thursday"
+    );
+}
+
+#[test]
+fn a_word_on_different_audio_does_not_replace_a_date_before_a_matching_word() {
+    let out = [("book", 0., 0.2)];
+    let before = [out[0], ("Tuesday", 0.2, 0.4), ("morning", 1.2, 1.5)];
+    let after = [out[0], ("Thursday", 0.7, 1.), before[2]];
+    for length in [2, 3] {
+        assert_eq!(
+            typed_after(&out, &before[..length], &[&after[..length]]),
+            ["Tuesday", "morning"][..length - 1].join(" ")
+        );
+    }
+}
+
+#[test]
+fn an_inferred_suffix_waits_for_admission_before_appearing_in_a_preview() {
+    let before = spoken_from(0., &["please", "log", "out"]);
+    let mut agreement = before_revision(&before[..2], &before);
+    let joined = [before[0], ("log-in", 0.2, 0.6), ("now", 0.6, 0.8)];
+    agreement.agree(spoken_at(&joined), None);
+    assert!(agreement.preview().is_empty());
+    assert_eq!(
+        text_of(agreement.take_tail(None)).as_deref(),
+        Some("in now")
+    );
+}
+
+#[test]
+fn a_join_can_cross_the_last_delivery_before_any_word_is_waiting() {
+    for joined in ["49%", "4-9"] {
+        let mut agreement = Agreement::default();
+        let out = spoken_from(0., &["code", "four"]);
+        confirmed(&mut agreement, spoken_at(&out));
+        let after = [out[0], (joined, 0.2, 0.6), ("now", 0.6, 0.8)];
+        for _ in 0..2 {
+            assert!(agreement.agree(spoken_at(&after), None).0.is_none());
+        }
+        assert!(agreement.take_tail(None).is_none());
+        let error = agreement.check_resolved().unwrap_err();
+        assert_eq!(
+            error.unresolved().unwrap().review().unwrap().as_str(),
+            format!("{joined} now")
+        );
+    }
+}
+
+#[test]
+fn a_later_fragment_cannot_confirm_an_earlier_disputed_digit() {
+    let before = spoken_from(
+        0.,
+        &[
+            "code", "four", "five", "please", "send", "it", "to", "the", "team",
+        ],
+    );
+    let mut agreement = before_revision(&before[..2], &before);
+    agreement.agree(spoken_at(&[before[0], ("49%", 0.2, 0.6)]), None);
+    agreement.agree(spoken_at(&before[5..]), None);
+    assert!(agreement.take_tail(None).is_none());
+    assert!(agreement.check_resolved().is_err());
+}
+
+#[test]
+fn expanding_a_name_cannot_fill_a_gap_before_it() {
+    let before = spoken_from(0., &["and", "to", "the", "R", "I", "N", "A", "ask"]);
+    let after = [
+        before[0],
+        before[2],
+        ("R-I-N-A", 0.6, 1.4),
+        before[7],
+        ("Friday", 1.6, 1.8),
+    ];
+    let mut agreement = before_revision(&before[..1], &before);
+    assert!(agreement.agree(spoken_at(&after), None).0.is_none());
+    let full = [
+        before[0], before[1], before[2], after[2], before[7], after[4],
+    ];
+    let mut typed = text_of(agreement.agree(spoken_at(&full), None).0)
+        .into_iter()
+        .collect::<Vec<_>>();
+    typed.extend(text_of(agreement.take_tail(None)));
+    assert_eq!(typed.join(" "), "to the R I N A ask Friday");
+}
+
+#[test]
+fn a_delayed_word_needs_a_distinct_occurrence_after_a_rewrite() {
+    let out = spoken_from(0., &["read", "back", "the", "number", "five"]);
+    for (spelling, at) in [("five", 1.095), ("five", 1.096), ("5", 1.096)] {
+        let delayed = [(spelling, at, 1.6)];
+        assert_eq!(typed_after(&out, &out, &[&delayed, &delayed]), "");
+    }
+    for prefix in ["digit", "15", "fifteen"] {
+        let revised = [(prefix, 0.4, 0.97), ("five", 1.096, 1.6)];
+        assert_eq!(
+            typed_after(&out, &out, &[&revised, &revised]),
+            "",
+            "{prefix}"
+        );
+    }
+}
+
+fn split_spelling(spelling: &'static str, end: f32, apart: &[Word]) -> Decoded {
+    let mut joined = Decoded::new(spoken_at(&[(spelling, 0., end)]), None);
+    decode::split_spelled_letters(&mut joined, &[], apart);
+    joined
+}
+
+#[test]
+fn a_joined_spelling_preserves_the_letters_observed_across_a_speaker_change() {
+    let apart = spoken_at(&[("P", 0.0, 0.8), ("Q", 1.0, 1.25)]);
+    let joined = split_spelling("P-Q-R-S-T", 2.0, &apart);
+    let (observed, rest) = joined.words().split_at(apart.len());
+    for (now, was) in observed.iter().zip(&apart) {
+        assert_eq!(now.span, was.span);
+        assert_eq!(now.inferred_from, None);
+    }
+    let end = apart[1].span.as_ref().unwrap().end;
+    assert!(rest.iter().all(|word| word.span == Some(end..32_000)));
+    assert!(
+        rest.iter()
+            .all(|word| word.inferred_from == Some(0..32_000))
+    );
+}
+
+#[rstest::rstest]
+#[case::two_earlier_matches(&["P", "Q", "Q", "R"], "P-Q-S")]
+#[case::two_later_matches_at_the_end(&["P", "Q"], "P-X-Q-Q")]
+#[case::two_later_matches_at_the_start(&["P", "Q"], "P-Q-Q-R")]
+#[case::two_earlier_matches_at_the_end(&["P", "X", "Q", "Q"], "P-Q")]
+#[case::overlapping_edges(&["P", "Q"], "P-Q-Q")]
+#[case::repeated_run(&["P", "Q", "R"], "P-Q-R-Q-R-S")]
+fn a_repeated_letter_needs_a_unique_position_in_both_spellings(
+    #[case] before: &[&'static str],
+    #[case] spelling: &'static str,
+) {
+    let apart = spoken_at(&spoken_from(0., before));
+    let joined = split_spelling(spelling, 1., &apart);
+    let (first, rest) = joined.words().split_first().unwrap();
+    assert_eq!(first.text, "P");
+    assert_eq!(first.span, apart[0].span);
+    assert_eq!(first.inferred_from, None);
+    assert!(
+        rest.iter()
+            .map(|word| word.text.as_str())
+            .eq(spelling.split('-').skip(1))
+    );
+    assert!(
+        rest.iter()
+            .all(|word| word.inferred_from == Some(0..16_000))
+    );
+}
+
+#[test]
+fn matching_letters_on_both_sides_of_a_gap_keep_their_measurements() {
+    let apart = spoken_at(&spoken_from(0., &["P", "Q", "Q", "R", "S"]));
+    let joined = split_spelling("P-Q-Q-R-X-Q-S", 1., &apart);
+    let words = joined.words();
+    for (now, was) in words[..4].iter().chain([&words[6]]).zip(&apart) {
+        assert_eq!(now.span, was.span);
+        assert_eq!(now.inferred_from, None);
+    }
+    assert_eq!(words[4].inferred_from, Some(0..16_000));
+    assert_eq!(words[5].inferred_from, Some(0..16_000));
+}
+
+#[test]
+fn a_joined_spelling_without_a_matching_prefix_needs_its_whole_source() {
+    let mut agreement = Agreement::default();
+    agreement.agree(
+        spoken_at(&[
+            ("P", 0., 0.5),
+            ("Q", 0.5, 1.),
+            ("R", 1., 1.5),
+            ("S", 1.5, 2.),
+        ]),
+        None,
+    );
+    let joined = spoken_at(&[("X-Y-Z-S", 0., 2.)]);
+    let segment = confirmed(&mut agreement, joined).unwrap();
+    assert_eq!(segment.as_str(), "X-Y-Z-S");
+    assert!(segment.inferred_sources().eq([(0, &(0..32_000))]));
+}
+
+#[test]
+fn a_repeated_joined_spelling_keeps_both_source_ranges() {
+    let mut agreement = Agreement::default();
+    agreement.agree(
+        spoken_at(&[("P", 0., 0.25), ("Q", 0.25, 0.5), ("R", 0.5, 1.)]),
+        None,
+    );
+    let (first, _) = agreement.agree(spoken_at(&[("P-R-S", 0., 1.)]), None);
+    let first = first.unwrap();
+    assert_eq!(first.as_str(), "P");
+    assert_eq!(first.word_spans().unwrap()[0], 0..4_000);
+    let (rest, _) = agreement.agree(spoken_at(&[("P-R-S", 0.1, 1.5)]), None);
+    let rest = rest.unwrap();
+    assert_eq!(rest.as_str(), "R S");
+    assert!(
+        rest.inferred_sources()
+            .eq([(0, &(0..24_000)), (1, &(0..24_000))])
+    );
+}
+
+#[test]
+fn a_merged_word_cannot_narrow_an_inferred_tail_to_its_first_source() {
+    let delivered = spoken_at(&[("inbox", 0., 0.25), ("dash", 0.25, 0.5)]);
+    let previous = Word::new("inbox-route", Some(0..16_000));
+    let waiting = [previous.inferred("route", 8_000..16_000)];
+    let mut joined = Decoded::new(spoken_at(&[("inbox-route", 0., 1.5)]), None);
+    decode::split_merged(&mut joined, &delivered, &waiting, 0);
+    let tail = joined.words().last().unwrap();
+    assert_eq!(tail.text, "route");
+    assert_eq!(tail.inferred_from, Some(0..24_000));
+}
+
+#[rstest::rstest]
+#[case("R-I-N-A")]
+#[case("RINA")]
+fn a_letter_omitted_between_timed_letters_uses_the_gap(#[case] spelling: &'static str) {
+    let out = [("name", 0.0, 0.2), ("R", 0.2, 0.5)];
+    let before = [out[0], out[1], ("I", 0.5, 0.7), ("A", 0.9, 1.2)];
+    let joined = [out[0], (spelling, 0.2, 1.2)];
+    assert_eq!(typed_after(&out, &before, &[&joined]), "I N A");
+}
+
+#[test]
+fn a_missing_last_letter_does_not_take_a_word_after_the_spelling() {
+    let out = [("send", 0.0, 0.3), ("N", 0.3, 0.5), ("A", 0.5, 0.7)];
+    let before = [out[0], out[1], out[2], ("ask", 1.2, 1.5)];
+    let after = [out[0], out[1], ("and", 0.9, 1.1), before[3]];
+    assert_eq!(typed_after(&out, &before, &[&after]), "and ask");
+}
+
+#[test]
+fn a_name_merged_before_its_last_letter_keeps_the_untyped_letters() {
+    let out = [("send", 0.0, 0.3), ("R", 0.3, 0.5)];
+    let before = [out[0], out[1], ("I", 0.5, 0.7)];
+    let joined = [out[0], ("RINA.", 0.3, 1.2)];
+    assert_eq!(typed_after(&out, &before, &[&joined, &joined]), "I N A.");
+}
+
+#[rstest::rstest]
+#[case::one_misheard(
+    "415-555-0101.",
+    "one five dash five five five dash or one zero one.",
+    ""
+)]
+#[case::its_last_digit_runs_past_it(
+    "4155550103.",
+    "one five five five five O one zero three.",
+    "one five five five five O one zero three. and ask"
+)]
+fn a_joined_number_never_revives_an_unsupported_digit(
+    #[case] digits: &'static str,
+    #[case] waiting: &'static str,
+    #[case] expected: &'static str,
+) {
+    let out = spoken_from(0.0, &["use", "area", "code", "four"]);
+    let waiting: Vec<&str> = waiting.split(' ').collect();
+    let mut before = out.clone();
+    before.extend(spoken_from(0.8, &waiting));
+    let ends = before.last().unwrap().2;
+    let number = [out[0], out[1], out[2], (digits, 0.6, ends - 0.15)];
+    let mut after = number.to_vec();
+    after.extend(spoken_from(ends + 0.1, &["and", "ask"]));
+
+    let typed = typed_after(&out, &before, &[&after, &after]);
+
+    assert_eq!(typed, expected);
+}
+
+#[test]
+fn a_number_that_runs_into_the_next_word_does_not_type_it_twice() {
+    let out = spoken_from(0.0, &["room", "is", "four", "oh", "four"]);
+    let mut before = out.clone();
+    before.extend(spoken_from(1.0, &["on", "the", "third."]));
+    let mut after = vec![out[0], out[1], ("404", 0.4, 1.12)];
+    after.extend(spoken_from(1.12, &["on", "the", "third", "floor."]));
+
+    assert_eq!(
+        typed_after(&out, &before, &[&after, &after]),
+        "on the third floor."
+    );
+}
+
+#[test]
+fn a_joined_word_over_typed_and_waiting_words_loses_neither() {
+    let out = spoken_from(0.0, &["at", "inbox", "dash"]);
+    let mut before = out.clone();
+    before.push(("route.example.org.", 0.6, 1.6));
+    let after = [
+        ("at", 0.0, 0.2),
+        ("inbox-route.example.org.", 0.2, 1.6),
+        ("I", 1.8, 1.9),
+        ("don't", 1.9, 2.2),
+    ];
+
+    assert_eq!(
+        typed_after(&out, &before, &[&after, &after]),
+        "route.example.org. I don't"
+    );
+}
+
+#[test]
+fn an_unresolved_join_does_not_type_a_contradicted_suffix() {
+    let out = spoken_from(0.0, &["to", "raf", "i", "q"]);
+    let mut before = out.clone();
+    before.extend(spoken_from(0.8, &["dot", "na", "ir"]));
+    let after = [("to", 0.0, 0.2), ("rafiq.exe.", 0.2, 1.4)];
+
+    assert_eq!(typed_after(&out, &before, &[&after]), "");
+}
+
+#[test]
+fn a_contradiction_survives_empty_updates_but_a_fresh_reading_can_resolve_it() {
+    let out = [("code", 0., 0.2), ("four", 0.2, 0.4)];
+    let before = [out[0], out[1], ("five", 0.4, 0.6)];
+    for token in ["4-9", "49%"] {
+        let disputed = [out[0], (token, 0.2, 0.6), ("now", 0.6, 0.9)];
+        let correction = [out[0], out[1], ("nine", 0.4, 0.6), disputed[2]];
+        assert_eq!(typed_after(&out, &before, &[&disputed, &disputed, &[]]), "");
+        assert_eq!(
+            typed_after(&out, &before, &[&disputed, &correction, &correction]),
+            "nine now"
+        );
+    }
+}
+
+#[test]
+fn a_typed_word_timed_late_is_not_typed_again() {
+    let out = spoken_from(0.0, &["is", "A", "B", "C", "four", "five", "six", "and"]);
+    let mut before = out.clone();
+    before.extend(spoken_from(1.6, &["it", "ships."]));
+    let mut after = vec![("is", 0.0, 0.2), ("ABC-456", 0.2, 1.5)];
+    after.extend(spoken_from(1.6, &["and", "it", "ships", "on", "Friday."]));
+
+    assert_eq!(
+        typed_after(&out, &before, &[&after, &after]),
+        "it ships on Friday."
+    );
+}
+
+#[rstest::rstest]
+#[case::hyphenated("follow", "up", "follow-up", Some("up with them on Friday"))]
+#[case::unsupported_symbol("log", "out", "log:in", None)]
+#[case::percent("4", "5", "4-5%", None)]
+#[case::option("dry", "run", "--dry-run", None)]
+#[case::empty_part("dry", "run", "dry--run", None)]
+#[case::trailing_dash("dry", "run", "dry-run-", None)]
+#[case::mixed_suffix("log", "out", "log-in2", None)]
+#[case::unresolved_digits("four", "five", "415-555-0101.", None)]
+fn a_growing_decode_cannot_confirm_an_unresolved_join(
+    #[case] last: &'static str,
+    #[case] waiting: &'static str,
+    #[case] joined: &'static str,
+    #[case] expected: Option<&str>,
+) {
+    let out = [("please", 0.0, 0.3), (last, 0.3, 0.6)];
+    let mut before = out.to_vec();
+    before.push((waiting, 0.6, 0.8));
+    let mut agreement = before_revision(&out, &before);
+
+    let mut ignored = 0;
+    let mut typed = Vec::new();
+    for said in 0..=4 {
+        let mut decode = vec![("please", 0.0, 0.3), (joined, 0.3, 1.4)];
+        decode.extend(spoken_from(1.5, &["with", "them", "on", "Friday"][..said]));
+        let (segment, standing) = agreement.agree(spoken_at(&decode), None);
+        ignored += usize::from(standing == Standing::Ignored);
+        typed.extend(text_of(segment));
+    }
+    typed.extend(text_of(agreement.take_tail(None)));
+
+    if let Some(expected) = expected {
+        assert_eq!(ignored, 0);
+        assert_eq!(typed.join(" "), expected);
+    } else {
+        assert!(typed.is_empty());
+        assert!(agreement.check_resolved().is_err());
+    }
+}
+
+#[test]
+fn a_lookback_keeps_the_waiting_part_of_a_joined_word() {
+    let mut before = spoken_from(0.0, &["at", "inbox", "dash"]);
+    before.push(("route.example.org.", 0.6, 1.6));
+    let mut agreement =
+        before_revision(&before[..3], &before).next_buffer_keeping_waiting(5_760, 0);
+    let decode = spoken_at(&[
+        ("at", 0.0, 0.2),
+        ("inbox-route.example.org.", 0.2, 1.6),
+        ("I", 1.8, 1.9),
+        ("don't", 1.9, 2.2),
+    ]);
+
+    let window = LookbackWindow {
+        from: 0,
+        pause_end: None,
+    };
+    let Ok(own) = agreement.split_lookback(Decoded::new(decode, None), window, false) else {
+        panic!("every word is timed");
+    };
+    let mut typed: Vec<_> = text_of(agreement.agree_decoded(own, None).0)
+        .into_iter()
+        .collect();
+    typed.extend(text_of(agreement.take_tail(None)));
+
+    assert_eq!(typed.join(" "), "route.example.org. I don't");
+}
+
+#[test]
+fn a_short_decode_does_not_drop_the_only_words_waiting() {
+    let out = spoken_from(
+        0.0,
+        &[
+            "please", "copy", "the", "new", "billing", "team", "on", "this",
+        ],
+    );
+    let mut before = out.clone();
+    before.extend(spoken_from(1.6, &["thread", "today"]));
+
+    assert_eq!(typed_after(&out, &before, &[&out[..6]]), "thread today");
+}
+
+#[test]
+fn a_name_typed_with_hyphens_stays_whole_beside_one_of_its_letters() {
+    let out = [("name", 0.0, 0.2), ("R-I-N-A.", 0.2, 1.0)];
+    let before = [out[0], out[1], ("I", 1.0, 1.08)];
+    let after = [
+        ("name", 0.0, 0.2),
+        ("R-I-N-A.", 0.2, 1.08),
+        ("I", 1.08, 1.2),
+        ("live", 1.2, 1.4),
+    ];
+
+    assert_eq!(typed_after(&out, &before, &[&after]), "I live");
+}
+
+#[rstest::rstest]
+#[case::a_joined_word_timed_early_still_confirms_itself(
+    &[("take", 0.0, 0.2), ("a", 0.2, 0.28)],
+    &[("10-minute", 0.28, 0.9)],
+    &[("take", 0.0, 0.12), ("a", 0.12, 0.2), ("10-minute", 0.2, 0.9), ("walk", 0.9, 1.1)],
+    "10-minute walk"
+)]
+#[case::the_joined_word_says_only_typed_words(
+    &[("room", 0.0, 0.2), ("four", 0.2, 0.4), ("oh", 0.4, 0.6), ("four", 0.6, 0.8)],
+    &[("on", 0.8, 1.0), ("the", 1.0, 1.2)],
+    &[("room", 0.0, 0.2), ("404", 0.2, 0.92), ("in", 0.92, 1.1), ("the", 1.1, 1.3), ("lobby", 1.3, 1.5)],
+    "in the lobby"
+)]
+#[case::the_typed_number_comes_before_it_in_digits(
+    &[("gate", 0.0, 0.2), ("four", 0.2, 0.4)],
+    &[("ten", 0.4, 0.6), ("minute", 0.6, 0.9)],
+    &[("gate", 0.0, 0.1), ("4", 0.1, 0.28), ("10-minute", 0.28, 0.9), ("walk", 0.9, 1.1)],
+    "10-minute walk"
+)]
+#[case::the_last_typed_word_is_said_twice(
+    &[("is", 0.0, 0.2), ("A", 0.2, 0.4), ("B", 0.4, 0.6), ("C", 0.6, 0.8), ("four", 0.8, 1.0), ("five", 1.0, 1.2), ("six", 1.2, 1.4)],
+    &[("six", 1.4, 1.6), ("people", 1.6, 1.8)],
+    &[("is", 0.0, 0.2), ("ABC-456", 0.2, 1.35), ("six", 1.42, 1.6), ("people", 1.6, 1.8)],
+    "six people"
+)]
+fn a_joined_word_types_what_follows_it_once(
+    #[case] out: &[SpokenWord],
+    #[case] waiting: &[SpokenWord],
+    #[case] after: &[SpokenWord],
+    #[case] expected: &str,
+) {
+    let before = [out, waiting].concat();
+
+    assert_eq!(typed_after(out, &before, &[after]), expected);
+}
+
+#[test]
+fn an_utterance_ending_on_a_newly_joined_word_keeps_the_words_after_it() {
+    let out = [("please", 0.0, 0.3), ("follow", 0.3, 0.6)];
+    let before = [out[0], out[1], ("up", 0.6, 0.8)];
+    let last = [
+        ("please", 0.0, 0.3),
+        ("follow-up", 0.3, 1.4),
+        ("with", 1.5, 1.7),
+        ("them", 1.7, 1.9),
+    ];
+    let mut agreement = before_revision(&out, &before);
+
+    let mut typed: Vec<_> = text_of(agreement.agree(spoken_at(&last), None).0)
+        .into_iter()
+        .collect();
+    typed.extend(text_of(agreement.take_end(48_000)));
+
+    assert_eq!(typed.join(" "), "up with them");
+}
+
+#[rstest::rstest]
+#[case::a_corrected_number(
+    &[("take", 0.0, 0.2), ("a", 0.2, 0.28)],
+    &[("10-minute", 0.28, 0.9)],
+    &[("take", 0.0, 0.12), ("a", 0.12, 0.2), ("15-minute", 0.2, 0.9), ("walk", 0.9, 1.1)],
+    "15-minute walk"
+)]
+#[case::a_longer_word(
+    &[("take", 0.0, 0.2), ("a", 0.2, 0.28)],
+    &[("follow", 0.28, 0.5)],
+    &[("take", 0.0, 0.12), ("a", 0.12, 0.2), ("follow-up", 0.2, 0.9), ("call", 0.9, 1.1)],
+    "follow-up call"
+)]
+#[case::a_word_after_a_hyphenated_word_timed_late(
+    &[("please", 0.0, 0.2), ("follow", 0.2, 0.32), ("up", 0.32, 0.52)],
+    &[("on", 0.52, 0.68)],
+    &[("please", 0.0, 0.28), ("follow-up", 0.28, 0.64), ("in", 0.64, 0.88), ("March", 0.88, 1.2)],
+    "in March"
+)]
+#[case::a_word_after_a_typed_word_written_as_two(
+    &[("use", 0.0, 0.2), ("v1.5", 0.2, 0.9)],
+    &[("the", 0.9, 1.0)],
+    &[("use", 0.0, 0.2), ("v", 0.2, 0.3), ("1.5", 0.3, 1.0), ("then", 1.0, 1.2), ("left", 1.2, 1.5)],
+    "then left"
+)]
+#[case::a_word_after_typed_letters_run_together(
+    &[("the", 0.0, 0.2), ("P", 0.2, 0.4), ("R", 0.4, 0.5)],
+    &[("follow", 0.5, 0.9)],
+    &[("the", 0.0, 0.2), ("PR", 0.2, 0.43), ("follow-up", 0.43, 1.1), ("call", 1.1, 1.4)],
+    "follow-up call"
+)]
+#[case::a_word_after_a_typed_word_it_also_corrects(
+    &[("the", 0.0, 0.2), ("cap", 0.2, 0.3)],
+    &[("follow", 0.3, 0.6)],
+    &[("the", 0.0, 0.1), ("cat", 0.1, 0.22), ("follow-up", 0.22, 0.8), ("call", 0.8, 1.0)],
+    "follow-up call"
+)]
+fn a_later_decode_corrects_a_waiting_word(
+    #[case] out: &[SpokenWord],
+    #[case] waiting: &[SpokenWord],
+    #[case] after: &[SpokenWord],
+    #[case] expected: &str,
+) {
+    let before = [out, waiting].concat();
+
+    assert_eq!(typed_after(out, &before, &[after, after]), expected);
+}
+
+#[rstest::rstest]
+#[case::by_an_ordinary_word("call me back at noon", &[("Okay.", 0.2, 1.2)])]
+#[case::by_the_first_of_them("send it to them", &[("send", 0.2, 1.0)])]
+#[case::by_a_number("at ten thirty in the new room", &[("at", 0.2, 0.4), ("10:30", 0.4, 1.5)])]
+fn a_decode_timed_over_waiting_words_it_never_says_drops_none(
+    #[case] waiting: &'static str,
+    #[case] says: &[SpokenWord],
+) {
+    let out = [("please", 0.0, 0.2)];
+    let words: Vec<&str> = waiting.split(' ').collect();
+    let before = [&out[..], &spoken_from(0.2, &words)].concat();
+    let last = [&out[..], says].concat();
+
+    assert_eq!(typed_after(&out, &before, &[&last]), waiting);
+}
+
+#[test]
+fn a_typed_word_said_twice_is_typed_twice() {
+    let out = spoken_from(0.0, &["is", "A", "B", "C", "four", "five", "six"]);
+    let after = [
+        ("is", 0.0, 0.2),
+        ("ABC-456", 0.2, 1.35),
+        ("six", 1.42, 1.6),
+        ("people", 1.6, 1.8),
+    ];
+
+    assert_eq!(typed_after(&out, &out, &[&after, &after]), "six people");
+}
+
+#[test]
+fn a_dash_said_after_typed_letters_is_kept() {
+    let out = spoken_from(0.0, &["S", "Q", "L"]);
+    let before = [&out[..], &[("dash", 0.6, 0.8), ("ops", 0.8, 1.1)]].concat();
+
+    assert_eq!(
+        typed_after(&out, &before, &[&[("S-Q-L-ops", 0.0, 1.1)]]),
+        "dash ops"
+    );
+}
+
+#[test]
+fn a_rewrite_of_typed_words_with_none_waiting_is_not_ignored() {
+    let out = spoken_from(0.0, &["is", "D", "E", "V", "M", "O", "T", "O", "R"]);
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&out));
+
+    let rewrite = [("is", 0.0, 0.2), ("DEV-MOTOR", 0.2, 1.8)];
+    let (_, standing) = agreement.agree(spoken_at(&rewrite), None);
+
+    assert_ne!(standing, Standing::Ignored);
+}
+
+#[test]
+fn a_lookback_decode_corrects_a_waiting_word() {
+    let out = [("gate", 0.0, 0.2), ("four", 0.2, 0.4)];
+    let before = [&out[..], &[("10-minute", 0.4, 0.9)]].concat();
+    let mut agreement = before_revision(&out, &before).next_buffer_keeping_waiting(2_560, 0);
+    let window = LookbackWindow {
+        from: 0,
+        pause_end: None,
+    };
+
+    let mut typed = Vec::new();
+    for _ in 0..2 {
+        let decode = spoken_at(&[
+            ("gate", 0.0, 0.1),
+            ("4", 0.1, 0.28),
+            ("15-minute", 0.28, 0.9),
+            ("walk", 0.9, 1.1),
+        ]);
+        let Ok(own) = agreement.split_lookback(Decoded::new(decode, None), window, false) else {
+            panic!("every word is timed");
+        };
+        typed.extend(text_of(agreement.agree_decoded(own, None).0));
+    }
+
+    assert_eq!(typed.join(" "), "15-minute walk");
+}
+
+#[test]
+fn an_article_before_hyphenated_letters_leaves_them_joined() {
+    let out = [("A", 0.0, 0.1)];
+    let after = [("A", 0.0, 0.04), ("U-S-A", 0.04, 0.7), ("flag", 0.7, 0.9)];
+
+    assert_eq!(typed_after(&out, &out, &[&after, &after]), "U-S-A flag");
+    assert_eq!(typed_after(&[], &out, &[&after, &after]), "A U-S-A flag");
+}
+
+#[test]
+fn a_last_typed_word_timed_late_with_none_waiting_is_not_typed_again() {
+    let out = spoken_from(0.0, &["is", "A", "B", "C", "four", "five", "six", "and"]);
+    let last = [("is", 0.0, 0.2), ("ABC-456", 0.2, 1.5), ("and", 1.6, 1.8)];
+
+    assert_eq!(typed_after(&out, &out, &[&last]), "");
+}
+
+#[test]
+fn a_new_audio_window_keeps_a_repeated_final_digit() {
+    let out = spoken_from(0.4, &["read", "my", "code", "five"]);
+    let repeated = [("five", 1.3, 1.55)];
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, spoken_at(&out));
+    let mut next = agreement.next_buffer(19_200, 19_200);
+    assert_eq!(
+        text_of(confirmed(&mut next, spoken_at(&repeated))).as_deref(),
+        Some("five")
+    );
+}
+
+#[test]
+fn digits_a_joined_number_contradicts_wait_for_an_explicit_reading() {
+    let out = [("call", 0.0, 0.2), ("four", 0.2, 0.4)];
+    let before = [out[0], out[1], ("five", 0.4, 0.6), ("one", 0.6, 0.8)];
+    let joined = [out[0], ("491", 0.2, 0.8)];
+    let apart = [out[0], out[1], ("nine", 0.4, 0.6), ("one", 0.6, 0.8)];
+
+    assert_eq!(typed_after(&out, &before, &[&joined, &apart]), "nine one");
+    assert_eq!(
+        typed_after(&out, &before, &[&joined, &joined, &apart]),
+        "nine one"
+    );
+    let mut agreement = before_revision(&out, &before);
+    assert!(confirmed(&mut agreement, spoken_at(&joined)).is_none());
+    assert!(agreement.take_tail(None).is_none());
+    assert!(agreement.check_resolved().is_err());
+}
+
+#[test]
+fn a_joined_word_corrects_the_untyped_part() {
+    let out = [("the", 0.0, 0.2), ("log", 0.2, 0.6)];
+    let before = [out[0], out[1], ("out", 0.6, 0.9)];
+    let after = [out[0], ("log-in", 0.2, 0.9), ("now", 0.9, 1.35)];
+    assert_eq!(typed_after(&out, &before, &[&after[..2], &after]), "in now");
+}
+
+#[test]
+fn a_written_number_cannot_continue_as_a_separate_word() {
+    let out = [("code", 0.0, 0.2), ("49", 0.2, 0.6)];
+    let before = [out[0], out[1], ("two", 0.6, 0.9)];
+    let joined = [out[0], ("491", 0.2, 0.9), ("now", 0.9, 1.35)];
+    let apart = [out[0], out[1], ("1", 0.6, 0.9), joined[2]];
+
+    assert_eq!(
+        corrected_after(&out, &before, &[&joined[..2], &joined, &joined]),
+        "code 49"
+    );
+    assert_eq!(
+        corrected_after(&out, &before, &[&apart, &apart]),
+        "code 49 1 now"
+    );
+}
+
+#[test]
+fn a_digit_missing_from_one_decode_needs_a_separate_reading() {
+    let out = [("call", 0.0, 0.2), ("four", 0.2, 0.4)];
+    let before = [out[0], out[1], ("five", 0.6, 0.8), ("now", 0.8, 1.0)];
+    let after = [out[0], ("415", 0.2, 0.8), before[3]];
+    let separate = [out[0], out[1], ("one", 0.4, 0.6), before[2], before[3]];
+    assert_eq!(typed_after(&out, &before, &[&after]), "");
+    assert_eq!(
+        typed_after(&out, &before, &[&after, &separate]),
+        "one five now"
+    );
+}
+
+#[test]
+fn a_short_decode_keeps_a_waiting_word_it_times_early() {
+    let mut words = spoken_from(0.0, &["please", "send", "me", "the"]);
+    words.extend([("new", 0.8, 1.12), ("report", 1.12, 1.44)]);
+    let early = [("new", 0.68, 1.12), words[5]];
+
+    assert_eq!(typed_after(&words[..4], &words, &[&early]), "new report");
+}
+
+#[test]
+fn a_repeated_digit_after_a_code_that_ends_in_it_is_typed() {
+    let out = spoken_from(0.0, &["is", "A", "B", "C", "six"]);
+    let again = [("is", 0.0, 0.2), ("ABC-6", 0.2, 1.0), ("six", 1.08, 1.3)];
+
+    assert_eq!(typed_after(&out, &out, &[&again]), "six");
+}
+
+#[rstest::rstest]
+#[case::typed_together(
+    &[("call", 0.0, 0.4), ("follow-up", 0.8, 1.2)],
+    &[("call", 0.0, 0.4), ("follow", 0.8, 1.0), ("up", 1.0, 1.2), ("please", 1.2, 1.4)]
+)]
+#[case::typed_apart(
+    &[("call", 0.0, 0.4), ("follow", 0.8, 1.0), ("up", 1.0, 1.2)],
+    &[("call", 0.0, 0.4), ("follow-up", 0.8, 1.2), ("please", 1.2, 1.4)]
+)]
+fn a_hyphen_that_comes_or_goes_repeats_no_typed_word(
+    #[case] out: &[SpokenWord],
+    #[case] after: &[SpokenWord],
+) {
+    assert_eq!(typed_after(out, out, &[after, after]), "please");
+}
+
+#[test]
+fn an_untimed_decode_repeats_no_part_of_a_typed_compound() {
+    let mut agreement = Agreement::default();
+    confirmed(
+        &mut agreement,
+        heard(&[
+            "please",
+            "thank",
+            "them",
+            "again",
+            "for",
+            "the",
+            "follow-up",
+        ]),
+    );
+
+    let (segment, _) = agreement.agree(heard(&["for", "the", "follow", "up"]), None);
+
+    assert_eq!(
+        text_of(segment).or(text_of(agreement.take_tail(None))),
+        None
+    );
+}
+
+#[test]
+fn a_joined_number_that_grows_confirms_no_digit_it_newly_covers() {
+    let out = [("call", 0.0, 0.2), ("four", 0.2, 0.4)];
+    let before = [out[0], out[1], ("five", 0.4, 0.6)];
+    let joined = [out[0], ("45", 0.2, 0.6), ("one", 0.6, 0.8)];
+    let grown = [out[0], ("459", 0.2, 0.8)];
+    let apart = [out[0], out[1], before[2], ("nine", 0.6, 0.8)];
+
+    assert_eq!(
+        typed_after(&out, &before, &[&joined, &grown, &apart]),
+        "five nine"
+    );
+}
+
+#[rstest::rstest]
+#[case::the_last(&[2, 3, 4, 5])]
+#[case::one_in_the_middle(&[2, 3, 4, 6])]
+fn a_short_decode_that_loses_a_waiting_word_is_ignored(#[case] heard: &[usize]) {
+    let words = spoken_from(0.0, &["please", "remind", "him", "to", "do", "not", "pay"]);
+    let short: Vec<_> = heard.iter().map(|&at| words[at]).collect();
+
+    assert_eq!(typed_after(&words[..4], &words, &[&short]), "do not pay");
+}
+
+#[rstest::rstest]
+#[case::well_before_its_end(1.35)]
+#[case::one_frame_before_its_end(1.42)]
+fn a_short_decode_inside_typed_audio_adds_no_word(#[case] split: f32) {
+    let mut out = spoken_from(0.0, &["please", "tell", "the", "team", "that", "we"]);
+    out.push(("cannot", 1.2, 1.5));
+    let short = [out[4], out[5], ("can", 1.2, split), ("not", split, 1.5)];
+
+    assert_eq!(typed_after(&out, &out, &[&short]), "");
+}
+
+#[test]
+fn a_compound_after_the_word_it_opens_with_keeps_its_own_audio() {
+    let out = [("type", 0.0, 0.2), ("X", 0.2, 0.4)];
+    let mut agreement = before_revision(&out, &[out[0], out[1], ("ray", 0.4, 0.8)]);
+    agreement.agree(spoken_at(&[out[0], out[1], ("X-ray", 0.4, 0.8)]), None);
+
+    let tail = agreement.take_tail(None).unwrap();
+
+    assert_eq!((tail.as_str(), tail.span()), ("X-ray", Some(6_400..12_800)));
+}
+
+#[test]
+fn an_untimed_word_after_a_compound_is_not_its_last_piece() {
+    let mut agreement = Agreement::default();
+    confirmed(&mut agreement, heard(&["the", "check-in"]));
+    agreement.agree(heard(&["the", "check-in", "in", "Boston"]), None);
+
+    let (segment, _) = agreement.agree(heard(&["the", "check", "in", "Boston"]), None);
+
+    assert_eq!(text_of(segment).as_deref(), Some("in Boston"));
+}
+
+#[test]
+fn a_joined_word_types_what_it_says_past_the_waiting_words() {
+    let out = [("copy", 0.0, 0.3), ("backup", 0.3, 0.6)];
+    let before = [&out[..], &spoken_from(0.6, &["hyphen", "main", "dot"])].concat();
+    let joined = [out[0], ("backup-main.rs", 0.3, 1.5), ("now", 1.6, 1.8)];
+
+    assert_eq!(
+        typed_after(&out, &before, &[&joined, &joined]),
+        "hyphen main dot rs now"
+    );
+}
+
+#[test]
+fn a_word_after_a_compound_is_not_its_last_piece() {
+    let out = [("the", 0.0, 0.16), ("check-in", 0.16, 0.64)];
+    let before = [out[0], out[1], ("in", 0.72, 0.8), ("Boston", 0.8, 1.2)];
+    let apart = [out[0], ("check", 0.16, 0.64), ("in", 0.64, 0.72), before[3]];
+
+    assert_eq!(typed_after(&out, &before, &[&apart]), "in Boston");
+}
+
+#[rstest::rstest]
+#[case::a_typed_hyphen(&[("at", 0.0, 0.2), ("inbox-", 0.2, 0.8)], &[])]
+#[case::a_typed_dash(&[("at", 0.0, 0.2), ("inbox", 0.2, 0.6), ("dash", 0.6, 0.8)], &[])]
+#[case::after_words_it_also_respells(
+    &[("to", 0.0, 0.05), ("rev", 0.05, 0.1), ("at", 0.1, 0.2), ("inbox-", 0.2, 0.8)],
+    &[]
+)]
+#[case::a_period_where_the_window_ended(
+    &[("at", 0.0, 0.2), ("inbox.", 0.2, 0.6)],
+    &[("dash", 0.6, 0.8), ("router.", 0.8, 1.1)]
+)]
+fn a_joined_word_types_what_it_says_past_typed_words(
+    #[case] out: &[SpokenWord],
+    #[case] waiting: &[SpokenWord],
+) {
+    let before = [out, waiting].concat();
+    let joined = [
+        ("at", 0.0, 0.2),
+        ("inbox-route.example.net", 0.2, 2.0),
+        ("and", 2.2, 2.4),
+    ];
+
+    let typed = typed_after(out, &before, &[&joined, &joined]);
+
+    assert!(typed.ends_with("route.example.net and"), "{typed}");
+}
+
+#[test]
+fn two_different_joined_words_confirm_no_word_heard_before() {
+    let out = [("call", 0.0, 0.2), ("four", 0.2, 0.4)];
+    let before = [out[0], out[1], ("five", 0.4, 0.6), ("one", 0.6, 0.8)];
+    let apart = [out[0], out[1], ("nine", 0.4, 0.6), ("two", 0.6, 0.8)];
+
+    assert_eq!(
+        typed_after(
+            &out,
+            &before,
+            &[
+                &[out[0], ("491", 0.2, 0.8)],
+                &[out[0], ("492", 0.2, 0.8)],
+                &apart
+            ]
+        ),
+        "nine two"
+    );
+}
+
+#[test]
+fn a_digit_said_again_after_a_typed_year_is_no_part_of_it() {
+    let out = [("in", 0.0, 0.16), ("2024", 0.16, 0.96)];
+    let before = [out[0], out[1], ("four", 0.96, 1.12)];
+    let apart = [
+        out[0],
+        ("twenty", 0.16, 0.4),
+        ("twenty", 0.4, 0.64),
+        ("four", 0.64, 0.96),
+        ("for", 0.96, 1.12),
+        ("example", 1.12, 1.52),
+    ];
+
+    assert_eq!(typed_after(&out, &before, &[&apart]), "for example");
+}
+
+#[rstest::rstest]
+#[case::before_the_waiting_words("cannot", ["can", "not"], &["ship", "the", "release"], 0)]
+#[case::in_place_of_the_first("cannot", ["can", "not"], &["even", "ship", "it"], 1)]
+#[case::equal_to_the_first("login", ["log", "in"], &["in", "the", "box"], 0)]
+fn a_short_decode_types_no_typed_word_again(
+    #[case] joined: &'static str,
+    #[case] apart: [&'static str; 2],
+    #[case] waiting: &[&'static str],
+    #[case] dropped: usize,
+) {
+    let mut out = spoken_from(0.0, &["please", "tell", "the", "team", "that", "we"]);
+    out.push((joined, 1.2, 1.5));
+    let expected = waiting.join(" ");
+    let waiting = spoken_from(1.5, waiting);
+    let before = [&out[..], &waiting].concat();
+    let apart = [out[4], out[5], (apart[0], 1.2, 1.35), (apart[1], 1.35, 1.5)];
+    let short = [&apart[..], &waiting[dropped..]].concat();
+
+    assert_eq!(typed_after(&out, &before, &[&short]), expected);
+}
+
+#[test]
+fn a_decimal_compound_heard_apart_types_no_unit_again() {
+    let out = [
+        ("a", 0.0, 0.2),
+        ("high-speed", 0.2, 0.8),
+        ("low-profile", 0.8, 1.4),
+        ("2.5-inch", 1.4, 2.4),
+    ];
+    let apart = [
+        ("a", 0.0, 0.2),
+        ("high", 0.2, 0.5),
+        ("speed", 0.5, 0.8),
+        ("low", 0.8, 1.1),
+        ("profile", 1.1, 1.4),
+        ("2.5.", 1.4, 2.1),
+        ("inch", 2.1, 2.4),
+        ("drive", 2.4, 2.8),
+    ];
+
+    assert_eq!(typed_after(&out, &out, &[&apart]), "drive");
+}
+
+#[rstest::rstest]
+#[case::the_same_number("2.5.")]
+#[case::the_number_respelled("2.50.")]
+fn a_repeated_percentage_keeps_its_own_spelling(#[case] again: &'static str) {
+    let out = [("2.5.", 0.0, 0.4)];
+    let before = [out[0], ("percent", 0.4, 0.8)];
+    let after = [(again, 0.0, 0.4), ("2.5%", 0.4, 0.8)];
+
+    assert_eq!(typed_after(&out, &before, &[&after]), "2.5%");
+}
+
+#[rstest::rstest]
+#[case::once(&[("cargo.toml.", 0.2, 1.2)], &[("cargo.toml-old", 0.76, 1.8)])]
+#[case::said_twice(
+    &[("cargo.toml", 0.2, 0.6), ("cargo.toml.", 0.6, 1.2)],
+    &[("cargo.toml", 0.4, 1.0), ("cargo.toml-old", 1.0, 1.8)]
+)]
+fn a_filename_joined_after_a_word_timed_late_keeps_its_suffix(
+    #[case] typed: &[SpokenWord],
+    #[case] joined: &[SpokenWord],
+) {
+    let out = [&[("open", 0.0, 0.2)], typed].concat();
+    let before = [&out[..], &[("hyphen", 1.2, 1.5), ("old", 1.5, 1.8)]].concat();
+    let late = [&[("open", 0.12, 0.4)], joined, &[("now", 1.9, 2.2)]].concat();
+
+    assert_eq!(typed_after(&out, &before, &[&late]), "hyphen old now");
+}
+
+fn corrected_after(
+    out: &[(&str, f32, f32)],
+    before: &[(&str, f32, f32)],
+    after: &[&[(&str, f32, f32)]],
+) -> String {
+    let vocabulary = VocabularyMatcher::default();
+    let mut corrector = SegmentCorrector::new(&vocabulary);
+    let mut agreement = Agreement::default();
+    let mut push = |segment: Option<TranscriptSegment>| {
+        if let Some(segment) = segment {
+            let _ = corrector.push(segment.as_str(), segment.boundary_before());
+        }
+    };
+    for words in [out, out, before].iter().chain(after) {
+        push(agreement.agree(spoken_at(words), None).0);
+    }
+    push(agreement.take_tail(None));
+    corrector.finish().text
+}
+
+#[rstest::rstest]
+#[case::from_its_start(0.0)]
+#[case::timed_late(0.56)]
+fn a_join_cannot_remove_an_unattributed_period_from_a_dotted_word(#[case] start: f32) {
+    let before = [
+        ("cargo.toml", 0.0, 1.0),
+        ("hyphen", 1.0, 1.3),
+        ("old", 1.3, 1.6),
+    ];
+    let joined = [("cargo.toml-old", start, 1.6), ("now", 1.7, 2.0)];
+
+    assert_eq!(
+        corrected_after(&before[..1], &before, &[&joined, &joined]),
+        "cargo.toml-old now"
+    );
+    assert_eq!(
+        corrected_after(&[("cargo.toml.", 0.0, 1.0)], &before, &[&joined, &joined]),
+        "cargo.toml. hyphen old now"
+    );
+}
+
+#[test]
+fn a_word_said_after_a_closed_sentence_keeps_its_own_spelling() {
+    let first = ("A.", 0.0, 0.4);
+    let before = [first, ("A", 0.4, 0.7)];
+    let longer = [first, ("AA", 0.4, 1.0), ("batteries", 1.0, 1.4)];
+
+    assert_eq!(
+        corrected_after(&[first], &before, &[&longer]),
+        "A. AA batteries"
+    );
+}
+
+#[test]
+fn reconfirming_a_dotted_suffix_keeps_the_last_initials_period() {
+    let before = [("U", 0.0, 0.3), ("call", 0.6, 1.0)];
+    let joined = [("U.S.", 0.0, 0.6), before[1]];
+
+    assert_eq!(
+        corrected_after(&before[..1], &before, &[&joined, &joined]),
+        "U.S. call"
+    );
+}
+
+#[test]
+fn an_extension_joined_across_a_closing_mark_is_typed_as_written() {
+    let before = [("main", 0.0, 1.0), ("dot", 1.0, 1.3), ("go", 1.3, 1.6)];
+    let joined = [("main.go", 0.0, 1.6), ("now", 1.7, 2.0)];
+
+    assert_eq!(
+        corrected_after(&[("main.", 0.0, 1.0)], &before, &[&joined, &joined]),
+        "main.go now"
+    );
+}
+
+#[test]
+fn a_pause_inside_a_respelled_filename_does_not_repeat_its_suffix() {
+    assert_eq!(
+        typed_from("archive.tar.gz*5", "archive.tar.*3 dot gz now"),
+        "archive.tar.gz now"
+    );
+}
+
+#[rstest::rstest]
+#[case::right_after(&[("cargo.toml.bak", 0.8, 2.1)], "cargo.toml.bak")]
+#[case::after_another_word(&[("and", 0.8, 0.96), ("cargo.toml.bak", 0.96, 2.1)], "and cargo.toml.bak")]
+fn a_filename_after_one_it_opens_with_is_not_split(
+    #[case] next: &[(&str, f32, f32)],
+    #[case] typed: &str,
+) {
+    let out = [("cargo.toml.", 0.0, 1.2)];
+    let again = [&[("cargo.toml.", 0.0, 0.8)], next, &[("now", 2.1, 2.4)]].concat();
+
+    assert_eq!(
+        corrected_after(&out, &out, &[&again]),
+        format!("cargo.toml. {typed} now")
+    );
+}
+
+#[test]
+fn growing_decodes_confirm_a_dropped_revision_without_committing_new_opening_early() {
+    let out = [("her", 0.0, 0.2)];
+    let before = [
+        out[0],
+        ("parent", 0.2, 0.5),
+        ("with", 0.5, 0.6),
+        ("her.", 0.65, 0.75),
+    ];
+    let first = [
+        out[0],
+        ("parent", 0.3, 0.6),
+        ("forever", 0.6, 0.9),
+        ("with", 0.9, 1.0),
+        ("child", 1.0, 1.2),
+    ];
+    let second = [
+        out[0],
+        ("parent", 0.3, 0.6),
+        ("forever", 0.6, 0.9),
+        ("with", 0.9, 1.0),
+        ("the", 1.0, 1.15),
+        ("race", 1.15, 1.4),
+    ];
+    assert_eq!(
+        typed_after(&out, &before, &[&first, &second]),
+        "parent forever with the race"
+    );
+
+    // Before anything is delivered, two growing decodes that drop the first word
+    // replace the candidate without bypassing confirmation to deliver early.
+    let mut agreement = Agreement::default();
+    let initial = [
+        ("The", 0.0, 0.08),
+        ("bogus", 0.08, 0.48),
+        ("legislature", 0.48, 0.96),
+    ];
+    let dropped_one = [
+        ("Bogus", 0.08, 0.48),
+        ("legislature", 0.56, 0.96),
+        ("number", 1.04, 1.2),
+    ];
+    let dropped_two = [
+        ("Bogus", 0.08, 0.64),
+        ("legislature", 0.64, 1.12),
+        ("numbered", 1.12, 1.36),
+    ];
+    let restored = [
+        ("The", 0.0, 0.08),
+        ("bogus", 0.08, 0.72),
+        ("legislature", 0.72, 1.28),
+        ("numbered", 1.28, 1.6),
+    ];
+    assert!(agreement.agree(spoken_at(&initial), None).0.is_none());
+    assert!(agreement.agree(spoken_at(&dropped_one), None).0.is_none());
+    assert!(agreement.agree(spoken_at(&dropped_two), None).0.is_none());
+    assert!(agreement.agree(spoken_at(&restored), None).0.is_none());
+    assert_eq!(
+        text_of(agreement.agree(spoken_at(&restored), None).0).as_deref(),
+        Some("The bogus legislature numbered")
+    );
+}
+
+#[test]
+fn an_unfinished_joined_token_within_drift_of_earlier_words_is_not_dropped() {
+    let out = [("open", 0.0, 0.24)];
+    let before = [out[0], ("example", 0.32, 0.48), ("dot", 0.56, 0.72)];
+    let joined = [out[0], ("example.com", 0.48, 1.12), ("now", 1.2, 1.5)];
+
+    assert_eq!(typed_after(&out, &before, &[&joined]), "example.com now");
 }

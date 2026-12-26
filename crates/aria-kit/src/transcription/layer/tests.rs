@@ -483,9 +483,11 @@ fn completion_includes_the_processed_tail_without_reapplying_layers() {
             operation.completed().unwrap().as_str(),
             "alpha beta! gamma!"
         );
+        assert!(!operation.words_settled());
         if drain_tail {
             let tail = operation.next_finalized(&mut recording).unwrap().unwrap();
             assert_eq!(tail.as_str(), "gamma!");
+            assert!(operation.words_settled());
             assert_eq!(
                 [first.as_str(), tail.as_str()].join(" "),
                 operation.completed().unwrap().as_str()

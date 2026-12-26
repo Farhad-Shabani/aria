@@ -1,6 +1,82 @@
 use super::*;
 
 #[test]
+fn an_unresolved_join_never_completes_a_partial_command() {
+    let (mut recording, pace) = paced(vec![vec![8_192; 6_400]; 4]);
+    let mut state = AgreementState::new(Cadence::from_millis(400, 5_000), WindowOpening::Anywhere);
+    let (run, result) = try_run_within(
+        Horizon::Unbounded,
+        &mut state,
+        &mut recording,
+        Some(&pace),
+        |audio| {
+            let code = TimedWord {
+                start: 0.,
+                end: 0.2,
+            };
+            let four = TimedWord {
+                start: 0.2,
+                end: 0.4,
+            };
+            match audio.len() {
+                6_400 | 12_800 => Hypothesis::with_words("code four", vec![code, four]),
+                19_200 => Hypothesis::with_words(
+                    "code four five",
+                    vec![
+                        code,
+                        four,
+                        TimedWord {
+                            start: 0.4,
+                            end: 1.2,
+                        },
+                    ],
+                ),
+                _ => Hypothesis::with_words(
+                    "code 49%",
+                    vec![
+                        code,
+                        TimedWord {
+                            start: 0.2,
+                            end: 1.6,
+                        },
+                    ],
+                ),
+            }
+        },
+        |_| {},
+    );
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.unresolved().unwrap().review().unwrap().as_str(),
+        "49%"
+    );
+    assert_eq!(run.segments, ["code four"]);
+    assert!(run.final_transcript.is_none());
+}
+
+#[test]
+fn an_empty_padded_read_at_eof_preserves_the_last_untimed_reading() {
+    let (mut recording, pace) = paced(vec![loud_batch(), Vec::new()]);
+    let mut padded = false;
+    let result = run(
+        AgreementState::new(cadence(5_000), ON_LEAD_IN),
+        &mut recording,
+        Some(&pace),
+        |audio| {
+            if audio.starts_with(&[0.0]) {
+                padded = true;
+                Hypothesis::new("")
+            } else {
+                Hypothesis::new("send the report")
+            }
+        },
+        |_| {},
+    );
+    assert!(padded);
+    assert_eq!(result.transcript(), "send the report");
+}
+
+#[test]
 fn a_revision_restarts_only_the_changed_suffix_and_stop_flushes_the_tail() {
     let answers = [
         "turn right",
@@ -240,6 +316,41 @@ fn a_cap_forced_cut_commits_every_word_exactly_once() {
     assert_eq!(run.segments, ["p q r s t"]);
     assert_eq!(run.transcript(), "p q r s t");
     assert_eq!(run.windows, [3 * STRIDE, STRIDE]);
+}
+
+#[test]
+fn a_cut_retains_the_sources_still_carried_into_the_next_reading() {
+    let mut state = AgreementState::new(cadence(5_000), ON_LEAD_IN);
+    let cut = 160_000;
+    let from = state.lookback_reach(cut);
+    let spelling = Word::new("A-B", Some(from - 1_000..from + 2_000));
+    let letter = spelling.inferred("B", from..from + 2_000);
+    state
+        .buffer
+        .agreement
+        .delivered
+        .push(std::slice::from_ref(&letter), &HeardBoundary::Unknown);
+    state.buffer.agreement = state.buffer.agreement.next_buffer(cut, from);
+    let retained = state.retained_from();
+    assert_eq!(retained, from - 1_000);
+    state.skip_before(cut);
+    assert_eq!(state.retained_from(), cut);
+}
+
+#[test]
+fn a_mixed_timing_segment_keeps_every_source_across_a_cut() {
+    let mut state = AgreementState::new(cadence(5_000), ON_LEAD_IN);
+    state.buffer.agreement.start = 8_000;
+    state.decoded_end = 16_000;
+    let source = Word::new("joined", Some(3_000..10_000));
+    let words = [
+        source.inferred("tail", 8_000..10_000),
+        Word::new("now", None),
+    ];
+    let segment = state
+        .commit(&mut Ordinals::default(), segment_of(&words))
+        .unwrap();
+    assert_eq!(segment.source_window(), Some(3_000..16_000));
 }
 
 #[test]

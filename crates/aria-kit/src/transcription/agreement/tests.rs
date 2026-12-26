@@ -74,9 +74,22 @@ fn run_within(
     mut state: AgreementState,
     recording: &mut RecordingReader,
     pace: Option<&Pace>,
+    decode: impl FnMut(&[f32]) -> Hypothesis,
+    inspect: impl FnMut(&AgreementState),
+) -> Run {
+    let (run, result) = try_run_within(horizon, &mut state, recording, pace, decode, inspect);
+    result.expect("every step succeeds");
+    run
+}
+
+fn try_run_within(
+    horizon: Horizon,
+    state: &mut AgreementState,
+    recording: &mut RecordingReader,
+    pace: Option<&Pace>,
     mut decode: impl FnMut(&[f32]) -> Hypothesis,
     mut inspect: impl FnMut(&AgreementState),
-) -> Run {
+) -> (Run, Result<(), TranscriptionError>) {
     let cancel = CancelToken::new();
     let mut run = Run {
         segments: Vec::new(),
@@ -98,10 +111,12 @@ fn run_within(
             previews: false,
             horizon,
         };
-        let step = state
-            .next_within(recording, &mut ordinals, &cancel, pull, &mut heard)
-            .expect("every step succeeds");
-        inspect(&state);
+        let step = state.next_within(recording, &mut ordinals, &cancel, pull, &mut heard);
+        inspect(state);
+        let step = match step {
+            Ok(step) => step,
+            Err(error) => return (run, Err(error)),
+        };
         let Some(Pulled::Update(step)) = step else {
             break;
         };
@@ -122,7 +137,7 @@ fn run_within(
             run.final_transcript = Some(transcript.into_text());
         }
     }
-    run
+    (run, Ok(()))
 }
 
 #[test]
@@ -384,7 +399,7 @@ fn resolved_decodes_finalize_across_compound_splits_and_provisional_marks_surviv
     ];
     agreement.agree(prefix.clone(), None);
     let (confirmed, _) = agreement.agree(prefix, None);
-    assert_eq!(confirmed.unwrap().text, "open the file");
+    assert_eq!(confirmed.unwrap().as_str(), "open the file");
 
     let provisional_waiting = Decoded::new(
         vec![
@@ -415,7 +430,7 @@ fn resolved_decodes_finalize_across_compound_splits_and_provisional_marks_surviv
     assert_eq!(
         confirmed
             .expect("stale provisional mark must not trap")
-            .text,
+            .as_str(),
         "name"
     );
 
@@ -488,6 +503,7 @@ fn drive_whole(samples: usize, max_buffer_ms: usize, answers: &[&str]) -> Run {
 }
 
 mod agreement;
+mod opening_words;
 
 mod state;
 

@@ -1268,8 +1268,9 @@ pub(in crate::daemon::dictation) mod tests {
         ]
         .concat();
         for (stream, padded) in [
-            (aria_stt::whisper::Whisper::STREAM, false),
-            (aria_stt::parakeet::Parakeet::STREAM, true),
+            (None, false),
+            (Some(aria_stt::whisper::Whisper::STREAM), false),
+            (Some(aria_stt::parakeet::Parakeet::STREAM), true),
         ] {
             let model = Hypotheses(move |samples: &[f32]| {
                 let leading = samples.iter().take_while(|&&s| s == 0.0).count();
@@ -1289,7 +1290,7 @@ pub(in crate::daemon::dictation) mod tests {
                 cancel: &CancelToken::never(),
                 speech_gate: Some(SileroVad::load().unwrap()),
             }
-            .local("test", Some(stream), Box::new(model))
+            .local("test", stream, Box::new(model))
             .unwrap();
             assert_eq!(result.transcript.as_str(), "heard heard");
         }
