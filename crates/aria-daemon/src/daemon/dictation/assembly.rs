@@ -1267,8 +1267,6 @@ pub(in crate::daemon::dictation) mod tests {
             &quiet,
         ]
         .concat();
-        let mut settings = settings();
-        settings.cleanup.enabled = false;
         for (stream, padded) in [
             (None, false),
             (Some(aria_stt::whisper::Whisper::STREAM), false),
@@ -1288,7 +1286,7 @@ pub(in crate::daemon::dictation) mod tests {
             let result = Retry {
                 setup: &setup,
                 recording: &mut RecordingReader::from_samples(&audio),
-                settings: &settings,
+                settings: &settings(),
                 cancel: &CancelToken::never(),
                 speech_gate: Some(SileroVad::load().unwrap()),
             }
