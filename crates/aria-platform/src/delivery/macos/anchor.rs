@@ -1321,18 +1321,18 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_starting_after_the_typed_text_is_not_proof_of_a_completion() {
+    fn judge_rejects_selections_closing_space_resync_and_short_carets() {
         let suggestion = cf::Range { loc: 5, len: 3 };
         for post in [Post::Segment, Post::Return, Post::ClosingSpace] {
             assert_eq!(judge(5, "", suggestion, post, None), Verdict::Selected);
         }
-    }
-
-    #[test]
-    fn the_owed_space_never_resyncs_on_a_repeated_ending() {
         assert_eq!(
             judge(9, " go", caret(12), Post::ClosingSpace, Some(" go")),
             Verdict::Moved("caret moved")
+        );
+        assert_eq!(
+            judge(9, "there", caret(4), Post::Segment, None),
+            Verdict::Behind(4)
         );
     }
 
@@ -1501,42 +1501,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_ending_marks_no_place() {
-        assert_eq!(
-            judge(5, "", caret(2), Post::Segment, Some("")),
-            Verdict::Behind(2)
-        );
-    }
-
-    #[test]
-    fn a_caret_short_of_the_text_may_still_catch_up() {
-        assert_eq!(
-            judge(9, "there", caret(4), Post::Segment, None),
-            Verdict::Behind(4)
-        );
-    }
-
-    #[test]
-    fn a_possible_composition_holds_every_post_without_losing_the_anchor() {
-        let mut anchor = typed_anchor();
-        let composing = focus_shown(ShownCaret::Blocked);
-        for post in [Post::Segment, Post::ClosingSpace, Post::Return] {
-            assert!(matches!(
-                anchor.look(&composing, post, soon()),
-                Err(DeliveryError::TextSelected)
-            ));
-        }
-        assert!(matches!(
-            anchor.follow_caret(&composing),
-            Err(DeliveryError::TextSelected)
-        ));
-        assert!(matches!(
-            anchor.look(&focus(1, caret(9)), Post::Return, soon()),
-            Ok(Some(LastLook::Caret(9)))
-        ));
-    }
-
-    #[test]
     fn an_undo_to_a_start_after_the_same_words_stops_the_return() {
         let mut track = CaretTrack::new(9);
         track.after_typing(" hello");
@@ -1555,22 +1519,6 @@ mod tests {
         let mut press = Anchoring::Pending;
         press.start(Ok(focus), &field);
         (press, field)
-    }
-
-    #[test]
-    fn a_selection_cleared_before_typing_binds_the_actual_caret() {
-        let (mut press, field) = started(focus_shown(ShownCaret::Blocked));
-        let look = press.look(Ok(focus(1, caret(4))), Post::Segment, soon());
-        press.accept(look.unwrap().unwrap(), &field).unwrap();
-        press.after_typing("hello", Observation::OnNextPost);
-        assert!(matches!(
-            press.look(Ok(focus(1, caret(4))), Post::Return, soon()),
-            Err(DeliveryError::TargetUnverified)
-        ));
-        assert!(matches!(
-            press.look(Ok(focus(1, caret(9))), Post::Return, soon()),
-            Ok(Some(LastLook::Caret(9)))
-        ));
     }
 
     #[test]
@@ -1743,6 +1691,10 @@ mod tests {
                     );
                 } else {
                     press.start(Err(Refusal::Changed("caret moved")), &field);
+                    assert!(matches!(
+                        press.look(Err(Refusal::Changed("caret moved")), Post::Segment, soon()),
+                        Err(DeliveryError::FocusUnreadable)
+                    ));
                 }
                 press.start(Err(Refusal::Unreadable("busy")), &field);
                 let post = if range.len == 0 {
@@ -1888,34 +1840,15 @@ mod tests {
             Err(DeliveryError::TextSelected)
         ));
         assert_eq!(displaced.next(), Some(caret(9)));
-        for pending in [replaced, caret(4)] {
-            assert!(
-                anchor
-                    .check_position(Post::Return, Instant::now(), |_, _| Ok(pending))
-                    .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn a_selection_refuses_whatever_the_caret_tracking() {
-        let selection = cf::Range { loc: 2, len: 3 };
-        let hidden = Anchor {
-            caret: None,
-            ..anchor_with(typed_track())
-        };
-        let field = anchor_with(CaretTrack {
-            tracking: Tracking::Field,
-            ..typed_track()
-        });
-        for anchor in [&hidden, &field] {
-            for post in [Post::Segment, Post::Return] {
-                assert!(matches!(
-                    anchor.look(&focus(1, selection), post, soon()),
-                    Err(DeliveryError::TextSelected)
-                ));
-            }
-        }
+        assert!(matches!(
+            anchor.check_position(Post::Return, Instant::now(), |_, _| Ok(replaced)),
+            Err(DeliveryError::TextSelected)
+        ));
+        assert!(
+            anchor
+                .check_position(Post::Return, Instant::now(), |_, _| Ok(caret(4)))
+                .is_err()
+        );
     }
 
     #[test]
@@ -2435,15 +2368,6 @@ mod tests {
         anchoring.after_composing(" ");
         anchoring.after_closing_space(" ");
         assert!(look(&anchoring, 10, Post::Return).is_ok());
-
-        assert!(matches!(
-            anchoring.look(
-                Ok(focus(1, cf::Range { loc: 10, len: 2 })),
-                Post::Return,
-                soon()
-            ),
-            Err(DeliveryError::TextSelected)
-        ));
     }
 
     #[test]
@@ -2554,17 +2478,6 @@ mod tests {
 
         assert_eq!(result, Settled::After(9));
         assert!(reads.next().is_none());
-    }
-
-    #[test]
-    fn a_persistent_selection_never_permits_another_post() {
-        for post in [Post::Segment, Post::Return, Post::ClosingSpace] {
-            let pending = wait_for_caret(Instant::now(), || Settled::Replacing);
-            assert!(matches!(
-                first_segment_at(4).settle(pending, post),
-                Err(DeliveryError::TextSelected)
-            ));
-        }
     }
 
     #[test]

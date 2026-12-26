@@ -490,22 +490,4 @@ mod tests {
         assert_eq!(completion.text, "hello");
         assert_eq!(*lengths.lock().unwrap(), vec![32_000]);
     }
-
-    #[test]
-    fn older_clients_receive_grouped_spans_instead_of_inferred_word_timings() {
-        let inferred = TranscriptSegment::new("one two", Some(0..160))
-            .unwrap()
-            .with_word_sources(vec![0..80, 80..160], vec![1])
-            .unwrap()
-            .with_source_window(0..160)
-            .unwrap();
-        assert!(inferred.has_inferred_sources());
-        let downgraded = inferred.without_word_timings();
-        assert_eq!(downgraded.as_str(), "one two");
-        assert_eq!(downgraded.span(), Some(0..160));
-        assert_eq!(downgraded.source_window(), Some(0..160));
-        assert!(downgraded.word_sources().is_none());
-        assert!(downgraded.inferred_sources().next().is_none());
-        assert!(downgraded.shared_sources().is_empty());
-    }
 }

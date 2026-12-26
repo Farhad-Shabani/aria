@@ -55,6 +55,10 @@ impl Run {
 /// A horizon no pull reaches, so a bounded stream reads to its end.
 const BOUNDED: Horizon = Horizon::Before(u64::MAX);
 
+fn unresolved_review(error: &TranscriptionError) -> &str {
+    error.unresolved().unwrap().review().unwrap().as_str()
+}
+
 /// Drives `state` over `recording` to completion. With a pace, each
 /// decode releases the next batch, so a step's window is exactly one
 /// stride further than the last. `inspect` sees the state after every

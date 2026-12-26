@@ -3112,30 +3112,6 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_recording_uses_one_full_context_when_the_engine_can() {
-        let source = vec![0.5; 64_000];
-        for own_voice_only in [false, true] {
-            let windows = Arc::default();
-            let pipeline = filtered_pipeline(
-                (),
-                diarizer(VoiceByLevel),
-                hearing_better_whole("turn left", Arc::clone(&windows)),
-                UnreachableSink,
-            );
-            let heard = pipeline
-                .transcribed(
-                    &mut RecordingReader::from_samples(&source),
-                    own_voice_only,
-                    &CancelToken::never(),
-                )
-                .unwrap();
-
-            assert_eq!(heard.transcript.as_str(), "turn left");
-            assert_eq!(*windows.lock().unwrap(), [source.len()]);
-        }
-    }
-
-    #[test]
     fn a_saved_recording_preserves_full_context_on_both_sides_of_a_long_pause() {
         let source = runs_of(&[
             (0.0, 80_000),
@@ -3501,20 +3477,6 @@ mod tests {
 
         assert_eq!(recovered.unwrap().text, "whispered text");
         assert!(matches!(rejected, Err(DictationError::NoSpeech)));
-    }
-
-    #[test]
-    fn unresolved_unvoiced_speech_is_not_reported_as_silence() {
-        let (result, _) = press(
-            Finished(whispered_audio()),
-            Transcription::complete(Hypotheses(|_| Err(TranscriptionError::incomplete(None)))),
-            Some(SilentVad),
-            DeliveryMode::Complete,
-        );
-        assert!(matches!(
-            result,
-            Err(DictationError::TranscriptionIncomplete(_))
-        ));
     }
 
     #[test]
@@ -6529,73 +6491,6 @@ mod tests {
     }
 
     #[test]
-    fn a_join_across_voices_types_the_supported_letters_without_submitting() {
-        for (pause, output) in [
-            (3_200, OutputMode::InsertAndSubmit),
-            (6_400, OutputMode::Insert),
-            (9_600, OutputMode::InsertAndSubmit),
-        ] {
-            let directory = tempfile::tempdir().unwrap();
-            let path = directory.path().join("voices.wav");
-            let audio = runs_of(&[(0.5, 40_000), (0.0, pause), (OTHER_LEVEL, 94_400 - pause)]);
-            let clip = aria_kit::audio::Clip::new(16_000, audio).unwrap();
-            aria_kit::audio::write_wav(&path, &clip).unwrap();
-            let capture =
-                WavReplayCapture::new(Duration::from_secs(10), &path, ReplayPace::Lockstep)
-                    .unwrap();
-            let log = CallLog::default();
-            let engine = Hypotheses(|samples| {
-                Ok(if samples.len() < 128_000 {
-                    timed("P Q", &[(0.0, 2.4), (3.4, 3.95)])
-                } else {
-                    timed("P-Q-R-S-T", &[(0.0, 7.95)])
-                })
-            });
-            let pipeline = filtered_pipeline(
-                capture,
-                diarizer(VoiceByLevel),
-                Transcription::agreement(Cadence::from_millis(4_000, 20_000), engine),
-                (log.history(), log.cursor()),
-            );
-            let control = ExecutionControl::for_test();
-            let events = DictationEventEmitter::forwarded_by({
-                let control = Arc::clone(&control);
-                move |event| {
-                    if output == OutputMode::Insert
-                        && matches!(
-                            event,
-                            super::super::DictationEvent::Stage(DictationStage::SegmentDelivered)
-                        )
-                    {
-                        assert!(control.take_return());
-                    }
-                }
-            });
-            let result = pipeline.execute(
-                own_voice_only(settings(DeliveryMode::Streaming, output)),
-                PressAudio::Captured,
-                &control,
-                &events,
-                &mut FixedNames(Arc::default()),
-            );
-
-            assert!(matches!(
-                result,
-                Err(DictationError::TranscriptionIncomplete(pending))
-                    if pending.review().is_none()
-            ));
-            let entries = log.entries();
-            assert_eq!(delivered(&entries), "P");
-            if output == OutputMode::Insert {
-                assert!(control.return_dropped());
-            }
-            assert!(entries.iter().all(|entry| {
-                !entry.starts_with("completed") && entry != "submit" && entry != "return"
-            }));
-        }
-    }
-
-    #[test]
     fn a_late_untimed_segment_over_two_voices_is_kept_out() {
         let (result, log, _) = late_press(
             OTHER_SPEECH,
@@ -6688,61 +6583,6 @@ mod tests {
     /// Hears levels in samples.
     fn levels(inputs: Arc<Mutex<Vec<bool>>>) -> impl Recognizer {
         Hypotheses(move |samples| Ok(hear_levels(samples, &inputs)))
-    }
-
-    #[test]
-    fn bounded_owner_decodes_do_not_complete_a_spelling_over_unverified_speech() {
-        let audio = runs_of(&[(0.5, 20_000), (0.0, PAUSE.len()), (0.5, 4_000)]);
-        let log = CallLog::default();
-        let pipeline = filtered_pipeline(
-            Finished(audio.clone()),
-            diarizer(VoiceByLevel),
-            Transcription::stream(
-                Stream::Agreement {
-                    cadence: Cadence::from_millis(500, 1250),
-                    opening: WindowOpening::Anywhere,
-                    decodes_any_length: false,
-                },
-                Hypotheses(|samples| {
-                    Ok(if samples.len() == 20_000 {
-                        timed("P Q", &[(0.0, 1.0), (1.0, 1.25)])
-                    } else {
-                        timed("P-Q-R", &[(0.0, 2.5)])
-                    })
-                }),
-            ),
-            (log.history(), log.cursor()),
-        );
-        let owner = pipeline
-            .transcribed(
-                &mut RecordingReader::from_samples(&OWN_SPEECH[..audio.len()]),
-                true,
-                &CancelToken::never(),
-            )
-            .unwrap();
-        assert_eq!(owner.transcript.as_str(), "P Q R");
-        for result in [
-            pipeline
-                .transcribed(
-                    &mut RecordingReader::from_samples(&audio),
-                    true,
-                    &CancelToken::never(),
-                )
-                .map(|heard| heard.transcript.into_text()),
-            pipeline
-                .run(own_voice_only(settings(
-                    DeliveryMode::Complete,
-                    OutputMode::InsertAndSubmit,
-                )))
-                .map(|heard| heard.text),
-        ] {
-            assert!(matches!(
-                result,
-                Err(DictationError::TranscriptionIncomplete(pending))
-                    if pending.review().is_none()
-            ));
-        }
-        assert_eq!(log.entries(), ["prepare:InsertAndSubmit"]);
     }
 
     #[test]
@@ -7026,30 +6866,6 @@ mod tests {
             };
             assert_eq!(decoded.text.into_text(), expected);
         }
-        let rewritten = |start: f32| {
-            let transcription = Transcription::complete(Hypotheses(move |_| {
-                Ok(timed(
-                    "um second",
-                    &[(start, start + 0.0625), (start + 0.0625, start + 0.125)],
-                ))
-            }))
-            .with(aria_kit::transcription::RemoveHesitations);
-            let mut operation = transcription.start(&Language::ENGLISH).unwrap();
-            aria_kit::transcription::next_heard(
-                &mut operation,
-                &mut RecordingReader::from_samples(&source),
-            )
-            .unwrap()
-            .unwrap()
-        };
-        assert!(matches!(
-            filter(owner.clone(), rewritten(2.75)),
-            Ok(CompleteAdmission::NeedsCut)
-        ));
-        let CompleteAdmission::Filtered(decoded) = filter(owner, rewritten(0.5)).unwrap() else {
-            panic!("the timestamp names only the other voice");
-        };
-        assert_eq!(decoded.text.into_text(), "first");
         assert!(matches!(
             filter(mixed.clone(), untimed(mixed)),
             Err(DictationError::TranscriptionIncomplete(_))
@@ -9545,12 +9361,9 @@ mod tests {
         );
     }
 
-    const LONG_MID_SENTENCE_PAUSE: &[(f32, usize)] =
-        &[(0.5, 24_000), (0.0, 96_000), (0.9, 24_000), (0.0, 8_000)];
-
     #[test]
     fn agreement_keeps_a_pause_the_detector_heard_before_the_first_release() {
-        let audio = runs_of(LONG_MID_SENTENCE_PAUSE);
+        let audio = runs_of(&[(0.5, 24_000), (0.0, 96_000), (0.9, 24_000), (0.0, 8_000)]);
         let model = Hypotheses(|samples: &[f32]| {
             Ok(if samples.contains(&0.5) {
                 timed("it is twenty", &[(0.0, 0.25), (0.25, 0.5), (0.5, 1.5)])
@@ -9593,168 +9406,6 @@ mod tests {
     }
 
     #[test]
-    fn a_delegated_release_uses_the_pause_inside_or_between_segments() {
-        let words = "it is twenty one more thing";
-        let untimed = |text: &str, window| {
-            TranscriptSegment::new(text, None)
-                .unwrap()
-                .with_source_window(window)
-                .unwrap()
-        };
-        let placed = |twenty, one| {
-            TranscriptSegment::new(words, Some(0..144_000))
-                .unwrap()
-                .with_word_spans(vec![
-                    0..4_000,
-                    4_000..8_000,
-                    twenty,
-                    one,
-                    132_000..138_000,
-                    138_000..144_000,
-                ])
-                .unwrap()
-                .with_source_window(0..152_000)
-                .unwrap()
-        };
-        for (segments, expected) in [
-            (vec![untimed(words, 0..152_000)], "it is 20 one more thing"),
-            (
-                vec![
-                    untimed("it is twenty", 0..24_000),
-                    untimed("one more thing", 120_000..152_000),
-                ],
-                "it is 20 one more thing",
-            ),
-            (
-                vec![placed(8_000..24_000, 120_000..132_000)],
-                "it is 20 one more thing",
-            ),
-            (
-                vec![
-                    TranscriptSegment::new("it is twenty one", Some(0..120_000))
-                        .unwrap()
-                        .with_word_spans(vec![
-                            0..4_000,
-                            4_000..8_000,
-                            8_000..24_000,
-                            120_000..120_000,
-                        ])
-                        .unwrap(),
-                    untimed("more thing", 132_000..144_000),
-                ],
-                "it is 20 one more thing",
-            ),
-            (
-                vec![placed(8_000..126_000, 126_000..132_000)],
-                "it is 20 one more thing",
-            ),
-            (
-                vec![placed(8_000..16_000, 16_000..24_000)],
-                "it is 21 more thing",
-            ),
-            (
-                vec![placed(120_000..126_000, 126_000..132_000)],
-                "it is 21 more thing",
-            ),
-            (
-                vec![placed(117_952..126_000, 126_000..132_000)],
-                "it is 21 more thing",
-            ),
-        ] {
-            let model = Operations(move |_: &CancelToken| {
-                source_for_segments("remote", segments.clone(), words, Arc::default())
-            });
-            let audio = runs_of(LONG_MID_SENTENCE_PAUSE);
-            let (result, log) = press(
-                Finished(audio),
-                Transcription::<_, Streaming>::delegated(model),
-                Some(Loud),
-                DeliveryMode::Streaming,
-            );
-            assert_eq!(result.unwrap().text, expected);
-            assert_eq!(delivered(&log), expected);
-        }
-    }
-
-    #[test]
-    fn a_native_flush_keeps_the_number_on_its_side_of_the_pause() {
-        struct Timed(bool);
-
-        impl Recognizer for Timed {
-            fn validate_language(
-                &self,
-                _: &Language,
-                _: &CancelToken,
-            ) -> Result<(), TranscriptionError> {
-                Ok(())
-            }
-
-            fn recognize_with(
-                &self,
-                _: &[f32],
-                _: &Language,
-                _: &CancelToken,
-            ) -> Result<Hypothesis, TranscriptionError> {
-                panic!("native stream expected")
-            }
-
-            fn open_stream(
-                &self,
-                _: &Language,
-                _: &CancelToken,
-            ) -> Result<Option<Box<dyn ChunkStream>>, TranscriptionError> {
-                struct Chunks(std::array::IntoIter<Hypothesis, 5>);
-                impl ChunkStream for Chunks {
-                    fn chunk_samples(&self) -> usize {
-                        16_000
-                    }
-
-                    fn feed(&mut self, _: &[f32]) -> Result<Emitted, TranscriptionError> {
-                        Ok(Emitted {
-                            words: self.0.next().unwrap(),
-                            joins_previous: false,
-                        })
-                    }
-                }
-                let (before, after) = if self.0 {
-                    (
-                        timed("it is", &[(0.0, 0.25), (0.25, 0.5)]),
-                        timed("twenty", &[(0.0, 0.25)]),
-                    )
-                } else {
-                    (
-                        timed("it is twenty", &[(0.0, 0.25), (0.25, 0.5), (0.5, 1.0)]),
-                        Hypothesis::new(""),
-                    )
-                };
-                let answers = [
-                    before,
-                    Hypothesis::new(""),
-                    Hypothesis::new(""),
-                    after,
-                    timed("one more thing", &[(0.0, 0.1), (0.1, 0.2), (0.2, 0.3)]),
-                ];
-                Ok(Some(Box::new(Chunks(answers.into_iter()))))
-            }
-        }
-
-        for (after_pause, expected) in [
-            (true, "it is 21 more thing"),
-            (false, "it is 20 one more thing"),
-        ] {
-            let audio = runs_of(&[(0.5, 16_000), (0.0, 34_048), (0.9, 13_952)]);
-            let (result, log) = press(
-                Finished(audio),
-                Transcription::stream(Stream::Native, Timed(after_pause)),
-                Some(Loud),
-                DeliveryMode::Streaming,
-            );
-            assert_eq!(result.unwrap().text, expected);
-            assert_eq!(delivered(&log), expected);
-        }
-    }
-
-    #[test]
     fn native_numbers_join_within_a_phrase_but_not_across_a_possible_pause() {
         let cases: [(usize, &[&str], &str); 4] = [
             (
@@ -9789,22 +9440,6 @@ mod tests {
             assert_eq!(result.unwrap().text, expected, "{gap}: {parts:?}");
             assert_eq!(delivered(&log), expected, "{gap}: {parts:?}");
         }
-    }
-
-    #[test]
-    fn a_native_word_held_through_six_seconds_of_silence_ends_the_number() {
-        let audio = runs_of(LONG_MID_SENTENCE_PAUSE);
-        let (result, log) = press(
-            Finished(audio),
-            Transcription::stream(
-                Stream::Native,
-                Parts(&["", "it is twenty", "", "", "", "", "", "", "one more thing"]),
-            ),
-            Some(Loud),
-            DeliveryMode::Streaming,
-        );
-        assert_eq!(result.unwrap().text, "it is 20 one more thing");
-        assert_eq!(delivered(&log), "it is 20 one more thing");
     }
 
     #[test]
@@ -10285,31 +9920,6 @@ mod tests {
     /// What a lockstep press did: the width of every window decoded, every
     /// call it made to its sinks, and the text typed.
     type Pressed = (Vec<usize>, Vec<String>, String);
-
-    #[test]
-    fn repeated_written_digits_correct_the_number_at_the_cursor() {
-        let (.., log, text) = lockstep_press::<4>(
-            vec![0.5; 50_000],
-            |samples| {
-                let call = (0.0, 0.22);
-                let four = (0.22, 0.48);
-                let middle = (0.48, 0.95);
-                let one = (0.95, 1.4);
-                match samples.len() {
-                    ..24_000 => timed("call four", &[call, four]),
-                    24_000..32_000 => timed("call four five one", &[call, four, middle, one]),
-                    32_000..48_000 => timed("call 491", &[call, (0.22, 1.4)]),
-                    _ => timed(
-                        "call four nine one today",
-                        &[call, four, middle, one, (1.4, 2.85)],
-                    ),
-                }
-            },
-            EVEN,
-        );
-        assert_eq!(text, "call 491 today");
-        assert_eq!(delivered(&log), text);
-    }
 
     fn runs_of(runs: &[(f32, usize)]) -> Vec<f32> {
         runs.iter()

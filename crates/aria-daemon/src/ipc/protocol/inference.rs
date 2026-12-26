@@ -730,53 +730,42 @@ mod tests {
 
     #[test]
     fn older_host_updates_without_words_settled_keep_live_finalized_updates_settled() {
-        let mut finalized = wire::InferenceResponse::from(Event::Update {
-            update: TranscriptUpdate::Finalized(
-                TranscriptSegment::new("hello", Some(0..16)).unwrap(),
+        let cases = [
+            (
+                TranscriptUpdate::Finalized(TranscriptSegment::new("hello", Some(0..16)).unwrap()),
+                None,
+                true,
             ),
-            retained_from: 0,
-            decoded_to: 16,
-            words_settled: false,
-            completed: None,
-        });
-        update_mut(&mut finalized).words_settled = None;
-        let Event::Update { words_settled, .. } = Event::try_from(finalized).unwrap() else {
-            panic!("finalized update expected");
-        };
-        assert!(words_settled);
-
-        let mut preview = wire::InferenceResponse::from(Event::Update {
-            update: TranscriptUpdate::Provisional {
-                text: "waiting".into(),
-                source_window: None,
-            },
-            retained_from: 0,
-            decoded_to: 16,
-            words_settled: true,
-            completed: None,
-        });
-        update_mut(&mut preview).words_settled = None;
-        let Event::Update { words_settled, .. } = Event::try_from(preview).unwrap() else {
-            panic!("preview update expected");
-        };
-        assert!(!words_settled);
-
-        let mut claiming = wire::InferenceResponse::from(Event::Update {
-            update: TranscriptUpdate::Finalized(
-                TranscriptSegment::new("hello", Some(0..16)).unwrap(),
+            (
+                TranscriptUpdate::Provisional {
+                    text: "waiting".into(),
+                    source_window: None,
+                },
+                None,
+                false,
             ),
-            retained_from: 0,
-            decoded_to: 16,
-            words_settled: true,
-            completed: Some(Box::new(Completion {
-                text: "hello world".into(),
-                engine: "test".into(),
-            })),
-        });
-        update_mut(&mut claiming).words_settled = None;
-        let Event::Update { words_settled, .. } = Event::try_from(claiming).unwrap() else {
-            panic!("claiming update expected");
-        };
-        assert!(!words_settled);
+            (
+                TranscriptUpdate::Finalized(TranscriptSegment::new("hello", Some(0..16)).unwrap()),
+                Some(Box::new(Completion {
+                    text: "hello world".into(),
+                    engine: "test".into(),
+                })),
+                false,
+            ),
+        ];
+        for (update, completed, expected) in cases {
+            let mut response = wire::InferenceResponse::from(Event::Update {
+                update,
+                retained_from: 0,
+                decoded_to: 16,
+                words_settled: !expected,
+                completed,
+            });
+            update_mut(&mut response).words_settled = None;
+            let Event::Update { words_settled, .. } = Event::try_from(response).unwrap() else {
+                panic!("update expected");
+            };
+            assert_eq!(words_settled, expected);
+        }
     }
 }

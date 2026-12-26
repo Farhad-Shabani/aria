@@ -46,10 +46,7 @@ fn an_unresolved_join_never_completes_a_partial_command() {
         |_| {},
     );
     let error = result.unwrap_err();
-    assert_eq!(
-        error.unresolved().unwrap().review().unwrap().as_str(),
-        "49%"
-    );
+    assert_eq!(unresolved_review(&error), "49%");
     assert_eq!(run.segments, ["code four"]);
     assert!(run.final_transcript.is_none());
 }

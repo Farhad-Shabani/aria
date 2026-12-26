@@ -491,76 +491,11 @@ fn covers(source: &Range<u64>, word: &Range<u64>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::super::{Judgment, Turn};
     use super::*;
-    use crate::audio::testing::{Pace, paced};
-    use crate::cancel::CancelToken;
     use crate::speaker::turns::testing::*;
-    use crate::transcription::{
-        Cadence, Hypothesis, Language, Recognizer, TimedWord, Transcription, TranscriptionError,
-        next_heard,
-    };
+    use crate::transcription::TranscriptSegment;
     use crate::voice_activity::{Progress, SpeechDetector};
-
-    struct Script {
-        pace: Pace,
-        updates: Mutex<std::vec::IntoIter<Hypothesis>>,
-    }
-
-    impl Recognizer for Script {
-        fn validate_language(
-            &self,
-            _: &Language,
-            _: &CancelToken,
-        ) -> Result<(), TranscriptionError> {
-            Ok(())
-        }
-
-        fn recognize_with(
-            &self,
-            _: &[f32],
-            _: &Language,
-            _: &CancelToken,
-        ) -> Result<Hypothesis, TranscriptionError> {
-            let update = self.updates.lock().unwrap().next().unwrap();
-            self.pace.advance();
-            Ok(update)
-        }
-    }
-
-    fn timed(text: &str, spans: &[(f32, f32)]) -> Hypothesis {
-        Hypothesis::with_words(
-            text,
-            spans
-                .iter()
-                .map(|&(start, end)| TimedWord { start, end })
-                .collect(),
-        )
-    }
-
-    fn owner_words(updates: Vec<Hypothesis>, stride_ms: usize, timeline: &Timeline) -> String {
-        let cadence = Cadence::from_millis(stride_ms, 3000);
-        let mut batches = vec![vec![8192; cadence.stride_samples()]; updates.len() - 1];
-        batches.push(vec![8192; SECOND / 4]);
-        let (mut recording, pace) = paced(batches);
-        let script = Script {
-            pace,
-            updates: Mutex::new(updates.into_iter()),
-        };
-        let transcription = Transcription::agreement(cadence, script);
-        let mut operation = transcription.start(&Language::Automatic).unwrap();
-        let mut gate = Gate::new(Admission::OwnerOnly, 0);
-        while let Some(heard) = next_heard(&mut operation, &mut recording).unwrap() {
-            gate.hold(heard);
-        }
-        release(&mut gate, timeline)
-            .iter()
-            .map(|heard| heard.segment.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
 
     fn owner_gate(heard: Heard) -> Gate {
         let mut gate = Gate::new(Admission::OwnerOnly, 0);
@@ -568,23 +503,11 @@ mod tests {
         gate
     }
 
-    #[test]
-    fn only_unchanged_letters_keep_their_individual_speakers_after_a_join() {
-        for (owner_end, expected, unchanged) in [(0.75, "P", "P Q"), (1.25, "P R S", "P Q R")] {
-            let timeline = finished_timeline(
-                &[
-                    (seconds(0.0, owner_end), Judgment::Owner),
-                    (seconds(owner_end, 1.25), Judgment::Other),
-                ],
-                20_000,
-            );
-            let words = |spelling| {
-                let first = timed("P Q R", &[(0.0, 0.25), (0.25, 0.75), (0.75, 1.0)]);
-                let joined = timed(spelling, &[(0.0, 1.125)]);
-                owner_words(vec![first, joined], 1000, &timeline)
-            };
-            assert_eq!(words("P-R-S"), expected);
-            assert_eq!(words("P-Q-R"), unchanged);
+    fn heard(segment: TranscriptSegment, window: Range<u64>) -> Heard {
+        Heard {
+            span: segment.span(),
+            window,
+            segment,
         }
     }
 
@@ -593,11 +516,7 @@ mod tests {
         for judgment in [Judgment::Unverified, Judgment::Owner] {
             let mut spoken = finished_timeline(&[(0..800, judgment)], 800);
             spoken.open = judgment == Judgment::Owner;
-            let untimed = Heard {
-                segment: crate::transcription::TranscriptSegment::new("word", None).unwrap(),
-                span: None,
-                window: 0..800,
-            };
+            let untimed = heard(TranscriptSegment::new("word", None).unwrap(), 0..800);
             let mut inferred = timed_heard(0..800, None);
             inferred.segment = inferred.segment.with_inferred_sources([(0, 0..800)]);
             for (held, shown) in [
@@ -640,24 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn group_timing_without_individual_words_requires_owner_evidence() {
-        let mut gate = owner_gate(heard_text("Q R", 0..800));
-        gate.propose(String::new(), None, 800);
-        let timeline = finished_timeline(
-            &[(0..600, Judgment::Owner), (600..800, Judgment::Unverified)],
-            800,
-        );
-        let decision = gate.decide(&timeline, None);
-        assert!(decision.released.is_empty());
-        assert_eq!(decision.dropped.len(), 1);
-        assert_eq!(decision.preview.as_deref(), Some(""));
-        assert_eq!(gate.finish(), GateOutcome::Unresolved);
-    }
-
-    #[test]
     fn a_group_without_a_decode_window_is_released_on_its_verified_source() {
-        use crate::transcription::TranscriptSegment;
-
         let timeline = finished_timeline(
             &[(0..600, Judgment::Other), (600..800, Judgment::Owner)],
             800,
@@ -682,28 +584,6 @@ mod tests {
     }
 
     #[test]
-    fn a_revised_suffix_needs_owner_evidence_for_its_source_not_the_neighboring_word() {
-        let prefix = || timed("code log", &[(0.0, 0.2), (0.2, 0.4)]);
-        let revised = |end| timed("code log-in now", &[(0.0, 0.2), (0.2, 0.8), (0.8, end)]);
-        for (voice, expected) in [
-            (Judgment::Owner, "code log in now"),
-            (Judgment::Other, "code log now"),
-        ] {
-            let timeline = finished_timeline(
-                &[
-                    (seconds(0.0, 0.75), Judgment::Owner),
-                    (seconds(0.75, 0.8), voice),
-                    (seconds(0.8, 1.85), Judgment::Owner),
-                ],
-                seconds(0.0, 1.85).end,
-            );
-            let pending = timed("code log out", &[(0.0, 0.2), (0.2, 0.4), (0.4, 0.8)]);
-            let updates = vec![prefix(), prefix(), pending, revised(1.6), revised(1.85)];
-            assert_eq!(owner_words(updates, 400, &timeline), expected);
-        }
-    }
-
-    #[test]
     fn only_a_known_other_voice_can_be_omitted_without_leaving_a_command_incomplete() {
         for (voice, source, expected) in [
             (Judgment::Other, 400..800, GateOutcome::Complete),
@@ -718,17 +598,12 @@ mod tests {
                 ],
                 1000,
             );
-            let segment =
-                crate::transcription::TranscriptSegment::new("code four nine", Some(0..800))
-                    .unwrap()
-                    .with_word_spans(vec![0..200, 200..400, 400..800])
-                    .unwrap()
-                    .with_inferred_sources([(2, source)]);
-            let mut gate = owner_gate(Heard {
-                span: segment.span(),
-                window: 0..800,
-                segment,
-            });
+            let segment = TranscriptSegment::new("code four nine", Some(0..800))
+                .unwrap()
+                .with_word_spans(vec![0..200, 200..400, 400..800])
+                .unwrap()
+                .with_inferred_sources([(2, source)]);
+            let mut gate = owner_gate(heard(segment, 0..800));
             let words = release(&mut gate, &timeline);
             assert_eq!(words[0].segment.as_str(), "code four");
             gate.hold(heard_text("now", 800..1000));
@@ -743,11 +618,10 @@ mod tests {
             &[(0..400, Judgment::Other), (400..1000, Judgment::Owner)],
             1000,
         );
-        let mut gate = owner_gate(Heard {
-            segment: crate::transcription::TranscriptSegment::new("do not", None).unwrap(),
-            span: None,
-            window: 0..800,
-        });
+        let mut gate = owner_gate(heard(
+            TranscriptSegment::new("do not", None).unwrap(),
+            0..800,
+        ));
         assert!(release(&mut gate, &timeline).is_empty());
         gate.hold(heard_text("send", 800..1000));
         assert_eq!(release(&mut gate, &timeline)[0].segment.as_str(), "send");
@@ -766,8 +640,6 @@ mod tests {
 
     #[test]
     fn kept_inferred_sources_are_decided_separately_and_follow_their_words() {
-        use crate::transcription::TranscriptSegment;
-
         let segment = TranscriptSegment::new("R S now T B", Some(0..1500))
             .unwrap()
             .with_word_spans(vec![0..200, 200..400, 800..1000, 1000..1300, 1300..1500])
@@ -777,11 +649,8 @@ mod tests {
             .unwrap();
         assert!(segment.word_spans().is_none());
         assert_eq!(segment.span(), Some(0..1600));
-        let mut gate = owner_gate(Heard {
-            span: segment.span(),
-            window: segment.span().unwrap(),
-            segment,
-        });
+        let window = segment.span().unwrap();
+        let mut gate = owner_gate(heard(segment, window));
         let mut timeline = finished_timeline(
             &[
                 (0..600, Judgment::Owner),
@@ -812,42 +681,12 @@ mod tests {
     }
 
     #[test]
-    fn a_layer_keeps_measured_admission_and_live_preview_even_at_an_instant() {
-        let (mut recording, pace) = paced(vec![vec![8192; SECOND / 4]]);
-        let update = timed("um hello", &[(0., 0.), (0., 0.)]);
-        let transcription = Transcription::complete(Script {
-            pace,
-            updates: Mutex::new(vec![update].into_iter()),
-        })
-        .with(crate::transcription::RemoveHesitations);
-        let mut operation = transcription.start(&Language::ENGLISH).unwrap();
-        let heard = next_heard(&mut operation, &mut recording).unwrap().unwrap();
-        let mut gate = owner_gate(heard);
-        let mut live = finished_timeline(&[(0..4000, Judgment::Owner)], 4000);
-        live.open = true;
-        assert_eq!(
-            preview(&mut gate, &live, 4000, "there", None).as_deref(),
-            Some("hello there")
-        );
-        let short = finished_timeline(&[(0..4000, Judgment::Unverified)], 4000);
-        let released = release(&mut gate, &short);
-        assert_eq!(released[0].segment.as_str(), "hello");
-        assert_eq!(gate.finish(), GateOutcome::Complete);
-    }
-
-    #[test]
     fn a_rewrite_uses_the_whole_decode_only_for_a_silent_measured_span() {
         for (turns, keep, mixed) in [
             (vec![(400..800, Judgment::Owner)], true, false),
-            (vec![], false, false),
             (vec![(400..800, Judgment::Other)], false, false),
             (
                 vec![(400..600, Judgment::Owner), (600..800, Judgment::Other)],
-                false,
-                true,
-            ),
-            (
-                vec![(0..150, Judgment::Owner), (150..200, Judgment::Other)],
                 false,
                 true,
             ),

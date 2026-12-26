@@ -947,6 +947,19 @@ mod tests {
         }
     }
 
+    fn push_phrases(
+        reader: &mut PhraseReader<'_>,
+        heard: Heard,
+        phrases: &mut Vec<(String, bool)>,
+    ) {
+        reader
+            .for_each(heard, |heard, after_pause| {
+                phrases.push((heard.segment.into_text(), after_pause));
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+    }
+
     #[test]
     fn an_instantaneous_opener_at_the_segment_end_crosses_the_pause_once() {
         let board = phrase_board(speech(&[true, false, false, true]));
@@ -959,12 +972,7 @@ mod tests {
             timed("late first", vec![late, resumed..resumed]),
             timed("next", vec![next]),
         ] {
-            reader
-                .for_each(heard, |heard, after_pause| {
-                    phrases.push((heard.segment.into_text(), after_pause));
-                    Ok::<_, ()>(())
-                })
-                .unwrap();
+            push_phrases(&mut reader, heard, &mut phrases);
         }
         assert_eq!(
             phrases,
@@ -982,23 +990,19 @@ mod tests {
         let end = 6 * SECOND;
         let mut reader = PhraseReader::new(&board);
         let mut phrases = Vec::new();
-        let mut release = |heard| {
-            reader
-                .for_each(heard, |heard, after_pause| {
-                    phrases.push((heard.segment.into_text(), after_pause));
-                    Ok::<_, ()>(())
-                })
-                .unwrap();
-        };
         let before = 0..SECOND;
         let middle = 3 * SECOND..end;
-        release(timed("before", vec![before]));
-        release(timed("middle", vec![middle]));
+        push_phrases(&mut reader, timed("before", vec![before]), &mut phrases);
+        push_phrases(&mut reader, timed("middle", vec![middle]), &mut phrases);
         board.publish(Snapshot {
             speech: Arc::new(speech(&[true, false, false, true, false, false, true])),
             timeline: None,
         });
-        release(timed("after pair", vec![end..end + 800, 0..end + 800]));
+        push_phrases(
+            &mut reader,
+            timed("after pair", vec![end..end + 800, 0..end + 800]),
+            &mut phrases,
+        );
         assert_eq!(
             phrases,
             [

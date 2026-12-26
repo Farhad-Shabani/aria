@@ -542,58 +542,17 @@ mod tests {
     }
 
     #[test]
-    fn a_post_over_the_chosen_selection_stays_pending_until_the_bare_caret_lands() {
-        use super::super::{Anchoring, Observation, Post, RecordingField, tests::focus};
-
-        let chosen = cf::Range { loc: 3, len: 4 };
-        let mut press = Anchoring::Pending;
-        let field = RecordingField::default();
-        press.start(Ok(focus(1, chosen)), &field);
-        let look = press
-            .look(Ok(focus(1, chosen)), Post::Segment, Instant::now())
-            .unwrap()
-            .unwrap();
-        press.accept(look, &field).unwrap();
-        let (checked, check) = mpsc::channel();
-        let (release, applied) = mpsc::channel();
-        let watch = Watch::spawn_with(move |requests| {
-            let mut first = true;
-            requests.run(|_, landing| {
-                if std::mem::take(&mut first) {
-                    let before = landing.check(&FakeField::caret(3, 4));
-                    checked.send(before).unwrap();
-                    return before;
-                }
-                applied.recv_timeout(CATCH_UP_BUDGET).unwrap();
-                landing.check(&FakeField::caret(8, 0))
-            });
-        })
-        .unwrap();
-        let Anchoring::Anchored(anchor) = &mut press else {
-            unreachable!()
-        };
-        anchor.watch = Some(watch);
-        press.after_typing("hello", Observation::Background(FocusLoss::Recheck));
-        assert_eq!(check.recv_timeout(CATCH_UP_BUDGET).unwrap(), None);
-        assert!(press.insertion_pending());
-        release.send(()).unwrap();
-        let Anchoring::Anchored(anchor) = &mut press else {
-            unreachable!()
-        };
-        assert_eq!(
-            anchor.watch.as_mut().unwrap().finish().0,
-            Evidence::Landed(Seen::Caret)
-        );
-        assert!(!press.insertion_pending());
-    }
-
-    #[test]
     fn the_closing_space_watches_its_own_ending_after_the_words() {
         use super::super::{Anchoring, CaretTrack, Tracking, tests::anchor_with};
 
+        let replaced = cf::Range { loc: 0, len: 3 };
         for (tracking, first_check) in [
             (Tracking::Caret, Some(FirstCheck::KeepsPolling)),
             (Tracking::Untested(0), Some(FirstCheck::EndsUnsettable)),
+            (
+                Tracking::Replacing(replaced),
+                Some(FirstCheck::Replacing(replaced)),
+            ),
             (Tracking::Field, None),
         ] {
             let (watch, next_request) = posted_requests();
@@ -693,7 +652,13 @@ mod tests {
         let caret = Some(Evidence::Landed(Seen::Caret));
         let ending = Some(Evidence::Landed(Seen::Ending));
         let unsettable = Some(Evidence::Unsettable);
-        let cases: [(&str, FirstCheck, &[FakeField], Option<Evidence>); 9] = [
+        let cases: [(&str, FirstCheck, &[FakeField], Option<Evidence>); 10] = [
+            (
+                "the chosen selection stays pending until the bare caret lands",
+                FirstCheck::Replacing(cf::Range { loc: 2, len: 4 }),
+                &[FakeField::caret(2, 4), FakeField::caret(5, 0)],
+                caret,
+            ),
             (
                 "a different selection ends the wait for replacement",
                 FirstCheck::Replacing(cf::Range { loc: 2, len: 4 }),

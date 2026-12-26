@@ -20,10 +20,7 @@ fn a_written_number_cannot_supply_its_own_reading(
     }
     assert!(agreement.take_tail(None).is_none());
     let error = agreement.check_resolved().unwrap_err();
-    assert_eq!(
-        error.unresolved().unwrap().review().unwrap().as_str(),
-        format!("{joined} please")
-    );
+    assert_eq!(unresolved_review(&error), format!("{joined} please"));
 }
 
 #[test]
@@ -40,10 +37,7 @@ fn an_extra_opening_word_cannot_stand_in_for_the_last_delivered_word() {
     assert!(agreement.agree(spoken_at(&later), None).0.is_none());
     assert!(agreement.take_tail(None).is_none());
     let error = agreement.check_resolved().unwrap_err();
-    assert_eq!(
-        error.unresolved().unwrap().review().unwrap().as_str(),
-        "415-555 next"
-    );
+    assert_eq!(unresolved_review(&error), "415-555 next");
 }
 
 #[rstest::rstest]

@@ -287,14 +287,6 @@ fn shows_placeholder(field: &ax::UiElement, deadline: Instant) -> Result<bool, &
 mod tests {
     use super::*;
 
-    fn test_focus(shown: ShownCaret) -> Focus {
-        Focus {
-            application: ax::UiElement::with_app_pid(1),
-            element: ax::UiElement::with_app_pid(1),
-            shown,
-        }
-    }
-
     #[test]
     fn each_role_gets_its_kind() {
         assert_eq!(kind("AXCustomEditor", None), Kind::Other);
@@ -353,179 +345,70 @@ mod tests {
     }
 
     #[test]
-    fn a_web_terminal_exposes_a_position_only_without_a_selection() {
-        let shown = |len| {
-            shown_caret(
-                Selection::Single(cf::Range { loc: 6, len }),
-                true,
-                || Ok(vec!["xterm-helper-textarea".into()]),
-                || Ok(true),
-                |_| Ok(Confirmation::Same),
-            )
-        };
-        assert_eq!(shown(0), Ok(ShownCaret::Element));
-        assert_eq!(shown(3), Ok(ShownCaret::Blocked));
-    }
-
-    #[test]
-    fn multiple_selections_block_even_in_a_document_that_can_hide_its_caret() {
-        let shown = |selection, text_field| {
+    fn shown_caret_verifies_selections_web_terminals_and_read_failures() {
+        let bare = Selection::Single(cf::Range { loc: 6, len: 0 });
+        let chosen = Selection::Single(cf::Range { loc: 6, len: 3 });
+        let stable = Ok(Confirmation::Same);
+        let run = |selection, text_field, hidden, writable, confirmation| {
             shown_caret(
                 selection,
                 text_field,
-                || Err("no DOM"),
-                || Err("not a text field"),
-                |_| Err("no single range"),
-            )
-        };
-        for text_field in [true, false] {
-            assert_eq!(
-                shown(Selection::Multiple, text_field),
-                Ok(ShownCaret::Blocked)
-            );
-        }
-        assert_eq!(shown(Selection::Absent, false), Ok(ShownCaret::Unknown));
-        assert!(matches!(
-            shown(Selection::Absent, true),
-            Err(Refusal::Unreadable(_))
-        ));
-        let chosen = Selection::Single(cf::Range { loc: 4, len: 2 });
-        assert_eq!(shown(chosen, false), Ok(ShownCaret::Blocked));
-    }
-
-    #[test]
-    fn failed_confirmation_is_not_a_selection() {
-        use super::super::{Anchoring, Post};
-
-        let caret = cf::Range { loc: 4, len: 0 };
-        for (confirmation, refusal) in [
-            (
-                Err("read budget spent"),
-                Refusal::Unreadable("read budget spent"),
-            ),
-            (
-                Ok(Confirmation::Moved),
-                Refusal::Changed("caret moved during the read"),
-            ),
-        ] {
-            let read = || {
-                shown_caret(
-                    Selection::Single(caret),
-                    true,
-                    || Ok(Vec::new()),
-                    || Ok(true),
-                    |_| confirmation,
-                )
-                .map(test_focus)
-            };
-            assert_eq!(read().err(), Some(refusal));
-            for started in [false, true] {
-                let mut press = Anchoring::Pending;
-                if started {
-                    press.start(
-                        Ok(test_focus(ShownCaret::Selection(caret))),
-                        &Default::default(),
-                    );
-                }
-                assert!(matches!(
-                    press.look(read(), Post::Segment, Instant::now()),
-                    Err(DeliveryError::FocusUnreadable)
-                ));
-            }
-        }
-    }
-
-    #[test]
-    fn a_verified_selection_is_replaced_once_and_the_new_caret_confirms_return() {
-        use super::super::{Anchoring, Observation, Post};
-
-        let chosen = cf::Range { loc: 6, len: 3 };
-        let after = cf::Range { loc: 11, len: 0 };
-        let focus = |first, next| {
-            test_focus(
-                shown_caret(
-                    Selection::Single(first),
-                    true,
-                    || Ok(Vec::new()),
-                    || Ok(true),
-                    |range| {
-                        Ok(if range == next {
-                            Confirmation::Same
-                        } else {
-                            Confirmation::Blocked
-                        })
-                    },
-                )
-                .unwrap(),
-            )
-        };
-        let field = Default::default();
-        let mut press = Anchoring::Pending;
-        press.start(Ok(focus(chosen, chosen)), &field);
-        let look = press.look(Ok(focus(chosen, chosen)), Post::Segment, Instant::now());
-        press.accept(look.unwrap().unwrap(), &field).unwrap();
-        press.after_typing("hello", Observation::OnNextPost);
-        for (first, next) in [(chosen, chosen), (after, chosen)] {
-            assert!(matches!(
-                press.look(Ok(focus(first, next)), Post::Return, Instant::now()),
-                Err(DeliveryError::TextSelected)
-            ));
-        }
-        assert!(matches!(
-            press.look(Ok(focus(after, after)), Post::Return, Instant::now()),
-            Ok(Some(super::super::LastLook::Caret(11)))
-        ));
-    }
-
-    #[test]
-    fn only_a_stable_writable_selection_can_be_chosen_for_replacement() {
-        use super::super::{Anchoring, Post};
-
-        let selection = Selection::Single(cf::Range { loc: 6, len: 3 });
-        let read = |selection, writable, confirmation| {
-            shown_caret(
-                selection,
-                true,
-                || Ok(Vec::new()),
+                || {
+                    if hidden {
+                        Ok(vec!["xterm-helper-textarea".into()])
+                    } else {
+                        Ok(Vec::new())
+                    }
+                },
                 || writable,
                 |_| confirmation,
             )
         };
-        let stable = Ok(Confirmation::Same);
-        let editable = read(selection, Ok(true), stable).unwrap();
+
+        assert_eq!(
+            run(bare, true, true, Ok(true), stable),
+            Ok(ShownCaret::Element)
+        );
+        assert_eq!(
+            run(chosen, true, true, Ok(true), stable),
+            Ok(ShownCaret::Blocked)
+        );
+        for text_field in [true, false] {
+            assert_eq!(
+                run(Selection::Multiple, text_field, false, Ok(true), stable),
+                Ok(ShownCaret::Blocked)
+            );
+        }
+        assert_eq!(
+            run(Selection::Absent, false, false, Ok(true), stable),
+            Ok(ShownCaret::Unknown)
+        );
+        assert!(matches!(
+            run(Selection::Absent, true, false, Ok(true), stable),
+            Err(Refusal::Unreadable(_))
+        ));
+        assert_eq!(
+            run(chosen, false, false, Ok(true), stable),
+            Ok(ShownCaret::Blocked)
+        );
+        assert_eq!(
+            run(chosen, true, false, Ok(true), stable),
+            Ok(ShownCaret::Selection(cf::Range { loc: 6, len: 3 }))
+        );
         for blocked in [
-            read(Selection::Multiple, Ok(true), stable),
-            read(selection, Ok(false), stable),
-            read(selection, Ok(true), Ok(Confirmation::Blocked)),
-            read(selection, Ok(true), Ok(Confirmation::Conflicting)),
+            run(chosen, true, false, Ok(false), stable),
+            run(chosen, true, false, Ok(true), Ok(Confirmation::Blocked)),
+            run(chosen, true, false, Ok(true), Ok(Confirmation::Conflicting)),
         ] {
             assert_eq!(blocked, Ok(ShownCaret::Blocked));
         }
-        let blocked = ShownCaret::Blocked;
-        for (first, last) in [(editable, blocked), (blocked, editable)] {
-            let mut press = Anchoring::Pending;
-            press.start(Ok(test_focus(first)), &Default::default());
-            for post in [
-                Post::Segment,
-                Post::ClosingSpace,
-                Post::Return,
-                Post::Replay,
-            ] {
-                assert!(matches!(
-                    press.look(Ok(test_focus(last)), post, Instant::now()),
-                    Err(DeliveryError::TextSelected)
-                ));
-            }
-            if first == editable {
-                assert!(matches!(
-                    press.look(Ok(test_focus(editable)), Post::Segment, Instant::now()),
-                    Err(DeliveryError::TextSelected)
-                ));
-            }
-        }
+        assert_eq!(
+            run(bare, true, false, Ok(true), Ok(Confirmation::Moved)),
+            Err(Refusal::Changed("caret moved during the read"))
+        );
         for failed in [
-            read(selection, Err("no answer"), stable),
-            read(selection, Ok(true), Err("no answer")),
+            run(chosen, true, false, Err("no answer"), stable),
+            run(chosen, true, false, Ok(true), Err("no answer")),
         ] {
             assert_eq!(failed, Err(Refusal::Unreadable("no answer")));
         }

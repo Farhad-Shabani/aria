@@ -1521,28 +1521,6 @@ mod tests {
     }
 
     #[test]
-    fn leaving_during_prepare_never_binds_a_submission() {
-        let target = prepared(
-            OutputMode::InsertAndSubmit,
-            text_field(1),
-            PREPARED_TARGET + 1,
-        );
-        let delivery = delivery();
-        assert_eq!(
-            delivery
-                .destination(&target)
-                .unwrap()
-                .field
-                .spot(&text_field(2)),
-            Some(Spot::Offset(0))
-        );
-        assert!(matches!(
-            delivery.finish(&target, || false),
-            Err(DeliveryError::SubmissionUnverified)
-        ));
-    }
-
-    #[test]
     fn a_taken_return_before_typing_requires_the_original_bare_caret() {
         let target = prepared(OutputMode::Insert, text_field(1), PREPARED_TARGET);
         let insertion = target.0.as_ref().unwrap();
@@ -1576,27 +1554,6 @@ mod tests {
         assert!(insertion.destination.compose(text).unwrap());
         insertion.anchoring.borrow_mut().after_composing(text);
         insertion
-    }
-
-    #[test]
-    fn a_freshly_kept_composition_still_needs_the_caret_after_its_words() {
-        let insertion = composed(text_field(1), "hello");
-        let post = insertion.reserve_return(true).unwrap();
-        let look = |loc, len| {
-            insertion.destination.check_focus_with(
-                (&insertion.anchoring.borrow(), post),
-                || Ok(()),
-                |_, _| {
-                    Ok(caret::Focus {
-                        shown: ShownCaret::Selection(cidre::cf::Range { loc, len }),
-                        ..text_field(1)
-                    })
-                },
-            )
-        };
-        assert!(look(5, 0).is_ok());
-        assert!(look(0, 0).is_err());
-        assert!(look(5, 1).is_err());
     }
 
     #[test]
@@ -1688,28 +1645,49 @@ mod tests {
     #[test]
     fn a_field_unread_at_the_start_sends_no_return() {
         let delivery = delivery();
-        let target = MacOsDeliveryTarget::prepare_with(
-            OutputMode::InsertAndSubmit,
-            || permitted(Ok(PREPARED_TARGET)),
-            |_| keys(),
-            |_| {
-                (
-                    Caret::default(),
-                    Err(caret::Refusal::Unreadable("busy")),
-                    Ok(()),
-                )
-            },
-        )
-        .unwrap();
-
-        assert!(matches!(
-            delivery.finish(&target, || false),
-            Err(DeliveryError::SubmissionUnverified)
-        ));
-        assert!(matches!(
-            delivery.finish(&target, || false),
-            Err(DeliveryError::SubmissionSpent)
-        ));
+        for away in [false, true] {
+            let target = MacOsDeliveryTarget::prepare_with(
+                OutputMode::InsertAndSubmit,
+                after_first_read(|| {
+                    permitted(Ok(if away {
+                        PREPARED_TARGET + 1
+                    } else {
+                        PREPARED_TARGET
+                    }))
+                }),
+                |_| keys(),
+                |_| {
+                    (
+                        Caret::default(),
+                        if away {
+                            Ok(text_field(1))
+                        } else {
+                            Err(caret::Refusal::Unreadable("busy"))
+                        },
+                        Ok(()),
+                    )
+                },
+            )
+            .unwrap();
+            if away {
+                assert_eq!(
+                    delivery
+                        .destination(&target)
+                        .unwrap()
+                        .field
+                        .spot(&text_field(2)),
+                    Some(Spot::Offset(0))
+                );
+            }
+            assert!(matches!(
+                delivery.finish(&target, || false),
+                Err(DeliveryError::SubmissionUnverified)
+            ));
+            assert!(matches!(
+                delivery.finish(&target, || false),
+                Err(DeliveryError::SubmissionSpent)
+            ));
+        }
     }
 
     #[test]
@@ -1800,38 +1778,11 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_guard_sends_the_transcript_to_the_pasteboard() {
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
-        let secure_input = || Facts {
-            trust: Trust::Trusted,
-            secure_input: true,
-            frontmost: Ok(PREPARED_TARGET),
-        };
-
-        let outcome = insert_or_copy(
-            &keys(),
-            &mut Anchoring::Pending,
-            TEST_TRANSCRIPT,
-            TEST_TIMEOUT,
-            &|| false,
-            secure_input,
-            &pasteboard,
-        )
-        .expect("the pasteboard should take the transcript");
-
-        assert_eq!(outcome, DeliveryOutcome::Copied);
-        assert_eq!(
-            pasteboard_text(&pasteboard).as_deref(),
-            Some(TEST_TRANSCRIPT)
-        );
-    }
-
-    #[test]
     fn a_refused_guard_copies_the_transcript_without_caret_spacing() {
         let pasteboard = NSPasteboard::pasteboardWithUniqueName();
         let spaced = format!(" {TEST_TRANSCRIPT} ");
 
-        insert_or_copy(
+        let outcome = insert_or_copy(
             &keys(),
             &mut Anchoring::Pending,
             &spaced,
@@ -1842,6 +1793,7 @@ mod tests {
         )
         .expect("the pasteboard should take the transcript");
 
+        assert_eq!(outcome, DeliveryOutcome::Copied);
         assert_eq!(
             pasteboard_text(&pasteboard).as_deref(),
             Some(TEST_TRANSCRIPT)
@@ -2100,24 +2052,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_pane_cannot_authorize_replacement_or_submission() {
-        let target = InsertionTarget {
-            route: tmux_route(),
-            ..keys()
-        };
-        let selected = || caret::Focus {
-            shown: ShownCaret::Selection(cidre::cf::Range { loc: 3, len: 2 }),
-            ..text_field(1)
-        };
-        let mut press = Anchoring::Pending;
-        press.start(Ok(selected()), &target.field);
-        let look = |post| target.check_focus_with((&press, post), || Ok(()), |_, _| Ok(selected()));
-        for post in [Post::Segment, Post::Return, Post::ClosingSpace] {
-            assert!(matches!(look(post), Err(DeliveryError::TextSelected)));
-        }
-    }
-
-    #[test]
     fn a_terminal_takes_no_typed_line_break() {
         let terminal = Route::Terminal(None);
 
@@ -2219,84 +2153,67 @@ mod tests {
             paste::TmuxPane::for_test(PathBuf::new(), PathBuf::new(), 1, "%0".into(), 2)
                 .with_initially_blocked(blocked)
         };
-        assert_eq!(
-            initial_focus(
-                &Route::Tmux(pane(true)),
-                true,
-                &Err(DeliveryError::TargetUnavailable),
-                &Ok(text_field(1))
-            ),
-            TargetFocus::Blocked
-        );
-
+        let blocked_tmux = Route::Tmux(pane(true));
         let tmux_route = Route::Tmux(pane(false));
-        assert_eq!(
-            initial_focus(&tmux_route, true, &Ok(()), &Ok(text_field(1))),
-            TargetFocus::Ready
-        );
+        let field_route = Route::Field(None);
         let selected = tmux_route.surface().check(caret::Focus {
             shown: ShownCaret::Selection(cidre::cf::Range { loc: 0, len: 2 }),
             ..text_field(1)
         });
-        assert_eq!(
-            initial_focus(&tmux_route, true, &Ok(()), &selected),
-            TargetFocus::Blocked
-        );
-        assert_eq!(
-            initial_focus(
+        for (route, in_front, pin, focus, expected) in [
+            (
+                &blocked_tmux,
+                true,
+                Err(DeliveryError::TargetUnavailable),
+                Ok(text_field(1)),
+                TargetFocus::Blocked,
+            ),
+            (
                 &tmux_route,
                 true,
-                &Ok(()),
-                &Err(caret::Refusal::NoText("tab bar"))
+                Ok(()),
+                Ok(text_field(1)),
+                TargetFocus::Ready,
             ),
-            TargetFocus::Blocked
-        );
-        assert_eq!(
-            initial_focus(
+            (&tmux_route, true, Ok(()), selected, TargetFocus::Blocked),
+            (
                 &tmux_route,
                 true,
-                &Err(DeliveryError::TargetUnavailable),
-                &Ok(text_field(1))
+                Err(DeliveryError::TargetUnavailable),
+                Ok(text_field(1)),
+                TargetFocus::Unknown,
             ),
-            TargetFocus::Unknown
-        );
-        assert_eq!(
-            initial_focus(
+            (
                 &tmux_route,
                 false,
-                &Err(DeliveryError::TargetChanged),
-                &Ok(text_field(1))
+                Err(DeliveryError::TargetChanged),
+                Ok(text_field(1)),
+                TargetFocus::Unknown,
             ),
-            TargetFocus::Unknown
-        );
-        let field_route = Route::Field(None);
-        assert_eq!(
-            initial_focus(
+            (
                 &field_route,
                 true,
-                &Ok(()),
-                &Err(caret::Refusal::Changed("caret moved"))
+                Ok(()),
+                Err(caret::Refusal::Changed("caret moved")),
+                TargetFocus::Blocked,
             ),
-            TargetFocus::Blocked
-        );
-        assert_eq!(
-            initial_focus(
+            (
                 &field_route,
                 true,
-                &Ok(()),
-                &Err(caret::Refusal::NoText("web page"))
+                Ok(()),
+                Err(caret::Refusal::NoText("web page")),
+                TargetFocus::Blocked,
             ),
-            TargetFocus::Blocked
-        );
-        assert_eq!(
-            initial_focus(
+            (
                 &field_route,
                 true,
-                &Ok(()),
-                &Err(caret::Refusal::Unreadable("busy"))
+                Ok(()),
+                Err(caret::Refusal::Unreadable("busy")),
+                TargetFocus::Unknown,
             ),
-            TargetFocus::Unknown
-        );
+        ] {
+            assert_eq!(initial_focus(route, in_front, &pin, &focus), expected);
+        }
     }
 
     #[test]

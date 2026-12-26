@@ -855,39 +855,26 @@ pub(in crate::daemon) mod tests {
             }
             send.send(stop()).await.unwrap();
             drop(send);
-            if revise {
-                let first = responses.message().await.unwrap().unwrap();
-                let Event::Update {
-                    update: TranscriptUpdate::Finalized(first),
-                    ..
-                } = Event::try_from(first).unwrap()
-                else {
-                    panic!("expected the measured opening segment");
+            let finalized =
+                |message: wire::InferenceResponse| match Event::try_from(message).unwrap() {
+                    Event::Update {
+                        update: TranscriptUpdate::Finalized(segment),
+                        ..
+                    } => segment,
+                    _ => panic!("expected a finalized segment"),
                 };
+            if revise {
+                let first = finalized(responses.message().await.unwrap().unwrap());
                 assert_eq!(first.as_str(), "P");
                 assert_eq!(first.word_spans(), Some(std::slice::from_ref(&(0..4000))));
-                let rest = responses.message().await.unwrap().unwrap();
-                let Event::Update {
-                    update: TranscriptUpdate::Finalized(rest),
-                    ..
-                } = Event::try_from(rest).unwrap()
-                else {
-                    panic!("expected the downgraded segment");
-                };
+                let rest = finalized(responses.message().await.unwrap().unwrap());
                 assert_eq!(rest.as_str(), "R S now");
                 assert_eq!(rest.span(), Some(0..20_000));
                 assert!(rest.word_sources().is_none());
                 assert!(rest.inferred_sources().next().is_none());
                 assert_eq!(completed(responses).await.unwrap().text, "P R S now");
             } else {
-                let update = responses.message().await.unwrap().unwrap();
-                let Event::Update {
-                    update: TranscriptUpdate::Finalized(segment),
-                    ..
-                } = Event::try_from(update).unwrap()
-                else {
-                    panic!("expected a measured segment");
-                };
+                let segment = finalized(responses.message().await.unwrap().unwrap());
                 assert_eq!(
                     segment.word_spans().unwrap(),
                     &[0..4000, 4000..8000, 8000..16_000]

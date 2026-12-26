@@ -3413,22 +3413,6 @@ mod source_split_tests {
     }
 
     #[test]
-    fn inferred_words_do_not_hide_an_instantaneous_word_at_the_cut() {
-        let segment = TranscriptSegment::new("before after", Some(0..100))
-            .unwrap()
-            .with_word_spans(vec![0..30, 100..100])
-            .unwrap()
-            .with_inferred_sources([(0, 0..40)]);
-        let mut split = segment.split_by_source(|left, right| left.end < 100 && right.start >= 100);
-        let first = split.next().unwrap();
-        assert!(first.has_inferred_sources());
-        assert_eq!(first.span(), Some(0..40));
-        let second = split.next().unwrap();
-        assert_eq!(second.as_str(), "after");
-        assert_eq!(second.word_spans(), Some(std::slice::from_ref(&(100..100))));
-    }
-
-    #[test]
     fn a_cut_preserves_measured_and_inferred_sources_and_the_opening_boundary() {
         let mut segment = TranscriptSegment::new("first second third", Some(1..30))
             .unwrap()

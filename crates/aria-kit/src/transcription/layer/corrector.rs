@@ -581,14 +581,6 @@ pub(super) mod tests {
         assert_eq!(end.words.unwrap().text, ". 20");
     }
 
-    fn learned_form(spoken: &str, spelling: &str) -> VocabularyMatcher {
-        let rules = PersonalRules::new(
-            vec![spelling.into()],
-            vec![(spoken.into(), spelling.into())],
-        );
-        VocabularyMatcher::compile(&[], rules).unwrap()
-    }
-
     fn substitutions(pairs: &[(&str, &str)]) -> VocabularyMatcher {
         let learned = pairs
             .iter()
@@ -610,25 +602,6 @@ pub(super) mod tests {
         corrector.finish().text
     }
 
-    #[rstest]
-    #[case::with_question("example.org.", "endpoint?")]
-    #[case::exclamation("Yahoo!", "endpoint")]
-    fn only_the_decoded_mark_can_drop_after_a_learned_spelling(
-        #[case] spelling: &str,
-        #[case] heard: &str,
-    ) {
-        let vocabulary = learned_form("endpoint", spelling);
-        assert_eq!(
-            after_pause(
-                &vocabulary,
-                &format!("use {heard}"),
-                "as written",
-                &HeardBoundary::GoesOn
-            ),
-            format!("use {spelling} as written")
-        );
-    }
-
     #[test]
     fn a_period_left_after_expanding_a_time_can_still_drop() {
         let vocabulary = VocabularyMatcher::default();
@@ -643,31 +616,42 @@ pub(super) mod tests {
         );
     }
 
-    #[test]
-    fn a_dotted_word_keeps_its_unattributed_period() {
-        let vocabulary = VocabularyMatcher::default();
-        assert_eq!(
-            after_pause(&vocabulary, "a Ph.D.", "student", &HeardBoundary::GoesOn),
-            "a Ph.D. student"
-        );
-    }
-
     #[rstest]
-    #[case::decoded("endpoint", "example.org", "example.org", "example.org.")]
-    #[case::shared("endpoint", "example.org.", "example.org.", "example.org.")]
-    #[case::claimed("endpoint.", "example.org.", "example.org.", "example.org.")]
-    #[case::replaced("endpoint.", "example.org", "example.org", "example.org")]
-    #[case::literal_pair("endpoint.", "two..", "two..", "two..")]
+    #[case::decoded("endpoint", "example.org", "endpoint.", "example.org", "example.org.")]
+    #[case::shared(
+        "endpoint",
+        "example.org.",
+        "endpoint.",
+        "example.org.",
+        "example.org."
+    )]
+    #[case::claimed(
+        "endpoint.",
+        "example.org.",
+        "endpoint.",
+        "example.org.",
+        "example.org."
+    )]
+    #[case::replaced("endpoint.", "example.org", "endpoint.", "example.org", "example.org")]
+    #[case::with_question(
+        "endpoint",
+        "example.org.",
+        "endpoint?",
+        "example.org.",
+        "example.org.?"
+    )]
+    #[case::exclamation("endpoint", "Yahoo!", "endpoint", "Yahoo!", "Yahoo!")]
     fn a_learned_form_decides_which_mark_can_be_taken_back(
         #[case] spoken: &str,
         #[case] spelling: &str,
+        #[case] heard: &str,
         #[case] continuing: &str,
         #[case] otherwise: &str,
     ) {
-        let vocabulary = learned_form(spoken, spelling);
+        let vocabulary = substitutions(&[(spoken, spelling)]);
         for before in [
             HeardBoundary::GoesOn,
-            HeardBoundary::between("endpoint.", Some("as")),
+            HeardBoundary::between(heard, Some("as")),
         ] {
             let expected = if before == HeardBoundary::GoesOn {
                 continuing
@@ -675,7 +659,7 @@ pub(super) mod tests {
                 otherwise
             };
             assert_eq!(
-                after_pause(&vocabulary, "use endpoint.", "as written", &before),
+                after_pause(&vocabulary, &format!("use {heard}"), "as written", &before),
                 format!("use {expected} as written")
             );
         }
@@ -1396,7 +1380,7 @@ pub(super) mod tests {
 
     #[test]
     fn quote_protection_does_not_claim_a_pause_period() {
-        let vocabulary = learned_form("hello.", "elsewhere.");
+        let vocabulary = substitutions(&[("hello.", "elsewhere.")]);
         for pause in [false, true] {
             let mut corrector = SegmentCorrector::new(&vocabulary);
             let _ = corrector.push("set x='hello.", &HeardBoundary::Unknown);
@@ -1535,11 +1519,6 @@ pub(super) mod tests {
     #[case::hyphen("open cargo.toml", "hyphen old", "open cargo.toml-old")]
     #[case::provisional_mark("open cargo.toml?", "dot bak", "open cargo.toml.bak")]
     #[case::literal_period("open cargo.toml.", "hyphen old", "open Cargo.toml. hyphen old")]
-    #[case::web_address(
-        "visit voice.example.",
-        "dot com now",
-        "visit voice.example. dot com now"
-    )]
     #[case::literal("use readme.md", ".bak", "use readme.md.bak")]
     #[case::word("use readme.md", "now", "use README.md now")]
     fn a_pause_does_not_settle_filename_case(

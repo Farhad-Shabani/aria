@@ -2733,9 +2733,8 @@ fn a_cap_cut_flushes_when_first_waiting_word_loses_timing() {
 
 #[test]
 fn a_closing_pad_decode_retracts_phantom_words_and_revises_partial_tails() {
-    let retract = {
-        const SPOKEN: [Spoken; 2] = [("yes", 8_000, 0.1, 0.4), ("suppressed", 7_500, 0.5, 1.1)];
-        let audio = spoken_audio(&SPOKEN, 1.5);
+    let run_closing = |spoken: &[Spoken], decode: fn(&[f32]) -> Hypothesis| {
+        let audio = spoken_audio(spoken, 1.5);
         let cadence = Cadence::from_millis(500, 20_000);
         let mut batches = strides_of(cadence, &audio);
         batches.push(Vec::new());
@@ -2744,6 +2743,16 @@ fn a_closing_pad_decode_retracts_phantom_words_and_revises_partial_tails() {
             AgreementState::new(cadence, ON_LEAD_IN),
             &mut recording,
             Some(&pace),
+            decode,
+            |_| {},
+        )
+        .transcript()
+        .to_owned()
+    };
+
+    assert_eq!(
+        run_closing(
+            &[("yes", 8_000, 0.1, 0.4), ("suppressed", 7_500, 0.5, 1.1)],
             |window| {
                 if window.len() > sample_at(2.0) {
                     Hypothesis::with_words(
@@ -2793,22 +2802,13 @@ fn a_closing_pad_decode_retracts_phantom_words_and_revises_partial_tails() {
                     )
                 }
             },
-            |_| {},
-        )
-    };
-    assert_eq!(retract.transcript(), "Yes, suppressed");
+        ),
+        "Yes, suppressed"
+    );
 
-    let revise = {
-        const SPOKEN: [Spoken; 2] = [("is", 8_000, 0.1, 0.4), ("nothing", 7_500, 0.5, 1.4)];
-        let audio = spoken_audio(&SPOKEN, 1.5);
-        let cadence = Cadence::from_millis(500, 20_000);
-        let mut batches = strides_of(cadence, &audio);
-        batches.push(Vec::new());
-        let (mut recording, pace) = paced(batches);
-        run(
-            AgreementState::new(cadence, ON_LEAD_IN),
-            &mut recording,
-            Some(&pace),
+    assert_eq!(
+        run_closing(
+            &[("is", 8_000, 0.1, 0.4), ("nothing", 7_500, 0.5, 1.4)],
             |window| {
                 if window.len() > sample_at(2.0) {
                     Hypothesis::with_words(
@@ -2852,8 +2852,7 @@ fn a_closing_pad_decode_retracts_phantom_words_and_revises_partial_tails() {
                     )
                 }
             },
-            |_| {},
-        )
-    };
-    assert_eq!(revise.transcript(), "is nothing.");
+        ),
+        "is nothing."
+    );
 }

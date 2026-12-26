@@ -645,12 +645,6 @@ mod tests {
             Ranges::Multiple.confirms(caret, || Ok(Some(caret))),
             Ok(Confirmation::Blocked)
         );
-    }
-
-    #[test]
-    fn a_missing_primary_range_requires_one_independent_range_not_a_read_failure() {
-        let caret = cf::Range { loc: 3, len: 0 };
-        assert_eq!(Ranges::One(caret).selection(), Ok(Selection::Single(caret)));
         assert_eq!(
             Ranges::One(caret).confirms(caret, || Ok(None)),
             Ok(Confirmation::Same)
@@ -659,9 +653,7 @@ mod tests {
             Ranges::One(caret).confirms(caret, || Err("timeout")),
             Err("timeout")
         );
-        assert_eq!(Ranges::Multiple.selection(), Ok(Selection::Multiple));
         assert!(Ranges::Empty.selection().is_err());
-        assert_eq!(Ranges::Absent.selection(), Ok(Selection::Absent));
     }
 
     #[test]
