@@ -98,6 +98,8 @@ jobs:
           path: |
             build/corpora/librispeech/wav
             build/corpora/short/wav
+            build/corpora/long/wav
+            build/corpora/pause/wav
             build/accuracy-corpora/*/librispeech-small/wav
           key: corpora-librispeech-${{ steps.inputs.outputs.lists }}
       - name: Build the driver and prepare LibriSpeech
@@ -189,9 +191,14 @@ jobs:
               echo '```'
               echo '</details>'
               echo
-              target/release/aria-bench stt compare --markdown \
-                "$RUN_DIR/candidate" "$RUN_DIR/candidate/short" \
+              compare_dirs=(
+                "$RUN_DIR/candidate" "$RUN_DIR/candidate/short"
                 "$RUN_DIR/candidate/dictation" "$RUN_DIR/candidate/prose"
+              )
+              if [ -d "$RUN_DIR/candidate/long" ]; then
+                compare_dirs+=("$RUN_DIR/candidate/long")
+              fi
+              target/release/aria-bench stt compare --markdown "${compare_dirs[@]}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Stage pull request baselines
@@ -341,6 +348,10 @@ jobs:
         with:
           path: build/stored-results/librispeech
           key: stt-results-librispeech-${{ steps.baselines.outputs.librispeech }}-${{ needs.prepare.outputs.head }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/stored-results/long
+          key: stt-results-long-${{ steps.baselines.outputs.long }}-${{ needs.prepare.outputs.head }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: *candidate-results

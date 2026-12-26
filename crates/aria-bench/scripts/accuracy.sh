@@ -6,6 +6,8 @@ root=$PWD
 bench="$root/target/release/aria-bench"
 full="$root/build/corpora/librispeech"
 short="$root/build/corpora/short"
+long="$root/build/corpora/long"
+pause="$root/build/corpora/pause"
 
 record_time() {
     local elapsed=$((SECONDS - $2))
@@ -42,6 +44,7 @@ select_groups() {
     sample=
     corpora=()
     phrases=()
+    long_corpora=()
     include_written=false
     for group in "$@"; do
         case "$group" in
@@ -56,6 +59,7 @@ select_groups() {
                 include_written=true
                 ;;
             lead3s) phrases+=("$run/lead3s") ;;
+            long) long_corpora+=("$long" "$pause") ;;
             *) echo "unknown accuracy group: $group" >&2; exit 1 ;;
         esac
     done
@@ -77,8 +81,11 @@ measure() {
     if [ "${#phrases[@]}" -gt 0 ]; then
         "$bench" "${args[@]}" --depth pipeline --corpus "${phrases[*]}" --out "$out/short"
     fi
+    if [ "${#long_corpora[@]}" -gt 0 ]; then
+        "$bench" "${args[@]}" --depth pipeline --corpus "${long_corpora[*]}" --out "$out/long"
+    fi
     if [ "$include_written" = true ]; then
-        "$bench" "${args[@]}" --depth pipeline,vocabulary,cleaned --corpus "$run/dictation" --out "$out/dictation"
+        "$bench" "${args[@]}" --depth pipeline,vocabulary,cleaned --delivery streaming,complete --corpus "$run/dictation" --out "$out/dictation"
         if [ "$role" = candidate ]; then
             "$bench" "${args[@]}" --depth pipeline --application com.apple.Notes --corpus "$run/prose" --out "$out/prose"
         fi
@@ -88,9 +95,20 @@ measure() {
 
 score_base() {
     local IFS=,
-    "$bench" stt score "$1" --corpus "${corpora[*]}" --out "$run/base"
-    "$bench" stt score "$1/short" --corpus "${phrases[*]}" --out "$run/base/short"
-    "$bench" stt score "$1/dictation" --corpus "$run/dictation" --out "$run/base/dictation"
+    if [ "${#corpora[@]}" -gt 0 ]; then
+        "$bench" stt score "$1" --corpus "${corpora[*]}" --out "$run/base"
+    else
+        mkdir -p "$run/base"
+    fi
+    if [ "${#phrases[@]}" -gt 0 ]; then
+        "$bench" stt score "$1/short" --corpus "${phrases[*]}" --out "$run/base/short"
+    fi
+    if [ "${#long_corpora[@]}" -gt 0 ]; then
+        "$bench" stt score "$1/long" --corpus "${long_corpora[*]}" --out "$run/base/long"
+    fi
+    if [ "$include_written" = true ]; then
+        "$bench" stt score "$1/dictation" --corpus "$run/dictation" --out "$run/base/dictation"
+    fi
 }
 
 all_groups_restored() {
@@ -101,11 +119,12 @@ all_groups_restored() {
 }
 
 prepare() {
-    local base=${1:-} commit=${2:-} suite=${3:-full} manifest short_results
+    local base=${1:-} commit=${2:-} suite=${3:-full} manifest short_results long_results dictation_results
     case "$suite" in
         full) groups=(librispeech short lead3s) ;;
         small) groups=(sample lead3s) ;;
-        both) groups=(librispeech sample lead3s) ;;
+        both) groups=(librispeech sample lead3s long) ;;
+        long) groups=(long) ;;
         *) echo "unknown accuracy suite: $suite" >&2; exit 1 ;;
     esac
     baseline=none
@@ -116,11 +135,29 @@ prepare() {
         fi
         if all_groups_restored; then baseline=restored; fi
     elif [ -d "$base" ]; then
-        short_results=("$base"/short/*.jsonl)
-        if [ "${#short_results[@]}" -lt 2 ]; then
-            echo "error: expected short and lead3s results in $base/short" >&2
-            printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
-            exit 1
+        if [[ " ${groups[*]} " == *" lead3s "* ]]; then
+            short_results=("$base"/short/*.jsonl)
+            if [ "${#short_results[@]}" -lt 2 ]; then
+                echo "error: expected short and lead3s results in $base/short" >&2
+                printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
+                exit 1
+            fi
+        fi
+        if [[ " ${groups[*]} " == *" long "* ]]; then
+            long_results=("$base"/long/*.jsonl)
+            if [ "${#long_results[@]}" -lt 2 ]; then
+                echo "error: expected long and pause results in $base/long" >&2
+                printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
+                exit 1
+            fi
+        fi
+        if [[ " ${groups[*]} " == *" sample "* ]] || [[ " ${groups[*]} " == *" short "* ]]; then
+            dictation_results=("$base"/dictation/*.jsonl)
+            if [ "${#dictation_results[@]}" -lt 6 ]; then
+                echo "error: expected streaming and complete dictation results in $base/dictation" >&2
+                printf 'Remeasure the base commit with just accuracy-check "" COMMIT %q\n' "$suite" >&2
+                exit 1
+            fi
         fi
         baseline=cached
     fi
@@ -159,13 +196,21 @@ prepare() {
     select_groups "${groups[@]}"
     if [ -n "$sample" ]; then
         "$bench" stt corpus build librispeech-small --out "$sample"
-    else
+    elif [ "${#corpora[@]}" -gt 0 ]; then
         "$bench" stt corpus build librispeech
     fi
-    "$bench" stt corpus build short --out "$short"
-    "$bench" stt corpus build lead3s --from "$short" --out "$run/lead3s"
-    "$bench" stt corpus build dictation --out "$run/dictation"
-    "$bench" stt corpus build prose --out "$run/prose"
+    if [ "${#phrases[@]}" -gt 0 ]; then
+        "$bench" stt corpus build short --out "$short"
+        "$bench" stt corpus build lead3s --from "$short" --out "$run/lead3s"
+    fi
+    if [ "${#long_corpora[@]}" -gt 0 ]; then
+        "$bench" stt corpus build long --out "$long"
+        "$bench" stt corpus build pause --out "$pause"
+    fi
+    if [ "$include_written" = true ]; then
+        "$bench" stt corpus build dictation --out "$run/dictation"
+        "$bench" stt corpus build prose --out "$run/prose"
+    fi
 
     if [ "$baseline" = cached ]; then
         echo "Base · reusing saved results from $base" >&2
@@ -254,16 +299,21 @@ case "${1:-}" in
         ;;
 esac
 
-spoken=("$run"/candidate/*.jsonl "$run"/candidate/short/*.jsonl)
+spoken=("$run"/candidate/*.jsonl "$run"/candidate/short/*.jsonl "$run"/candidate/long/*.jsonl)
 written=("$run"/candidate/dictation/*.jsonl)
-if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]} + ${#phrases[@]}))" ] || [ "${#written[@]}" -ne 3 ]; then
+expected_written=0
+if [ "$include_written" = true ]; then expected_written=6; fi
+if [ "${#spoken[@]}" -ne "$((2 * ${#corpora[@]} + ${#phrases[@]} + ${#long_corpora[@]}))" ] || [ "${#written[@]}" -ne "$expected_written" ]; then
     echo "error: missing accuracy results" >&2
     exit 1
 fi
-prose_results=("$run"/candidate/prose/*.jsonl)
-if [ "${#prose_results[@]}" -ne 1 ] || [ ! -f "${prose_results[0]}" ]; then
-    echo "error: expected one prose result" >&2
-    exit 1
+prose_results=()
+if [ "$include_written" = true ]; then
+    prose_results=("$run"/candidate/prose/*.jsonl)
+    if [ "${#prose_results[@]}" -ne 1 ] || [ ! -f "${prose_results[0]}" ]; then
+        echo "error: expected one prose result" >&2
+        exit 1
+    fi
 fi
 
 status=0
@@ -284,7 +334,9 @@ check() {
         "$bench" stt check "$@" || status=$?
     fi
 }
-check "${prose_results[0]}" --exact-written
+if [ "${#prose_results[@]}" -eq 1 ]; then
+    check "${prose_results[0]}" --exact-written
+fi
 if [ "$baseline" != none ]; then
     for result in "${spoken[@]}"; do
         check "$result" --baseline "$run/base/${result#"$run/candidate/"}" --max-wer-increase 0.005
