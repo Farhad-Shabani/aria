@@ -1272,4 +1272,96 @@ mod tests {
         ));
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn closing_decode_runs_beside_the_final_voice_check() {
+        use crate::dictation::testing::Hypotheses;
+        use aria_kit::speaker::{Embedder, SpeakerError};
+        use aria_kit::transcription::{Cadence, Hypothesis};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct HeldOwner {
+            holding: Arc<AtomicBool>,
+            entered: std::sync::mpsc::Sender<()>,
+            resume: Receiver<()>,
+        }
+
+        impl Embedder for HeldOwner {
+            fn embed(&mut self, _window: &[f32]) -> Result<Option<Vec<f32>>, SpeakerError> {
+                if self.holding.load(Ordering::SeqCst) {
+                    let _ = self.entered.send(());
+                    let _ = self.resume.recv();
+                }
+                Ok(Some(OWN.to_vec()))
+            }
+
+            fn dimension(&self) -> usize {
+                2
+            }
+        }
+
+        for (admission, samples) in [
+            (Admission::OwnerOnly, 6_400),
+            (Admission::OwnerOnly, 9_600),
+            (Admission::Spoken, 6_400),
+        ] {
+            let (mut recording, mut writer) = Recording::open();
+            let holding = Arc::new(AtomicBool::new(true));
+            let (entered, checking) = channel();
+            let (resume, held) = channel();
+            let (decoded_tx, decoded_rx) = channel();
+            let mut diarizer = diarizer(HeldOwner {
+                holding: Arc::clone(&holding),
+                entered,
+                resume: held,
+            });
+            let feed = TurnFeed::start(
+                &mut recording,
+                SpeechDetector::new(Loud, 0),
+                Some(tracker(&mut diarizer, 0)),
+            );
+            let recognizer = Hypotheses(move |window: &[f32]| {
+                let _ = decoded_tx.send(window.len());
+                Ok(Hypothesis::new("yes"))
+            });
+            let board = Board::new();
+            let cancel = board.token(|| false);
+            // Stride exceeds both press lengths so a decode can only run once
+            // the speech map is marked finished.
+            let transcription =
+                Transcription::agreement(Cadence::from_millis(1_000, 20_000), recognizer);
+            let operation = transcription
+                .start_with(&Language::Automatic, &cancel)
+                .unwrap();
+
+            let decoded_len = std::thread::scope(|scope| {
+                let decoding = Decoding {
+                    operation,
+                    recording: &mut recording,
+                    previews: false,
+                    leading: LeadingSilence::Skip,
+                };
+                let mut hearing =
+                    Hearing::start(scope, decoding, Some(feed), admission, &board, &cancel)
+                        .unwrap();
+                writer.push(&vec![0.5; samples]);
+                writer.finish();
+                checking
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the tracker starts checking");
+                let decoded = decoded_rx.recv_timeout(Duration::from_secs(2)).ok();
+                holding.store(false, Ordering::SeqCst);
+                drop(resume);
+                while hearing.next().unwrap().is_some() {}
+                hearing.finish().unwrap();
+                decoded
+            });
+
+            assert_eq!(
+                decoded_len,
+                Some(samples),
+                "{admission:?} ({samples} samples): closing decode waited for the tracker"
+            );
+        }
+    }
 }

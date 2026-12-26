@@ -205,8 +205,15 @@ fn walk<V: VoiceActivityDetector, K: SpeakerTracker>(
         if board.untracked() {
             feed.drop_tracker();
         }
-        match feed.hear_ahead(PIECE, max_lag) {
+        let was_finished = feed.speech().is_finished();
+        let speech = feed.hear_speech_ahead();
+        if !was_finished && speech == Ahead::Ended {
+            feed.forget_before(board.decided_to());
+            publish(board, &feed);
+        }
+        match feed.hear_voices_ahead(PIECE, max_lag) {
             Ahead::Heard => {}
+            Ahead::Idle if speech == Ahead::Heard => {}
             Ahead::Idle => {
                 feed.wait_for_audio(PIECE, || board.abandoned() || cancel.is_cancelled());
                 continue;
@@ -221,7 +228,14 @@ fn walk<V: VoiceActivityDetector, K: SpeakerTracker>(
             feed.drop_tracker();
         }
     }
-    feed.hear_rest();
+    feed.finish_speech();
+    feed.forget_before(board.decided_to());
+    publish(board, &feed);
+    if board.abandoned() || cancel.is_cancelled() {
+        return Ending::Stopped;
+    }
+    feed.finish_voices();
+    feed.forget_before(board.decided_to());
     publish(board, &feed);
     Ending::Heard
 }
