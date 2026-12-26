@@ -113,10 +113,10 @@ fn place(words: &[&str], word: &str) -> Option<u128> {
         .find_map(|(place, known)| (*known == word).then_some(place))
 }
 
-pub(in crate::transcription) fn remaining_digits<'a>(
-    mut digits: &str,
-    prefix: impl Iterator<Item = &'a str>,
-) -> Option<Vec<&'static str>> {
+pub(in crate::transcription) fn remaining_digits<'a, 'w>(
+    mut digits: &'a str,
+    prefix: impl Iterator<Item = &'w str>,
+) -> Option<&'a str> {
     if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
@@ -138,12 +138,7 @@ pub(in crate::transcription) fn remaining_digits<'a>(
         };
         digits = digits.strip_prefix(char::from(b'0' + digit as u8))?;
     }
-    (!digits.is_empty()).then(|| {
-        digits
-            .bytes()
-            .map(|d| DIGIT_WORDS[usize::from(d - b'0')])
-            .collect()
-    })
+    (!digits.is_empty()).then_some(digits)
 }
 
 /// The word for `value`, zero through twenty.

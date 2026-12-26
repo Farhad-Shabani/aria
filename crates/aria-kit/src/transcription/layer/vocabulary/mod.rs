@@ -18,7 +18,7 @@ pub use personal::PersonalRules;
 use table::{Bucket, Settled};
 pub use table::{Holders, NameTable, SLOTS, Slot, TableWatch};
 
-use super::claim::{Claimed, Place, Word};
+use super::claim::{Claimed, Place, Spelling, Word};
 use super::symbol_words;
 
 const MAX_TERMS: usize = 100_000;
@@ -69,7 +69,11 @@ impl Claimed<'_> {
     }
 
     pub(super) fn spelling_end(&self, text: &str) -> WordEnd {
-        if self.claims_end(text) {
+        if self
+            .words()
+            .last()
+            .is_some_and(|word| word.span.end == text.len() && word.spelling.is_some())
+        {
             WordEnd::Spelling
         } else {
             WordEnd::Decoded
@@ -315,10 +319,26 @@ impl VocabularyMatcher {
 
     pub(super) fn without_sentence_mark<'t>(&self, text: &'t str) -> &'t str {
         let bare = without_closing_mark(text);
-        if bare.len() < text.len() && self.personal().claims_last_mark(text) {
+        if bare.len() == text.len() {
             return text;
         }
-        bare
+        let mut unclaimed = 0;
+        let mut spelling = None;
+        if self.term_count != 0 || QuotedValues::opener(text).is_some() {
+            self.scan_words(text, &no_check, |word| {
+                if word.claim.is_some() {
+                    unclaimed = word.span.end;
+                    spelling = word.spelling;
+                }
+            })
+            .unwrap_or_else(|never| match never {});
+        }
+        let literal = if unclaimed == text.len() {
+            spelling == Some(Spelling::Whole)
+        } else {
+            self.personal().claims_last_mark(&text[unclaimed..])
+        };
+        if literal { text } else { bare }
     }
 
     /// The first `typed_len` bytes of `text` are a word already typed.
@@ -504,8 +524,18 @@ impl VocabularyMatcher {
         text: &'a str,
         check: &impl Fn(usize) -> Result<(), E>,
     ) -> Result<Vec<Word<'a>>, E> {
-        let plain = Word::plain;
         let mut words = Vec::new();
+        self.scan_words(text, check, |word| words.push(word))?;
+        Ok(words)
+    }
+
+    fn scan_words<'a, E>(
+        &'a self,
+        text: &'a str,
+        check: &impl Fn(usize) -> Result<(), E>,
+        mut emit: impl FnMut(Word<'a>),
+    ) -> Result<(), E> {
+        let plain = Word::plain;
         let mut word_start = None;
         let mut position = 0;
         let mut values = QuotedValues::new(text).map(|value| value.span).peekable();
@@ -513,10 +543,10 @@ impl VocabularyMatcher {
             check(0)?;
             if let Some(value) = values.next_if(|value| value.start == position) {
                 if let Some(start) = word_start.take() {
-                    words.push(plain(start..position));
+                    emit(plain(start..position));
                 }
                 position = value.end;
-                words.push(Word::claimed(value.clone(), Cow::Borrowed(&text[value])));
+                emit(Word::claimed(value.clone(), Cow::Borrowed(&text[value])));
                 continue;
             }
             let unquoted = &text[..values.peek().map_or(text.len(), |value| value.start)];
@@ -524,7 +554,7 @@ impl VocabularyMatcher {
             let character = rest.chars().next().unwrap();
             if character.is_whitespace() {
                 if let Some(start) = word_start.take() {
-                    words.push(plain(start..position));
+                    emit(plain(start..position));
                 }
                 position += character.len_utf8();
                 continue;
@@ -543,19 +573,19 @@ impl VocabularyMatcher {
                 continue;
             };
             if let Some(start) = word_start.take() {
-                words.push(plain(start..position));
+                emit(plain(start..position));
             }
             let term = settled.typed().unwrap_or(&text[position..end]);
             let shared = !text[position..end].ends_with(['.', '!', '?'])
                 && ClosingMark::shared_by(term, text[end..].chars());
             let end = end + usize::from(shared);
-            words.push(Word::claimed(position..end, Cow::Borrowed(term)));
+            emit(Word::spelled(position..end, term, shared));
             position = end;
         }
         if let Some(start) = word_start {
-            words.push(plain(start..text.len()));
+            emit(plain(start..text.len()));
         }
-        Ok(words)
+        Ok(())
     }
 
     fn find<'a, E>(

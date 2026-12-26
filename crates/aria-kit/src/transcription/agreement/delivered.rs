@@ -1,4 +1,4 @@
-use super::{CARRIED_WORDS, HeardBoundary, Word, spoken_chars, without_closing_mark};
+use super::{CARRIED_WORDS, HeardBoundary, Opening, Word, spoken_chars, without_closing_mark};
 
 /// Delivered words a decode may hear again: carried words from before
 /// the cut followed by this buffer's own.
@@ -22,20 +22,79 @@ pub(super) struct Expected<'a> {
 }
 
 impl Expected<'_> {
-    pub(super) fn retiming(&self, pairs: &[(usize, usize)], last_end: Option<u64>) -> Retiming {
+    pub(super) fn retiming(
+        &self,
+        opening: &Opening,
+        previous: &[Word],
+        current: &[Word],
+    ) -> Retiming {
+        let inserted = opening
+            .inserted
+            .or_else(|| self.confirmed_lead_in(opening, previous, current));
         Retiming {
-            pairs: pairs
+            pairs: opening
+                .pairs
                 .iter()
                 .map(|&(was, said)| (self.offset + was, said))
                 .collect(),
-            last_end,
+            last_end: opening.last_matched_end,
+            evidence: match inserted {
+                Some(at) => Evidence::Inserted(at),
+                None if opening.revised == 0 => Evidence::Confirmed,
+                None => Evidence::Revised,
+            },
         }
     }
+
+    // At the opening there is no left anchor to prove a gap. Require both
+    // readings to put the extra word on the same audio before the first match.
+    fn confirmed_lead_in(
+        &self,
+        opening: &Opening,
+        previous: &[Word],
+        current: &[Word],
+    ) -> Option<usize> {
+        let &(0, at) = opening.pairs.first()? else {
+            return None;
+        };
+        if at == 0 || self.offset != 0 || self.clipped {
+            return None;
+        }
+        let anchor = &self.words[0];
+        let matched = &current[at];
+        if !anchor.says_same(matched) || !anchor.shares_audio(matched) {
+            return None;
+        }
+        let before = anchor.source()?.start;
+        let now = matched.source()?.start;
+        previous.iter().zip(&current[..at]).position(|(old, new)| {
+            old.inferred_from.is_none()
+                && new.inferred_from.is_none()
+                && old
+                    .span
+                    .as_ref()
+                    .is_some_and(|span| !span.is_empty() && span.end <= before)
+                && new
+                    .span
+                    .as_ref()
+                    .is_some_and(|span| !span.is_empty() && span.end <= now)
+                && old.shares_audio(new)
+                && old.says_same(new)
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Evidence {
+    Confirmed,
+    Revised,
+    Inserted(usize),
 }
 
 pub(super) struct Retiming {
     pairs: Vec<(usize, usize)>,
     last_end: Option<u64>,
+    pub(super) evidence: Evidence,
 }
 
 impl Delivered {
@@ -151,13 +210,14 @@ impl Delivered {
         }
     }
 
-    /// Keeps a closing mark on the word ending `before` only when `before`
-    /// matches this buffer's delivered words in place.
-    pub(super) fn boundary_before(&self, before: &[Word]) -> Option<HeardBoundary> {
-        let boundary = HeardBoundary::after(&before.last()?.text);
-        if boundary.ended() == Some(false) {
+    /// Keeps a closing mark only when the words before it match this
+    /// buffer's delivered words in place.
+    pub(super) fn boundary_before(&self, words: &[Word], at: usize) -> Option<HeardBoundary> {
+        let boundary = boundary_at(words, at)?;
+        if boundary.marked_word().is_none() {
             return Some(boundary);
         }
+        let before = &words[..at];
         let own = self.own();
         let in_place = own.len() == before.len()
             && own.iter().zip(before).all(|(delivered, heard)| {
@@ -169,4 +229,12 @@ impl Delivered {
             boundary.unmarked()
         })
     }
+}
+
+pub(super) fn boundary_at(words: &[Word], at: usize) -> Option<HeardBoundary> {
+    let (before, after) = words.split_at(at);
+    Some(HeardBoundary::between(
+        &before.last()?.text,
+        after.first().map(|word| word.text.as_str()),
+    ))
 }

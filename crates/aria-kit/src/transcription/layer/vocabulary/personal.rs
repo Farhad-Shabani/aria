@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -401,7 +400,7 @@ impl PersonalRules {
             check()?;
             let end = position + form.len();
             let ends_form = || match form.last() {
-                Some('.' | '!' | '?') => chars.get(end).is_none_or(|c| c.is_whitespace()),
+                Some('.' | '!' | '?') => ClosingMark::ends_form(chars.get(end).copied()),
                 _ => boundary(chars, end),
             };
             if end <= chars.len()
@@ -819,9 +818,10 @@ impl PersonalRules {
                 position += 1;
                 continue;
             };
-            forms.push(Word::claimed(
+            forms.push(Word::spelled(
                 byte(position)..byte(form.span.end),
-                Cow::Borrowed(form.typed),
+                form.typed,
+                form.spoken_end != form.span.end,
             ));
             position = form.span.end;
         }

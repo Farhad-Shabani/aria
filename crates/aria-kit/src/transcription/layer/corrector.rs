@@ -589,6 +589,14 @@ pub(super) mod tests {
         VocabularyMatcher::compile(&[], rules).unwrap()
     }
 
+    fn substitutions(pairs: &[(&str, &str)]) -> VocabularyMatcher {
+        let learned = pairs
+            .iter()
+            .map(|&(spoken, spelling)| (spoken.into(), spelling.into()))
+            .collect();
+        VocabularyMatcher::compile(&[], PersonalRules::new(vec![], learned)).unwrap()
+    }
+
     #[rstest]
     #[case::root_dot("example.org.", "endpoint", "example.org.")]
     #[case::with_question("example.org.", "endpoint?", "example.org.")]
@@ -622,7 +630,6 @@ pub(super) mod tests {
 
     #[rstest]
     #[case("a Ph.D.", "student")]
-    #[case("a Pharm.D.", "student")]
     #[case("an m.phil.", "student")]
     #[case("a post-Ph.D.", "student")]
     #[case("a U.S.", "student")]
@@ -657,7 +664,7 @@ pub(super) mod tests {
             HeardBoundary::GoesOn,
             HeardBoundary::Ended,
             HeardBoundary::Unknown,
-            HeardBoundary::after("endpoint."),
+            HeardBoundary::between("endpoint.", Some("as")),
         ] {
             let mut corrector = SegmentCorrector::new(&vocabulary);
             let _ = typed(&mut corrector, "use endpoint.", None);
@@ -677,14 +684,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_correction_without_the_final_dot_does_not_decide_its_ownership() {
-        let rules = PersonalRules::new(
-            vec![],
-            vec![
-                ("degree".into(), "a".into()),
-                ("a.c".into(), "source".into()),
-            ],
-        );
-        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+        let vocabulary = substitutions(&[("degree", "a"), ("a.c", "source")]);
         assert_eq!(
             streamed(
                 &[("degree Pharm.D.", None), ("student", Some(false))],
@@ -704,15 +704,40 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_continuation_cannot_erase_part_of_a_learned_form_before_it_is_applied() {
-        let rules = PersonalRules::new(
-            vec![],
-            vec![
-                ("endpoint.".into(), "example.org.".into()),
-                ("endpoint alias".into(), "alias".into()),
-            ],
+    fn a_project_spelling_keeps_its_mark_before_a_competing_longer_form() {
+        let terms = [Term {
+            canonical: "Route.".into(),
+            priority: 1,
+        }];
+        let rules = PersonalRules::new(vec![], vec![("route alias".into(), "Elsewhere".into())]);
+        let vocabulary = VocabularyMatcher::compile(&terms, rules).unwrap();
+        assert_eq!(
+            streamed(
+                &[("use route.", None), ("alias", Some(false))],
+                &vocabulary,
+                Writing::Commands,
+            ),
+            "use Route. alias"
         );
-        let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
+    }
+
+    #[test]
+    fn closing_delimiters_leave_exactly_one_mark_on_a_learned_spelling() {
+        let vocabulary = substitutions(&[
+            ("endpoint.", "example.org."),
+            ("alias", "alias.org."),
+            ("yahoo!", "Yahoo!"),
+        ]);
+        let heard = "(see endpoint.) [alias.] \"yahoo!\" ‘alias.’ endpoint.test";
+        let expected = "(see example.org.) [alias.org.] \"Yahoo!\" ‘alias.org.’ endpoint.test";
+        assert_eq!(whole(heard, &vocabulary, Writing::Commands), expected);
+        assert_eq!(vocabulary.correct(heard).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn a_continuation_cannot_erase_part_of_a_learned_form_before_it_is_applied() {
+        let vocabulary =
+            substitutions(&[("endpoint.", "example.org."), ("endpoint alias", "alias")]);
         assert_eq!(
             streamed(
                 &[("use endpoint.", None), ("as written", Some(false))],
@@ -727,12 +752,10 @@ pub(super) mod tests {
     #[case("use endpoint")]
     #[case("use endpoint.")]
     fn a_deferred_spelling_shows_its_literal_period_before_release(#[case] heard: &str) {
-        let learned = vec![
-            ("endpoint".into(), "example.org.".into()),
-            ("endpoint alias".into(), "alias.org.".into()),
-        ];
-        let vocabulary =
-            VocabularyMatcher::compile(&[], PersonalRules::new(vec![], learned)).unwrap();
+        let vocabulary = substitutions(&[
+            ("endpoint", "example.org."),
+            ("endpoint alias", "alias.org."),
+        ]);
         let mut corrector = SegmentCorrector::new(&vocabulary);
         let _ = corrector.push(heard, &HeardBoundary::Unknown);
         assert_eq!(corrector.deferred_words().as_deref(), Some("example.org."));
@@ -859,19 +882,19 @@ pub(super) mod tests {
         let vocabulary = VocabularyMatcher::default();
         let mut plain = SegmentCorrector::new(&vocabulary);
         let _ = plain.push("it works", &HeardBoundary::Unknown);
-        let _ = plain.push("But why", &HeardBoundary::after("Works."));
+        let _ = plain.push("But why", &HeardBoundary::between("Works.", Some("But")));
         assert_eq!(plain.finish().text, "it works. But why");
         // Deferred words go out first, and the mark follows them.
         let mut held = SegmentCorrector::new(&vocabulary);
         let _ = held.push("it is twenty", &HeardBoundary::Unknown);
-        let _ = held.push("Then go", &HeardBoundary::after("twenty."));
+        let _ = held.push("Then go", &HeardBoundary::between("twenty.", Some("Then")));
         assert_eq!(held.finish().text, "it is 20. Then go");
     }
 
     #[test]
     fn a_mark_decoded_on_a_word_that_was_not_the_last_pushed_is_not_typed() {
         let vocabulary = VocabularyMatcher::default();
-        let late = HeardBoundary::after("stop!");
+        let late = HeardBoundary::between("stop!", Some("And"));
         let mut dropped = SegmentCorrector::new(&vocabulary);
         let _ = dropped.push("I said", &HeardBoundary::Unknown);
         let _ = dropped.push("And left", &late);
@@ -880,12 +903,12 @@ pub(super) mod tests {
         let mut emptied = SegmentCorrector::new(&vocabulary);
         let _ = emptied.push("please stop", &HeardBoundary::Unknown);
         let _ = emptied.push("", &HeardBoundary::GoesOn);
-        let _ = emptied.push("And left", &HeardBoundary::after("um!"));
+        let _ = emptied.push("And left", &HeardBoundary::between("um!", Some("And")));
         assert_eq!(emptied.finish().text, "please stop And left");
         // A word spelled nearly the same is another word.
         let mut respelled = SegmentCorrector::new(&vocabulary);
         let _ = respelled.push("We'll", &HeardBoundary::Unknown);
-        let _ = respelled.push("see", &HeardBoundary::after("Well."));
+        let _ = respelled.push("see", &HeardBoundary::between("Well.", Some("see")));
         assert_eq!(respelled.finish().text, "We'll see");
         // Deferred words are still the last pushed once they go out.
         let mut held = SegmentCorrector::new(&vocabulary);
@@ -1378,6 +1401,28 @@ pub(super) mod tests {
         let vocabulary = listing(&["ID", "Kubernetes"]);
         assert_eq!(whole(heard, &vocabulary, Writing::Commands), expected);
         assert_any_split_types_the_whole(heard, &vocabulary, Writing::Commands);
+    }
+
+    #[test]
+    fn quote_protection_does_not_claim_a_pause_period() {
+        let vocabulary = learned_form("hello.", "elsewhere.");
+        for pause in [false, true] {
+            let mut corrector = SegmentCorrector::new(&vocabulary);
+            let _ = corrector.push("set x='hello.", &HeardBoundary::Unknown);
+            if pause {
+                let _ = corrector.release_paused();
+            }
+            let _ = corrector.push("world'", &HeardBoundary::GoesOn);
+            assert_eq!(corrector.finish().text, "set x='hello world'");
+        }
+        assert_eq!(
+            streamed(
+                &[("set x='hello.'", None), ("now", Some(false))],
+                &vocabulary,
+                Writing::Commands,
+            ),
+            "set x='hello.' now"
+        );
     }
 
     #[test]

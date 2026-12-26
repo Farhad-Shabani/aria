@@ -63,6 +63,28 @@ fn an_unresolved_join_never_completes_a_partial_command(
 }
 
 #[test]
+fn an_empty_padded_read_at_eof_preserves_the_last_untimed_reading() {
+    let (mut recording, pace) = paced(vec![loud_batch(), Vec::new()]);
+    let mut padded = false;
+    let result = run(
+        AgreementState::new(cadence(5_000), ON_LEAD_IN),
+        &mut recording,
+        Some(&pace),
+        |audio| {
+            if audio.starts_with(&[0.0]) {
+                padded = true;
+                Hypothesis::new("")
+            } else {
+                Hypothesis::new("send the report")
+            }
+        },
+        |_| {},
+    );
+    assert!(padded);
+    assert_eq!(result.transcript(), "send the report");
+}
+
+#[test]
 fn a_padded_last_decode_can_resolve_a_disputed_join() {
     let (mut recording, pace) = paced(vec![vec![8_192; 6_400]; 4]);
     let state = AgreementState::new(Cadence::from_millis(400, 5_000), ON_LEAD_IN);

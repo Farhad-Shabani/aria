@@ -2,48 +2,20 @@ use std::cell::LazyCell;
 
 use super::super::layer::remaining_digits;
 use super::{
-    Agreement, Decoded, MARKS, SpokenParts, SpokenWords, Word, WrittenNumber, ends_sentence,
-    hyphenated_letters, is_capital, pieces_said, said_through, spoken, without_closing_mark,
+    Agreement, Decoded, MARKS, Opening, SpokenParts, SpokenWords, Word, WrittenNumber,
+    ends_sentence, hyphenated_letters, is_capital, pieces_said, spoken, without_closing_mark,
 };
 
-pub(super) fn split_extension(decoded: &mut Decoded, delivered: &[Word], cut: u64) {
-    let Some(span) = delivered.last().and_then(|word| word.span.as_ref()) else {
-        return;
-    };
-    let start = span.end.max(cut);
-    let found = decoded.words().iter().enumerate().find_map(|(at, joined)| {
-        let said = joined.span.as_ref()?;
-        // Timing drift alone can move a repeated word across the boundary.
-        if said.start + Word::DRIFT >= span.end
-            || said.end <= start + Word::DRIFT
-            || !joined.text.contains('.')
-        {
-            return None;
-        }
-        let (tail, rest) = extension(joined, delivered)?;
-        let prefix: Vec<Word> = tail
-            .iter()
-            .map(|word| word.with_text_from(without_closing_mark(&word.text), joined))
-            .collect();
-        let rest_word = joined.inferred(rest, start..said.end);
-        Some((at, prefix, rest_word))
-    });
-    if let Some((at, prefix, rest_word)) = found {
-        let delivered_count = prefix.len();
-        decoded.replace_split(at, delivered_count, prefix, rest_word);
-    }
-}
-
-pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &[Word]) -> bool {
+pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &[Word], cut: u64) {
     if waiting.is_empty()
         && !delivered.last().is_some_and(Word::holds_digit_or_symbol)
         && !decoded.words().iter().any(Word::holds_digit_or_symbol)
     {
-        return false;
+        return;
     }
     let touched = |merged: &Word| merged.trailing_touched(delivered).max(1);
     let Some(longest) = decoded.words().iter().map(touched).max() else {
-        return false;
+        return;
     };
     let run: Vec<&Word> = delivered[delivered.len() - longest..]
         .iter()
@@ -58,70 +30,87 @@ pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &
             false => &word.text,
         })
         .collect();
-    let is_closed = delivered
-        .last()
-        .is_some_and(|last| ends_sentence(&last.text));
     let parts: Vec<_> = texts.iter().map(|text| SpokenParts::of(text)).collect();
     let spoken = LazyCell::new(|| SpokenWords::from_words(texts.iter().copied()));
     let found = decoded.words().iter().enumerate().find_map(|(at, merged)| {
         let end = merged.span.as_ref()?.end;
-        if merged.lies_apart_from(delivered.last()?) {
+        if !merged.shares_audio(delivered.last()?) {
             return None;
         }
         let merged_parts = SpokenParts::of(&merged.text);
         let number = WrittenNumber::parse(&merged.text);
         let touched = merged.trailing_touched(delivered);
-        let unsaid = unsaid_of(touched, &decoded.words()[..at], merged, delivered).len();
-        if merged.text.contains('.')
-            && extension(merged, delivered).is_some_and(|(_, rest)| rest.starts_with('.'))
-        {
-            return None;
-        }
-        (1..=unsaid.max(1)).find_map(|out| {
-            let is_said = out > unsaid;
-            if is_closed && is_said {
-                return None;
-            }
+        let unsaid = LazyCell::new(|| unsaid_of(touched, &decoded.words()[..at], delivered).len());
+        (1..=touched).find_map(|out| {
             let from = longest - out;
             let past_out = |&count: &usize| count > out;
             let whole = merged_parts
-                .said_in(&parts[from..])
+                .said_in_window(&parts[from..], |count| {
+                    run[from..from + count]
+                        .iter()
+                        .all(|old| merged.shares_audio(old))
+                })
                 .filter(past_out)
-                .or_else(|| number.as_ref()?.said_in(&spoken, from).filter(past_out));
+                .or_else(|| number.as_ref()?.said_in(&spoken, from).filter(past_out))
+                .or_else(|| {
+                    let next = waiting.first()?;
+                    if run[from..longest]
+                        .iter()
+                        .any(|word| word.holds_digit_or_symbol())
+                    {
+                        return None;
+                    }
+                    let digits = remaining_digits(
+                        merged.text.trim_end_matches(MARKS),
+                        texts[from..longest].iter().copied(),
+                    )?;
+                    super::says_same(digits, &next.text).then_some(out + 1)
+                });
+            let whole = whole
+                .or_else(|| {
+                    pieces_said(&merged.text, texts[from..].iter().copied()).filter(past_out)
+                })
+                .or_else(|| {
+                    let next = waiting.first()?;
+                    let tail = merged_parts
+                        .rest_after(&parts[from..longest])?
+                        .strip_prefix('-')?
+                        .trim_end_matches(MARKS);
+                    (!tail.is_empty()
+                        && tail.chars().all(char::is_alphabetic)
+                        && super::says_same(tail, &next.text)
+                        && merged.covers(next))
+                    .then_some(out + 1)
+                });
+            let literal = ends_sentence(&delivered.last()?.text)
+                .then(|| merged_parts.rest_after(&parts[from..longest]))
+                .flatten()
+                .filter(|rest| rest.starts_with('.'));
             let (count, rest) = match whole {
+                Some(_) if literal.is_some() => (out, literal),
                 Some(count) => (count, None),
-                None if is_said => return None,
-                None => pieces_said(&merged.text, texts[from..].iter().copied())
-                    .filter(past_out)
-                    .map(|count| (count, None))
-                    .or_else(|| {
-                        // A repeated letter can match the wrong end of a
-                        // spelled name.
-                        let opens_inside = delivered[..delivered.len() - out]
-                            .last()
-                            .is_some_and(|word| word.overlaps_past_drift(merged));
-                        if opens_inside {
-                            return None;
-                        }
-                        (out..=run.len() - from).rev().find_map(|count| {
-                            let rest = merged_parts.rest_after(&parts[from..from + count])?;
-                            let opened = &merged.text[..merged.text.len() - rest.len()];
-                            // `double-dash` could just revise "double". A typed
-                            // separator or a waiting word supports a new suffix.
-                            let is_new = count > out || !opened.ends_with(char::is_alphanumeric);
-                            let suffix = rest.strip_prefix('.').unwrap_or(rest);
-                            (is_new && suffix.starts_with(char::is_alphanumeric))
-                                .then_some((count, Some(rest)))
-                        })
-                    })?,
+                None => {
+                    let (count, rest) = extension(
+                        merged,
+                        &merged_parts,
+                        &parts[from..],
+                        delivered,
+                        out,
+                        waiting,
+                    )?;
+                    (count, Some(rest))
+                }
             };
+            if out > *unsaid {
+                return None;
+            }
             let mut said: Vec<Word> = run[from..from + count]
                 .iter()
                 .zip(&texts[from..])
                 .map(|(word, &text)| word.with_text_from(text, merged))
                 .collect();
             if let Some(rest) = rest {
-                let start = said.last()?.span.as_ref()?.end;
+                let start = said.last()?.span.as_ref()?.end.max(cut);
                 if end <= start + Word::DRIFT {
                     return None;
                 }
@@ -132,15 +121,96 @@ pub(super) fn split_merged(decoded: &mut Decoded, delivered: &[Word], waiting: &
             {
                 return None;
             }
-            let tail = said.pop()?.with_marks_of(merged);
+            let mut tail = said.pop()?;
+            if rest.is_none() {
+                tail = tail.with_marks_of(merged);
+                if merged_parts.is_dotted_initials() {
+                    let end = tail.text.trim_end_matches(MARKS).len();
+                    if tail.text[end..].starts_with('.') && ends_sentence(&tail.text[..=end]) {
+                        tail.text.remove(end);
+                    }
+                }
+            }
             Some((at, out, said, tail))
         })
     });
     if let Some((at, out, prefix, tail)) = found {
         decoded.replace_split(at, out, prefix, tail);
-        return true;
     }
-    false
+}
+
+fn extension<'a>(
+    joined: &Word,
+    written: &'a SpokenParts,
+    parts: &[SpokenParts],
+    delivered: &[Word],
+    out: usize,
+    waiting: &[Word],
+) -> Option<(usize, &'a str)> {
+    let (before, typed) = delivered.split_at(delivered.len() - out);
+    // A repeated letter can match the wrong end of a spelled name.
+    if before
+        .last()
+        .is_some_and(|word| word.overlaps_past_drift(joined))
+    {
+        return None;
+    }
+    let heard = waiting
+        .iter()
+        .take_while(|w| joined.shares_audio(w))
+        .count();
+    let dotted = written
+        .rest_after(&parts[..out])
+        .filter(|s| s.starts_with('.'));
+    if let Some(rest) = dotted {
+        if !rest[1..].starts_with(char::is_alphanumeric)
+            || !typed.iter().all(|word| {
+                joined.shares_audio(word)
+                    && without_closing_mark(&word.text).ends_with(char::is_alphanumeric)
+            })
+        {
+            return None;
+        }
+        // A separately timed separator can place a short stem even
+        // when drift alone could account for its overlap.
+        let said_dot = heard > 0 && written.rest_after(&parts[..=out]).is_some();
+        if !said_dot && !joined.overlaps_past_drift(typed.last()?) {
+            return None;
+        }
+        if ends_sentence(&typed.last()?.text) {
+            return Some((out, rest));
+        }
+    }
+    (out..=out + heard).rev().find_map(|count| {
+        let rest = written.rest_after(&parts[..count])?;
+        // A separator alone locates the stem, but belongs with the
+        // written suffix until a word of that suffix was heard too.
+        let is_new = match dotted {
+            Some(dotted) => {
+                count == out || dotted.strip_suffix(rest)?.contains(char::is_alphanumeric)
+            }
+            None => {
+                count > out
+                    || !joined
+                        .text
+                        .strip_suffix(rest)?
+                        .ends_with(char::is_alphanumeric)
+            }
+        };
+        let suffix = rest.strip_prefix('.').unwrap_or(rest);
+        (is_new && suffix.starts_with(char::is_alphanumeric)).then_some((count, rest))
+    })
+}
+
+pub(super) fn revises_spelling(waiting: &[Word], said: &[Word]) -> bool {
+    let letters = |word: &Word| is_capital(word.text.trim_end_matches(MARKS));
+    waiting.len() == said.len()
+        && waiting.iter().chain(said).all(letters)
+        && waiting
+            .iter()
+            .zip(said)
+            .all(|(old, new)| !old.lies_apart_from(new))
+        && waiting[0].shares_audio(&said[0])
 }
 
 pub(super) fn split_spelled_letters(decoded: &mut Decoded, delivered: &[Word], waiting: &[Word]) {
@@ -158,7 +228,32 @@ pub(super) fn split_spelled_letters(decoded: &mut Decoded, delivered: &[Word], w
     }
 }
 
+fn capital_run(text: &str) -> Option<&str> {
+    let name = text.trim_end_matches(MARKS);
+    (name.chars().nth(1).is_some() && name.chars().all(char::is_uppercase)).then_some(name)
+}
+
 impl Word {
+    fn extends_spelling(&self, delivered: &[Self]) -> bool {
+        let Some(name) = capital_run(&self.text) else {
+            return false;
+        };
+        name.char_indices()
+            .skip(1)
+            .take(delivered.len())
+            .any(|(end, _)| {
+                name[..end]
+                    .chars()
+                    .rev()
+                    .zip(delivered.iter().rev())
+                    .all(|(letter, word)| word.text.trim_end_matches(MARKS).chars().eq([letter]))
+            })
+    }
+
+    fn inside(&self, joined: &Self) -> Self {
+        self.with_text_from(without_closing_mark(&self.text), joined)
+    }
+
     fn with_text_from(&self, text: &str, joined: &Self) -> Self {
         let mut word = Self {
             text: text.to_owned(),
@@ -218,14 +313,8 @@ fn spelled_letters(word: &mut Word, delivered: &[Word], waiting: &[Word]) -> Opt
     let hyphenated = hyphenated_letters(&word.text);
     let explicit = hyphenated.is_some();
     let letters = hyphenated.or_else(|| {
-        let name = word.text.trim_end_matches(MARKS);
-        if !name.chars().all(char::is_uppercase) {
-            return None;
-        }
+        let name = capital_run(&word.text)?;
         let last = name.char_indices().next_back()?.0;
-        if last == 0 {
-            return None;
-        }
         let mut parts: Vec<_> = name[..last].split_inclusive(char::is_uppercase).collect();
         parts.push(&word.text[last..]);
         Some(parts)
@@ -258,12 +347,16 @@ fn spelled_letters(word: &mut Word, delivered: &[Word], waiting: &[Word]) -> Opt
     if can_split && capitals {
         word.inferred_from.get_or_insert_with(|| span.clone());
     }
-    if !can_split || common == 0 || common < typed {
-        for source in earlier.filter_map(|old| old.inferred_from.as_ref()) {
-            include_source(
-                word.inferred_from.get_or_insert_with(|| span.clone()),
-                source,
-            );
+    if !can_split || common == 0 {
+        for old in earlier.skip(typed) {
+            if let Some(source) = &old.inferred_from
+                && old.says_same(word)
+            {
+                include_source(
+                    word.inferred_from.get_or_insert_with(|| span.clone()),
+                    source,
+                );
+            }
         }
         return None;
     }
@@ -282,6 +375,9 @@ fn spelled_letters(word: &mut Word, delivered: &[Word], waiting: &[Word]) -> Opt
         let (start, end) = fixed_edges(written, letters.len(), prefix, suffix);
         (left.min(start), right.min(end))
     };
+    if common < typed {
+        return None;
+    }
     let rest = &letters[common..];
     let remaining = covered - common;
     let mut earlier = earlier.peekable();
@@ -353,51 +449,81 @@ pub(super) fn split_straddling(decoded: &mut Decoded, agreement: &Agreement) -> 
     let next = waiting.first();
     let words = decoded.words();
     let found = words.iter().enumerate().find_map(|(at, word)| {
-        if !word.covers(last) || !word.holds_digit_or_symbol() {
+        if !word.covers(last) {
             return None;
         }
-        let after = words.get(at + 1);
-        if !next.is_some_and(|next| word.covers(next))
-            && agreement.candidate.words()[..agreement.words_out]
-                .last()
-                .is_some_and(|previous| previous.says_same(word))
-        {
-            return None;
-        }
-        let covered = word.trailing_covered(delivered);
-        let unsaid = unsaid_of(covered, &words[..at], word, delivered);
-        // Its edges drift, so it may say a word it only touches.
-        let touched = &delivered[delivered.len() - word.trailing_touched(delivered)..];
-        // A timestamp can cross the boundary even when the word doesn't.
-        let only_runs_long = word.says_same(last)
-            || next.is_some_and(|next| word.says_same(next))
-            || agreement.repeats_number(word)
-            || (0..touched.len()).any(|from| says_all_of(&words[..=at], &touched[from..]));
-        if only_runs_long || unsaid.is_empty() {
-            return None;
-        }
+        let covers_next = next.is_some_and(|next| word.covers(next));
         let end = word.span.as_ref()?.end;
         let start = last.span.as_ref()?.end;
-        if next.is_none() && end <= start {
-            return None;
-        }
-        let corrected = (end > start + Word::DRIFT && hyphenated_letters(&word.text).is_none())
-            .then(|| suffix_of(word, unsaid, next))
-            .flatten();
-        if let Some(parts) = corrected {
-            let mut prefix = unsaid.to_vec();
-            prefix.extend(
-                parts
-                    .into_iter()
-                    .map(|text| word.inferred(text, start..end)),
-            );
-            let tail = prefix.pop()?.with_marks_of(word);
-            return Some(Ok((at, unsaid.len(), prefix, tail)));
-        }
-        if let Some(next) = next
-            && (!word.covers(next) || after.is_some_and(|after| after.says_same(next)))
+        if !covers_next
+            && (end <= start
+                || agreement.candidate.words()[..agreement.words_out]
+                    .last()
+                    .is_some_and(|previous| previous.says_same(word)))
         {
             return None;
+        }
+        if word.says_same(last) || next.is_some_and(|next| word.says_same(next)) {
+            return None;
+        }
+        let structured = word.holds_digit_or_symbol();
+        if !structured && capital_run(&word.text).is_none() {
+            return None;
+        }
+        // Its edges drift, so it may say a word it only touches.
+        let touched = unsaid_of(word.trailing_touched(delivered), &words[..at], delivered);
+        if touched.is_empty() || !structured && !word.extends_spelling(touched) {
+            return None;
+        }
+        // A timestamp can cross the boundary even when the word doesn't.
+        let only_runs_long = word.repeats_number(touched)
+            || (0..touched.len()).any(|from| says_all_of(&words[..=at], &touched[from..]));
+        if only_runs_long {
+            return None;
+        }
+        // Once the suffix has gone out, the same join can span several
+        // delivered words without adding anything to them.
+        if Opening::of(touched, false, &[], std::slice::from_ref(word), None)
+            .last_matched_end
+            .is_some()
+        {
+            return None;
+        }
+        let unsaid = &touched[touched.len() - word.trailing_covered(touched)..];
+        if covers_next
+            && words[..at]
+                .last()
+                .is_some_and(|before| before.shares_audio(last))
+            && next.is_some_and(|next| word.continues_word(next))
+        {
+            let joined = SpokenParts::of(&word.text);
+            if !unsaid.iter().any(|old| {
+                joined.fragments(std::iter::once(old.text.as_str())) != 0
+                    || word.continues_word(old)
+            }) {
+                return None;
+            }
+        }
+        // A revision between measured fragments need not end exactly
+        // on the last one. A new suffix still needs its own reading.
+        if !covers_next && end - start <= Word::DRIFT {
+            let parts: Vec<_> = unsaid
+                .iter()
+                .map(|old| SpokenParts::of(&old.text))
+                .collect();
+            if SpokenParts::of(&word.text).said_without_separators(&parts) {
+                return None;
+            }
+        }
+        if end > start + Word::DRIFT
+            && covers_next
+            && hyphenated_letters(&word.text).is_none()
+            && let Some(parts) = hyphenated_suffix(word, unsaid)
+        {
+            let mut prefix: Vec<_> = unsaid.iter().map(|old| old.inside(word)).collect();
+            prefix.extend(parts.map(|text| word.inferred(text, start..end)));
+            let tail = prefix.pop()?.with_marks_of(word);
+            return Some(Ok((at, unsaid.len(), prefix, tail)));
         }
         Some(Err(at))
     });
@@ -409,48 +535,45 @@ pub(super) fn split_straddling(decoded: &mut Decoded, agreement: &Agreement) -> 
     Ok(())
 }
 
-fn suffix_of<'a>(joined: &'a Word, typed: &[Word], next: Option<&Word>) -> Option<Vec<&'a str>> {
-    let text = joined.text.trim_end_matches(MARKS);
-    if text.contains('-') {
-        // A hyphen alone cannot tell a new word from a revised spelling.
-        if !joined.covers(next?) {
+fn hyphenated_suffix<'a>(
+    joined: &'a Word,
+    typed: &[Word],
+) -> Option<impl Iterator<Item = &'a str>> {
+    let mut rest = joined.text.trim_end_matches(MARKS);
+    for word in typed {
+        let (piece, tail) = rest.split_once('-')?;
+        if piece.ends_with(MARKS) || !super::says_same(&word.text, piece) {
             return None;
         }
-        let mut pieces = text.split('-');
-        for word in typed {
-            if !super::says_same(&word.text, pieces.next()?) {
-                return None;
-            }
-        }
-        let rest: Vec<_> = pieces.collect();
-        return (!rest.is_empty()
-            && rest
-                .iter()
-                .all(|s| s.chars().all(char::is_alphabetic) && !s.is_empty()))
-        .then_some(rest);
+        rest = tail;
     }
-    // A suffix must stay attached to a written number or symbol.
-    if typed.iter().any(Word::holds_digit_or_symbol) {
-        return None;
-    }
-    remaining_digits(
-        text,
-        typed.iter().map(|word| word.text.trim_end_matches(MARKS)),
-    )
+    let pieces = rest.split('-');
+    pieces
+        .clone()
+        .all(|s| !s.is_empty() && s.chars().all(char::is_alphabetic))
+        .then_some(pieces)
 }
 
-fn unsaid_of<'a>(count: usize, before: &[Word], word: &Word, heard: &'a [Word]) -> &'a [Word] {
-    if count == 0 {
+fn unsaid_of<'a>(count: usize, before: &[Word], heard: &'a [Word]) -> &'a [Word] {
+    let from = heard.len() - count;
+    if count == 0 || before.is_empty() {
+        return &heard[from..];
+    }
+    if before.len() < heard.len()
+        && heard
+            .iter()
+            .zip(before)
+            .all(|(old, new)| old.says_same(new) && old.shares_audio(new))
+    {
+        return &heard[from.max(before.len())..];
+    }
+    let opening = Opening::of(heard, false, &[], before, None);
+    if opening.last_matched_end.is_some()
+        && !heard[heard.len() - 1].lies_apart_from(&before[opening.words - 1])
+    {
         return &[];
     }
-    let opens = before.first().unwrap_or(word);
-    let reheard = &heard[heard.len() - opens.trailing_from(heard)..];
-    let count = (0..count)
-        .find(|&count| {
-            said_through(&reheard[..reheard.len().saturating_sub(count)], before).is_some()
-        })
-        .unwrap_or(count);
-    &heard[heard.len() - count..]
+    &heard[from.max(opening.aligned_through)..]
 }
 
 fn says_all_of(decode: &[Word], words: &[Word]) -> bool {
@@ -502,46 +625,15 @@ impl Agreement {
             }
         }
         if letters.next().is_none() {
-            let suffix = next.clone().with_marks_of(merged);
-            decoded.replace_split(first_new - 1, 1, std::iter::once(last.clone()), suffix);
+            let suffix = next
+                .with_text_from(&next.text, merged)
+                .with_marks_of(merged);
+            decoded.replace_split(
+                first_new - 1,
+                1,
+                std::iter::once(last.inside(merged)),
+                suffix,
+            );
         }
     }
-}
-
-fn extension<'a, 'b>(joined: &'a Word, delivered: &'b [Word]) -> Option<(&'b [Word], &'a str)> {
-    let heard = delivered
-        .iter()
-        .rev()
-        .take_while(|word| joined.shares_audio(word))
-        .count();
-    let whole = SpokenParts::of(&joined.text);
-    let (tail, rest) = (1..=heard).find_map(|count| {
-        let (before, tail) = delivered.split_at(delivered.len() - count);
-        // A repeated letter can match the wrong end of a spelled name.
-        if before
-            .last()
-            .is_some_and(|word| word.overlaps_past_drift(joined))
-        {
-            return None;
-        }
-        let parts: Vec<SpokenParts> = tail
-            .iter()
-            .map(|word| SpokenParts::of(&word.text))
-            .collect();
-        Some((tail, whole.rest_after(&parts)?))
-    })?;
-    let (opened, rest) = joined.text.split_at(joined.text.len() - rest.len());
-    let suffix = if opened.ends_with('.') {
-        rest
-    } else {
-        rest.strip_prefix('.')?
-    };
-    if !suffix.starts_with(char::is_alphanumeric)
-        || !tail
-            .iter()
-            .all(|word| without_closing_mark(&word.text).ends_with(char::is_alphanumeric))
-    {
-        return None;
-    }
-    Some((tail, rest))
 }

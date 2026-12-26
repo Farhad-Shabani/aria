@@ -44,7 +44,6 @@ pub struct SentenceEnds {
 /// a mark it wrote names its word.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum HeardBoundary {
-    /// No decode read it.
     #[default]
     Unknown,
     /// The sentence before goes on into the segment.
@@ -100,11 +99,15 @@ pub(super) enum WordEnd {
 }
 
 impl ClosingMark {
+    pub(super) fn ends_form(next: Option<char>) -> bool {
+        next.is_none_or(|c| {
+            c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'' | '’' | '”')
+        })
+    }
+
     pub(super) fn shared_by(spelling: &str, mut rest: impl Iterator<Item = char>) -> bool {
         rest.next().is_some_and(|c| {
-            Self::from_char(c).is_some()
-                && spelling.ends_with(c)
-                && rest.next().is_none_or(char::is_whitespace)
+            Self::from_char(c).is_some() && spelling.ends_with(c) && Self::ends_form(rest.next())
         })
     }
 
@@ -166,19 +169,19 @@ impl std::fmt::Debug for MarkedWord {
 }
 
 impl HeardBoundary {
-    /// How a decode that wrote `text` before a segment heard the boundary:
-    /// ended by the one mark that closes `text`, and going on after a mark
-    /// inside the last word, as in "U.S." or "...", or after anything else.
-    pub(crate) fn after(text: &str) -> Self {
+    pub(crate) fn between(text: &str, next: Option<&str>) -> Self {
         match closing(text) {
             Some((word, mark)) => Self::Marked(MarkedWord::new(word, mark)),
             None if text.ends_with(',') => Self::GoesOnAfterComma,
+            // A dot the time formatter retains may end the sentence too.
+            // Neither erase a deferred one nor add one to a bare word.
+            None if super::layer::retains_meridiem_period(text, next) => Self::Unknown,
             None => Self::GoesOn,
         }
     }
 
     /// Whether the sentence before ended, with or without a mark. `None`
-    /// when no decode read it.
+    /// when no decode settled it.
     pub fn ended(&self) -> Option<bool> {
         match self {
             Self::Unknown => None,

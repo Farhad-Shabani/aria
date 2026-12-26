@@ -1,12 +1,15 @@
 use super::super::sentences::ends_sentence;
-use super::{number_words, symbol_words};
+use super::{is_capital, number_words, symbol_words};
+
+const OPEN_MARKS: [char; 7] = ['"', '\'', '(', '[', '{', '“', '‘'];
+const CLOSE_MARKS: [char; 12] = [',', ';', ':', '!', '?', '"', '\'', ')', ']', '}', '”', '’'];
 
 /// A written word cut into the parts a speaker says: `QA2-step` is "qa",
 /// "2", "-", "step". A number word up to twenty is its digits and a
 /// symbol's name is its symbol, so "one" is `1` and "dash" is `-`.
 ///
-/// Ordinary words never split: "cannot" is not "can" and "not". A word
-/// with a symbol that has no spoken name, as `C++17`, has no parts.
+/// Ordinary words never split: "cannot" is not "can" and "not". After
+/// trimming punctuation, a symbol without a spoken name rules out the word.
 pub(in crate::transcription) struct SpokenParts {
     parts: Vec<Part>,
     word: String,
@@ -30,30 +33,47 @@ impl Part {
         self.text.chars().eq([symbol])
     }
 
+    fn is_joiner(&self) -> bool {
+        self.text.chars().all(symbol_words::is_symbol)
+    }
+
+    fn says(&self, parts: &[Self], at: usize) -> bool {
+        let target = parts[at].text.as_str();
+        self.text == target
+            || at > 0
+                && at + 1 < parts.len()
+                && symbol_words::same_decimal_point(
+                    target,
+                    &self.text,
+                    &parts[at - 1].text,
+                    &parts[at + 1].text,
+                )
+    }
+
     fn named(run: &str, end: usize) -> Option<Self> {
         if run.is_empty() {
             return None;
         }
         // Letter by letter, so a final sigma matches a sigma said alone.
-        let text: String = run.chars().flat_map(char::to_lowercase).collect();
-        let digits = number_words::value_up_to_twenty(&text);
-        let renamed = match (digits, symbol_words::named_by(&text)) {
-            (Some(value), _) => Some(value.to_string()),
-            (None, symbol) => symbol.map(String::from),
-        };
-        Some(Self {
-            text: renamed.unwrap_or(text),
-            end,
-        })
+        let mut text: String = run.chars().flat_map(char::to_lowercase).collect();
+        if let Some(value) = number_words::value_up_to_twenty(&text) {
+            text = value.to_string();
+        } else if let Some(symbol) = symbol_words::named_by(&text) {
+            text.clear();
+            text.push(symbol);
+        }
+        Some(Self { text, end })
     }
 
-    /// `start` counts the bytes of opening punctuation removed from the original word.
-    fn split(said: &str, start: usize) -> Vec<Self> {
+    fn split(word: &str) -> Vec<Self> {
+        let opened = word.trim_start_matches(OPEN_MARKS);
+        let start = word.len() - opened.len();
+        let said = opened.trim_end_matches(|c| c == '.' || CLOSE_MARKS.contains(&c));
         let mut parts = Vec::new();
         let mut from = 0;
         for (at, character) in said.char_indices() {
-            let symbol = symbol_words::is_symbol(character);
-            if !symbol && !character.is_alphanumeric() {
+            let symbol = !character.is_alphanumeric();
+            if symbol && !symbol_words::has_spoken_name(character) {
                 return Vec::new();
             }
             let run = &said[from..at];
@@ -80,12 +100,8 @@ impl Part {
 
 impl SpokenParts {
     pub(in crate::transcription) fn of(word: &str) -> Self {
-        let opened = word.trim_start_matches(['"', '\'', '(', '[', '{']);
-        // A closing dot ends a sentence far more often than it is said.
-        let said =
-            opened.trim_end_matches(['.', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '}']);
         Self {
-            parts: Part::split(said, word.len() - opened.len()),
+            parts: Part::split(word),
             word: word.to_owned(),
             blocks_join: ends_sentence(word),
         }
@@ -99,7 +115,7 @@ impl SpokenParts {
         if self.parts.len() == 1 && word.parts.len() == 1 {
             return self.parts[0].text == word.parts[0].text;
         }
-        self.match_prefix(std::slice::from_ref(word))
+        self.match_prefix(std::slice::from_ref(word), false)
             .is_some_and(|(_, matched)| matched.len() == self.parts.len())
     }
 
@@ -114,6 +130,36 @@ impl SpokenParts {
                 .all(|(part, suffix)| part.text == suffix.text)
     }
 
+    pub(in crate::transcription) fn said_without_separators(&self, words: &[Self]) -> bool {
+        let mut at = 0;
+        for (index, word) in words.iter().enumerate() {
+            if word.parts.is_empty() || index > 0 && words[index - 1].blocks_join {
+                return false;
+            }
+            for (offset, part) in word.parts.iter().enumerate() {
+                if at == self.parts.len() {
+                    return false;
+                }
+                if !part.says(&self.parts, at) {
+                    if offset != 0 || !self.separates_parts(at) || !part.says(&self.parts, at + 1) {
+                        return false;
+                    }
+                    at += 1;
+                }
+                at += 1;
+            }
+        }
+        at != 0 && at == self.parts.len()
+    }
+
+    fn separates_parts(&self, at: usize) -> bool {
+        at > 0
+            && at + 1 < self.parts.len()
+            && self.parts[at].is_joiner()
+            && self.parts[at - 1].text.starts_with(char::is_alphanumeric)
+            && self.parts[at + 1].text.starts_with(char::is_alphanumeric)
+    }
+
     /// How many of `words`, from the first, say this word: three for
     /// `2-step` before "two", "dash", "step". `None` when none do, or when
     /// a sentence ends inside the run.
@@ -121,8 +167,65 @@ impl SpokenParts {
     /// Letters said one by one spell a part made of letters, in either
     /// case. A recognizer writes them as "R S" or "r s", and both say `rs`.
     pub(in crate::transcription) fn said_in(&self, words: &[Self]) -> Option<usize> {
-        let (count, matched) = self.match_prefix(words)?;
-        (matched.len() == self.parts.len()).then_some(count)
+        self.initials_in(words, false).or_else(|| {
+            let (count, matched) = self.match_prefix(words, false)?;
+            (matched.len() == self.parts.len()).then_some(count)
+        })
+    }
+
+    pub(in crate::transcription) fn said_in_window(
+        &self,
+        words: &[Self],
+        shares_audio: impl FnOnce(usize) -> bool,
+    ) -> Option<usize> {
+        if let Some(count) = self.initials_in(words, true) {
+            return shares_audio(count).then_some(count);
+        }
+        // A window-end period can fall inside a spelling. Only the whole
+        // spelling on the same audio can contradict that sentence boundary.
+        let (count, matched) = self.match_prefix(words, true)?;
+        (matched.len() == self.parts.len()
+            && (!words[..count - 1].iter().any(|word| word.blocks_join) || shares_audio(count)))
+        .then_some(count)
+    }
+
+    fn interrupts_spelling(&self, allow_periods: bool) -> bool {
+        self.blocks_join && !(allow_periods && self.word.ends_with('.'))
+    }
+
+    pub(in crate::transcription) fn is_dotted_initials(&self) -> bool {
+        self.dotted_initials().is_some()
+    }
+
+    fn dotted_initials(&self) -> Option<impl Iterator<Item = &str>> {
+        let name = self
+            .word
+            .trim_end_matches(CLOSE_MARKS)
+            .strip_suffix('.')?
+            .trim_start_matches(OPEN_MARKS);
+        let letters = name.split('.');
+        (name.contains('.') && letters.clone().all(is_capital)).then_some(letters)
+    }
+
+    fn initials_in(&self, words: &[Self], allow_periods: bool) -> Option<usize> {
+        let mut count = 0_usize;
+        for initial in self.dotted_initials()? {
+            if count > 0 && words[count - 1].interrupts_spelling(allow_periods) {
+                return None;
+            }
+            let [part] = words.get(count)?.parts.as_slice() else {
+                return None;
+            };
+            if !part
+                .text
+                .chars()
+                .eq(initial.chars().flat_map(char::to_lowercase))
+            {
+                return None;
+            }
+            count += 1;
+        }
+        Some(count)
     }
 
     // Stop at the first shared word boundary. Anything after it may be new speech.
@@ -180,14 +283,49 @@ impl SpokenParts {
     /// Only complete parts can end a prefix. In `cargo.toml`, “cargo” leaves
     /// `.toml`, while “cargo dot” leaves `toml`.
     pub(in crate::transcription) fn rest_after(&self, words: &[Self]) -> Option<&str> {
-        let (count, matched) = self.match_prefix(words)?;
+        let (count, matched) = self.match_prefix(words, false)?;
         if count != words.len() || matched.len() == self.parts.len() {
             return None;
         }
         Some(&self.word[matched.last()?.end..])
     }
 
-    fn match_prefix(&self, words: &[Self]) -> Option<(usize, &[Part])> {
+    // Fragments can locate a word in the audio but can't confirm missing parts.
+    pub(in crate::transcription) fn fragments<'a>(
+        &self,
+        words: impl Iterator<Item = &'a str>,
+    ) -> usize {
+        let mut remaining = self.parts.iter().enumerate();
+        let mut digits = "";
+        let mut matched = 0;
+        for text in words {
+            let piece = Part::split(text);
+            let [part] = piece.as_slice() else {
+                break;
+            };
+            loop {
+                // One reading can skip digits between words, never inside a word.
+                if let Some((_, rest)) = digits.split_once(part.text.as_str()) {
+                    digits = rest;
+                    break;
+                }
+                let Some((at, next)) = remaining.next() else {
+                    return matched;
+                };
+                digits = "";
+                if part.says(&self.parts, at) {
+                    break;
+                }
+                if next.text.bytes().all(|b| b.is_ascii_digit()) {
+                    digits = &next.text;
+                }
+            }
+            matched += 1;
+        }
+        matched
+    }
+
+    fn match_prefix(&self, words: &[Self], allow_periods: bool) -> Option<(usize, &[Part])> {
         let mut unsaid = Unsaid {
             parts: &self.parts,
             at: 0,
@@ -195,7 +333,7 @@ impl SpokenParts {
         };
         let mut count = 0;
         while count < words.len() {
-            if count > 0 && words[count - 1].blocks_join {
+            if count > 0 && words[count - 1].interrupts_spelling(allow_periods) {
                 return None;
             }
             if let Some(name) = unsaid.symbol_name(&words[count..]) {
@@ -229,11 +367,8 @@ impl Unsaid<'_> {
     /// The name `words` open with for the symbols said next, when it takes
     /// several words, as "forward slash" does.
     fn symbol_name(&self, words: &[SpokenParts]) -> Option<symbol_words::SymbolName> {
-        let symbols_next = self.spelling.is_empty()
-            && self
-                .parts
-                .get(self.at)
-                .is_some_and(|next| next.text.chars().all(symbol_words::is_symbol));
+        let symbols_next =
+            self.spelling.is_empty() && self.parts.get(self.at).is_some_and(Part::is_joiner);
         if !symbols_next {
             return None;
         }
@@ -263,16 +398,7 @@ impl Unsaid<'_> {
             let at = self.at;
             let whole = self.parts.get(at)?.text.as_str();
             self.at += 1;
-            if whole == part.text
-                || (at > 0
-                    && at + 1 < self.parts.len()
-                    && symbol_words::same_decimal_point(
-                        whole,
-                        &part.text,
-                        &self.parts[at - 1].text,
-                        &self.parts[at + 1].text,
-                    ))
-            {
+            if part.says(self.parts, at) {
                 return Some(());
             }
             self.spelling = whole;
@@ -299,6 +425,15 @@ mod tests {
     #[case::a_named_symbol_and_digit("2-step.", &["two", "dash", "step"])]
     #[case::a_symbol_by_its_other_name("2-step", &["2", "hyphen", "step."])]
     #[case::letters_one_by_one("TLDR", &["T", "L", "D", "R"])]
+    #[case::dotted_initials("A.B.C.", &["A", "B", "C,"])]
+    #[case::punctuated_initials("U.S.,", &["U", "S"])]
+    #[case::wrapped_initials("(A.B.C.)", &["A", "B", "C"])]
+    #[case::quoted_initials("“A.A.”", &["A", "A"])]
+    #[case::initials_in_a_question("U.S.?", &["U", "S"])]
+    #[case::repeated_symbols("C++17", &["C", "plus", "plus", "seventeen"])]
+    #[case::a_named_prefix("#49", &["hash", "49"])]
+    #[case::a_named_suffix("10.5%", &["ten", "point", "five", "percent"])]
+    #[case::explicit_dots("A.B.C.", &["A", "dot", "B", "dot", "C"])]
     #[case::the_letters_of_a_word_in_small_letters("rs", &["R", "S,"])]
     #[case::small_letters_after_a_symbol("press.rs", &["press", "dot", "r", "s"])]
     #[case::letters_before_a_symbol("QA2-step", &["Q", "A", "two", "dash", "step"])]
@@ -330,18 +465,100 @@ mod tests {
     #[rstest]
     #[case::words_run_together("cannot", &["can", "not"])]
     #[case::a_symbol_never_said("e-mail", &["e", "mail"])]
+    #[case::a_file_extension("A.B", &["A", "B"])]
+    #[case::no_final_period("(A.B)?", &["A", "B"])]
+    #[case::not_initials("A.BC.", &["A", "B", "C"])]
+    #[case::a_literal_dot("a.b.", &["a", "b"])]
+    #[case::letters_in_one_word("U.S.", &["us"])]
+    #[case::initials_in_two_sentences("U.S.", &["U.", "S"])]
     #[case::point_after_letters("press.rs", &["press", "point", "rs"])]
     #[case::point_before_letters("v1.rs", &["v", "one", "point", "rs"])]
     #[case::a_sentence_end_inside("B2", &["B.", "Two"])]
     #[case::question_after_a_decimal("2.5-inch", &["2.5?", "hyphen", "inch"])]
-    #[case::a_symbol_with_no_name("C++17", &["C", "seventeen"])]
-    #[case::another_symbol_with_no_name("C17", &["C#", "seventeen"])]
+    #[case::omitted_symbols("C++17", &["C", "seventeen"])]
+    #[case::one_missing_symbol("C++17", &["C", "plus", "seventeen"])]
+    #[case::extra_symbol("C17", &["C#", "seventeen"])]
+    #[case::missing_unit("2.5%", &["two", "point", "five"])]
     #[case::letters_in_pairs("TLDR", &["TL", "DR"])]
     #[case::digits_one_by_one("12", &["one", "two"])]
     #[case::too_few_words("2-step", &["two", "dash"])]
     #[case::a_word_of_marks("TLDR", &["T", "...", "L", "D", "R"])]
     fn a_word_is_not_said_in_other_words(#[case] word: &str, #[case] run: &[&str]) {
         assert_eq!(SpokenParts::of(word).said_in(&parts(run)), None);
+    }
+
+    #[test]
+    fn initials_cross_only_a_window_period_on_shared_audio() {
+        let initials = SpokenParts::of("(U.S.)");
+        let run = parts(&["U.", "S", "again"]);
+        assert_eq!(initials.said_in(&run), None);
+        assert_eq!(initials.said_in_window(&run, |count| count == 2), Some(2));
+        assert_eq!(initials.said_in_window(&run, |_| false), None);
+        assert_eq!(
+            initials.said_in_window(&parts(&["U?", "S"]), |_| true),
+            None
+        );
+        assert_eq!(
+            initials.said_in_window(&parts(&["U", "S"]), |_| false),
+            None
+        );
+    }
+
+    #[rstest]
+    #[case::decimal("2.5", &["two", "five"], true)]
+    #[case::combined_stem("archive.tar.gz", &["archive.tar", "gz"], true)]
+    #[case::repeated_parts("15/15_15", &["fifteen", "15", "fifteen"], true)]
+    #[case::explicit_and_omitted("v10.5-beta", &["v10", "point", "five", "beta"], true)]
+    #[case::missing_digit("2.51", &["two", "five"], false)]
+    #[case::repeated_digit("2.5.5", &["two", "five"], false)]
+    #[case::missing_letter("home.rs", &["home", "r"], false)]
+    #[case::missing_stem("src/file.rs", &["file", "rs"], false)]
+    #[case::missing_unit("2.5%", &["two", "five"], false)]
+    #[case::other_symbol("a+b", &["a", "b"], false)]
+    #[case::leading_separator("/a/b", &["a", "b"], false)]
+    #[case::repeated_separator("a//b", &["a", "b"], false)]
+    #[case::inside_one_word("a-1", &["a1"], false)]
+    #[case::sentence_break("a-b", &["a?", "b"], false)]
+    #[case::extra_word("main.rs", &["main", "rs", "rs"], false)]
+    #[case::unknown_part("main.rs", &["main", "...", "rs"], false)]
+    fn only_internal_separators_can_be_omitted_between_whole_parts(
+        #[case] written: &str,
+        #[case] words: &[&str],
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            SpokenParts::of(written).said_without_separators(&parts(words)),
+            expected
+        );
+    }
+
+    #[rstest]
+    #[case::missing_decimal_point("2.5%", &["two", "five", "percent"], 3)]
+    #[case::missing_whole("($10.50),", &["point", "50", "now"], 2)]
+    #[case::literal_prefix("$user_id", &["dollar", "user", "id"], 3)]
+    #[case::repeated_symbols("C++17", &["C", "plus", "plus", "plus"], 3)]
+    #[case::wrong_symbol("#15", &["dollar", "15"], 0)]
+    #[case::whole_number("v49", &["v", "49"], 2)]
+    #[case::spoken_number("v15", &["v", "fifteen"], 2)]
+    #[case::missing_separator("12-step", &["twelve", "step"], 2)]
+    #[case::decimal("10.5", &["ten", "point", "five"], 3)]
+    #[case::repeated_numbers("15.15", &["15", "fifteen", "15"], 2)]
+    #[case::partial_digits("209", &["two", "nine"], 2)]
+    #[case::digit_groups("1234", &["12", "34"], 2)]
+    #[case::reused_digit("15", &["one", "fifteen"], 1)]
+    #[case::reused_whole("v15", &["v", "15", "five"], 2)]
+    #[case::interrupted_number("v105", &["v", "15"], 1)]
+    #[case::across_parts("v1.5", &["v", "fifteen"], 1)]
+    #[case::ordinary_word("file-name", &["file", "me"], 1)]
+    fn fragments_consume_each_part_once_in_order(
+        #[case] written: &str,
+        #[case] words: &[&str],
+        #[case] matched: usize,
+    ) {
+        assert_eq!(
+            SpokenParts::of(written).fragments(words.iter().copied()),
+            matched
+        );
     }
 
     #[test]
@@ -394,7 +611,8 @@ mod tests {
     #[rstest]
     #[case::digit_and_word("1", "one", true)]
     #[case::decimal_point_name("1.5", "1point5", true)]
-    #[case::empty_left("C++17", "C++17", false)]
+    #[case::named_symbols("C++17", "C++17", true)]
+    #[case::empty_left("C@17", "C@17", false)]
     #[case::empty_right("hello", "...", false)]
     #[case::different_words("hello", "world", false)]
     fn said_by_checks_single_word_parts(

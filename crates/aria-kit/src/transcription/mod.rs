@@ -909,6 +909,12 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
 }
 
 impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
+    pub fn continue_after_conflicts(&mut self) {
+        if let Strategy::Agreement(state) = &mut self.strategy {
+            state.continue_after_conflicts();
+        }
+    }
+
     #[cfg(all(feature = "silero", not(target_family = "wasm")))]
     pub fn set_speech_map(&mut self, speech: std::sync::Arc<crate::voice_activity::SpeechMap>) {
         if let Strategy::Agreement(state) = &mut self.strategy {
@@ -1790,17 +1796,36 @@ pub enum TranscriptionError {
     #[error("transcript segment has invalid text or audio bounds")]
     InvalidSegment,
 
-    #[error("transcript processing failed")]
+    #[error("{}", processing_message(.0))]
     Processing(#[source] layer::Error),
 }
 
+const UNRESOLVED: &str = "the transcription contains unresolved speech";
+
+fn processing_message(error: &layer::Error) -> &'static str {
+    if Incomplete::from_processing(error).is_some() {
+        UNRESOLVED
+    } else {
+        "transcript processing failed"
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
-#[error("the transcription contains unresolved speech")]
+#[error("{UNRESOLVED}")]
 pub struct Incomplete {
     review: Option<TranscriptSegment>,
+    deferred_to_end: bool,
 }
 
 impl Incomplete {
+    // A new TranscriptionError variant would break callers that match every variant.
+    fn from_processing(error: &layer::Error) -> Option<&Self> {
+        match error {
+            layer::Error::Failed(cause) => cause.downcast_ref(),
+            layer::Error::TooLarge => None,
+        }
+    }
+
     pub fn review(&self) -> Option<&TranscriptSegment> {
         self.review.as_ref()
     }
@@ -1808,12 +1833,26 @@ impl Incomplete {
 
 impl TranscriptionError {
     pub fn incomplete(review: Option<TranscriptSegment>) -> Self {
-        Self::Processing(layer::Error::Failed(Box::new(Incomplete { review })))
+        Self::Processing(layer::Error::Failed(Box::new(Incomplete {
+            review,
+            deferred_to_end: false,
+        })))
+    }
+
+    fn incomplete_at_end(review: Option<TranscriptSegment>) -> Self {
+        Self::Processing(layer::Error::Failed(Box::new(Incomplete {
+            review,
+            deferred_to_end: true,
+        })))
+    }
+
+    pub fn was_deferred_to_end(&self) -> bool {
+        self.unresolved().is_some_and(|gap| gap.deferred_to_end)
     }
 
     pub fn unresolved(&self) -> Option<&Incomplete> {
         match self {
-            Self::Processing(layer::Error::Failed(error)) => error.downcast_ref(),
+            Self::Processing(error) => Incomplete::from_processing(error),
             _ => None,
         }
     }

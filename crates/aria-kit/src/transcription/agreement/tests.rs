@@ -503,6 +503,7 @@ fn drive_whole(samples: usize, max_buffer_ms: usize, answers: &[&str]) -> Run {
 }
 
 mod agreement;
+mod opening_words;
 
 mod state;
 
