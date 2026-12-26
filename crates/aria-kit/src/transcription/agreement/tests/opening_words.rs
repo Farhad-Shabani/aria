@@ -296,52 +296,29 @@ fn dropping_a_delivered_word_does_not_consume_the_next_ones_audio() {
 }
 
 #[test]
-fn a_late_word_between_finalized_words_prevents_silent_completion() {
-    let before = [("pay", 0, 200), ("the", 400, 600), ("bill", 600, 800)];
-    let later = [before[0], ("not", 200, 400), before[1], before[2]];
-    let mut agreement = Agreement::default();
-    agreement.agree(words(&before[..2]), None);
-    agreement.agree(words(&before), None);
-    assert!(agreement.agree(words(&later), None).0.is_none());
-    assert!(agreement.take_tail(None).is_none());
+fn a_late_word_inserted_inside_delivered_audio_still_delivers_new_speech() {
+    let before = [
+        ("Explained", 320, 800),
+        ("between", 1360, 1680),
+        ("four", 1840, 2000),
+        ("hundred", 2000, 2240),
+        ("one", 2320, 2480),
+        ("HTTP", 3760, 4480),
+        ("status", 4480, 4800),
+    ];
+    let later = [
+        ("Explain", 160, 600),
+        ("between", 1320, 1720),
+        ("a", 1720, 1800),
+        ("401", 1960, 2600),
+        ("HTTP", 3800, 4520),
+        ("status", 4680, 5240),
+        ("code.", 5240, 5720),
+    ];
     assert_eq!(
-        agreement.conflict().unwrap().review.as_str(),
-        "not the bill"
+        transcript(&[&before[..5], &before[..5], &before, &later]),
+        "Explained between four hundred one HTTP status code."
     );
-    agreement.agree(words(&before), None);
-    agreement.check_resolved().unwrap();
-    assert_eq!(agreement.take_tail(None).unwrap().as_str(), "bill");
-}
-
-#[test]
-fn a_word_can_have_new_audio_even_when_it_overlaps_the_following_word() {
-    let before = [("ask", 0, 200), ("to", 400, 600)];
-    let after = [before[0], ("call", 300, 550), ("to", 550, 700)];
-    let mut agreement = Agreement::default();
-    agreement.agree(words(&before), None);
-    agreement.agree(words(&before), None);
-    agreement.agree(words(&after), None);
-    assert!(agreement.check_resolved().is_err());
-}
-
-#[test]
-fn a_late_lead_in_needs_agreement_on_the_same_earlier_audio() {
-    let first = ("my", 500, 750);
-    let next = ("team", 750, 1000);
-    let later = [("call", 100, 300), first, next];
-    for (word, disputed) in [
-        (("call", 150, 350), true),
-        (("call", 300, 500), false),
-        (("ask", 150, 350), false),
-    ] {
-        let mut agreement = Agreement::default();
-        agreement.agree(words(&[first]), None);
-        agreement.agree(words(&[first, next]), None);
-        agreement.agree(words(&later), None);
-        assert!(agreement.check_resolved().is_ok());
-        agreement.agree(words(&[word, first, next, ("today", 1000, 1250)]), None);
-        assert_eq!(agreement.check_resolved().is_err(), disputed);
-    }
 }
 
 #[test]

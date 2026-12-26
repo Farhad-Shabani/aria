@@ -2419,7 +2419,7 @@ fn a_second_contradiction_retracts_support_even_when_the_old_dispute_is_missing(
 fn later_disputes_cannot_erase_or_settle_earlier_ones() {
     let mut agreement = disputed_date();
     let later = spoken_at(&[("evening", 0.6, 0.8)]);
-    agreement.dispute(Dispute::Waiting(9_600..12_800), 2, &later);
+    agreement.dispute(9_600..12_800, 2, &later);
     assert_eq!(agreement.preview(), "book");
     let correction = spoken_from(0., &["please", "book", "Thursday"]);
     let _ = confirmed(&mut agreement, spoken_at(&correction));

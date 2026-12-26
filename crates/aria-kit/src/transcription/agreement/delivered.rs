@@ -22,15 +22,7 @@ pub(super) struct Expected<'a> {
 }
 
 impl Expected<'_> {
-    pub(super) fn retiming(
-        &self,
-        opening: &Opening,
-        previous: &[Word],
-        current: &[Word],
-    ) -> Retiming {
-        let inserted = opening
-            .inserted
-            .or_else(|| self.confirmed_lead_in(opening, previous, current));
+    pub(super) fn retiming(&self, opening: &Opening) -> Retiming {
         Retiming {
             pairs: opening
                 .pairs
@@ -38,63 +30,15 @@ impl Expected<'_> {
                 .map(|&(was, said)| (self.offset + was, said))
                 .collect(),
             last_end: opening.last_matched_end,
-            evidence: match inserted {
-                Some(at) => Evidence::Inserted(at),
-                None if opening.revised == 0 => Evidence::Confirmed,
-                None => Evidence::Revised,
-            },
+            confirmed: opening.revised == 0,
         }
     }
-
-    // At the opening there is no left anchor to prove a gap. Require both
-    // readings to put the extra word on the same audio before the first match.
-    fn confirmed_lead_in(
-        &self,
-        opening: &Opening,
-        previous: &[Word],
-        current: &[Word],
-    ) -> Option<usize> {
-        let &(0, at) = opening.pairs.first()? else {
-            return None;
-        };
-        if at == 0 || self.offset != 0 || self.clipped {
-            return None;
-        }
-        let anchor = &self.words[0];
-        let matched = &current[at];
-        if !anchor.says_same(matched) || !anchor.shares_audio(matched) {
-            return None;
-        }
-        let before = anchor.source()?.start;
-        let now = matched.source()?.start;
-        previous.iter().zip(&current[..at]).position(|(old, new)| {
-            old.inferred_from.is_none()
-                && new.inferred_from.is_none()
-                && old
-                    .span
-                    .as_ref()
-                    .is_some_and(|span| !span.is_empty() && span.end <= before)
-                && new
-                    .span
-                    .as_ref()
-                    .is_some_and(|span| !span.is_empty() && span.end <= now)
-                && old.shares_audio(new)
-                && old.says_same(new)
-        })
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Evidence {
-    Confirmed,
-    Revised,
-    Inserted(usize),
 }
 
 pub(super) struct Retiming {
     pairs: Vec<(usize, usize)>,
     last_end: Option<u64>,
-    pub(super) evidence: Evidence,
+    pub(super) confirmed: bool,
 }
 
 impl Delivered {

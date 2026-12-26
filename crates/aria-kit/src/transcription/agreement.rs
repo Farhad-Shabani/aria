@@ -24,7 +24,7 @@ mod skipped;
 mod tests;
 mod window;
 
-use delivered::{Delivered, Evidence, Retiming};
+use delivered::{Delivered, Retiming};
 use loudness::{FrameGrid, Loudness, Pause};
 use opening::Opening;
 pub use window::WindowOpening;
@@ -1438,33 +1438,13 @@ enum WaitingWords {
 struct Conflict {
     supported: usize,
     start: u64,
-    disputed: Vec<Dispute>,
+    disputed: Vec<std::ops::Range<u64>>,
     review: TranscriptSegment,
 }
 
-#[derive(PartialEq)]
-enum Dispute {
-    Delivered(std::ops::Range<u64>),
-    Waiting(std::ops::Range<u64>),
-}
-
 impl Conflict {
-    fn addressed_by(&self, confirmed: &[Word], said: &[Word]) -> bool {
+    fn addressed_by(&self, said: &[Word]) -> bool {
         self.disputed.iter().all(|dispute| {
-            let dispute = match dispute {
-                Dispute::Delivered(span) => {
-                    let middle = u64::midpoint(span.start, span.end);
-                    return confirmed
-                        .first()
-                        .and_then(|word| word.span.as_ref())
-                        .is_some_and(|first| first.end <= middle)
-                        && confirmed
-                            .last()
-                            .and_then(|word| word.span.as_ref())
-                            .is_some_and(|last| last.start > middle);
-                }
-                Dispute::Waiting(span) => span,
-            };
             // Only words rooted in this interval can bridge a gap between syllables.
             let middle = u64::midpoint(dispute.start, dispute.end);
             let mut before = false;
@@ -1717,7 +1697,7 @@ impl Agreement {
             .count();
         (opening.revised <= TOLERATED_LOSS || 2 * kept >= CARRIED_WORDS).then(|| Again {
             words: opening.words,
-            retiming: expected.retiming(&opening, &self.candidate.words()[..self.words_out], words),
+            retiming: expected.retiming(&opening),
         })
     }
 
@@ -1788,14 +1768,12 @@ impl Agreement {
         if let Some(end) = self.delivered.through().filter(|end| *end < disputed.end) {
             disputed.start = disputed.start.max(end);
         }
-        self.dispute(Dispute::Waiting(disputed), 0, remainder);
+        self.dispute(disputed, 0, remainder);
         false
     }
 
-    fn dispute(&mut self, dispute: Dispute, supported: usize, remainder: &[Word]) {
-        let start = match &dispute {
-            Dispute::Delivered(span) | Dispute::Waiting(span) => span.start,
-        };
+    fn dispute(&mut self, dispute: std::ops::Range<u64>, supported: usize, remainder: &[Word]) {
+        let start = dispute.start;
         let review = || segment_of(remainder).expect("a disputed reading has text");
         if let WaitingWords::Conflict(conflict) = &mut self.waiting_words {
             let waiting = &self.candidate.words[self.words_out..];
@@ -1862,31 +1840,18 @@ impl Agreement {
         let Some(placement) = self.placement(current.words()) else {
             return (None, Standing::Ignored);
         };
-        let (first_new, evidence) = match &placement {
+        let (first_new, prefix_confirmed) = match &placement {
             Placement::ByText {
                 first_new,
                 retiming,
             } => {
                 self.split_compound(&mut current, *first_new);
-                let evidence = retiming.as_ref().map_or(Evidence::Revised, |r| r.evidence);
-                (*first_new, evidence)
+                (*first_new, retiming.as_ref().is_some_and(|r| r.confirmed))
             }
-            Placement::ByTiming(first_new) => (*first_new, Evidence::Revised),
+            Placement::ByTiming(first_new) => (*first_new, false),
         };
         let words = current.words();
         let said = &words[first_new..];
-        let confirmed = match evidence {
-            Evidence::Inserted(at) => {
-                let span = words[at]
-                    .span
-                    .clone()
-                    .expect("an insertion has its own audio");
-                self.dispute(Dispute::Delivered(span), 0, &words[at..]);
-                return (None, Standing::Ignored);
-            }
-            Evidence::Confirmed => &words[..first_new],
-            Evidence::Revised => &[],
-        };
         let shared = lcp(self.waiting(), said);
         *said_again = shared;
         let opening = (shared < self.waiting().len()).then(|| {
@@ -1906,19 +1871,19 @@ impl Agreement {
                 .span
                 .clone()
                 .expect("fragments share their spelling's audio");
-            self.dispute(Dispute::Waiting(span), shared.min(row), &said[at..]);
+            self.dispute(span, shared.min(row), &said[at..]);
             return (None, Standing::Ignored);
         }
         let unresolved = self
             .conflict()
-            .is_some_and(|conflict| !conflict.addressed_by(confirmed, said));
+            .is_some_and(|conflict| !conflict.addressed_by(said));
         let repeated = self.confirms_dropped(said, shared);
         if unresolved
             || (repeated.is_none()
                 && self.dropped_window(words, first_new, decode_window, opening.as_ref()))
         {
             // An omission elsewhere cannot undo a correction on this word's audio.
-            if (first_new == 0 || matches!(evidence, Evidence::Confirmed))
+            if (first_new == 0 || prefix_confirmed)
                 && let Some((old, new)) = self.waiting().get(shared).zip(said.get(shared))
                 && old.covers(new)
                 && new.covers(old)
@@ -1932,7 +1897,7 @@ impl Agreement {
                     .span
                     .clone()
                     .expect("the replacement covers the old audio");
-                self.dispute(Dispute::Waiting(span), shared, &said[shared..]);
+                self.dispute(span, shared, &said[shared..]);
             }
             self.dropped = (!unresolved).then(|| said.to_vec());
             return (None, Standing::Ignored);

@@ -15,7 +15,6 @@ pub(super) struct Opening {
     pub(super) pairs: Vec<(usize, usize)>,
     pub(super) aligned_through: usize,
     pub(super) last_matched_end: Option<u64>,
-    pub(super) inserted: Option<usize>,
     /// `unlike_next[at]`: how many words differ between `next` and the
     /// opening of the decode from word `at`. Decode words past it are free.
     pub(super) unlike_next: Vec<usize>,
@@ -287,22 +286,6 @@ impl Opening {
 }
 
 impl LineUp<'_> {
-    fn inserted_between(&self, row: usize, from: usize, to: usize) -> Option<usize> {
-        let before = self.expected[row - 1].source()?;
-        let after = self.expected[row].source()?;
-        let left = self.decode[from - 1].source()?;
-        let right = self.decode[to].source()?;
-        let gap = before.end.max(left.end)..after.start.min(right.start);
-        (from..to).find(|&at| {
-            let word = &self.decode[at];
-            word.inferred_from.is_none()
-                && word
-                    .span
-                    .as_ref()
-                    .is_some_and(|span| gap.start.max(span.start) < gap.end.min(span.end))
-        })
-    }
-
     // Consume the anchor and the revision together. Both edges of the
     // unchanged word must support the shift, not just their shared boundary.
     fn shifted_pair(&self, row: usize, at: usize) -> bool {
@@ -515,12 +498,10 @@ impl Opening {
         let mut aligned_through = 0;
         let mut first_said = None;
         let mut last_matched_end = None;
-        let mut inserted = None;
-        let mut next_match = None;
         let (mut row, mut column) = (rows, words);
         let mut missing = 0;
         while row > 0 {
-            let (end, through) = (row, column);
+            let end = row;
             let matched;
             let here = cost[row][column];
             let at_end = row == rows;
@@ -558,18 +539,9 @@ impl Opening {
                 column -= 1;
                 continue;
             }
-            if matched {
-                if aligned_through == 0 {
-                    aligned_through = end;
-                }
-                if let Some(next) = next_match
-                    && through < next
-                    && let Some(at) = line.inserted_between(end, through, next)
-                {
-                    inserted = Some(at);
-                }
+            if matched && aligned_through == 0 {
+                aligned_through = end;
             }
-            next_match = matched.then_some(column);
         }
         pairs.reverse();
         Self {
@@ -580,7 +552,6 @@ impl Opening {
             pairs,
             aligned_through,
             last_matched_end,
-            inserted,
             unlike_next: after,
         }
     }
