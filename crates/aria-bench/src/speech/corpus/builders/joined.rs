@@ -78,6 +78,39 @@ pub(super) fn build(
     staging.finish(&lines, cancel)
 }
 
+pub(super) fn write_chapter(
+    speakers: &[Speaker],
+    id: &str,
+    spacing: Spacing,
+    wav: &Path,
+    mut decode: impl FnMut(&str, &Path) -> Result<(), BuildError>,
+    cancel: &CancelToken,
+) -> Result<(), BuildError> {
+    let parent = wav.parent().unwrap_or_else(|| Path::new("."));
+    let scratch = tempfile::tempdir_in(parent).map_err(io_error(parent))?;
+    let mut read = |utterance: &str| -> Result<Vec<f32>, BuildError> {
+        check_cancel(cancel)?;
+        let temp = scratch.path().join(format!("{utterance}.wav"));
+        decode(utterance, &temp)?;
+        Ok(read_wav(&temp)?.into_canonical()?.into_samples())
+    };
+    let chapter = speakers
+        .iter()
+        .flat_map(|speaker| {
+            speaker
+                .chapters
+                .iter()
+                .map(move |chapter| (format!("{}-{}", speaker.id, chapter.id), chapter))
+        })
+        .find(|(chapter_id, _)| chapter_id == id)
+        .map(|(_, chapter)| chapter)
+        .ok_or_else(|| BuildError::Unpinned { id: id.to_owned() })?;
+    let joined = join(&chapter.utterances, spacing.gap(), &mut read)?
+        .ok_or_else(|| BuildError::Unpinned { id: id.to_owned() })?;
+    write_wav(wav, &Clip::canonical(joined.samples))?;
+    Ok(())
+}
+
 struct Joined {
     samples: Vec<f32>,
     spoken: String,

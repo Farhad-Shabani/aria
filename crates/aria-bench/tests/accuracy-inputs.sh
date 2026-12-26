@@ -43,6 +43,7 @@ done
 test "$(fingerprint)" = "$previous"
 
 for path in Cargo.lock crates/aria-platform/src/delivery/mod.rs crates/aria-bench/corpus/dictation/project.wav \
+    crates/aria-bench/corpus/librispeech-long.tsv crates/aria-bench/corpus/librispeech-pause.tsv \
     crates/aria-bench/src/speech/score.rs crates/aria-bench-driver/src/job.rs \
     crates/aria-stt/src/parakeet/mod.rs crates/aria-indexer/src/dictionary.rs \
     crates/aria-kit/src/transcription/layer/vocabulary/english.fst \

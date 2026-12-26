@@ -20,10 +20,11 @@ Only prose requires an exact match (`Read and/or write.`). The driver applies No
 
 For saved runs, use the folder from the `accuracy-check` artifact.
 CI measures it on Linux x64, so on another platform compare with the base commit instead.
-If the artifact lacks `short/`, compare with the base commit instead.
+If the artifact lacks `short/`, complete `dictation/` files, or `long/` (for `both` or `long`), compare with the base commit instead.
 
 Open `candidate/` in the printed run folder for LibriSpeech scores.
 The `short/` subfolder holds scores for phrases with and without a noisy lead-in.
+The `long/` subfolder holds scores for long and pause recordings.
 Find written scores in `dictation/` and `prose/`.
 Find baseline scores in `base/`. For a Git commit, `measured/` holds the base run.
 
@@ -36,7 +37,8 @@ On `main`, CI also checks the full list.
 |---|---|---|
 | LibriSpeech sample and full list | `model`, `pipeline` | The upper bound of the paired 95% confidence interval for the word error rate (WER) increase exceeds 0.5 percentage points. |
 | [Short phrases](corpus/librispeech-short.tsv) with and without a noisy lead-in | `pipeline` | CI applies the LibriSpeech WER limit separately to each set. |
-| [Dictation](corpus/dictation/dictation.tsv) | `pipeline`, `vocabulary`, `cleaned` | More word, sentence ending or capitalization errors, or fewer exact name matches. |
+| [Dictation](corpus/dictation/dictation.tsv) | `pipeline`, `vocabulary`, `cleaned` (`streaming` and `complete`) | More word, sentence ending or capitalization errors, or fewer exact name matches. |
+| [Long](corpus/librispeech-long.tsv) and [pause](corpus/librispeech-pause.tsv) | `pipeline` | CI applies the LibriSpeech WER limit separately to each set on `main`. |
 | [Prose](corpus/dictation/prose.tsv) | `pipeline` | The Notes transcript differs from the expected text. |
 
 Inconclusive comparisons fail. One extra word error can make the small sample inconclusive.
@@ -52,6 +54,7 @@ CI measures the recordings in groups.
 | `sample` | LibriSpeech sample, short phrases, dictation and prose | Pull requests and `main` |
 | `lead3s` | Short phrases with a noisy lead-in | Pull requests and `main` |
 | `librispeech` | LibriSpeech full list | `main` |
+| `long` | Long and pause recordings | `main` |
 
 A pull request measures its groups one after another on one runner.
 On `main`, each group runs on its own runner, in parallel with the others.

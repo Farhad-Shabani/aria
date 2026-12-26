@@ -6,7 +6,7 @@ if [[ "${1:-}" == --image ]]; then
     exit
 fi
 
-lists=(crates/aria-bench/corpus/librispeech-{small.txt,short.tsv,test-clean.tsv})
+lists=(crates/aria-bench/corpus/librispeech-{small.txt,short.tsv,test-clean.tsv,long.tsv,pause.tsv})
 if [[ "${1:-}" == --lists ]]; then
     shasum -a 256 "${lists[@]}" | shasum -a 256 | cut -d ' ' -f 1
     exit

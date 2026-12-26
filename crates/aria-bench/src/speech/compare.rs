@@ -359,7 +359,7 @@ pub fn render_markdown(results: &[Results]) -> Result<String, CompareError> {
         if header.driver_sha256 != first.driver_sha256 || header.job.backend != first.job.backend {
             return Err(CompareError::Incomparable(vec!["drivers or backends"]));
         }
-        let key = (&header.corpus, header.job.depth);
+        let key = (&header.corpus, header.job.depth, header.job.delivery);
         if jobs.insert(key, result).is_some() {
             return Err(CompareError::Repeated {
                 column: header.job.backend.clone(),
@@ -372,7 +372,7 @@ pub fn render_markdown(results: &[Results]) -> Result<String, CompareError> {
     let mut written = Vec::new();
     let mut timings = Vec::new();
     let seconds = |ms: u64| format!("{:.1} s", ms as f64 / 1000.0);
-    for ((corpus, depth), result) in jobs {
+    for ((corpus, depth, delivery), result) in jobs {
         let header = result.header();
         let score = cell(result, None, None);
         let depth = match depth {
@@ -382,7 +382,10 @@ pub fn render_markdown(results: &[Results]) -> Result<String, CompareError> {
             DepthKind::Vocabulary => "With vocabulary",
             DepthKind::Cleaned => "After cleanup",
         };
-        let label = format!("`{corpus}` | {depth}");
+        let label = match delivery {
+            Some(Delivery::Complete) => format!("`{corpus}` | {depth} (complete)"),
+            Some(Delivery::Streaming) | None => format!("`{corpus}` | {depth}"),
+        };
         let wer = percent(score.spoken_wer);
         if let Some(rates) = score.written {
             let names = score.names.map_or_else(
@@ -864,6 +867,21 @@ mod tests {
         assert!(report.contains("0/1 | 1/4 (25.0%) | 1/2 (50.0%) | 1/4 (25.0%)"));
         assert!(report.contains("20.0 s | 1.0 s | 2.0 s"));
         assert!(report.contains("10.00%"));
+    }
+
+    #[test]
+    fn markdown_keeps_streaming_and_complete_deliveries_distinct() {
+        let streaming = edited(fixture("HEAD", "parakeet", &[("a", 1)]), |header, _| {
+            header.job.depth = DepthKind::Pipeline;
+            header.job.delivery = Some(Delivery::Streaming);
+        });
+        let complete = edited(streaming.clone(), |header, _| {
+            header.job.delivery = Some(Delivery::Complete);
+        });
+
+        let report = render_markdown(&[streaming, complete]).unwrap();
+        assert!(report.contains("| `librispeech` | Pipeline |"));
+        assert!(report.contains("| `librispeech` | Pipeline (complete) |"));
     }
 
     #[test]

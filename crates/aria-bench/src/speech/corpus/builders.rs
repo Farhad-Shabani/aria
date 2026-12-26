@@ -138,10 +138,16 @@ pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus,
             let decode = test_clean::decoder(archive, cancel);
             build_short(SHORT, &speakers, folder, decode, cancel)
         }
+        Kind::Long { archive } if folder.try_exists().map_err(io_error(folder))? => {
+            reuse_joined(LONG, Spacing::Normal, archive, folder, cancel)
+        }
         Kind::Long { archive } => {
             let speakers = test_clean(archive, cancel)?;
             let decode = test_clean::decoder(archive, cancel);
             joined::build(LONG, &speakers, Spacing::Normal, folder, decode, cancel)
+        }
+        Kind::Pause { archive } if folder.try_exists().map_err(io_error(folder))? => {
+            reuse_joined(PAUSE, Spacing::Long, archive, folder, cancel)
         }
         Kind::Pause { archive } => {
             let speakers = test_clean(archive, cancel)?;
@@ -149,6 +155,32 @@ pub fn build(kind: &Kind, folder: &Path, cancel: &CancelToken) -> Result<Corpus,
             joined::build(PAUSE, &speakers, Spacing::Long, folder, decode, cancel)
         }
     }
+}
+
+fn reuse_joined(
+    list: &str,
+    spacing: Spacing,
+    archive: &Path,
+    folder: &Path,
+    cancel: &CancelToken,
+) -> Result<Corpus, BuildError> {
+    let rows = pins::parse(list)?;
+    let mut speakers = None;
+    let mut decode = test_clean::decoder(archive, cancel);
+    build_listed(
+        Vec::new(),
+        &rows,
+        folder,
+        || Ok(()),
+        |id, wav| {
+            let loaded = match &speakers {
+                Some(loaded) => loaded,
+                None => speakers.insert(test_clean(archive, cancel)?),
+            };
+            joined::write_chapter(loaded, id, spacing, wav, &mut decode, cancel)
+        },
+        cancel,
+    )
 }
 
 fn destination(path: &Path) -> Result<PathBuf, BuildError> {
@@ -1236,5 +1268,37 @@ mod tests {
             "{built:?}"
         );
         assert_eq!(fs::read_dir(&corpora).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn long_and_pause_reuse_restored_wav_folders_without_the_archive() {
+        for (spacing, name) in [(Spacing::Normal, "long"), (Spacing::Long, "pause")] {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path().join(name);
+            let audio = folder.join(AUDIO);
+            fs::create_dir_all(&audio).unwrap();
+            let clip = Clip::canonical(speech(1));
+            let mut rows = String::new();
+            for id in ["1-10", "2-20"] {
+                let wav = audio.join(format!("{id}.wav"));
+                write_wav(&wav, &clip).unwrap();
+                let hash = sha256(&fs::read(&wav).unwrap());
+                rows.push_str(&format!("{id}\t{hash}\tSPOKEN TEXT\n"));
+            }
+            let absent_archive = root.path().join("no-archive");
+
+            let corpus = reuse_joined(&rows, spacing, &absent_archive, &folder, &never()).unwrap();
+            assert_eq!(corpus.entries().len(), 2);
+            assert!(folder.join(MANIFEST).is_file());
+
+            // A second run with manifest.tsv already in place also reuses it.
+            let again = reuse_joined(&rows, spacing, &absent_archive, &folder, &never()).unwrap();
+            assert_eq!(again.entries().len(), 2);
+
+            // A foreign file in the restored folder is refused.
+            fs::write(folder.join("foreign.txt"), "stray").unwrap();
+            let refused = reuse_joined(&rows, spacing, &absent_archive, &folder, &never());
+            assert!(matches!(refused, Err(BuildError::Exists { .. })));
+        }
     }
 }

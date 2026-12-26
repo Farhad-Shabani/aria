@@ -8,7 +8,7 @@ cp justfile Cargo.toml "$fixture/"
 cp crates/aria-bench/scripts/{accuracy,accuracy-inputs,build-driver}.sh "$fixture/crates/aria-bench/scripts/"
 cd "$fixture"
 mkdir -p crates/aria-bench/corpus
-touch crates/aria-bench/corpus/librispeech-{small.txt,short.tsv,test-clean.tsv}
+touch crates/aria-bench/corpus/librispeech-{small.txt,short.tsv,test-clean.tsv,long.tsv,pause.tsv}
 export TMPDIR="$fixture"
 export PATH="$fixture/bin:$PATH"
 mkdir -p build/accuracy target/release bin
@@ -19,7 +19,9 @@ for name in librispeech librispeech-small; do
 done
 mkdir build/accuracy/dictation
 for depth in pipeline vocabulary cleaned; do
-    echo original > "build/accuracy/dictation/$depth-dictation.jsonl"
+    for delivery in streaming complete; do
+        echo original > "build/accuracy/dictation/$depth-dictation-$delivery.jsonl"
+    done
 done
 if [ ! -d build/Accuracy ]; then
     ln -s accuracy build/Accuracy
@@ -82,11 +84,13 @@ case "$2" in
     model) echo "$PWD/model" ;;
     run)
         shift 2
+        deliveries=streaming
         while [ "$#" -gt 0 ]; do
             case "$1" in
                 --driver) driver=$2 ;;
                 --progress-label) label=$2 ;;
                 --depth) depths=$2 ;;
+                --delivery) deliveries=$2 ;;
                 --application) application=$2 ;;
                 --corpus) corpora=$2 ;;
                 --out) out=$2 ;;
@@ -97,6 +101,13 @@ case "$2" in
             phrases=$(cat "$TMPDIR/phrases")
             [[ $depths == pipeline ]] || exit 1
             [[ $corpora == "$phrases" || $corpora == "${phrases%,*}" || $corpora == "${phrases#*,}" ]] || exit 1
+        fi
+        if [[ $out == */long ]]; then
+            [[ $depths == pipeline ]] || exit 1
+            [[ $corpora == "$TMPDIR/build/corpora/long,$TMPDIR/build/corpora/pause" ]] || exit 1
+        fi
+        if [[ $out == */dictation ]]; then
+            [[ $depths == pipeline,vocabulary,cleaned && $deliveries == streaming,complete ]] || exit 1
         fi
         if [[ $corpora == */prose ]]; then
             [[ $application == com.apple.Notes && $depths == pipeline ]] || exit 1
@@ -117,9 +128,16 @@ case "$2" in
         mkdir "$out"
         IFS=, read -ra folders <<< "$corpora"
         IFS=, read -ra depth_list <<< "$depths"
+        IFS=, read -ra delivery_list <<< "$deliveries"
         for corpus in "${folders[@]}"; do
             for depth in "${depth_list[@]}"; do
-                echo "$driver" > "$out/$depth-${corpus##*/}.jsonl"
+                if [[ $out == */dictation ]]; then
+                    for delivery in "${delivery_list[@]}"; do
+                        echo "$driver" > "$out/$depth-${corpus##*/}-$delivery.jsonl"
+                    done
+                else
+                    echo "$driver" > "$out/$depth-${corpus##*/}.jsonl"
+                fi
             done
         done
         if [[ "$driver" == "${FAIL_DRIVER:-}" && "$depths" == model,pipeline ]]; then exit 1; fi
@@ -208,11 +226,21 @@ for name in short lead3s; do
 done
 grep -q 'Measured only' sample/verdicts.txt
 grep -q 'exact written matches 1/1' sample/verdicts.txt
+if EXPECTED=original DECISION=inconclusive bash "$script" build/Accuracy revision both --report "$fixture/missing-long" > failure.log 2>&1; then
+    echo "accepted a saved both run without long results" >&2
+    exit 1
+fi
+grep -qF 'expected long and pause results' failure.log
+
+mkdir build/accuracy/long
+for name in long pause; do
+    echo original > "build/accuracy/long/pipeline-$name.jsonl"
+done
 if EXPECTED=original DECISION=inconclusive bash "$script" build/Accuracy revision both --report "$fixture/main"; then
     echo "accepted an inconclusive comparison" >&2
     exit 1
 fi
-for result in build/accuracy/*.jsonl build/accuracy/short/*.jsonl build/accuracy/dictation/*.jsonl; do
+for result in build/accuracy/*.jsonl build/accuracy/short/*.jsonl build/accuracy/long/*.jsonl build/accuracy/dictation/*.jsonl; do
     grep -qFx "${result##*/} inconclusive" main/verdicts.txt
 done
 
@@ -237,7 +265,7 @@ measure_groups() {
 export ImageOS=ubuntu26 ImageVersion=prepare
 EXPECTED=measured bash "$script" "" revision both --report "$fixture/serial"
 bash "$script" "" revision both --prepare "$fixture/split"
-[[ $(cat split/groups) == "librispeech sample lead3s" ]] || exit 1
+[[ $(cat split/groups) == "librispeech sample lead3s long" ]] || exit 1
 measure_groups "$fixture/split"
 EXPECTED=measured bash "$script" --check "$fixture/split"
 diff -r serial/candidate split/candidate
@@ -320,3 +348,16 @@ if EXPECTED=measured REGRESSION=pipeline-lead3s.jsonl bash "$script" "" revision
 fi
 grep -qFx 'pipeline-lead3s.jsonl regressed' regressed/verdicts.txt
 grep -qFx 'pipeline-short.jsonl accepted' regressed/verdicts.txt
+EXPECTED=measured bash "$script" "" revision long --report "$fixture/long-only"
+[[ -f long-only/candidate/long/pipeline-long.jsonl && -f long-only/candidate/long/pipeline-pause.jsonl ]] || exit 1
+[[ ! -d long-only/candidate/dictation && ! -d long-only/candidate/prose ]] || exit 1
+
+mkdir -p build/streaming-only/dictation
+cp build/accuracy/model-librispeech-small.jsonl build/accuracy/pipeline-librispeech-small.jsonl build/streaming-only/
+cp -R build/accuracy/short build/streaming-only/
+cp build/accuracy/dictation/*-streaming.jsonl build/streaming-only/dictation/
+if EXPECTED=original bash "$script" build/streaming-only revision small --report "$fixture/streaming-only" 2> errors; then
+    echo "accepted a saved baseline without complete dictation results" >&2
+    exit 1
+fi
+grep -q 'expected streaming and complete dictation results' errors
