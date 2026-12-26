@@ -298,7 +298,7 @@ fn claim_each<'a>(
         match step {
             Step::Forms => {
                 reading.vocabulary.claim_forms(text, reading.place, claimed);
-                // Later steps can join the mark into a claim without owning it.
+                // A later step can include the mark without making it part of the spelling.
                 result.end = claimed.spelling_end(text);
             }
             Step::Letters => letters::claim(text, reading.vocabulary, claimed),

@@ -320,7 +320,7 @@ impl History {
         if let Err(DictationError::Transcription(error)) = result
             && let Some(review) = error.unresolved().and_then(|failure| failure.review())
         {
-            // The disputed word can overlap the prefix, so it isn't a continuation.
+            // Keep disputed text separate because it can repeat words already saved.
             let separator = if entry.text.is_empty() { "" } else { "\n" };
             self.oversized |=
                 entry.text.len() + separator.len() + review.as_str().len() > MAX_ENTRY_BYTES;
