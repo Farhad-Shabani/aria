@@ -277,13 +277,11 @@ fn change(key: Key) -> Patch {
             patch
         }
         Key::SttRunsOn => set(key, "server"),
-        Key::DictationCleanupEnabled
-        | Key::DictationOwnVoiceOnly
-        | Key::HistoryKeepAudio
-        | Key::MemoryEnabled => set(key, true),
+        Key::DictationOwnVoiceOnly | Key::HistoryKeepAudio | Key::MemoryEnabled => set(key, true),
         Key::DictationReturnSends
         | Key::DictationHoldMicrophone
         | Key::PhoneSubmits
+        | Key::DictationCleanupEnabled
         | Key::DictationCleanupFillers
         | Key::DictationCleanupBacktrack
         | Key::DictationCleanupLlmEnabled => set(key, false),

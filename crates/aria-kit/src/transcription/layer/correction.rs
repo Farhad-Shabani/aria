@@ -6,8 +6,8 @@ use super::super::sentences::WordEnd;
 use super::super::{Attachment, Language, SentenceBoundary};
 use super::claim::{Claimed, Place};
 use super::{
-    Layer, RemoveRepeats, TranscriptionError, VocabularyMatcher, check_cancelled, check_size,
-    numbers,
+    Layer, RemoveHesitations, RemoveRepeats, TranscriptionError, VocabularyMatcher,
+    check_cancelled, check_size, numbers,
 };
 use super::{built_in_words, letters, symbols};
 
@@ -65,6 +65,7 @@ pub enum Writing {
 pub(super) struct CorrectionMode {
     pub(super) writing: Writing,
     pub(super) language: Language,
+    asked_to_drop_hesitations: bool,
     asked_to_drop_repeats: bool,
 }
 
@@ -72,8 +73,17 @@ impl CorrectionMode {
     pub(super) const ENGLISH_COMMANDS: Self = Self {
         writing: Writing::Commands,
         language: Language::ENGLISH,
+        asked_to_drop_hesitations: false,
         asked_to_drop_repeats: false,
     };
+
+    pub(super) fn drop_hesitations(&mut self) {
+        self.asked_to_drop_hesitations = true;
+    }
+
+    pub(super) fn drops_hesitations(&self) -> bool {
+        self.asked_to_drop_hesitations && RemoveHesitations.understands(&self.language)
+    }
 
     pub(super) fn drop_repeats(&mut self) {
         self.asked_to_drop_repeats = true;

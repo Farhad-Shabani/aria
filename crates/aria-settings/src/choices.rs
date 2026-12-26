@@ -138,7 +138,7 @@ impl Default for Settings {
             mute_sound: true,
             return_sends: true,
             own_voice_only: false,
-            cleanup_enabled: false,
+            cleanup_enabled: true,
             cleanup_fillers: true,
             cleanup_backtrack: true,
             cleanup_llm_enabled: true,

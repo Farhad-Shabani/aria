@@ -10,6 +10,7 @@ use super::super::spacing::{Attachment, Caret, Ending, Lead, Spacing};
 use super::super::{DroppedWords, Language, Sources, TranscriptSegment};
 use super::correction::{CorrectionMode, PhraseEdges, Preceding};
 use super::deferred::{DeferredWords, Undeferred};
+use super::disfluencies::StreamedHesitations;
 use super::{Corrected, VocabularyMatcher, Writing};
 #[cfg(feature = "latency-bench")]
 use crate::marks;
@@ -35,6 +36,7 @@ pub struct SegmentCorrector<'a> {
     vocabulary: Vocabulary<'a>,
     mode: CorrectionMode,
     mark_timing: MarkTiming,
+    hesitations: StreamedHesitations,
     words: DeferredWords,
     after_symbol: bool,
     sentences: SentenceEnds,
@@ -63,6 +65,7 @@ impl<'a> SegmentCorrector<'a> {
             vocabulary: Vocabulary::Borrowed(vocabulary),
             mode: CorrectionMode::ENGLISH_COMMANDS,
             mark_timing,
+            hesitations: StreamedHesitations::default(),
             words: DeferredWords::default(),
             after_symbol: false,
             sentences: SentenceEnds::default(),
@@ -80,6 +83,15 @@ impl<'a> SegmentCorrector<'a> {
     /// [`VocabularyMatcher::correct_spoken_in`] does. English by default.
     pub fn with_language(mut self, language: Language) -> Self {
         self.mode.language = language;
+        self
+    }
+
+    /// Drops English fillers, as
+    /// [`RemoveHesitations`](super::RemoveHesitations) does, also when a
+    /// segment follows an amount or dropped filler from the one before.
+    /// English only.
+    pub fn without_hesitations(mut self) -> Self {
+        self.mode.drop_hesitations();
         self
     }
 
@@ -113,8 +125,9 @@ impl<'a> SegmentCorrector<'a> {
         .map(|typed| typed.punctuated)
     }
 
-    /// Pass the cleaned text of `segment`. The original segment supplies the
-    /// word positions and preceding boundary.
+    /// Corrects `text` for `segment` (normally `segment.as_str()`, or
+    /// externally rewritten text). The segment supplies the word positions,
+    /// dropped-word marker, and preceding boundary.
     #[must_use = "the corrector counts the text as typed"]
     pub fn push_sourced(&mut self, segment: &TranscriptSegment, text: &str) -> Option<Sourced> {
         self.push_with(
@@ -129,7 +142,7 @@ impl<'a> SegmentCorrector<'a> {
         &mut self,
         segment: &str,
         heard_before: &HeardBoundary,
-        sources: Sources,
+        mut sources: Sources,
         dropped_words: DroppedWords,
     ) -> Option<Sourced> {
         #[cfg(feature = "latency-bench")]
@@ -145,6 +158,24 @@ impl<'a> SegmentCorrector<'a> {
             MarkTiming::Deferred => heard_before.after_word(&self.last_word),
             // Every mark stays as decoded, so no reading drops a held one.
             MarkTiming::AsDecoded => SentenceBoundary::Unknown,
+        };
+        let cleaned;
+        let segment = if self.mode.drops_hesitations() {
+            match self
+                .hesitations
+                .remove_from(segment, boundary_before, dropped_words)
+            {
+                Some(changed) => {
+                    if changed.dropped {
+                        sources.merge();
+                    }
+                    cleaned = changed.text;
+                    cleaned.as_str()
+                }
+                None => segment,
+            }
+        } else {
+            segment
         };
         if let Some(last) = segment.split_whitespace().next_back() {
             self.last_word.clear();
@@ -190,6 +221,7 @@ impl<'a> SegmentCorrector<'a> {
 
     #[must_use = "the corrector counts the text as typed"]
     pub fn release_paused_sourced(&mut self) -> Option<Sourced> {
+        self.hesitations.record_break();
         let deferred = self
             .words
             .release_paused(&self.mode, &self.vocabulary, &self.text)?;
@@ -1888,6 +1920,47 @@ pub(super) mod tests {
                 (held, per_word)
             );
         }
+    }
+
+    #[test]
+    fn streamed_hesitations_follow_mark_timing_language_pauses_and_dropped_words() {
+        let vocabulary = VocabularyMatcher::default();
+
+        let mut as_decoded = SegmentCorrector::keeping_marks(&vocabulary).without_hesitations();
+        let _ = as_decoded.push("room 5.", &HeardBoundary::Unknown);
+        let _ = as_decoded.push("mm is free", &HeardBoundary::GoesOn);
+        assert_eq!(as_decoded.finish().text, "room 5. is free");
+
+        let mut unknown_closed = SegmentCorrector::new(&vocabulary).without_hesitations();
+        let _ = unknown_closed.push("room 5.", &HeardBoundary::Unknown);
+        let _ = unknown_closed.push("mm is free", &HeardBoundary::Unknown);
+        assert_eq!(unknown_closed.finish().text, "room 5. is free");
+
+        let mut german = SegmentCorrector::new(&vocabulary)
+            .with_language("de".parse().unwrap())
+            .without_hesitations();
+        let _ = german.push("um fünf", &HeardBoundary::Unknown);
+        assert_eq!(german.finish().text, "um fünf");
+
+        let mut paused = SegmentCorrector::new(&vocabulary).without_hesitations();
+        let _ = paused.push("it is 5", &HeardBoundary::Unknown);
+        let _ = paused.release_paused();
+        let _ = paused.push("mm okay", &HeardBoundary::Unknown);
+        assert_eq!(paused.finish().text, "it is 5 okay");
+
+        let mut dropped = SegmentCorrector::new(&vocabulary).without_hesitations();
+        let first = TranscriptSegment::new("it is 5", None).unwrap();
+        let second = TranscriptSegment::new("mm okay", None)
+            .unwrap()
+            .with_dropped_words(DroppedWords::Before);
+        let _ = dropped.push_sourced(&first, first.as_str());
+        let _ = dropped.push_sourced(&second, second.as_str());
+        assert_eq!(dropped.finish().text, "it is 5 okay");
+
+        let mut capitalized = SegmentCorrector::new(&vocabulary).without_hesitations();
+        let _ = capitalized.push("Er,", &HeardBoundary::Unknown);
+        let _ = capitalized.push("fine", &HeardBoundary::GoesOnAfterComma);
+        assert_eq!(capitalized.finish().text, "Fine");
     }
 
     #[cfg(feature = "latency-bench")]
