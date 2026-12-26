@@ -348,19 +348,32 @@ pub(super) enum Preceding<'a> {
 }
 
 impl<'a> Preceding<'a> {
-    /// The typed word a symbol that opens the new text may join, and
-    /// where the new text sits in its dictation.
-    fn read(self) -> (Option<&'a str>, Place) {
+    fn typed_word(self) -> Option<&'a str> {
         match self {
-            Self::Start | Self::Text("") | Self::AfterSymbol("") => (None, Place::Start),
-            Self::SentenceEnd => (None, Place::MidDictation),
-            Self::Text(before) | Self::AfterSymbol(before) => (
-                before
-                    .split_whitespace()
-                    .next_back()
-                    .filter(|_| !before.ends_with(char::is_whitespace)),
-                Place::MidDictation,
-            ),
+            Self::Text(text) | Self::AfterSymbol(text) if !text.ends_with(char::is_whitespace) => {
+                text.split_whitespace().next_back()
+            }
+            _ => None,
+        }
+    }
+
+    fn join_context<'b>(
+        self,
+        vocabulary: &'b VocabularyMatcher,
+        writing: Writing,
+        typed_len: usize,
+        phrases: &'b [Range<usize>],
+    ) -> JoinContext<'b> {
+        JoinContext {
+            vocabulary,
+            writing,
+            place: match self {
+                Self::Start | Self::Text("") | Self::AfterSymbol("") => Place::Start,
+                _ => Place::MidDictation,
+            },
+            after_symbol: matches!(self, Self::AfterSymbol(_)),
+            typed_len,
+            phrases,
         }
     }
 }
@@ -411,7 +424,7 @@ impl VocabularyMatcher {
         language: &Language,
         edges: PhraseEdges,
     ) -> (Option<Corrected>, bool, SentenceBoundary) {
-        let (typed, _) = before.read();
+        let typed = before.typed_word();
         let lead = text.len() - text.trim_start().len();
         let attachment = |apart: &[usize], start: usize, corrected: &str| {
             let apart = apart.contains(&start)
@@ -473,14 +486,7 @@ impl VocabularyMatcher {
         edges: PhraseEdges,
     ) -> (Option<String>, Claims, SentenceBoundary) {
         let phrases = edges.spans(text, typed_len, self);
-        let reading = JoinContext {
-            vocabulary: self,
-            writing,
-            place: before.read().1,
-            after_symbol: matches!(before, Preceding::AfterSymbol(_)),
-            typed_len,
-            phrases: &phrases,
-        };
+        let reading = before.join_context(self, writing, typed_len, &phrases);
         let mut claimed = self.claimed_spoken(text, typed_len);
         let result = claim_each(steps(language), text, reading, &mut claimed);
         let (corrected, boundary) = self.typed_spoken(text, typed_len, &claimed, result.end);
@@ -496,8 +502,7 @@ impl VocabularyMatcher {
     /// partway through. Then every step defers more words until the cut
     /// stays put, or until more than `max_words` are deferred.
     pub(super) fn spoken_deferred_from(&self, text: &str, context: CutContext<'_>) -> usize {
-        let (typed, _) = context.before.read();
-        let Some(typed) = typed else {
+        let Some(typed) = context.before.typed_word() else {
             return self.deferred_from(text, 0, context);
         };
         let read = format!("{typed} {text}");
@@ -523,14 +528,7 @@ impl VocabularyMatcher {
         } = context;
         let unjoined = || steps(&mode.language).take_while(|step| !step.joins());
         let phrases = edges.spans(text, typed_len, self);
-        let reading = JoinContext {
-            vocabulary: self,
-            writing: mode.writing,
-            place: before.read().1,
-            after_symbol: matches!(before, Preceding::AfterSymbol(_)),
-            typed_len,
-            phrases: &phrases,
-        };
+        let reading = before.join_context(self, mode.writing, typed_len, &phrases);
         let mut claimed = self.claimed_spoken(text, typed_len);
         claim_each(unjoined(), text, reading, &mut claimed);
         // Outside the loop: where a name or a repeat starts doesn't move with

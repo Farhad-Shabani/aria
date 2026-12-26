@@ -162,7 +162,18 @@ impl Paragraphs {
         if speaker_changed || breaks {
             self.close();
         }
-        let starts_paragraph = self.open.is_none();
+        let join = if let Some(open) = &mut self.open {
+            let join = if goes_on && matches!(self.last_boundary, SentenceBoundary::Marked(_)) {
+                open.text.pop();
+                ParagraphJoin::TakesBackClosingMark
+            } else {
+                ParagraphJoin::Continues
+            };
+            open.text.push(' ');
+            join
+        } else {
+            ParagraphJoin::Starts
+        };
         let paragraph = self.open.get_or_insert_with(|| Paragraph {
             at: segment.at,
             ended: segment.at,
@@ -171,15 +182,6 @@ impl Paragraphs {
             text: String::new(),
             embedding: Vec::new(),
         });
-        let takes_back_closing_mark = !starts_paragraph
-            && goes_on
-            && matches!(self.last_boundary, SentenceBoundary::Marked(_));
-        if takes_back_closing_mark {
-            paragraph.text.pop();
-        }
-        if !starts_paragraph {
-            paragraph.text.push(' ');
-        }
         paragraph.text.push_str(segment.text.trim());
         // Where the paragraph's audio ends, not where its last segment began.
         // Both the settle rule and the coalescing in a rewrite measure the
@@ -193,13 +195,7 @@ impl Paragraphs {
         }
         self.last_heard_to = segment.span.as_ref().map(|span| span.end);
         self.last_boundary = segment.closing;
-        if starts_paragraph {
-            ParagraphJoin::Starts
-        } else if takes_back_closing_mark {
-            ParagraphJoin::TakesBackClosingMark
-        } else {
-            ParagraphJoin::Continues
-        }
+        join
     }
 }
 
