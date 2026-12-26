@@ -338,11 +338,15 @@ if [ "${#prose_results[@]}" -eq 1 ]; then
     check "${prose_results[0]}" --exact-written
 fi
 if [ "$baseline" != none ]; then
-    for result in "${spoken[@]}"; do
-        check "$result" --baseline "$run/base/${result#"$run/candidate/"}" --max-wer-increase 0.005
-    done
-    for result in "${written[@]}"; do
-        check "$result" --baseline "$run/base/dictation/${result##*/}" --check-written
-    done
+    if [ "${#spoken[@]}" -gt 0 ]; then
+        for result in "${spoken[@]}"; do
+            check "$result" --baseline "$run/base/${result#"$run/candidate/"}" --max-wer-increase 0.005
+        done
+    fi
+    if [ "${#written[@]}" -gt 0 ]; then
+        for result in "${written[@]}"; do
+            check "$result" --baseline "$run/base/dictation/${result##*/}" --check-written
+        done
+    fi
 fi
 exit "$status"
