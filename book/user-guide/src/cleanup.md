@@ -37,18 +37,18 @@ forward slash review” types `run /review`.
 
 ## Clean up text
 
-To drop “um”, “uh”, and accidental repeats in English, turn on
+Aria drops “um”, “uh”, and accidental repeats in English. To keep them, turn off
 **Settings → Dictation → Clean up text**, or run:
 
 ```sh
-aria settings set dictation.cleanup.enabled on
+aria settings set dictation.cleanup.enabled off
 ```
 
-With **Deliver** set to **After recording stops**, **Clean up text** also
-applies spoken corrections in English. “Send it to Ali, scratch that, to Sara”
-becomes “Send it to Sara”. The cue must be “actually”, “scratch that”, “I mean”,
-or “no wait”. The correction must end the sentence. It can change one number, or
-one name after a repeated word such as “to”.
+When text isn't typed while you speak, **Clean up text** also applies spoken
+corrections in English. “Send it to Ali, scratch that, to Sara” becomes “Send it
+to Sara”. The cue must be “actually”, “scratch that”, “I mean”, or “no wait”.
+The correction must end the sentence. It can change one number, or one name
+after a repeated word such as “to”.
 
 The setting turns fillers and corrections on or off together. To keep only one,
 set the other off in your settings file:
@@ -80,10 +80,10 @@ it's set up, run:
 aria settings set dictation.cleanup.llm.model qwen2.5:3b
 ```
 
-The model runs only while **Clean up text** is on and **Deliver** is **After
-recording stops**. It skips dictations under 4 words. If it's slow, or adds
-words you didn't say, you get the text without it. To check the setup, run `aria
-doctor` and look for the `cleanup model` line. To turn the model off and keep
-your choice, run `aria settings set dictation.cleanup.llm.enabled off`.
+The model runs only while **Clean up text** is on, and never on text typed while
+you speak. It skips dictations under 4 words. If it's slow, or adds words you
+didn't say, you get the text without it. To check the setup, run `aria doctor`
+and look for the `cleanup model` line. To turn the model off and keep your
+choice, run `aria settings set dictation.cleanup.llm.enabled off`.
 
 Next, [start dictation with your voice](./wake-word.md).
