@@ -111,30 +111,6 @@ Use `0.001` for 0.1 percentage points. Failed recordings or too few pairs preven
 For written accuracy, replace `--max-wer-increase 0` with `--check-written`.
 Every recording needs a written reference.
 
-## Record agreement replay traces
-
-`aria-bench stt trace` records per-stride Parakeet hypotheses, `128`-sample RMS
-frames, and `512`-sample VAD states into JSONL for offline `aria-kit` replay
-tests. Pass public benchmark recordings only.
-
-```sh
-target/release/aria-bench stt trace \
-    --model build/models/parakeet/parakeet-ultra-w8 \
-    --device cpu \
-    --wav crates/aria-bench/corpus/dictation/codes.wav \
-    --out build/bench/trace.jsonl
-```
-
-The command prints how many traces it wrote to stderr. Run the offline replay test against the checked-in fixture:
-
-```sh
-cargo test \
-    --locked \
-    -p aria-kit \
-    --features silero \
-    --lib agreement::tests::recorded
-```
-
 ## Build a corpus
 
 `target/release/aria-bench stt corpus build KIND` creates a WAV manifest in `build/corpora/NAME`.
