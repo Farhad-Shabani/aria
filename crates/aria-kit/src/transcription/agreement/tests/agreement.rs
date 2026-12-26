@@ -3716,3 +3716,75 @@ fn a_filename_after_one_it_opens_with_is_not_split(
         format!("cargo.toml. {typed} now")
     );
 }
+
+#[test]
+fn growing_decodes_confirm_a_dropped_revision_without_committing_new_opening_early() {
+    let out = [("her", 0.0, 0.2)];
+    let before = [
+        out[0],
+        ("parent", 0.2, 0.5),
+        ("with", 0.5, 0.6),
+        ("her.", 0.65, 0.75),
+    ];
+    let first = [
+        out[0],
+        ("parent", 0.3, 0.6),
+        ("forever", 0.6, 0.9),
+        ("with", 0.9, 1.0),
+        ("child", 1.0, 1.2),
+    ];
+    let second = [
+        out[0],
+        ("parent", 0.3, 0.6),
+        ("forever", 0.6, 0.9),
+        ("with", 0.9, 1.0),
+        ("the", 1.0, 1.15),
+        ("race", 1.15, 1.4),
+    ];
+    assert_eq!(
+        typed_after(&out, &before, &[&first, &second]),
+        "parent forever with the race"
+    );
+
+    // Before anything is delivered, two growing decodes that drop the first word
+    // replace the candidate without bypassing confirmation to deliver early.
+    let mut agreement = Agreement::default();
+    let initial = [
+        ("The", 0.0, 0.08),
+        ("bogus", 0.08, 0.48),
+        ("legislature", 0.48, 0.96),
+    ];
+    let dropped_one = [
+        ("Bogus", 0.08, 0.48),
+        ("legislature", 0.56, 0.96),
+        ("number", 1.04, 1.2),
+    ];
+    let dropped_two = [
+        ("Bogus", 0.08, 0.64),
+        ("legislature", 0.64, 1.12),
+        ("numbered", 1.12, 1.36),
+    ];
+    let restored = [
+        ("The", 0.0, 0.08),
+        ("bogus", 0.08, 0.72),
+        ("legislature", 0.72, 1.28),
+        ("numbered", 1.28, 1.6),
+    ];
+    assert!(agreement.agree(spoken_at(&initial), None).0.is_none());
+    assert!(agreement.agree(spoken_at(&dropped_one), None).0.is_none());
+    assert!(agreement.agree(spoken_at(&dropped_two), None).0.is_none());
+    assert!(agreement.agree(spoken_at(&restored), None).0.is_none());
+    assert_eq!(
+        text_of(agreement.agree(spoken_at(&restored), None).0).as_deref(),
+        Some("The bogus legislature numbered")
+    );
+}
+
+#[test]
+fn an_unfinished_joined_token_within_drift_of_earlier_words_is_not_dropped() {
+    let out = [("open", 0.0, 0.24)];
+    let before = [out[0], ("example", 0.32, 0.48), ("dot", 0.56, 0.72)];
+    let joined = [out[0], ("example.com", 0.48, 1.12), ("now", 1.2, 1.5)];
+
+    assert_eq!(typed_after(&out, &before, &[&joined]), "example.com now");
+}

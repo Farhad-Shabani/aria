@@ -396,7 +396,7 @@ fn a_missing_word_does_not_confirm_the_word_before_it() {
 fn matching_the_same_word_twice_needs_two_occurrences_on_the_right_audio() {
     let waiting = words(&[("go", 200, 400), ("go", 400, 600)]);
     let once = words(&[("go", 200, 600)]);
-    assert_ne!(Opening::waiting(&waiting, &once, 0, None).missing, 0);
+    assert_ne!(Opening::waiting(&waiting, 0, &once, 0, None).missing, 0);
 }
 
 #[test]
@@ -414,5 +414,39 @@ fn a_retimed_predecessor_cannot_move_the_center_of_a_missing_word() {
     assert_eq!(agreement.take_tail(None).unwrap().as_str(), "coffee");
 
     let elsewhere = words(&[("bring", 350, 499), ("today", 499, 900)]);
-    assert_ne!(Opening::waiting(&before, &elsewhere, 0, None).missing, 0);
+    assert_ne!(Opening::waiting(&before, 0, &elsewhere, 0, None).missing, 0);
+}
+
+#[test]
+fn progressive_clock_drift_and_bounded_expansion_permit_revisions() {
+    let drifted_before = words(&[("to", 0, 160), ("be", 160, 320), ("laid", 320, 560)]);
+    let drifted_after = words(&[("to", 80, 240), ("be", 320, 480), ("ladled", 560, 880)]);
+    assert_eq!(
+        Opening::waiting(&drifted_before, 2, &drifted_after, 2, None).missing,
+        0
+    );
+
+    let expanded_before = words(&[("Open", 80, 240), ("Zafir", 320, 640), ("Kid", 720, 880)]);
+    let expanded_after = words(&[
+        ("Open", 0, 240),
+        ("Zephyr", 320, 800),
+        ("kit", 880, 960),
+        ("now", 1120, 1280),
+    ]);
+    assert_eq!(
+        Opening::waiting(&expanded_before, 1, &expanded_after, 1, None).missing,
+        0
+    );
+
+    // An unshifted overlap still stands even when earlier words shifted right.
+    let unshifted_before = words(&[("of", 4960, 5040), ("its", 5120, 5200), ("own", 5360, 5440)]);
+    let unshifted_after = words(&[
+        ("of", 5120, 5200),
+        ("its", 5200, 5360),
+        ("well", 5360, 5440),
+    ]);
+    assert_eq!(
+        Opening::waiting(&unshifted_before, 0, &unshifted_after, 0, None).missing,
+        0
+    );
 }

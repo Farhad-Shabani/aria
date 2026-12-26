@@ -22,15 +22,148 @@ pub(super) struct Opening {
 }
 
 #[derive(Clone, Copy)]
-enum Alignment {
+enum Alignment<'a> {
     Locate,
-    Confirm { preceding_end: Option<u64> },
+    Confirm {
+        expected_before: &'a [Word],
+        decode_before: &'a [Word],
+    },
 }
 
-impl Alignment {
-    fn permits_revision(self, old: &Word, decode: &[Word], column: usize) -> bool {
+#[derive(Clone, Copy, Default)]
+struct ClockShift {
+    low: i128,
+    high: i128,
+}
+
+fn rigid_shift(old_prev: &Word, new_prev: &Word, prior: ClockShift) -> Option<ClockShift> {
+    let (p_old, p_new) = (old_prev.span.as_ref()?, new_prev.span.as_ref()?);
+    if p_old.is_empty() || p_new.is_empty() {
+        return None;
+    }
+    let drift = i128::from(Word::DRIFT);
+    // In the prior word's shifted clock, this pair must still lie within DRIFT.
+    let gap_right = i128::from(p_new.start) - (i128::from(p_old.end) + prior.high);
+    let gap_left = (i128::from(p_old.start) + prior.low) - i128::from(p_new.end);
+    if gap_right > drift || gap_left > drift {
+        return None;
+    }
+    let start_shift = i128::from(p_new.start) - i128::from(p_old.start);
+    let end_shift = i128::from(p_new.end) - i128::from(p_old.end);
+    if start_shift.abs_diff(end_shift) <= u128::from(Word::DRIFT) {
+        Some(ClockShift {
+            low: start_shift.min(end_shift),
+            high: start_shift.max(end_shift),
+        })
+    } else if start_shift > 0 && end_shift > 0 {
+        let rigid = start_shift.min(end_shift);
+        Some(ClockShift {
+            low: rigid,
+            high: rigid,
+        })
+    } else if start_shift < 0 && end_shift < 0 {
+        let rigid = start_shift.max(end_shift);
+        Some(ClockShift {
+            low: rigid,
+            high: rigid,
+        })
+    } else {
+        Some(ClockShift::default())
+    }
+}
+
+fn clock_shift(
+    expected_before: &[Word],
+    expected: &[Word],
+    row: usize,
+    decode_before: &[Word],
+    decode: &[Word],
+    column: usize,
+    before_mid: i128,
+) -> ClockShift {
+    // Walk back through the immediately preceding word pairs (up to 4) to
+    // track progressive frame-clock drift from an anchored word.
+    let mut chain = Vec::with_capacity(4);
+    let mut ri = row;
+    let mut ci = column;
+    while chain.len() < 4 {
+        if ri > 0 && ci > 0 {
+            ri -= 1;
+            ci -= 1;
+            chain.push((&expected[ri], &decode[ci]));
+        } else if ri == 0 && ci == 0 {
+            let rem = 4 - chain.len();
+            let back = expected_before.len().min(decode_before.len()).min(rem);
+            for k in 1..=back {
+                chain.push((
+                    &expected_before[expected_before.len() - k],
+                    &decode_before[decode_before.len() - k],
+                ));
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+    chain.reverse();
+    let mut shift = ClockShift::default();
+    let last_index = chain.len().saturating_sub(1);
+    for (index, (o, n)) in chain.into_iter().enumerate() {
+        let Some(next) = rigid_shift(o, n, shift) else {
+            shift = ClockShift::default();
+            continue;
+        };
+        shift = next;
+        // If the immediate predecessor expanded rightward without crossing
+        // this word's center, its right edge sets the boundary shift.
+        if index == last_index
+            && let (Some(p_old), Some(p_new)) = (&o.span, &n.span)
+            && i128::from(p_new.end) <= before_mid + shift.high
+        {
+            let end_shift = i128::from(p_new.end) - i128::from(p_old.end);
+            shift.high = shift.high.max(end_shift);
+        }
+    }
+    shift
+}
+
+fn overlaps_center(
+    before: &Range<u64>,
+    after: &Range<u64>,
+    left: Option<i128>,
+    shift: ClockShift,
+    continues: bool,
+) -> bool {
+    let before_start = i128::from(before.start) + shift.low;
+    let before_end = i128::from(before.end) + shift.high;
+    let start = before_start.max(left.unwrap_or(before_start));
+    let shared_start = start.max(i128::from(after.start));
+    let shared_end = before_end.min(i128::from(after.end));
+    if shared_start >= shared_end {
+        return false;
+    }
+    let before_mid = i128::from(u64::midpoint(before.start, before.end));
+    let after_mid = i128::from(u64::midpoint(after.start, after.end));
+    (before_mid + shift.high >= shared_start && before_mid + shift.low < shared_end)
+        || (after_mid >= shared_start && after_mid < shared_end)
+        || continues
+}
+
+impl Alignment<'_> {
+    fn permits_revision(
+        self,
+        expected: &[Word],
+        row: usize,
+        decode: &[Word],
+        column: usize,
+    ) -> bool {
+        let old = &expected[row];
         let new = &decode[column];
-        let Self::Confirm { preceding_end } = self else {
+        let Self::Confirm {
+            expected_before,
+            decode_before,
+        } = self
+        else {
             // A whole word inside a gap between measured words was omitted,
             // not reworded. The opening timestamp alone can drift.
             let (Some(left), Some(before), Some(after)) = (
@@ -45,18 +178,30 @@ impl Alignment {
         let (Some(before), Some(after)) = (&old.span, &new.span) else {
             return true;
         };
-        // Retiming the previous word can claim audio but cannot move this word's center.
-        let left = decode[..column].last().map_or(preceding_end, |word| {
-            word.span.as_ref().map(|span| span.end)
-        });
-        let start = before.start.max(left.unwrap_or(before.start));
-        let shared = start.max(after.start)..before.end.min(after.end);
-        if shared.is_empty() {
+        if before.is_empty() || after.is_empty() {
             return false;
         }
-        shared.contains(&u64::midpoint(before.start, before.end))
-            || shared.contains(&u64::midpoint(after.start, after.end))
-            || new.continues_word(old)
+        // Retiming the previous word can claim audio but cannot move this word's center.
+        let left = decode[..column]
+            .last()
+            .or_else(|| decode_before.last())
+            .and_then(|word| word.span.as_ref())
+            .map(|span| i128::from(span.end));
+        let continues = new.continues_word(old);
+        if overlaps_center(before, after, left, ClockShift::default(), continues) {
+            return true;
+        }
+        let before_mid = i128::from(u64::midpoint(before.start, before.end));
+        let shift = clock_shift(
+            expected_before,
+            expected,
+            row,
+            decode_before,
+            decode,
+            column,
+            before_mid,
+        );
+        overlaps_center(before, after, left, shift, continues)
     }
 }
 
@@ -108,23 +253,24 @@ impl Opening {
     }
 
     pub(super) fn waiting(
-        waiting: &[Word],
+        candidate: &[Word],
+        words_out: usize,
         current: &[Word],
         first_new: usize,
         through: Option<u64>,
     ) -> Self {
+        let (expected_before, waiting) = candidate.split_at(words_out);
         let (placed, said) = current.split_at(first_new);
-        let preceding_end = placed
-            .last()
-            .and_then(|word| word.span.as_ref())
-            .map(|span| span.end);
         let line = LineUp::new(waiting, said);
         let mut opening = Self::align(
             &line,
             false,
             &[],
             None,
-            Alignment::Confirm { preceding_end },
+            Alignment::Confirm {
+                expected_before,
+                decode_before: placed,
+            },
         );
         if opening.missing != 0
             && through.is_none_or(|end| {
@@ -271,7 +417,7 @@ impl Opening {
         clipped: bool,
         next: &[Word],
         cut: Option<u64>,
-        purpose: Alignment,
+        purpose: Alignment<'_>,
     ) -> Self {
         let (expected, decode) = (line.expected, line.decode);
         let LineUp {
@@ -299,12 +445,13 @@ impl Opening {
         let paired = |row: usize, column: usize| {
             let differs = !spellings.same[row][column];
             let (old, new) = (&expected[row], &decode[column]);
-            if differs && !purpose.permits_revision(old, decode, column) {
+            if differs && !purpose.permits_revision(expected, row, decode, column) {
                 return None;
             }
             let apart = old.lies_apart_from(new);
-            let edits = usize::from(differs) + usize::from(differs && apart);
-            Some([edits, edits, usize::from(apart), 0])
+            let penalized_apart = apart && matches!(purpose, Alignment::Locate);
+            let edits = usize::from(differs) + usize::from(differs && penalized_apart);
+            Some([edits, edits, usize::from(penalized_apart), 0])
         };
         let add = |cost: [usize; 4], step: [usize; 4]| std::array::from_fn(|i| cost[i] + step[i]);
         // A spelling costs no differing word, so it would outrank a waiting

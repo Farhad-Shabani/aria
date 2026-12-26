@@ -2730,3 +2730,130 @@ fn a_cap_cut_flushes_when_first_waiting_word_loses_timing() {
     assert!(flushed_at_cap);
     assert_eq!(run.transcript(), "alpha beta gammer delta epsilon");
 }
+
+#[test]
+fn a_closing_pad_decode_retracts_phantom_words_and_revises_partial_tails() {
+    let retract = {
+        const SPOKEN: [Spoken; 2] = [("yes", 8_000, 0.1, 0.4), ("suppressed", 7_500, 0.5, 1.1)];
+        let audio = spoken_audio(&SPOKEN, 1.5);
+        let cadence = Cadence::from_millis(500, 20_000);
+        let mut batches = strides_of(cadence, &audio);
+        batches.push(Vec::new());
+        let (mut recording, pace) = paced(batches);
+        run(
+            AgreementState::new(cadence, ON_LEAD_IN),
+            &mut recording,
+            Some(&pace),
+            |window| {
+                if window.len() > sample_at(2.0) {
+                    Hypothesis::with_words(
+                        "Yes, suppressed.",
+                        vec![
+                            TimedWord {
+                                start: 1.0,
+                                end: 1.4,
+                            },
+                            TimedWord {
+                                start: 1.5,
+                                end: 2.2,
+                            },
+                        ],
+                    )
+                } else if window.len() >= sample_at(1.5) {
+                    Hypothesis::with_words(
+                        "Yes, suppressed, yes.",
+                        vec![
+                            TimedWord {
+                                start: 0.1,
+                                end: 0.4,
+                            },
+                            TimedWord {
+                                start: 0.5,
+                                end: 1.1,
+                            },
+                            TimedWord {
+                                start: 1.2,
+                                end: 1.4,
+                            },
+                        ],
+                    )
+                } else {
+                    Hypothesis::with_words(
+                        "Yes, suppressed",
+                        vec![
+                            TimedWord {
+                                start: 0.1,
+                                end: 0.4,
+                            },
+                            TimedWord {
+                                start: 0.5,
+                                end: 1.1,
+                            },
+                        ],
+                    )
+                }
+            },
+            |_| {},
+        )
+    };
+    assert_eq!(retract.transcript(), "Yes, suppressed");
+
+    let revise = {
+        const SPOKEN: [Spoken; 2] = [("is", 8_000, 0.1, 0.4), ("nothing", 7_500, 0.5, 1.4)];
+        let audio = spoken_audio(&SPOKEN, 1.5);
+        let cadence = Cadence::from_millis(500, 20_000);
+        let mut batches = strides_of(cadence, &audio);
+        batches.push(Vec::new());
+        let (mut recording, pace) = paced(batches);
+        run(
+            AgreementState::new(cadence, ON_LEAD_IN),
+            &mut recording,
+            Some(&pace),
+            |window| {
+                if window.len() > sample_at(2.0) {
+                    Hypothesis::with_words(
+                        "is nothing.",
+                        vec![
+                            TimedWord {
+                                start: 1.0,
+                                end: 1.4,
+                            },
+                            TimedWord {
+                                start: 1.6,
+                                end: 2.5,
+                            },
+                        ],
+                    )
+                } else if window.len() >= sample_at(1.5) {
+                    Hypothesis::with_words(
+                        "is not necessary.",
+                        vec![
+                            TimedWord {
+                                start: 0.1,
+                                end: 0.4,
+                            },
+                            TimedWord {
+                                start: 0.5,
+                                end: 0.8,
+                            },
+                            TimedWord {
+                                start: 0.9,
+                                end: 1.3,
+                            },
+                        ],
+                    )
+                } else {
+                    Hypothesis::with_words(
+                        "is",
+                        vec![TimedWord {
+                            start: 0.1,
+                            end: 0.4,
+                        }],
+                    )
+                }
+            },
+            |_| {},
+        )
+    };
+    assert_eq!(revise.transcript(), "is nothing.");
+}
