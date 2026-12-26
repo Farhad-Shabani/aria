@@ -505,7 +505,7 @@ mod tests {
                 crate::LocalProvider::new("http://127.0.0.1:11434/v1/chat/completions")
                     .expect("valid"),
             ),
-            cleanup_enabled: true,
+            cleanup_enabled: false,
             tts_rate: SpeakingRate::new(1.5).expect("valid"),
             mute_sound: true,
             return_sends: false,

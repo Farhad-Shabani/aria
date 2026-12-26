@@ -520,9 +520,8 @@ fn remap_detail(key: &str, destination: &str, senders: &[&str]) -> String {
     )
 }
 
-/// The model is optional, and every warning still types the rule-cleaned
-/// text, so none of them fails. Each press decides whether it delivers
-/// whole, so this doesn't judge delivery.
+/// The model is optional, so a problem with it only warns. Each press decides
+/// whether it delivers whole, so this doesn't judge delivery.
 fn cleanup_model() -> Check {
     let Ok((settings, home)) =
         loaded(|settings, home| Ok((Settings::from_file(settings)?, home.to_path_buf())))
@@ -555,7 +554,7 @@ fn cleanup_check(
     let warning = |problem: String| {
         Check::warning(
             CLEANUP_MODEL,
-            format!("{problem}; dictation types the rule-cleaned text"),
+            format!("{problem}; if the model fails, dictation types the rule-cleaned text"),
         )
     };
     match ready() {

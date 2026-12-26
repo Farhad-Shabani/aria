@@ -220,7 +220,7 @@ fn write_settings(
         ));
     }
     settings.push_str(&format!(
-        "\n[dictation.vocabulary]\nenabled = false\n\n[history]\nenabled = {HISTORY_ENABLED}\n"
+        "\n[dictation.cleanup]\nenabled = false\n\n[dictation.vocabulary]\nenabled = false\n\n[history]\nenabled = {HISTORY_ENABLED}\n"
     ));
     private_fs::write_new(&path, settings.as_bytes())
         .with_context(|| format!("writing {}", path.display()))
@@ -385,6 +385,8 @@ fn sandbox_settings_preserve_model_and_profile_paths() {
         Some(voice.segmentation_model)
     );
     assert_eq!(settings.speaker.profiles_dir, Some(voice.profiles_dir));
+    let settings = aria_settings::Settings::from_file(&settings).unwrap();
+    assert!(!settings.cleanup_enabled);
 }
 
 #[cfg(all(test, target_os = "macos"))]

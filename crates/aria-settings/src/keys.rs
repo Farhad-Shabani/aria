@@ -174,7 +174,7 @@ keys! {
         "Return in the app being dictated into ends recording, then sends after the text.";
     DictationOwnVoiceOnly: "dictation.own_voice_only", Live, Phone, Everyone, [], Kind::Bool, Some("false"),
         "Types only what your enrolled voice said.";
-    DictationCleanupEnabled: "dictation.cleanup.enabled", Live, Mac, Everyone, [], Kind::Bool, Some("false"),
+    DictationCleanupEnabled: "dictation.cleanup.enabled", Live, Mac, Everyone, [], Kind::Bool, Some("true"),
         "Runs the cleanups this table turns on. Off, none of them runs.";
     DictationCleanupFillers: "dictation.cleanup.fillers", Live, Mac, Everyone, [], Kind::Bool, Some("true"),
         "Drops \"um\", \"uh\" and words repeated by accident before delivery. English only.";
