@@ -38,7 +38,7 @@ packages:
     from: 1.38.0
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle.git
-    from: 2.10.0
+    from: 2.11.1
 
 targets:
   Aria:
