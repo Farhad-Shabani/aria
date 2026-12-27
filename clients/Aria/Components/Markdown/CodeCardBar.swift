@@ -1,8 +1,6 @@
 import AppKit
 
 final class CodeCardBar: NSView {
-    static let buttonSide: CGFloat = 24
-
     let card: CodeCard
     private let button: NSButton
     private let copy: () -> Void
@@ -34,8 +32,8 @@ final class CodeCardBar: NSView {
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: CodeCard.padding),
             button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            button.widthAnchor.constraint(equalToConstant: Self.buttonSide),
-            button.heightAnchor.constraint(equalToConstant: Self.buttonSide),
+            button.widthAnchor.constraint(equalToConstant: CodeCard.buttonSide),
+            button.heightAnchor.constraint(equalToConstant: CodeCard.buttonSide),
         ])
     }
 

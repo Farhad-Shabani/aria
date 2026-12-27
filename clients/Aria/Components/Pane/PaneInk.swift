@@ -18,7 +18,6 @@ struct PaneInk: ShapeStyle {
     static let onChip = PaneInk(share: 0.92, onHighlight: 1, strong: 1)
     static let mark = PaneInk(share: 0.5, onHighlight: 0.5, strong: 0.7)
 
-    static let card = PaneInk(share: 0.06, onHighlight: 0.06, strong: 0.08)
     static let chip = PaneInk(share: 0.1, onHighlight: 0.1, strong: 0.2)
     static let action = PaneInk(share: 0.18, onHighlight: 0.18, strong: 0.3)
     static let selection = PaneInk(share: 0.14, onHighlight: 0.14, strong: 0.3)

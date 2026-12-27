@@ -47,11 +47,10 @@ final class PaneInkTests: XCTestCase {
                 let base = [ground, ground, ground]
                 let page =
                     selected ? blend(PaneInk.selection.resolve(in: environment), over: base, in: environment) : base
-                let card = blend(PaneInk.card.resolve(in: environment), over: page, in: environment)
                 let style = MarkdownStyle(in: environment)
                 for color in [style.dim, style.keyword, style.string, style.literal] {
-                    let text = luminance(blend(Color(nsColor: color), over: card, in: environment))
-                    let (light, dark) = (max(text, luminance(card)), min(text, luminance(card)))
+                    let text = luminance(blend(Color(nsColor: color), over: page, in: environment))
+                    let (light, dark) = (max(text, luminance(page)), min(text, luminance(page)))
                     XCTAssertGreaterThanOrEqual((light + 0.05) / (dark + 0.05), 4.5)
                 }
             }
@@ -68,7 +67,7 @@ final class PaneInkTests: XCTestCase {
     func testStrongInkIsNeverFainter() {
         var strong = EnvironmentValues()
         strong.usesStrongInk = true
-        for ink in [PaneInk.dim, .placeholder, .onChip, .mark, .card, .chip, .action, .selection] {
+        for ink in [PaneInk.dim, .placeholder, .onChip, .mark, .chip, .action, .selection] {
             let plain = ink.resolve(in: EnvironmentValues()).resolve(in: EnvironmentValues()).opacity
             XCTAssertGreaterThan(ink.resolve(in: strong).resolve(in: strong).opacity, plain)
         }
@@ -102,10 +101,8 @@ final class PaneInkTests: XCTestCase {
         }
         check(PaneInk.onChip.resolve, on: blend(PaneInk.chip.resolve, over: ground))
         if holdsCode {
-            let card = blend(PaneInk.card.resolve, over: ground)
-            check(PaneInk.dim.resolve, on: card)
             for color in [\MarkdownStyle.keyword, \.string, \.literal] {
-                check({ Color(nsColor: MarkdownStyle(in: $0)[keyPath: color]) }, on: card)
+                check({ Color(nsColor: MarkdownStyle(in: $0)[keyPath: color]) }, on: ground)
             }
         }
         // WCAG asks 3:1 of icons, not the 4.5:1 it asks of text.

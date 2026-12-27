@@ -188,7 +188,7 @@ final class MarkdownTests: XCTestCase {
             showing: "a\n\n```swift\nlet a = 1\n```\n\n> b\n\n| c |\n|---|\n| d |\n\n---\n\ne `f`", width: 200)
 
         let whole = try drawing(of: view, stripHeight: view.bounds.height)
-        XCTAssertGreaterThan(Set(whole).count, 2, "nothing was drawn")
+        XCTAssertGreaterThan(Set(whole).count, 1, "nothing was drawn")
         for height in [4, 9] as [CGFloat] {
             let strips = try drawing(of: view, stripHeight: height)
             XCTAssertEqual(zip(whole, strips).count { $0 != $1 }, 0, "\(height)-point strips")

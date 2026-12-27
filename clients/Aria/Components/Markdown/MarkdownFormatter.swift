@@ -283,7 +283,7 @@ struct MarkdownFormatter {
         let label = ["text", "txt", "plaintext", "plain"].contains(language?.lowercased()) ? nil : language
         let card = CodeCard(
             code: code, language: label,
-            color: style.card, top: startsBlock(outer) ? 0 : top(Metrics.blockGap), indent: indent)
+            color: style.hairline, top: startsBlock(outer) ? 0 : top(Metrics.blockGap), indent: indent)
         let advance = ("0" as NSString).size(withAttributes: [.font: style.code]).width
         let blocks = outer + [card]
         let start = output.length

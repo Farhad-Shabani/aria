@@ -5,7 +5,6 @@ struct MarkdownStyle: Equatable {
     let text: NSColor
     let dim: NSColor
     let chip: NSColor
-    let card: NSColor
     let hairline: NSColor
     let quoteBar: NSColor
     let keyword: NSColor
@@ -30,7 +29,6 @@ struct MarkdownStyle: Equatable {
         self.text = text
         dim = ink(.dim)
         chip = ink(.chip)
-        card = ink(.card)
         hairline = chip
         quoteBar = ink(.mark)
         keyword = tinted(.purple, light: 0.5, dark: 0.73)

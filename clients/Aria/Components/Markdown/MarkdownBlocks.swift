@@ -27,14 +27,22 @@ class MarkdownBlock: NSTextBlock {
     override func drawBackground(
         withFrame frame: NSRect, in view: NSView?, characterRange: NSRange, layoutManager: NSLayoutManager
     ) {
-        color.setFill()
-        draw(shape(in: frame))
+        guard let context = NSGraphicsContext.current else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        // AppKit turns this off for backgrounds, which leaves curves jagged.
+        context.shouldAntialias = true
+        color.set()
+        let pixels = NSIntegralRectWithOptions(
+            context.cgContext.convertToDeviceSpace(shape(in: frame)), .alignAllEdgesNearest)
+        draw(context.cgContext.convertToUserSpace(pixels))
     }
 }
 
 final class CodeCard: MarkdownBlock {
     static let padding: CGFloat = 12
     static let labelBarHeight: CGFloat = 30
+    static let buttonSide: CGFloat = 24
     static let tallestPadding = labelBarHeight + padding
 
     let language: String?
@@ -47,15 +55,16 @@ final class CodeCard: MarkdownBlock {
         setWidth(Self.padding, type: .absolute, for: .padding)
         if language == nil {
             // Without a label, the button shares the first line.
-            setWidth(Self.padding + CodeCardBar.buttonSide, type: .absolute, for: .padding, edge: .maxX)
+            setWidth(Self.padding + Self.buttonSide, type: .absolute, for: .padding, edge: .maxX)
         } else {
             setWidth(Self.labelBarHeight, type: .absolute, for: .padding, edge: .minY)
         }
     }
 
     override func draw(_ shape: NSRect) {
-        let radius = PaneMetrics.innerRadius
-        NSBezierPath(roundedRect: shape, xRadius: radius, yRadius: radius).fill()
+        // A filled card would look like a question's bubble.
+        let radius = PaneMetrics.innerRadius - 0.5
+        NSBezierPath(roundedRect: shape.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius).stroke()
     }
 }
 
@@ -75,6 +84,6 @@ final class QuoteBar: MarkdownBlock {
 
 final class MarkdownRule: MarkdownBlock {
     override func draw(_ shape: NSRect) {
-        NSRect(x: shape.minX, y: shape.midY, width: shape.width, height: 1).fill()
+        NSRect(x: shape.minX, y: shape.midY.rounded(.down), width: shape.width, height: 1).fill()
     }
 }

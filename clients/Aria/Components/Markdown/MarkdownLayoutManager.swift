@@ -5,7 +5,7 @@ final class MarkdownLayoutManager: NSLayoutManager {
     static let chipPadding: CGFloat = 3
     private static let radius: CGFloat = 4
 
-    func layOut(_ container: NSTextContainer) {
+    @MainActor func layOut(_ container: NSTextContainer) {
         ensureLayout(for: container)
         container.textView?.needsDisplay = true
     }
@@ -27,6 +27,9 @@ final class MarkdownLayoutManager: NSLayoutManager {
             super.fillBackgroundRectArray(rects, count: count, forCharacterRange: range, color: color)
             return
         }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current?.shouldAntialias = true
         let height = (font.ascender - font.descender).rounded(.up) + 2
         for rect in UnsafeBufferPointer(start: rects, count: count) {
             let chip = NSRect(
