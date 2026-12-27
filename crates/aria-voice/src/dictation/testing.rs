@@ -93,48 +93,43 @@ impl DictationHistory for RecordingHistory {
     }
 }
 
-/// Ends a spy delivery that says nothing about where its text went.
 #[cfg(test)]
-macro_rules! lands_nowhere {
-    () => {
-        fn typed(&self) -> Option<$crate::dictation::Typed> {
-            None
-        }
+type Answer = Result<(), DictationError>;
 
-        fn target_application(&self) -> Option<$crate::dictation::TargetApplication> {
-            None
-        }
-
-        fn finish(&mut self) -> Option<$crate::dictation::ReturnOffer> {
-            None
-        }
-
-        fn interrupt(&mut self, _error: &$crate::dictation::DictationError) -> usize {
-            0
-        }
-    };
+/// A delivery that takes every word and types none, unless a closure says
+/// otherwise.
+#[cfg(test)]
+pub(crate) struct ScriptedDelivery {
+    pub on_start: Box<dyn FnMut(Arc<ExecutionControl>) -> Answer + Send>,
+    pub on_segment: Box<dyn FnMut(&str) -> Answer + Send>,
+    pub on_completed: Box<dyn FnMut() -> Answer + Send>,
 }
-#[cfg(test)]
-pub(crate) use lands_nowhere;
-
-/// Takes every word and types none.
-#[cfg(test)]
-pub(crate) struct SilentDelivery;
 
 #[cfg(test)]
-impl super::DictationDelivery for SilentDelivery {
+impl Default for ScriptedDelivery {
+    fn default() -> Self {
+        Self {
+            on_start: Box::new(|_| Ok(())),
+            on_segment: Box::new(|_| Ok(())),
+            on_completed: Box::new(|| Ok(())),
+        }
+    }
+}
+
+#[cfg(test)]
+impl super::DictationDelivery for ScriptedDelivery {
     type Error = DictationError;
 
     fn start(
         &mut self,
         _settings: &DictationSettings,
-        _control: &Arc<ExecutionControl>,
+        control: &Arc<ExecutionControl>,
     ) -> Result<Option<aria_platform::delivery::Destination>, DictationError> {
-        Ok(None)
+        (self.on_start)(Arc::clone(control)).map(|()| None)
     }
 
-    fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-        Ok(())
+    fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
+        (self.on_segment)(utterance.text)
     }
 
     fn completed(
@@ -142,10 +137,24 @@ impl super::DictationDelivery for SilentDelivery {
         _utterance: Utterance<'_>,
         _posted: &mut impl FnMut(super::Paced, super::Held),
     ) -> Result<(), DictationError> {
-        Ok(())
+        (self.on_completed)()
     }
 
-    lands_nowhere!();
+    fn typed(&self) -> Option<super::Typed> {
+        None
+    }
+
+    fn target_application(&self) -> Option<super::TargetApplication> {
+        None
+    }
+
+    fn finish(&mut self) -> Option<ReturnOffer> {
+        None
+    }
+
+    fn interrupt(&mut self, _error: &DictationError) -> usize {
+        0
+    }
 }
 
 /// A field that reports `caret`, in the application `front`.

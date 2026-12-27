@@ -1092,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn served_by_replaces_the_engine_the_sink_was_built_with() {
+    fn served_by_replaces_the_engine_history_was_built_with() {
         let directory = tempfile::tempdir().unwrap();
         let (saved, mut history, mut recording) = history(directory.path(), "server", 1_600);
         history.start(&DictationSettings {
