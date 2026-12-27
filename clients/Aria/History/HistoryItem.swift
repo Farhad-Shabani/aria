@@ -64,8 +64,7 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
 
     enum Kind: Equatable, Sendable {
         case dictation(recordingIssue: RecordingIssue?)
-        /// A system transcription of the Mac’s audio. `text` is its transcript, or only its start when `read` isn't
-        /// `.whole`.
+        /// `text` is the transcript, or only its start when `read` isn't `.whole`.
         case systemTranscription(transcript: String, read: TranscriptRead?)
         case ask(reply: String?)
 
@@ -110,6 +109,7 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
     var created: Date
     var duration: Double?
     var source: Source = .local
+    /// The app a dictation went to, or what a call was in, such as “Google Meet”.
     var application: String?
     /// The folder it was made in, such as where a chat's assistant worked.
     var project: String?
@@ -125,6 +125,10 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
     var audio: Audio = .unavailable
     var isRegenerating = false
     var canRegenerate = false
+    /// The session to read the transcript's lines from. Only an opened entry has it.
+    var sessionID: String?
+    /// The newest chat about the transcript. Only an opened entry has it.
+    var transcriptChat: ChatKey?
 
     var warning: String? {
         guard case .dictation(let issue?) = kind else { return storageWarning }
@@ -133,7 +137,21 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
     }
 
     var preview: String { text.isEmpty ? status.title : text }
-    var name: String { title ?? preview }
+    var name: String { title ?? untitledName }
+    /// Shows in a list until someone or Aria titles the entry.
+    var untitledName: String { callTitle ?? preview }
+    /// Heads the entry's page until then.
+    var untitledHeading: String { callTitle ?? kind.title }
+    var heading: String { title ?? untitledHeading }
+    private var callTitle: String? { isTranscript ? application.map { SessionFlow.callTitle(for: $0) } : nil }
+    var transcriptFile: URL? {
+        if case .systemTranscription(let path, _) = kind { URL(filePath: path) } else { nil }
+    }
+    var isTranscript: Bool { if case .systemTranscription = kind { true } else { false } }
+    /// Its file is gone or can't be read, so no prompt can run on it.
+    var isTranscriptUnavailable: Bool {
+        if case .systemTranscription(_, .unavailable) = kind { true } else { false }
+    }
     /// The daemon's limit on a title, in UTF-8 bytes.
     static let titleLimit = 256
 
@@ -244,6 +262,8 @@ struct ChatPage: Sendable {
     var older: UInt64?
     /// The text the chat is about, when it started from one.
     var quote: String? = nil
+    /// The entry of the transcript the chat is about.
+    var transcript: UInt64? = nil
 }
 
 struct HistoryClearResult: Sendable {

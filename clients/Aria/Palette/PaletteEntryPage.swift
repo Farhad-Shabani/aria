@@ -8,7 +8,11 @@ struct PaletteEntryPage: View {
         PaletteAskBars(controller: controller) {
             title
         } detail: {
-            if let entry = history.detail { Text(entry.placeAndTime) }
+            if controller.tabs != nil {
+                Text(controller.transcriptTime)
+            } else if let entry = history.detail {
+                Text(entry.placeAndTime)
+            }
         } content: {
             content.disabled(history.isClearing)
         } bottom: {
@@ -26,18 +30,31 @@ struct PaletteEntryPage: View {
     @ViewBuilder
     private var title: some View {
         if let entry = history.detail, entry.id == controller.model.renamingID {
-            PaletteTitleField(controller: controller, placeholder: entry.kind.title, style: .headline)
+            PaletteTitleField(controller: controller, placeholder: entry.untitledHeading, style: .headline)
+        } else if controller.tabs != nil {
+            Text(controller.transcriptTitle)
         } else {
-            Text(history.detail.map { $0.title ?? $0.kind.title } ?? "History")
+            Text(history.detail?.heading ?? "History")
         }
     }
 
     @ViewBuilder
     private var content: some View {
         if let entry = history.detail {
-            PaletteEntryDetail(
-                entry: entry, thread: controller.model.threadResults(of: entry.id),
-                focus: controller.model.focusedResult(on: entry.id)?.id, copy: history.copy(text:))
+            if let tabs = controller.tabs {
+                if controller.model.transcript?.isLoading == true {
+                    PalettePageProgress("Loading…")
+                } else {
+                    TranscriptTabContent(
+                        tabs: tabs, reader: controller.reader, text: entry.text, note: controller.note,
+                        copyCode: history.copy(text:),
+                        actions: .init(retry: controller.retryNote, cancel: controller.cancelNote))
+                }
+            } else {
+                PaletteEntryDetail(
+                    entry: entry, thread: controller.model.threadResults(of: entry.id),
+                    focus: controller.model.focusedResult(on: entry.id)?.id, copy: history.copy(text:))
+            }
         } else if history.isLoadingDetail {
             PalettePageProgress("Loading…")
         }
@@ -45,14 +62,22 @@ struct PaletteEntryPage: View {
 
     @ViewBuilder
     private var footerNote: some View {
-        if let error = history.error {
-            NoticeText(notice: error.message)
+        if let error = controller.reader.error ?? history.error?.message {
+            NoticeText(notice: error)
         } else if let notice = history.notice {
             Text(notice)
         } else if let entry = history.detail, entry.isRegenerating || history.regeneratingID == entry.id {
             PaletteFooterProgress("Transcribing…")
         } else if let entry = history.detail {
-            Text(entry.facts)
+            if controller.tabs == nil {
+                Text(entry.facts)
+            } else if controller.reader.lines(over: entry.text) == nil, let note = PaletteEntryDetail.note(on: entry) {
+                Text(note).help(note)
+            } else if let note = entry.warning {
+                Text(note).help(note)
+            } else if let duration = entry.duration {
+                Text(Duration.seconds(duration.rounded()).lengthLabel)
+            }
         }
     }
 
@@ -65,7 +90,7 @@ struct PaletteEntryPage: View {
             PaletteFooterActions(actions: actions, perform: controller.perform, toggleMenu: controller.toggleMenu)
             if let title = controller.returnTitle {
                 if !actions.isEmpty { BarDivider() }
-                PaletteFooterButton(title: title, key: .return) { controller.returnOnFollowUp() }
+                PanelFooterButton(title: title, key: .return) { controller.returnOnFollowUp() }
                     .disabled(!controller.canReturnOnFollowUp)
             }
         }

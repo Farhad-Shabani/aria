@@ -14,8 +14,7 @@ final class StatusController: ObservableObject {
 
     private let events: DaemonEvents
     private let effects: Effects
-    /// Tickets something else shows.
-    var skips: @MainActor (UInt64) -> Bool = { _ in false }
+    var elsewhere = Elsewhere()
     private var picker = PillPicker()
     private var press = PressPill()
     private var chats = ChatPill()
@@ -71,15 +70,16 @@ final class StatusController: ObservableObject {
 
     /// From the event stream, which sends nil whenever it carries nothing.
     func receive(_ chat: Aria_Daemon_V1_ChatEvent?) {
-        // Events can come before the owner learns its ticket, so the chat may already be in
-        // flight here. It ends now, since its reply is skipped.
-        if let chat, skips(chat.ticket) {
-            chats.forget(chat.ticket)
-            render()
-            return
-        }
-        if let chat, let ended = ChatPill.ending(chat) { apply(ended) }
-        chats.apply(chat, now: effects.now())
+        let isUnclaimed = chat.map { chats.isUnclaimed($0.ticket) ?? elsewhere.awaitsTicket() } ?? false
+        if let chat, !isUnclaimed, !elsewhere.shows(chat.ticket), let ended = ChatPill.ending(chat) { apply(ended) }
+        chats.apply(chat, now: effects.now(), isUnclaimed: isUnclaimed)
+        elsewhereChanged()
+    }
+
+    /// A chat can start here before its owner learns its ticket, and no other event may follow for
+    /// as long as the assistant thinks.
+    func elsewhereChanged() {
+        chats.settle(shownElsewhere: elsewhere.shows, awaitsTicket: elsewhere.awaitsTicket())
         render()
     }
 
@@ -158,6 +158,14 @@ final class StatusController: ObservableObject {
 }
 
 extension StatusController {
+    /// The chats that have a place of their own on screen.
+    @MainActor
+    struct Elsewhere {
+        var shows: (UInt64) -> Bool = { _ in false }
+        /// Whether a run there has started and doesn't know its ticket yet.
+        var awaitsTicket: () -> Bool = { false }
+    }
+
     struct Effects {
         var now: @MainActor () -> Date
         var frontmostApp: @MainActor () -> NSRunningApplication?

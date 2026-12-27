@@ -3,14 +3,14 @@ import XCTest
 @testable import Aria
 
 @MainActor
-final class PaletteRunTests: XCTestCase {
+final class PromptRunnerTests: XCTestCase {
     @MainActor
     private final class Harness {
         var started: [(UInt64, PromptSource)] = []
         var cancelled: [UInt64] = []
         var ticket: CheckedContinuation<UInt64, Error>?
 
-        var effects: PaletteRun.Effects {
+        var effects: PromptRunner.Effects {
             .init(
                 run: { entry, source in
                     self.started.append((entry, source))
@@ -28,14 +28,14 @@ final class PaletteRunTests: XCTestCase {
         XCTAssertTrue(condition(), file: file, line: line)
     }
 
-    private func startSummary(_ run: PaletteRun, _ harness: Harness) async {
+    private func startSummary(_ run: PromptRunner, _ harness: Harness) async {
         run.start(.stored(id: "summarize"), named: "Summarize", on: Self.input)
         await waitUntil { harness.ticket != nil }
     }
 
     func testAPromptRunsOnTheEntryByIDAndItsTicketIsLeftToThePalette() async {
         let harness = Harness()
-        let run = PaletteRun(effects: harness.effects)
+        let run = PromptRunner(effects: harness.effects)
 
         run.start(.stored(id: "summarize"), named: "Summarize", on: Self.input)
         await waitUntil { harness.ticket != nil }
@@ -46,9 +46,29 @@ final class PaletteRunTests: XCTestCase {
         XCTAssertTrue(run.shows(ticket: 7))
     }
 
+    func testARunAwaitsItsTicketAlsoOnceItIsCanceled() async {
+        let harness = Harness()
+        let run = PromptRunner(effects: harness.effects)
+        XCTAssertFalse(run.awaitsTicket)
+
+        await startSummary(run, harness)
+        XCTAssertTrue(run.awaitsTicket)
+        run.cancel()
+        XCTAssertTrue(run.awaitsTicket, "the daemon may already run it")
+
+        harness.ticket?.resume(returning: 7)
+        await waitUntil { !run.awaitsTicket }
+        XCTAssertTrue(run.shows(ticket: 7))
+        harness.ticket = nil
+
+        await startSummary(run, harness)
+        harness.ticket?.resume(throwing: DaemonFailure.refused(.busy))
+        await waitUntil { !run.awaitsTicket }
+    }
+
     func testTryAgainRunsAOneOffWithTheSameInstructions() async throws {
         let harness = Harness()
-        let run = PaletteRun(effects: harness.effects)
+        let run = PromptRunner(effects: harness.effects)
         let source = PromptSource.oneOff(instructions: "List the action items.")
         run.start(source, named: "List the action items.", on: Self.input)
         await waitUntil { harness.ticket != nil }
@@ -69,7 +89,7 @@ final class PaletteRunTests: XCTestCase {
 
     func testASavedResultShowsAsARepliedRunThatCannotRunAgain() {
         let harness = Harness()
-        let run = PaletteRun(effects: harness.effects)
+        let run = PromptRunner(effects: harness.effects)
         let saved = PromptResult(id: 3, created: .now, promptName: "Summarize", text: "Short.")
 
         run.show(saved: saved, on: Self.input)
@@ -81,7 +101,7 @@ final class PaletteRunTests: XCTestCase {
 
     func testATicketThatComesAfterTheRunWasCancelledIsCancelledToo() async {
         let harness = Harness()
-        let run = PaletteRun(effects: harness.effects)
+        let run = PromptRunner(effects: harness.effects)
         await startSummary(run, harness)
 
         run.cancel()
@@ -94,7 +114,7 @@ final class PaletteRunTests: XCTestCase {
 
     func testARunRefusedByADaemonShuttingDownSaysAriaIsntRunning() async {
         let harness = Harness()
-        let run = PaletteRun(effects: harness.effects)
+        let run = PromptRunner(effects: harness.effects)
 
         await startSummary(run, harness)
         harness.ticket?.resume(throwing: DaemonFailure.refused(.shuttingDown))
@@ -105,7 +125,7 @@ final class PaletteRunTests: XCTestCase {
 
     func testAReleasedRunKeepsRunningWhetherItsTicketCameOrNot() async {
         let harness = Harness()
-        let run = PaletteRun(effects: harness.effects)
+        let run = PromptRunner(effects: harness.effects)
         await startSummary(run, harness)
         harness.ticket?.resume(returning: 7)
         harness.ticket = nil

@@ -5,6 +5,8 @@ enum PaletteItem: Identifiable, Equatable {
     case chat(SavedChat)
     case result(PromptResult)
     case unsaved(UnsavedTranscript)
+    case session(SavedSession)
+    case missingTranscripts(count: Int)
 
     var id: String {
         switch self {
@@ -15,6 +17,9 @@ enum PaletteItem: Identifiable, Equatable {
             "chat-\(chat.key.assistantID.rawValue)-\(chat.key.name)"
         case .result(let result): "result-\(result.id)"
         case .unsaved(let transcript): "unsaved-\(transcript.name)"
+        case .session(let session): "session-\(session.id)"
+        // Leaves out the count, so the selection stays as transcripts are restored.
+        case .missingTranscripts: "missing-transcripts"
         }
     }
 
@@ -31,6 +36,8 @@ enum PaletteItem: Identifiable, Equatable {
         case .result(let result): "\(result.promptName) result"
         case .unsaved(let transcript):
             "\(UnsavedTranscripts.title), \(transcript.startedAt.formatted(date: .abbreviated, time: .shortened))"
+        case .session(let session): "\(session.title), \(session.rowDetail(now: .now))"
+        case .missingTranscripts(let count): SavedSession.missingTitle(count: count)
         }
     }
 
@@ -41,7 +48,7 @@ enum PaletteItem: Identifiable, Equatable {
         case .entry(let entry): entry.canCopy
         case .chat(let chat): chat.newest.canCopy
         case .result: true
-        case .command, .unsaved: false
+        case .command, .unsaved, .session, .missingTranscripts: false
         }
     }
 
@@ -61,7 +68,7 @@ enum PaletteItem: Identifiable, Equatable {
         switch self {
         case .entry(let entry): entry
         case .chat(let chat): chat.newest
-        case .command, .result, .unsaved: nil
+        case .command, .result, .unsaved, .session, .missingTranscripts: nil
         }
     }
 }

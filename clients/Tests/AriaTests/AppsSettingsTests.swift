@@ -66,4 +66,30 @@ final class AppsSettingsTests: XCTestCase {
 
         XCTAssertEqual(apps, original)
     }
+
+    func testCallAlertsFollowTheSwitchForAllAppsUntilTheAppHasItsOwn() {
+        var apps = withSlack()
+        func isOn(_ all: Bool) -> Bool {
+            ApplicationOverrideEdits.areCallAlertsOn(for: slack, in: apps, otherwise: all)
+        }
+        XCTAssertTrue(isOn(true))
+        XCTAssertFalse(isOn(false))
+
+        ApplicationOverrideEdits.setCallAlerts(true, for: slack, in: &apps)
+        XCTAssertTrue(isOn(false))
+        ApplicationOverrideEdits.setCallAlerts(false, for: slack, in: &apps)
+        XCTAssertFalse(isOn(true))
+        ApplicationOverrideEdits.setCallAlerts(nil, for: slack, in: &apps)
+        XCTAssertFalse(isOn(false))
+    }
+
+    func testAnAppAlwaysSaysWhatItsCallAlertsDo() {
+        var apps = withSlack()
+        XCTAssertEqual(apps.entries[0].callAlerts, .follow)
+
+        ApplicationOverrideEdits.setCallAlerts(true, for: slack, in: &apps)
+        ApplicationOverrideEdits.setCallAlerts(nil, for: slack, in: &apps)
+
+        XCTAssertEqual(apps.entries[0].callAlerts, .follow, "the service keeps what isn’t said")
+    }
 }

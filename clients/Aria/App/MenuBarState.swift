@@ -2,7 +2,7 @@
 enum MenuBarState: Equatable {
     case ready
     case listening
-    case transcribingSystemAudio
+    case systemTranscription(SystemTranscriptionStatus.Activity)
     case working
     case done
     /// The daemon starting or stopping.
@@ -12,8 +12,8 @@ enum MenuBarState: Equatable {
     case updateAvailable
 
     init(
-        daemon: DaemonState, pill: PillState?, isSystemTranscriptionRunning: Bool, didSystemTranscriptionFail: Bool,
-        isUpdateAvailable: Bool
+        daemon: DaemonState, pill: PillState?, systemTranscription: SystemTranscriptionStatus.Activity?,
+        didSystemTranscriptionFail: Bool, isUpdateAvailable: Bool
     ) {
         switch (daemon, pill) {
         case (.stopped, _): self = .stopped
@@ -25,8 +25,10 @@ enum MenuBarState: Equatable {
         case (.running, .noSpeech), (.running, .failed), (.running, .noReply): self = .attention
         case (.running, .cancelled), (.running, .interrupted), (.running, .excluded), (.running, .noTextField),
             (.running, .returnDropped), (.running, .undoRefused), (.running, nil):
-            if isSystemTranscriptionRunning {
-                self = .transcribingSystemAudio
+            if systemTranscription == .finishing {
+                self = .working
+            } else if let systemTranscription {
+                self = .systemTranscription(systemTranscription)
             } else if didSystemTranscriptionFail {
                 self = .attention
             } else {
@@ -39,7 +41,12 @@ enum MenuBarState: Equatable {
         switch self {
         case .ready: return "Aria"
         case .listening: return "Aria, listening"
-        case .transcribingSystemAudio: return "Aria, transcribing your Mac’s audio"
+        case .systemTranscription(.hearing): return "Aria, transcribing"
+        case .systemTranscription(.paused): return "Aria, transcription paused"
+        case .systemTranscription(.asking(isHearing: true)):
+            return "Aria, transcribing, has a question"
+        case .systemTranscription(.asking(isHearing: false)): return "Aria, transcription paused, has a question"
+        case .systemTranscription(.finishing): return "Aria, working"
         case .working: return "Aria, working"
         case .done: return "Aria, done"
         case .switching: return "Aria, starting or stopping"

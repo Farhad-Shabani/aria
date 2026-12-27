@@ -23,6 +23,8 @@ struct Chat: Identifiable, Equatable {
     private(set) var older: UInt64?
     /// The text the chat is about, which the assistant reads ahead of a new session's question.
     private(set) var quote: String?
+    /// The entry of the transcript the chat is about, as history keeps it.
+    private(set) var transcript: UInt64?
 
     init(id: Int, key: ChatKey?, folder: String?, quote: String? = nil) {
         self.id = id
@@ -62,6 +64,7 @@ struct Chat: Identifiable, Equatable {
         add(page.asks)
         older = page.older
         quote = page.quote ?? quote
+        transcript = page.transcript ?? transcript
     }
 
     mutating func rename(to key: ChatKey) {
@@ -187,6 +190,7 @@ struct ChatAsk: Identifiable, Equatable {
         }
     }
 
+    static let quoteGone = "The words you asked about were deleted. Check the text, then ask again."
     static let lost = "Aria lost track of this question. Check the chat for a reply."
     static let unconfirmed = "Aria couldn’t confirm whether your question was sent. Check the chat for a reply."
     /// The daemon's limit on a quote, in UTF-8 bytes.
@@ -204,6 +208,10 @@ struct ChatAsk: Identifiable, Equatable {
     private(set) var resultCount = 0
     /// The history entry whose text this ask quoted, when it started a chat here.
     private(set) var quotedEntry: UInt64?
+    /// The daemon refused its quote, so its chat has nothing to go on.
+    var hasLostQuote: Bool {
+        if case .failed(Self.quoteGone, _) = state { true } else { false }
+    }
     private var follow = ChatFollow()
     private var lostWhileSending = false
 
@@ -313,6 +321,8 @@ struct ChatAsk: Identifiable, Equatable {
         case .promptUnreadable: "Aria can’t read this prompt’s file. Check it in Settings."
         case .busy: "Aria is busy. Ask again in a moment."
         case .cancelled: "This question was stopped."
+        case .historyMissing: quoteGone
+        case .historyUnavailable: "Aria can’t open your history. Ask again later."
         default: failed
         }
     }

@@ -30,6 +30,7 @@ final class SettingControlTests: XCTestCase {
         values.daemon?.historyEnabled = false
         values.isPhonePairingOn = false
         XCTAssertEqual(SettingsRow.keepAudio.control(in: values)?.offReason, "Turn on “Save history” first.")
+        XCTAssertEqual(SettingsRow.afterCall.control(in: values)?.offReason, "Turn on “Save history” first.")
         XCTAssertEqual(SettingsRow.phoneReturn.control(in: values)?.offReason, "Turn on “Phone pairing” first.")
         XCTAssertEqual(
             SettingsRow.installUpdates.control(in: values)?.offReason,
@@ -38,7 +39,7 @@ final class SettingControlTests: XCTestCase {
         values.daemon?.historyEnabled = true
         values.isPhonePairingOn = true
         values.local = [.checkForUpdates]
-        for row in [SettingsRow.keepAudio, .phoneReturn, .installUpdates] {
+        for row in [SettingsRow.keepAudio, .afterCall, .phoneReturn, .installUpdates] {
             XCTAssertEqual(row.control(in: values)?.isEnabled, true, "\(row)")
         }
     }
@@ -97,6 +98,49 @@ final class SettingControlTests: XCTestCase {
         XCTAssertEqual(SettingsRow.assistant.control(in: values)?.value, "Codex")
     }
 
+    func testAfterACallOffersTheNoteThenPromptsThatAreOnThenNothing() throws {
+        var off = Aria_Daemon_V1_Prompt.stub(file: "/Polish.md", id: "polish")
+        off.enabled = false
+        var values = SettingValues(daemon: settings)
+        values.daemon?.prompts.entries = [.stub(file: "/Summarize.md", id: "note"), off]
+        let control = try XCTUnwrap(SettingsRow.afterCall.control(in: values))
+        guard case .options(let options) = control.kind else { return XCTFail("\(control.kind)") }
+
+        XCTAssertEqual(options.map(\.title), ["Note", "Summarize", "Nothing"])
+        XCTAssertEqual(
+            options.map(\.edit),
+            ["note", "prompt:note", "none"].map { .daemon(\.transcriptionAfterCall, $0) })
+        XCTAssertEqual(control.value, "Note")
+
+        for (choice, title) in [
+            ("note", "Note"), ("prompt:note", "Summarize"), ("prompt:polish", "Nothing"),
+            ("prompt:removed", "Nothing"), ("none", "Nothing"),
+        ] {
+            values.daemon?.transcriptionAfterCall = choice
+            XCTAssertEqual(SettingsRow.afterCall.control(in: values)?.value, title)
+        }
+    }
+
+    func testAfterACallSaysWhoGetsItsTextUnlessNothingRuns() {
+        var values = SettingValues(daemon: settings)
+        XCTAssertEqual(SettingsRow.afterCall.control(in: values)?.note, "Your assistant gets the call’s text.")
+        values.assistantInUse = .claudeCode
+        XCTAssertEqual(
+            SettingsRow.afterCall.control(in: values)?.note,
+            "Your assistant gets the call’s text. Now: Claude Code.", "nobody chose one, so it goes to Aria's default")
+        values.assistantName = "Codex"
+        XCTAssertEqual(
+            SettingsRow.afterCall.control(in: values)?.note, "Your assistant gets the call’s text. Now: Codex.")
+        values.daemon?.assistantID = .localModel
+        XCTAssertEqual(
+            SettingsRow.afterCall.control(in: values)?.note,
+            "The call’s text goes only to the model server on your Mac.")
+        for prompt in ["none", "prompt:removed"] {
+            values.daemon?.transcriptionAfterCall = prompt
+            XCTAssertNil(SettingsRow.afterCall.control(in: values)?.explanation)
+        }
+    }
+
     func testAnUnknownAriaKeyStaysUntouched() {
         var values = SettingValues(daemon: settings)
         values.daemon?.ariaKey = .unspecified
@@ -130,8 +174,8 @@ final class SettingControlTests: XCTestCase {
             "dictation.mute_sound", "dictation.hold_microphone", "dictation.return_sends", "dictation.auto_stop_ms",
             "stt.language", "dictation.own_voice_only", "dictation.vocabulary.enabled", "dictation.vocabulary.dir",
             "stt.runs_on", "shortcuts.aria_key", "shortcuts.prompt_list", "shortcuts.ask", "history.enabled",
-            "history.keep_audio", "memory.enabled", SettingsKey.phoneEnabled, "phone.submits", "prompts",
-            "application_overrides",
+            "history.keep_audio", "transcription.call_alerts", "transcription.after_call", "memory.enabled",
+            SettingsKey.phoneEnabled, "phone.submits", "prompts", "application_overrides",
         ]
         XCTAssertEqual(offered.sorted(), (FileSetting.allCases.map(\.rawValue) + shownOnAPage).sorted())
     }

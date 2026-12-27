@@ -24,7 +24,7 @@ private struct PaletteSelectionHighlight: View {
     private static let gap = PaletteBarMetrics.listInset / 2
 
     let row: Anchor<CGRect>?
-    @Environment(\.paletteGround) private var ground
+    @Environment(\.paneGround) private var ground
 
     var body: some View {
         GeometryReader { proxy in

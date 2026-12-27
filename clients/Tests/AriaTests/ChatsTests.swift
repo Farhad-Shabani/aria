@@ -62,6 +62,7 @@ final class ChatsTests: XCTestCase {
                     self.reads.append(before)
                     return try await withCheckedThrowingContinuation { self.page = $0 }
                 },
+                chat: { _ in throw HistoryFailure.missing },
                 pending: { _ in
                     guard self.holdsLists else { return [] }
                     return try await withCheckedThrowingContinuation { self.lists.append($0) }

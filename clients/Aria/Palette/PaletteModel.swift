@@ -38,6 +38,7 @@ struct PaletteModel: Equatable {
         didSet {
             menuIndex = nil
             transcriptConfirmation = nil
+            earlySave = nil
             visit.number += 1
         }
     }
@@ -65,10 +66,16 @@ struct PaletteModel: Equatable {
     /// Pinned at the top of the commands page, under a running session's row, whether or not
     /// history is on. Oldest first.
     private(set) var unsaved: [UnsavedTranscript] = []
+    /// Can answer an older search than the one typed.
+    private(set) var unsavedMatches = UnsavedMatches()
     enum TranscriptDestination {
         case previousSearch, mainSearch
     }
     var transcriptConfirmation: TranscriptDestination?
+    /// Asks whether to save a text that Aria still improves.
+    var earlySave: TranscriptDestination?
+    /// Oldest first.
+    private(set) var sessions: [SavedSession] = []
     /// `nil` until read, when every word typed counts as unlisted.
     private var dictionary: ListedWords?
     var dictionaryWords: [String]? { dictionary?.words }
@@ -98,6 +105,8 @@ struct PaletteModel: Equatable {
         if case .entry(let id) = renaming { id } else { nil }
     }
     var renamingTitle = ""
+    private var titleBeforeRenaming = ""
+    var isTitleEdited: Bool { renamingTitle != titleBeforeRenaming }
     private struct HistoryPick: Equatable {
         let search: String
         let command: HistorySection
@@ -117,6 +126,7 @@ struct PaletteModel: Equatable {
     }
     private struct Attachment: Equatable {
         let entry: HistoryItem
+        let offersNote: Bool
         let query: String
         let openLists: [OpenList]
         let selectedID: PaletteItem.ID?
@@ -131,6 +141,7 @@ struct PaletteModel: Equatable {
         case dictionary
         case models
         case chat(ChatGuide)
+        case missingTranscripts
     }
 
     private struct OpenList: Equatable {
@@ -154,7 +165,7 @@ struct PaletteModel: Equatable {
         case .options(let id): settings.first { $0.id == id }
         case .settings:
             selected?.command?.setting.flatMap { id in settings.first { $0.id == id } }
-        case .dictionary, .models, .chat, nil:
+        case .dictionary, .models, .chat, .missingTranscripts, nil:
             openLists.last?.setting.flatMap { id in settings.first { $0.id == id } }
         }
     }
@@ -194,6 +205,8 @@ struct PaletteModel: Equatable {
     private(set) var threadRequest: ThreadRequest?
     /// The result the keys rest on in an open entry's page. `nil` rests on the entry itself.
     private(set) var focusedResultID: UInt64?
+    /// Stays set on the page of its chat.
+    var transcript: OpenTranscript?
     /// Escape goes back to the chat from a page opened on it, such as an ask's entry or
     /// the prompts to run on it.
     private(set) var returnsToChat = false
@@ -268,6 +281,7 @@ struct PaletteModel: Equatable {
         textFollowUp = ""
         lineSelection = LineSelection()
         focusedResultID = nil
+        transcript = nil
         isConfirmingClear = false
         isConfirmingDiscard = false
         waitingDraft = nil
@@ -374,6 +388,16 @@ struct PaletteModel: Equatable {
         reselect(selectedID)
     }
 
+    /// The selection stays on its row, since the answer can come long after the search was typed.
+    mutating func replace(matches: UnsavedMatches) {
+        guard matches != unsavedMatches else { return }
+        let selectedID = selected?.id
+        unsavedMatches = matches
+        reselect(selectedID)
+    }
+
+    var needle: String { query.trimmingCharacters(in: .whitespaces) }
+
     /// Follows the daemon's list while the palette is open. The selection stays on its row. A page
     /// whose transcript left the list goes back to the commands page. The live page of a session
     /// that ended unsaved opens that session's unsaved transcript.
@@ -382,10 +406,7 @@ struct PaletteModel: Equatable {
         switch page {
         case .unsaved(let shown)
         where !unsaved.contains(where: { $0.name == shown.name }):
-            switch destination {
-            case .previousSearch: show(.commands)
-            case .mainSearch: resetNavigation()
-            }
+            leaveUnsaved(to: destination)
         case .liveTranscript where !isSystemTranscriptionRunning:
             guard let file = transcriptFile?.standardizedFileURL,
                 let ended = unsaved.first(where: { $0.path.standardizedFileURL == file })
@@ -394,6 +415,49 @@ struct PaletteModel: Equatable {
         default:
             break
         }
+    }
+
+    mutating func leaveUnsaved(to destination: TranscriptDestination) {
+        switch destination {
+        case .previousSearch: show(.commands)
+        case .mainSearch: resetNavigation()
+        }
+    }
+
+    /// The selection stays on its row. The list of missing transcripts closes once they fit as
+    /// rows.
+    mutating func replace(sessions: [SavedSession]) {
+        guard sessions != self.sessions else { return }
+        keepingSelection { model in
+            model.sessions = sessions
+            if let list = model.openLists.last, list.listing == .missingTranscripts, !model.groupsMissing {
+                model.openLists.removeLast()
+                model.query = list.replacedSearch
+            }
+        }
+    }
+
+    static let missingRowLimit = 3
+
+    var missing: [SavedSession] { sessions.filter { $0.state == .missing }.map(named) }
+
+    /// The session whose file is gone while `entry` keeps its note and chats.
+    func missingSession(of entry: UInt64) -> SavedSession? {
+        sessions.first { $0.state == .missing && $0.entryID == entry }
+    }
+
+    private func named(_ session: SavedSession) -> SavedSession {
+        guard session.standsForEntry, let id = session.entryID, let entry = entries.first(where: { $0.id == id })
+        else { return session }
+        var session = session
+        session.entryName = entry.name
+        return session
+    }
+    private var groupsMissing: Bool { missing.count > Self.missingRowLimit }
+
+    mutating func listMissingTranscripts() {
+        replaceSearch(with: .missingTranscripts)
+        selectedIndex = 0
     }
 
     /// Whether `entry` is the running session's, which the live page shows as it grows.
@@ -442,6 +506,9 @@ struct PaletteModel: Equatable {
         case .settings: selectCommand { $0.action == .openSettings(nil) }
         case .options(let id): selectCommand { $0.action == .listOptions(id) }
         case .dictionary: selectCommand { $0.action == .listDictionary }
+        case .missingTranscripts:
+            let row = PaletteItem.missingTranscripts(count: missing.count).id
+            selectedIndex = items.firstIndex { $0.id == row } ?? restingIndex
         }
     }
 
@@ -583,11 +650,14 @@ struct PaletteModel: Equatable {
     }
 
     /// With no prompts there is nothing to run on an entry.
-    var canAttach: Bool { !prompts.isEmpty }
+    func canAttach(_ entry: HistoryItem) -> Bool { entry.isTranscript || !prompts.isEmpty }
 
-    mutating func attach(_ entry: HistoryItem) {
-        guard canAttach else { return }
-        attachment = Attachment(entry: entry, query: query, openLists: openLists, selectedID: selected?.id)
+    /// The built-in note needs the final text.
+    mutating func attach(_ entry: HistoryItem, isFinal: Bool = true) {
+        guard canAttach(entry) else { return }
+        attachment = Attachment(
+            entry: entry, offersNote: entry.isTranscript && isFinal, query: query, openLists: openLists,
+            selectedID: selected?.id)
         openLists = []
         dropThread()
         page = .commands
@@ -614,11 +684,13 @@ struct PaletteModel: Equatable {
     mutating func startRenaming(_ entry: HistoryItem) {
         renaming = .entry(entry.id)
         renamingTitle = entry.title ?? ""
+        titleBeforeRenaming = renamingTitle
     }
 
     mutating func startRenaming(_ chat: ChatKey) {
         renaming = .chat(chat)
         renamingTitle = chat.name
+        titleBeforeRenaming = renamingTitle
     }
 
     mutating func stopRenaming() {
@@ -701,10 +773,12 @@ struct PaletteModel: Equatable {
         case .models: return modelItems.compactMap(\.command)
         case .dictionary:
             return (unlistedWord.map { [.addWord($0)] } ?? []) + matchingWords
+        case .missingTranscripts: return []
         case nil: break
         }
         guard input == nil else {
             let instructions = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let prompts = (attachment?.offersNote == true ? [.builtInNote] : []) + prompts
             return commandSearch.results(in: prompts) + (instructions.isEmpty ? [] : [.oneOff(instructions)])
         }
         return commandSearch.results(in: pageCommands)
@@ -742,7 +816,9 @@ struct PaletteModel: Equatable {
                 .chooseMicrophone, .chooseAssistantModel, .dictionary, .pairPhone, .settings, .setUp,
             ]
             + (setupSteps > 0 ? [.finishSetup] : [])
-            + (keepsHistory ? HistorySection.allCases.map(PaletteCommand.history) + [.clearHistory] : [])
+            + (keepsHistory ? HistorySection.allCases.map(PaletteCommand.history) : [])
+            // The daemon clears nothing while it records.
+            + (keepsHistory && !isSystemTranscriptionRunning ? [.clearHistory] : [])
         if let upgradeCommand, section == nil, !query.trimmingCharacters(in: .whitespaces).isEmpty {
             commands.append(upgradeCommand)
         }
@@ -754,10 +830,16 @@ struct PaletteModel: Equatable {
     /// loads page by page, so commands after it would never come into view.
     var items: [PaletteItem] {
         if listing == .models { return modelItems }
+        if listing == .missingTranscripts { return matchingMissing.map(PaletteItem.session) }
         guard searchesHistory else { return commands.map(PaletteItem.command) }
-        let entries = threaded(entries)
-        guard section == nil else { return entries }
-        let unsaved = matchingUnsaved.map(PaletteItem.unsaved)
+        guard section == nil else { return threaded(entries) }
+        let unsaved = matchingUnsaved
+        // One row is enough for a call whose file is missing.
+        let shown = Set(
+            unsaved.compactMap {
+                if case .session(let session) = $0, session.standsForEntry { session.entryID } else { nil }
+            })
+        let entries = threaded(entries.filter { !shown.contains($0.id) })
         guard !isShowingHistoryFirst else {
             return (isSystemTranscriptionRunning ? [.command(.liveTranscript)] : []) + unsaved + entries
         }
@@ -767,16 +849,42 @@ struct PaletteModel: Equatable {
         if let live = commands.firstIndex(where: { $0.command?.action == .showLiveTranscript }) {
             rows.append(commands.remove(at: live))
         }
-        rows += unsaved + commands + entries
+        rows += unsaved + commands + unsavedByWords + entries
         if let newChat { rows.append(.command(newChat)) }
         return rows
     }
 
-    private var matchingUnsaved: [UnsavedTranscript] {
-        let needle = query.trimmingCharacters(in: .whitespaces)
-        guard !needle.isEmpty else { return unsaved }
-        let titles = [UnsavedTranscripts.title, "mac audio"]
-        return titles.contains { $0.localizedStandardContains(needle) } ? unsaved : []
+    private var matchingUnsaved: [PaletteItem] {
+        let missing = missing
+        let sessions = sessions.filter(\.isShown).map(named)
+        let rows =
+            groupsMissing
+            ? sessions.filter { $0.state != .missing }.map(PaletteItem.session)
+                + [.missingTranscripts(count: missing.count)]
+            : sessions.map(PaletteItem.session)
+        guard !needle.isEmpty, !isNamingUnsaved else { return unsaved.map(PaletteItem.unsaved) + rows }
+        return rows.filter { row in
+            switch row {
+            case .session(let session): session.names.contains { $0.matches(needle) }
+            case .missingTranscripts(let count): SavedSession.missingTitle(count: count).matches(needle)
+            default: false
+            }
+        }
+    }
+
+    /// The search matches the title that all unsaved transcripts share, so all of them show on top.
+    private var isNamingUnsaved: Bool {
+        [UnsavedTranscripts.title, "mac audio"].contains { $0.matches(needle) }
+    }
+
+    private var unsavedByWords: [PaletteItem] {
+        guard unsavedMatches.query == needle, !isNamingUnsaved else { return [] }
+        return unsaved.filter { unsavedMatches.names.contains($0.name) }.map(PaletteItem.unsaved)
+    }
+
+    private var matchingMissing: [SavedSession] {
+        guard !needle.isEmpty else { return missing }
+        return missing.filter { $0.names.contains { $0.matches(needle) } || $0.rowDetail(now: .now).matches(needle) }
     }
 
     var unlistedWord: String? {
@@ -817,7 +925,7 @@ struct PaletteModel: Equatable {
         switch selected {
         case .entry(let entry) where entry.resultCount > 0: entry
         case .result: thread.flatMap { thread in entries.first { $0.id == thread.entryID } }
-        case .entry, .chat, .command, .unsaved, nil: nil
+        case .entry, .chat, .command, .unsaved, .session, .missingTranscripts, nil: nil
         }
     }
 
@@ -832,12 +940,14 @@ struct PaletteModel: Equatable {
 
     /// Holds `entry`'s results if they are the ones asked for. They open as
     /// rows when asked to, or when they already were. The selection stays on
-    /// its row.
-    mutating func replace(results: [PromptResult], of entry: UInt64) {
+    /// its row. `nil` results couldn't be read.
+    mutating func replace(results: [PromptResult]?, of entry: UInt64) {
         guard let request = threadRequest, request.entryID == entry else { return }
+        threadRequest = nil
+        if transcript?.entry == entry { transcript?.take(results: results) }
+        guard let results else { return }
         let selectedID = selected?.id
         thread = Thread(entryID: entry, results: results, isOpen: request.opens || isThreadOpen(of: entry))
-        threadRequest = nil
         menuIndex = nil
         selectedIndex = items.firstIndex { $0.id == selectedID } ?? selectedIndex
     }
@@ -890,8 +1000,9 @@ struct PaletteModel: Equatable {
         let previous = selected
         let isResting = selectedIndex == restingIndex
         self.history = history
-        // An open entry's page shows its thread, whether or not the list holds the entry.
-        let dropsThread = page != .entry
+        // The entry page and a chat's tabs show this thread even when the list doesn't hold the
+        // entry.
+        let dropsThread = page != .entry && page != .chat
         if history == nil {
             if dropsThread { dropThread() }
             if previous?.historyItem != nil || previous?.result != nil {
@@ -1048,24 +1159,41 @@ struct PaletteModel: Equatable {
         if page == .liveTranscript { lineSelection = LineSelection() }
     }
 
-    /// Shows the live page only if a session runs, since the commands page
-    /// notes a failed start.
-    mutating func showStartedTranscription(from visit: Visit) {
-        guard isSystemTranscriptionRunning, visit == self.visit else { return }
-        show(.liveTranscript)
-    }
-
     mutating func note(_ notice: DictionaryNotice, from visit: Visit) {
         guard visit == self.visit else { return }
         dictionaryNotice = notice
     }
 
-    /// Opens `entry`'s page on its own text, and asks for its thread, which
-    /// the page reads without opening it in the list.
-    mutating func open(entry: UInt64) {
+    /// Also asks for the entry's thread, without opening it in the list.
+    mutating func open(entry: UInt64, on tab: TranscriptTabs.Tab? = nil) {
+        detach()
         show(.entry)
         focusedResultID = nil
+        transcript = OpenTranscript(entry: entry)
+        if let tab { transcript?.tabs.choose(tab) }
         requestThread(of: entry, opens: false)
+    }
+
+    /// Shows any tab but the chat, and keeps what is typed.
+    mutating func show(tab: TranscriptTabs.Tab) {
+        if page == .chat {
+            let typed = followUp
+            leaveChat()
+            show(.entry)
+            focusedResultID = nil
+            followUp = typed
+        }
+        transcript?.tabs.choose(tab)
+    }
+
+    /// The chat on screen must be about `entry`.
+    mutating func showChatTab(of entry: UInt64) {
+        if transcript?.entry != entry {
+            transcript = OpenTranscript(entry: entry)
+            requestThread(of: entry, opens: false)
+        }
+        transcript?.tabs.hasChat = true
+        transcript?.tabs.choose(.chat)
     }
 
     mutating func openChat() {
@@ -1182,6 +1310,10 @@ struct PaletteModel: Equatable {
             )
         }
     }
+}
+
+extension String {
+    fileprivate func matches(_ needle: String) -> Bool { localizedStandardContains(needle) }
 }
 
 /// Your dictionary's words in file order, with a lookup a keystroke can afford.

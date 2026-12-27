@@ -35,12 +35,16 @@ struct PaletteAction: Identifiable, Equatable {
         case restartToApply
         case addWord(String)
         case removeWord(String)
-        /// A Mac Audio entry's transcript file.
         case showInFinder(URL)
         /// Asks where, then saves it there as the person's own file.
         case saveTranscript(UnsavedTranscript)
         /// Asks first, since it can't be undone.
         case discardTranscript(UnsavedTranscript)
+        case restoreAllSessions
+        case restoreSession(SavedSession)
+        case openEntry(UInt64)
+        /// Asks first, since it can't be undone.
+        case deleteSession(SavedSession)
     }
 
     let kind: Kind
@@ -57,7 +61,7 @@ struct PaletteAction: Identifiable, Equatable {
         case .transcribeAgain: "transcribe-again"
         case .rename, .renameChat: "rename"
         case .delete: "delete"
-        case .open: "open"
+        case .open, .openEntry: "open"
         case .editPrompt: "edit-prompt"
         case .saveAsPrompt: "save-as-prompt"
         case .retry: "retry"
@@ -73,6 +77,9 @@ struct PaletteAction: Identifiable, Equatable {
         case .showInFinder: "show-in-finder"
         case .saveTranscript: "save-transcript"
         case .discardTranscript: "discard-transcript"
+        case .restoreAllSessions: "restore-all-sessions"
+        case .restoreSession: "restore-session"
+        case .deleteSession: "delete-session"
         }
     }
 
@@ -86,7 +93,7 @@ struct PaletteAction: Identifiable, Equatable {
         case .transcribeAgain: "Transcribe Again"
         case .rename, .renameChat: "Rename"
         case .delete: "Delete…"
-        case .open: "Open"
+        case .open, .openEntry: "Open"
         case .editPrompt: "Edit Prompt"
         case .saveAsPrompt: "Save as Prompt"
         case .retry: "Try Again"
@@ -103,10 +110,13 @@ struct PaletteAction: Identifiable, Equatable {
         case .showInFinder: "Show in Finder"
         case .saveTranscript: "Save…"
         case .discardTranscript: "Discard…"
+        case .restoreAllSessions: "Restore All"
+        case .restoreSession: "Restore"
+        case .deleteSession: "Delete…"
         }
     }
 
-    var key: PaletteKey {
+    var key: PanelKey {
         switch kind {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript, .copyPairingCode: .copy
         case .copyCode: .copyCode
@@ -114,7 +124,7 @@ struct PaletteAction: Identifiable, Equatable {
         case .transcribeAgain: .transcribeAgain
         case .rename, .renameChat: .rename
         case .delete: .delete
-        case .open: .open
+        case .open, .openEntry: .open
         case .editPrompt: .editPrompt
         case .saveAsPrompt: .saveAsPrompt
         case .retry: .retry
@@ -130,6 +140,8 @@ struct PaletteAction: Identifiable, Equatable {
         case .showInFinder: .showInFinder
         case .saveTranscript: .saveTranscript
         case .discardTranscript: .delete
+        case .restoreAllSessions, .restoreSession: .retry
+        case .deleteSession: .delete
         }
     }
 }

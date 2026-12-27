@@ -13,6 +13,10 @@ struct PrivacySettings: View {
                     TranscriptsFolderRow(folder: settings.transcriptsDir, name: name)
                 }
             }
+            Section("Calls") {
+                SettingControlRow(.callAlerts)
+                SettingControlRow(.afterCall)
+            }
             Section {
                 SettingControlRow(.memory)
             } footer: {

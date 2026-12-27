@@ -2,7 +2,7 @@ import XCTest
 
 @testable import Aria
 
-final class PaletteResultTests: XCTestCase {
+final class PromptRunTests: XCTestCase {
     private static let input = HistoryItem(
         id: 1, created: Date(timeIntervalSince1970: 0), text: "Standup", status: .success)
 
@@ -16,8 +16,8 @@ final class PaletteResultTests: XCTestCase {
         }
     }
 
-    private func result(started ticket: UInt64? = nil) -> PaletteResult {
-        var result = PaletteResult(promptName: "Summarize", source: .stored(id: "p"), input: Self.input)
+    private func result(started ticket: UInt64? = nil) -> PromptRun {
+        var result = PromptRun(promptName: "Summarize", source: .stored(id: "p"), input: Self.input)
         if let ticket { result.started(ticket: ticket) }
         return result
     }
@@ -51,7 +51,7 @@ final class PaletteResultTests: XCTestCase {
     func testALostStreamFailsARunningPromptButNotAFinishedOne() {
         var running = result(started: 7)
         running.apply(nil)
-        XCTAssertEqual(running.state, .failed(.init(PaletteResult.lost)))
+        XCTAssertEqual(running.state, .failed(.init(PromptRun.lost)))
 
         var finished = result(started: 7)
         finished.apply(Self.event(7, .replied, text: "Done."))
@@ -71,12 +71,12 @@ final class PaletteResultTests: XCTestCase {
     }
 
     func testAnEntryAPromptCannotRunOnSaysWhyAndOffersNoRetry() {
-        let generic = PaletteResult.Failure(code: .unspecified)
+        let generic = PromptRun.Failure(code: .unspecified)
         XCTAssertTrue(generic.canRetry)
         for code in [
             Aria_Daemon_V1_ErrorCode.historyEntryEmpty, .historyTranscriptUnreadable, .historyMissing, .promptMissing,
         ] {
-            let failure = PaletteResult.Failure(code: code)
+            let failure = PromptRun.Failure(code: code)
             XCTAssertNotEqual(failure.message, generic.message, "\(code)")
             XCTAssertFalse(failure.canRetry, "\(code)")
         }

@@ -6,11 +6,12 @@ final class MenuBarStateTests: XCTestCase {
     private let epoch = Date(timeIntervalSince1970: 1_000)
 
     private func state(
-        _ daemon: DaemonState = .running, pill: PillState? = nil, isSystemTranscriptionRunning: Bool = false,
+        _ daemon: DaemonState = .running, pill: PillState? = nil,
+        systemTranscription: SystemTranscriptionStatus.Activity? = nil,
         didSystemTranscriptionFail: Bool = false, isUpdateAvailable: Bool = false
     ) -> MenuBarState {
         MenuBarState(
-            daemon: daemon, pill: pill, isSystemTranscriptionRunning: isSystemTranscriptionRunning,
+            daemon: daemon, pill: pill, systemTranscription: systemTranscription,
             didSystemTranscriptionFail: didSystemTranscriptionFail, isUpdateAvailable: isUpdateAvailable)
     }
 
@@ -47,14 +48,30 @@ final class MenuBarStateTests: XCTestCase {
     }
 
     func testASystemTranscriptionOutranksAnIdleMark() {
-        XCTAssertEqual(state(isSystemTranscriptionRunning: true), .transcribingSystemAudio)
-        XCTAssertEqual(state(isSystemTranscriptionRunning: true, isUpdateAvailable: true), .transcribingSystemAudio)
-        XCTAssertEqual(state(pill: .cancelled, isSystemTranscriptionRunning: true), .transcribingSystemAudio)
+        XCTAssertEqual(state(systemTranscription: .hearing), .systemTranscription(.hearing))
+        XCTAssertEqual(state(systemTranscription: .hearing, isUpdateAvailable: true), .systemTranscription(.hearing))
+        XCTAssertEqual(state(pill: .cancelled, systemTranscription: .hearing), .systemTranscription(.hearing))
+    }
+
+    @MainActor
+    func testAHeldTranscriptionNeverLooksLikeOneThatRecords() throws {
+        func pixels(_ activity: SystemTranscriptionStatus.Activity) throws -> Data {
+            try XCTUnwrap(MenuBarMark.image(state(systemTranscription: activity)).tiffRepresentation)
+        }
+        let recording = try [pixels(.hearing), pixels(.asking(isHearing: true))]
+        for held in try [pixels(.paused), pixels(.asking(isHearing: false))] {
+            XCTAssertFalse(recording.contains(held))
+        }
+        XCTAssertNotEqual(recording[0], recording[1], "a question shows")
+        XCTAssertNotEqual(
+            state(systemTranscription: .asking(isHearing: true)).accessibilityLabel,
+            state(systemTranscription: .asking(isHearing: false)).accessibilityLabel)
+        XCTAssertEqual(state(systemTranscription: .finishing), .working)
     }
 
     func testAPressAndAStoppedDaemonOutrankASystemTranscription() {
-        XCTAssertEqual(state(pill: .recording(since: epoch), isSystemTranscriptionRunning: true), .listening)
-        XCTAssertEqual(state(.stopped, isSystemTranscriptionRunning: true), .stopped)
+        XCTAssertEqual(state(pill: .recording(since: epoch), systemTranscription: .hearing), .listening)
+        XCTAssertEqual(state(.stopped, systemTranscription: .hearing), .stopped)
     }
 
     func testAWaitingUpdateShowsOnlyWhenIdle() {

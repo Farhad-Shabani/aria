@@ -33,7 +33,8 @@ struct AriaApp: App {
                     .disabled(poller.state == .working)
                 }
                 .padding(8)
-                SystemTranscriptionStatusRow(status: appDelegate.systemTranscriptionStatus)
+                SystemTranscriptionStatusRow(
+                    status: appDelegate.systemTranscriptionStatus, transcribe: appDelegate.callPresenter.transcribe)
                 AskFailureRow(status: appDelegate.status, openSettingsFile: openSettingsFile)
                 if let message = poller.failure?.message {
                     Text(markdown: message)
@@ -195,7 +196,7 @@ private struct MenuBarLabel: View {
 
     var body: some View {
         let state = MenuBarState(
-            daemon: poller.state, pill: status.live, isSystemTranscriptionRunning: systemTranscriptionStatus.isRunning,
+            daemon: poller.state, pill: status.live, systemTranscription: systemTranscriptionStatus.activity,
             didSystemTranscriptionFail: systemTranscriptionStatus.failure != nil,
             isUpdateAvailable: updates.isUpdateAvailable)
         Image(nsImage: MenuBarMark.image(state))

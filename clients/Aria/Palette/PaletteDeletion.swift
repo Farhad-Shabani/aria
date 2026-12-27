@@ -16,7 +16,7 @@ extension View {
                 .keyboardShortcut(.defaultAction)
             Button("Cancel", role: .cancel) {}
         } message: { entry in
-            Text("“\(String(entry.name.prefix(80)))” will be deleted" + PaletteDeletion.suffix(entry))
+            Text(PaletteDeletion.message(entry))
         }
     }
 }
@@ -41,6 +41,28 @@ extension View {
     }
 }
 
+extension View {
+    func confirmingDeletion(
+        of session: Binding<SavedSession?>, perform delete: @escaping (SavedSession) -> Void
+    ) -> some View {
+        confirmationDialog(
+            PaletteDeletion.title(.systemTranscription(transcript: "", read: nil)),
+            isPresented: Binding(
+                get: { session.wrappedValue != nil }, set: { if !$0 { session.wrappedValue = nil } }),
+            titleVisibility: .visible,
+            presenting: session.wrappedValue
+        ) { session in
+            Button("Delete", role: .destructive) { delete(session) }
+                .keyboardShortcut(.defaultAction)
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text(
+                "Its transcript, audio, note, prompt results, and chats will be deleted for good. "
+                    + PaletteDeletion.assistantRecords)
+        }
+    }
+}
+
 private enum PaletteDeletion {
     static func title(_ kind: HistoryItem.Kind?) -> String {
         switch kind {
@@ -50,9 +72,16 @@ private enum PaletteDeletion {
         }
     }
 
-    static func suffix(_ entry: HistoryItem) -> String {
-        if case .systemTranscription = entry.kind { return " along with its transcript file." }
-        if case .available = entry.audio { return " along with its saved recording." }
-        return "."
+    static let assistantRecords = "Your assistant keeps its own records of chats."
+
+    static func message(_ entry: HistoryItem) -> String {
+        let deletion = "“\(String(entry.name.prefix(80)))” will be deleted for good"
+        if case .systemTranscription = entry.kind {
+            return deletion + ", with its file, audio, note, prompt results, and chats. " + assistantRecords
+        }
+        var parts: [String] = []
+        if case .available = entry.audio { parts.append("recording") }
+        if entry.resultCount > 0 { parts.append("prompt results") }
+        return deletion + (parts.isEmpty ? "." : ", with its " + parts.joined(separator: " and ") + ".")
     }
 }

@@ -28,9 +28,32 @@ struct ApplicationSettings: View {
                             }
                         }
                     }
+                    // Aria can offer this while the app isn't in front, so the switch shows even with Aria
+                    // off in the app.
+                    Section {
+                        Toggle(SettingsRow.callAlerts.title, isOn: callAlerts(editor))
+                    }
                 }
             }
         }
+    }
+
+    /// On clears the app's own choice when the switch for all apps is on. Off is always saved.
+    private func callAlerts(_ editor: SettingsEditor) -> Binding<Bool> {
+        let bundleID = bundleID
+        let all = editor.snapshot.transcriptionCallAlerts
+        return Binding(
+            get: {
+                ApplicationOverrideEdits.areCallAlertsOn(
+                    for: bundleID, in: editor.snapshot.applicationOverrides, otherwise: all)
+            },
+            set: { isOn in
+                let choice = isOn && all ? nil : isOn
+                editor.editLatest(\.applicationOverrides, \.applicationOverrides) {
+                    ApplicationOverrideEdits.setCallAlerts(choice, for: bundleID, in: &$0)
+                }
+            }
+        )
     }
 
     private func isOn(_ excluded: Bool, _ editor: SettingsEditor) -> Binding<Bool> {

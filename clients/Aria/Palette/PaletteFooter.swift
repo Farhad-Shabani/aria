@@ -19,8 +19,8 @@ struct PaletteFooter<Note: View, Actions: View>: View {
         // Secondary text is too faint over the audio backdrop.
         .foregroundStyle(audioLevel == nil ? .secondary : .primary)
         .padding(.leading, PaletteBarMetrics.leading)
-        .padding(.trailing, PaletteBarMetrics.leading - PaletteFooterButton.inset)
-        .frame(minHeight: PaletteBarMetrics.pillHeight)
+        .padding(.trailing, PaletteBarMetrics.leading - PanelFooterButton.inset)
+        .frame(minHeight: PaneMetrics.pillHeight)
         .padding(.bottom, PaletteBarMetrics.listInset)
         .background(alignment: .bottom) {
             let inset = PaneMetrics.edgeWidth
@@ -52,31 +52,6 @@ extension PaletteFooterProgress {
     }
 }
 
-struct PaletteFooterButton: View {
-    static let inset: CGFloat = 6
-
-    let title: String
-    let key: PaletteKey
-    var alternateKey: PaletteKey?
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Text(title)
-                if let alternateKey {
-                    PaletteKeyCap(alternateKey.label).accessibilityHidden(true)
-                }
-                PaletteKeyCap(key.label).accessibilityHidden(true)
-            }
-            .padding(.horizontal, Self.inset)
-            .frame(minHeight: PaletteBarMetrics.pillHeight)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 /// Takes the actions from the page, which observes what they are built from.
 struct PaletteFooterActions: View {
     let actions: [PaletteAction]
@@ -85,11 +60,11 @@ struct PaletteFooterActions: View {
 
     var body: some View {
         ForEach(actions.filter(\.isInFooter)) { action in
-            PaletteFooterButton(title: action.title, key: action.key) { perform(action) }
+            PanelFooterButton(title: action.title, key: action.key) { perform(action) }
                 .disabled(!action.isEnabled)
         }
         if actions.contains(where: { !$0.isInFooter }) {
-            PaletteFooterButton(title: "Actions", key: .actions, action: toggleMenu)
+            PanelFooterButton(title: "Actions", key: .actions, action: toggleMenu)
         }
     }
 }

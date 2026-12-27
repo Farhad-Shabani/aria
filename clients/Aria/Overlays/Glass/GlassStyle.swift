@@ -37,6 +37,7 @@ struct GlassStyle {
     ]
     static let shadowBelow = shadows.map { $0.y + $0.spread + $0.blur }.max() ?? 0
     static let shadowAbove = shadows.map { -$0.y + $0.spread + $0.blur }.max() ?? 0
+    static let shadowBeside = shadows.map { $0.spread + $0.blur }.max() ?? 0
     static let rimWidth: CGFloat = 1.2
     static let crossfade: TimeInterval = 0.25
 

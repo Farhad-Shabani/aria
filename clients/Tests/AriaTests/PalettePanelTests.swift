@@ -7,14 +7,12 @@ import XCTest
 final class PalettePanelTests: XCTestCase {
     func testRestoringFocusPlacesTheCaretAfterUnicodeButKeepsAnActiveSelection() throws {
         let panel = NSPanel(
-            contentRect: NSRect(x: -10000, y: -10000, width: 300, height: 40),
-            styleMask: .titled, backing: .buffered, defer: false)
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 40),
+            styleMask: .titled, backing: .buffered, defer: true)
         panel.isReleasedWhenClosed = false
-        defer { panel.close() }
         let field = FocusingTextField()
         field.stringValue = "a𝄞b"
         panel.contentView = field
-        panel.orderBack(nil)
         panel.makeFirstResponder(nil)
 
         field.restoreFocus()
@@ -24,6 +22,7 @@ final class PalettePanelTests: XCTestCase {
         editor.selectedRange = NSRange(location: 1, length: 2)
         field.restoreFocus()
         XCTAssertEqual(editor.selectedRange, NSRange(location: 1, length: 2))
+        XCTAssertFalse(panel.isVisible)
     }
 
     private func withPanel(
@@ -34,7 +33,7 @@ final class PalettePanelTests: XCTestCase {
         try withExtendedLifetime(palette) {
             try check(
                 XCTUnwrap(
-                    NSApp.windows.first { !existing.contains($0.windowNumber) && !($0 is PaletteShadow) }))
+                    NSApp.windows.first { !existing.contains($0.windowNumber) && !($0 is PaneShadow) }))
         }
     }
 
@@ -66,6 +65,14 @@ final class PalettePanelTests: XCTestCase {
                 window.sendEvent(event)
                 XCTAssertEqual(presses, 1)
             }
+        }
+    }
+
+    func testTheEditKeysReachTheFieldInFocus() throws {
+        try withPanel { window in
+            let editor = EditSpy.focused(in: window)
+            for key in ["a", "c", "x", "v"] { window.sendEvent(Self.key(key, .command)) }
+            XCTAssertEqual(editor.edits, ["select all", "copy", "cut", "paste"])
         }
     }
 
@@ -125,9 +132,9 @@ final class PalettePanelTests: XCTestCase {
             let color = field.placeholderAttributedString?.attribute(.foregroundColor, at: 0, effectiveRange: nil)
             return (color as? NSColor)?.usingColorSpace(.sRGB)?.brightnessComponent
         }
-        let panes = PalettePanesView()
+        let panes = PanesView()
         host.addSubview(panes)
-        let shadow = PaletteShadow()
+        let shadow = PaneShadow()
         let shadowLayer = try XCTUnwrap(shadow.contentView?.subviews.first?.layer?.firstCastingShadow)
         func wear(_ appearance: NSAppearance.Name) {
             for window in [window, shadow] { window.appearance = NSAppearance(named: appearance) }

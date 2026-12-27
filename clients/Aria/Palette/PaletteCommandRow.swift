@@ -22,7 +22,7 @@ struct PaletteCommandRow: View {
                     .fixedSize()
             }
             if let number = command.number {
-                PaletteKeyCap(String(number))
+                PanelKeyCap(String(number))
             }
         }
         .accessibilityValue(command.isChosen ? "Chosen" : command.value ?? "")

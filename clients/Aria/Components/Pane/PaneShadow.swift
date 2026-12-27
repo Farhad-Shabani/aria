@@ -1,11 +1,11 @@
 import AppKit
 
 /// A separate window avoids recalculating the pane shadows on every keystroke.
-final class PaletteShadow: NSWindow {
+final class PaneShadow: NSWindow {
     private static let margin: CGFloat = 36
 
-    init() {
-        let frame = NSRect(origin: .zero, size: PalettePanel.size).insetBy(dx: -Self.margin, dy: -Self.margin)
+    init(layout: PaneLayout = .palette) {
+        let frame = NSRect(origin: .zero, size: layout.size).insetBy(dx: -Self.margin, dy: -Self.margin)
         super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         isOpaque = false
@@ -18,9 +18,10 @@ final class PaletteShadow: NSWindow {
         let surface = NSView(frame: NSRect(origin: .zero, size: frame.size))
         surface.wantsLayer = true
         surface.addSubview(
-            PaletteShadowView(
+            PaneShadowView(
                 frame: surface.bounds,
-                panes: PalettePanesView.frames(in: surface.bounds.insetBy(dx: Self.margin, dy: Self.margin))))
+                panes: layout.frames(in: surface.bounds.insetBy(dx: Self.margin, dy: Self.margin)),
+                radius: layout.radius))
         contentView = surface
     }
 
@@ -29,7 +30,7 @@ final class PaletteShadow: NSWindow {
     }
 }
 
-private final class PaletteShadowView: NSView {
+private final class PaneShadowView: NSView {
     private static let blur: CGFloat = 8
     private static let drop: CGFloat = 4.5
     private static let rimWidth: CGFloat = 0.6
@@ -38,11 +39,11 @@ private final class PaletteShadowView: NSView {
     private let rim = CAShapeLayer()
     private let cut = CAShapeLayer()
 
-    init(frame: NSRect, panes: (field: CGRect, page: CGRect)) {
+    init(frame: NSRect, panes: (bar: CGRect, page: CGRect), radius: CGFloat) {
         super.init(frame: frame)
         wantsLayer = true
         let shape = CGMutablePath()
-        for pane in [panes.field, panes.page] { shape.addPath(.rounded(pane, radius: PaneMetrics.radius)) }
+        for pane in [panes.bar, panes.page] { shape.addPath(.rounded(pane, radius: radius)) }
 
         dropShadow.shadowPath = shape
         dropShadow.shadowRadius = Self.blur

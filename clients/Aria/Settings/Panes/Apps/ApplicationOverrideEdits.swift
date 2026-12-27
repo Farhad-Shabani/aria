@@ -26,6 +26,7 @@ enum ApplicationOverrideEdits {
         var entry = Aria_Daemon_V1_ApplicationOverride()
         entry.applicationID = bundleID
         entry.overrides = Aria_Daemon_V1_DictationOverrides()
+        entry.callAlerts = .follow
         apps.entries.append(entry)
     }
 
@@ -39,6 +40,32 @@ enum ApplicationOverrideEdits {
         in apps: inout Aria_Daemon_V1_ApplicationOverrides
     ) {
         update(bundleID, in: &apps) { $0.excluded = excluded }
+    }
+
+    static func areCallAlertsOn(
+        for bundleID: String, in apps: Aria_Daemon_V1_ApplicationOverrides, otherwise all: Bool
+    ) -> Bool {
+        switch apps.entries.first(where: { $0.applicationID == bundleID })?.callAlerts {
+        case .on?: true
+        case .off?: false
+        case .follow?, .unspecified?, .UNRECOGNIZED?, nil: all
+        }
+    }
+
+    /// Nil follows the switch for all apps.
+    static func setCallAlerts(
+        _ isOn: Bool?,
+        for bundleID: String,
+        in apps: inout Aria_Daemon_V1_ApplicationOverrides
+    ) {
+        update(bundleID, in: &apps) { entry in
+            entry.callAlerts =
+                switch isOn {
+                case true?: .on
+                case false?: .off
+                case nil: .follow
+                }
+        }
     }
 
     /// Nil means Default.

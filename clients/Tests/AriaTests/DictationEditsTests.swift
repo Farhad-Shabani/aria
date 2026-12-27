@@ -44,6 +44,10 @@ final class DictationEditsTests: XCTestCase {
         patch.vocabularyDir = "/repo"
         patch.historyEnabled = false
         patch.historyKeepAudio = true
+        patch.transcriptionAudioRetention = .withTranscript
+        patch.transcriptionLanguage = "de"
+        patch.transcriptionCallAlerts = false
+        patch.transcriptionAfterCall = "none"
         patch.muteSound = true
         patch.holdMicrophone = false
         patch.returnSends = true

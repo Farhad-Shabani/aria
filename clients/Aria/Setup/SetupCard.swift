@@ -51,7 +51,7 @@ struct SetupCard<Drawing: View, Content: View>: View {
                 }
             }
             .overlay {
-                LitEdge.pane.mask {
+                LitEdge.pane(radius: PaneMetrics.radius, in: .dark).mask {
                     VStack(spacing: 0) {
                         LinearGradient(
                             stops: [

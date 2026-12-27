@@ -62,7 +62,7 @@ final class FloatingPanel {
         }
     }
 
-    private func makePanel() -> NSPanel {
+    func makePanel() -> NSPanel {
         let panel = NSPanel(
             contentRect: NSRect(x: 0, y: 0, width: width, height: 44),
             styleMask: [.borderless, .nonactivatingPanel],

@@ -32,6 +32,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let status: StatusController
     let systemTranscriptionStatus: SystemTranscriptionStatus
     let unsavedTranscripts: UnsavedTranscripts
+    let endedSessions: EndedSessions
+    let transcriptChats = TranscriptChats(read: HistoryClient.transcriptChat)
+    private(set) lazy var callPresenter = CallPresenter(
+        status: systemTranscriptionStatus, endedSessions: endedSessions, page: CallPageModel(chats: transcriptChats))
+    private var callPanel: CallPanel?
     private let recordingCaret = RecordingCaretController()
     private let ghost = GhostController()
     private(set) lazy var askShortcut: PressController = PressController(
@@ -47,14 +52,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var expiryTimer: Timer?
     private var daemonSettings: DaemonSettings?
     private var askChordChange: AnyCancellable?
-    private var systemTranscriptionFailure: AnyCancellable?
+    private var writerChange: AnyCancellable?
+    private var promptsChange: AnyCancellable?
+    private var runsChange: AnyCancellable?
     private(set) lazy var allSettings = AllSettings(
         voices: voices, setup: setupStatus, engineChange: sttEngineChange, microphones: Microphones(),
         health: settingsHealth,
         effects: .live(loginItem: LoginItem(), updates: updates))
     private(set) lazy var palette = PaletteController(
         prompts: promptHotkeys, ask: askShortcut, systemTranscription: systemTranscriptionStatus, history: history,
-        chats: chats, unsaved: unsavedTranscripts, events: events,
+        chats: chats, unsaved: unsavedTranscripts, endedSessions: endedSessions, transcriptChats: transcriptChats,
+        events: events,
         setup: setupStatus, allSettings: allSettings, announcements: announcements,
         openSettings: { [weak self] destination in
             guard let self else { return }
@@ -74,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.status = status
         systemTranscriptionStatus = SystemTranscriptionStatus(events: events)
         unsavedTranscripts = UnsavedTranscripts(events: events)
+        endedSessions = EndedSessions(events: events)
         super.init()
         events.onChat { [weak self] event in
             self?.chats.apply(event)
@@ -81,7 +90,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.history.askSaved()
         }
         events.onStreamOpened { [weak chats] in chats?.reconnected() }
-        status.skips = { [weak self] ticket in self?.palette.shows(ticket: ticket) ?? false }
+        events.onSessionTranscript { [weak self] session in
+            guard let self else { return }
+            palette.transcriptChanged(of: session)
+            callPresenter.page.transcriptChanged(of: session)
+        }
+        status.elsewhere = .init(
+            shows: { [weak self] ticket in
+                guard let self else { return false }
+                return palette.shows(ticket: ticket) || endedSessions.shows(ticket: ticket)
+            },
+            awaitsTicket: { [weak self] in
+                guard let self else { return false }
+                return palette.awaitsTicket || endedSessions.awaitsTicket
+            })
         events.onHotkey { [weak self] combo in
             self?.run(combo)
         }
@@ -93,10 +115,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let event, [.started, .stopped, .failed].contains(event.stage) else { return }
             self?.history.systemTranscriptionChanged()
         }
-        // Spoken here, since the palette and the menu are usually closed when a session fails.
-        systemTranscriptionFailure = systemTranscriptionStatus.$ending
-            .compactMap { $0?.failure?.message }
-            .sink { NSAccessibility.announce($0) }
+    }
+
+    private func followCalls() {
+        endedSessions.afterCall = { [weak self] in
+            // Before the settings arrive, this only names the prompt. The daemon decides which one
+            // runs.
+            guard let settings = self?.daemonSettings?.snapshot else {
+                return .init(name: PromptSource.builtInNoteTitle)
+            }
+            return AfterCallPrompt.prompt(in: settings)
+        }
+        endedSessions.assistant = { [weak self] in self?.daemonSettings?.assistantInUse }
+        callPanel = CallPanel(
+            presenter: callPresenter,
+            links: .init(
+                openInSearchBar: { [weak self] in self?.palette.show(entry: $0) },
+                prompts: { [weak self] in self?.enabledPrompts ?? [] },
+                copy: Pasteboard.copyConcealed))
+        callPresenter.update()
+    }
+
+    private var enabledPrompts: [Aria_Daemon_V1_Prompt] {
+        daemonSettings?.snapshot?.prompts.entries.filter(\.enabled) ?? []
     }
 
     /// Before the first snapshot no action holds a combo, so nothing runs.
@@ -127,6 +168,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .sink { [weak self] chord in
                 Task { @MainActor in self?.askShortcut.chord.bind(chord) }
             }
+        writerChange = settings.$assistantInUse
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.callPresenter.update() }
+        promptsChange = settings.$snapshot
+            .map { $0?.prompts.entries }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.callPanel?.menu.follow() }
+        runsChange = Publishers.Merge3(
+            palette.promptRun.objectWillChange, chats.objectWillChange, endedSessions.runsChanged
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak status] _ in MainActor.assumeIsolated { status?.elsewhereChanged() } }
         promptHotkeys.track(settings)
         allSettings.track(settings)
         palette.track(settings)
@@ -190,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status.start()
         recordingCaret.start(events: events)
         ghost.start(events: events)
+        followCalls()
         events.start()
         offerSetup()
         Task { await InputMethodInstaller.install() }

@@ -9,11 +9,13 @@ struct PaletteChatPage: View {
         PaletteAskBars(controller: controller) {
             title
         } detail: {
-            Text(place)
+            Text(controller.tabs == nil ? place : controller.transcriptTime)
         } content: {
             if let chat = chats.shown {
                 PaletteChatDetail(
                     chat: chat,
+                    // The transcript has its own tab, so the chat doesn't quote it.
+                    quote: controller.tabs == nil ? chat.quote : nil,
                     selection: controller.model.messageSelection,
                     assistantName: controller.assistantName(of: chat.key),
                     readFailed: chats.error != nil,
@@ -34,7 +36,7 @@ struct PaletteChatPage: View {
                         actions: actions, perform: controller.perform, toggleMenu: controller.toggleMenu)
                     if let title = controller.returnTitle {
                         if !actions.isEmpty { BarDivider() }
-                        PaletteFooterButton(title: title, key: .return) { controller.returnOnFollowUp() }
+                        PanelFooterButton(title: title, key: .return) { controller.returnOnFollowUp() }
                             .disabled(!controller.canReturnOnFollowUp)
                     }
                 }
@@ -58,6 +60,8 @@ struct PaletteChatPage: View {
         let question = shown?.asks.first?.question ?? "Chat"
         if let key = shown?.key, controller.model.renaming == .chat(key) {
             PaletteTitleField(controller: controller, placeholder: question, style: .headline)
+        } else if controller.tabs != nil {
+            Text(controller.transcriptTitle)
         } else {
             Text(shown?.key?.name ?? question)
         }
@@ -83,6 +87,8 @@ struct PaletteChatPage: View {
             Text(notice)
         } else if !controller.model.keepsHistory {
             Text(LocalizedStringKey(PaletteModel.historyOffNotice))
+        } else if controller.tabs != nil {
+            Text(place)
         }
     }
 }
@@ -104,6 +110,7 @@ private enum Metrics {
 
 private struct PaletteChatDetail: View {
     let chat: Chat
+    let quote: String?
     let selection: MessageSelection
     let assistantName: String?
     /// The footer shows why the read failed, so the list offers Try Again with no message.
@@ -117,12 +124,12 @@ private struct PaletteChatDetail: View {
         let selected = selection.isResting ? [] : Set(selection.selected(in: chat.asks))
         let focus = selection.isResting ? nil : selection.focused(in: chat.asks)
         let newest = chat.asks.last?.id
-        let margin = PaletteBlockHighlight.verticalMargin
+        let margin = PaneBlockHighlight.verticalMargin
         GeometryReader { pane in
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Metrics.askGap) {
-                        if let quote = chat.quote {
+                        if let quote {
                             PaletteQuoteView(quote: quote)
                                 .padding(.horizontal, PaletteBarMetrics.textStart - PaletteBarMetrics.listInset)
                         }
@@ -183,13 +190,13 @@ private struct PaletteChatDetail: View {
         let text = content(isSelected)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(
-                .horizontal, PaletteBarMetrics.textStart - PaletteBarMetrics.listInset - PaletteBlockHighlight.inset)
+                .horizontal, PaletteBarMetrics.textStart - PaletteBarMetrics.listInset - PaneBlockHighlight.inset)
         return Group {
             switch side {
             case .question:
-                text.padding(PaletteBlockHighlight.inset).accessibilityAddTraits(isSelected ? .isSelected : [])
+                text.padding(PaneBlockHighlight.inset).accessibilityAddTraits(isSelected ? .isSelected : [])
             case .reply:
-                text.modifier(PaletteBlockHighlight(isFocused: isSelected))
+                text.modifier(PaneBlockHighlight(isFocused: isSelected))
             }
         }
         .id(message)

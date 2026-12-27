@@ -249,11 +249,16 @@ final class ChatClientTests: XCTestCase {
         XCTAssertTrue(request.ownVoice)
         XCTAssertTrue(request.tapCancels)
         XCTAssertFalse(request.hasOutputMode, "nothing is typed into the app in front")
+        let quoting = ChatClient.startRequest(
+            text: "Make it shorter", context: .quote(text: "Launch notes", entry: 2),
+            at: ChatTarget(workdir: "/code/aria", assistantID: .codex), ownVoice: false, tapCancels: false)
         XCTAssertEqual(
-            ChatClient.startRequest(
-                text: "Make it shorter", context: .quote(text: "Launch notes", entry: 2),
-                at: ChatTarget(workdir: "/code/aria", assistantID: .codex), ownVoice: false, tapCancels: false
-            ).start.quote, "Launch notes", "a chat started from a text sends it as its quote")
+            quoting.start,
+            .with {
+                $0.workdir = "/code/aria"
+                $0.quote = "Launch notes"
+                $0.quotedEntryID = 2
+            }, "a chat started from a text sends it, and where it comes from")
     }
 
     func testANewChatTakesItsKeyFromTheReply() throws {

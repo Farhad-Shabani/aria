@@ -10,6 +10,8 @@ enum FileSetting: String, CaseIterable {
     case macAudioEngine = "transcription.backend"
     case macAudioModel = "transcription.model"
     case macAudioProcessor = "transcription.device"
+    case macAudioLanguage = "transcription.language"
+    case macAudioRetention = "transcription.audio_retention"
     case assistantFolder = "assistant.workdir"
     case projectFolders = "assistant.project_roots"
     case longestReply = "assistant.timeout_secs"
@@ -45,9 +47,11 @@ enum FileSetting: String, CaseIterable {
         case .fixCorrections: "Fix spoken corrections"
         case .cleanUpWithModel: "Clean up text with a model"
         case .cleanupModel: "Text cleanup model"
-        case .macAudioEngine: "Mac Audio engine"
-        case .macAudioModel: "Mac Audio model"
-        case .macAudioProcessor: "Mac Audio processor"
+        case .macAudioEngine: "Transcription engine"
+        case .macAudioModel: "Transcription model"
+        case .macAudioProcessor: "Transcription processor"
+        case .macAudioLanguage: "Transcription language"
+        case .macAudioRetention: "Keep transcription audio"
         case .assistantFolder: "Assistant folder"
         case .projectFolders: "Project folders"
         case .longestReply: "Longest reply"
@@ -88,9 +92,11 @@ enum FileSetting: String, CaseIterable {
             "Keeps only your correction when you change what you said, while “Clean up text” is on. English only."
         case .cleanUpWithModel: "Your model server also cleans up your text while “Clean up text” is on."
         case .cleanupModel: "The model on your model server that cleans up your text."
-        case .macAudioEngine: "The speech engine that transcribes Mac Audio."
-        case .macAudioModel: "The model that transcribes Mac Audio."
-        case .macAudioProcessor: "The part of your Mac that transcribes Mac Audio. Only Parakeet uses it."
+        case .macAudioEngine: "The speech engine that transcribes calls and videos."
+        case .macAudioModel: "The model that transcribes calls and videos."
+        case .macAudioProcessor: "The part of your Mac that transcribes calls and videos. Only Parakeet uses it."
+        case .macAudioLanguage: "The language spoken in the calls and videos you transcribe."
+        case .macAudioRetention: "How long the audio of calls and videos stays on your Mac, encrypted."
         case .assistantFolder: "The folder your assistant works in."
         case .projectFolders: "Folders with the projects you can name in a chat."
         case .longestReply: "Aria stops waiting for your assistant after this long."
@@ -114,7 +120,7 @@ enum FileSetting: String, CaseIterable {
         case .qwenTokenizer: "The files Qwen needs to turn text into speech."
         case .qwenVoice: "The Qwen voice that reads text aloud."
         case .speakerModel: "The model that tells voices apart."
-        case .speakerTimingModel: "The model that finds who speaks when in Mac Audio."
+        case .speakerTimingModel: "The model that finds who speaks when in transcriptions."
         case .voicesFolder: "The folder with the voices you set up."
         }
     }
@@ -125,11 +131,13 @@ enum FileSetting: String, CaseIterable {
         case .recordingPause: "Use milliseconds, from 100 to 10,000."
         case .longestRecording: "Use seconds, fewer than “Longest dictation”."
         case .longestDictation: "Use seconds, up to 660."
-        case .removeFillers, .fixCorrections, .cleanUpWithModel, .macAudioEngine, .macAudioProcessor, .projectFolders,
-            .wakeWord, .wakeWordEngine, .speechModelProcessor, .voiceEngine, .backupVoice:
+        case .removeFillers, .fixCorrections, .cleanUpWithModel, .macAudioEngine, .macAudioProcessor,
+            .macAudioRetention, .projectFolders, .wakeWord, .wakeWordEngine, .speechModelProcessor, .voiceEngine,
+            .backupVoice:
             nil
         case .cleanupModel, .memoryModel: "Use a model name without spaces."
         case .macAudioModel: "Use the full path to a file or folder."
+        case .macAudioLanguage: "Use a language code, such as fr, or auto to detect it."
         case .assistantFolder, .memoryFolder, .qwenModel, .qwenTokenizer, .voicesFolder:
             "Use the full path to a folder."
         case .longestReply: "Use seconds, up to 570."
@@ -147,11 +155,14 @@ enum FileSetting: String, CaseIterable {
     /// One of the file's words as people know it.
     static func title(ofChoice word: String) -> String {
         switch word {
+        case "24h": "24 hours"
         case "auto": "Automatic"
         case "cpu": "CPU"
         case "gpu": "GPU"
+        case "linked": "As long as the transcript"
         case "livekit": "LiveKit"
         case "openwakeword": "openWakeWord"
+        case "temporary": "Until the transcript is done"
         default: word.capitalized
         }
     }

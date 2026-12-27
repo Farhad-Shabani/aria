@@ -32,18 +32,18 @@ struct PaletteEntryDetail: View {
                     content
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .modifier(PaletteBlockHighlight(isFocused: focusedBlock == .entry))
+                        .modifier(PaneBlockHighlight(isFocused: focusedBlock == .entry))
                         .id(Block.entry)
                     ForEach(thread) { result in
                         PromptResultView(result: result, copy: copy)
-                            .modifier(PaletteBlockHighlight(isFocused: focusedBlock == .result(result.id)))
+                            .modifier(PaneBlockHighlight(isFocused: focusedBlock == .result(result.id)))
                             .id(Block.result(result.id))
                     }
                 }
-                .padding(.horizontal, PageLayout.textInset - PaletteBlockHighlight.inset)
+                .padding(.horizontal, PageLayout.textInset - PaneBlockHighlight.inset)
                 .paletteScrollBar()
             }
-            .contentMargins(.vertical, PaletteBlockHighlight.verticalMargin, for: .scrollContent)
+            .contentMargins(.vertical, PaneBlockHighlight.verticalMargin, for: .scrollContent)
             // A thread arriving marks the entry without moving the reader.
             .onChange(of: focusedBlock) { old, block in
                 guard old != nil, let block else { return }
@@ -57,8 +57,8 @@ struct PaletteEntryDetail: View {
         switch entry.kind {
         case .dictation:
             Text(entry.text)
-        case .systemTranscription(let transcript, let read):
-            if let note = Self.note(transcript: transcript, read: read) {
+        case .systemTranscription:
+            if let note = Self.note(on: entry) {
                 Text(note).foregroundStyle(PaneInk.dim)
             }
             Text(entry.text)
@@ -70,7 +70,8 @@ struct PaletteEntryDetail: View {
         }
     }
 
-    private static func note(transcript: String, read: HistoryItem.TranscriptRead?) -> String? {
+    static func note(on entry: HistoryItem) -> String? {
+        guard case .systemTranscription(let transcript, let read) = entry.kind else { return nil }
         return switch read {
         case .truncated: cutShortNote(file: URL(fileURLWithPath: transcript))
         case .unavailable: "The transcript file is gone or can’t be read, so this is only its start."

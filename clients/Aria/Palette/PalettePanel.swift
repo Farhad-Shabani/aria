@@ -1,9 +1,10 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
 final class PalettePanel {
-    static let size = NSSize(width: 760, height: 480)
+    static let size = PaneLayout.palette.size
     /// How far above the screen's middle the panel sits, as a share of the space above it when
     /// centered, as Spotlight does.
     private static let lift: CGFloat = 0.35
@@ -11,11 +12,12 @@ final class PalettePanel {
     private static let settleRise: CGFloat = 6
 
     private let panel: KeyPanel
-    private let shadow = PaletteShadow()
+    private let shadow = PaneShadow()
     private let surface = NSView(frame: NSRect(origin: .zero, size: PalettePanel.size))
-    private let panes = PalettePanesView()
+    private let panes = PanesView()
     private let host = NSHostingView(rootView: AnyView(EmptyView()))
     private var content = AnyView(EmptyView())
+    private var changes: Set<AnyCancellable> = []
 
     /// - Parameters:
     ///   - resignedKey: Called when clicking elsewhere takes the keys away,
@@ -31,15 +33,13 @@ final class PalettePanel {
     ) {
         panel = KeyPanel(resignedKey: resignedKey, pressed: pressed, followsPointer: followsPointer)
         configure()
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                if let self, self.isVisible { self.render() }
+        NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                if let self, isVisible { render() }
             }
-        }
+            .store(in: &changes)
     }
 
     var isVisible: Bool { panel.isVisible }
@@ -62,7 +62,7 @@ final class PalettePanel {
 
     private func render() {
         panes.ground = .current
-        host.rootView = AnyView(content.paletteGround(panes.ground))
+        host.rootView = AnyView(content.paneGround(panes.ground))
     }
 
     private func settle() {
@@ -176,7 +176,7 @@ private final class KeyPanel: NSPanel {
         if event.type == .keyDown, !isComposing {
             if pressed(event) { return }
             if Self.edits(event) { returnKeysToField() }
-            if let action = Self.editAction(for: event), NSApp.sendAction(action, to: nil, from: self) { return }
+            if takesEditKey(event) { return }
         }
         super.sendEvent(event)
         if [.leftMouseDown, .keyDown].contains(event.type), pageText?.selectedRange().length == 0 {
@@ -190,7 +190,7 @@ private final class KeyPanel: NSPanel {
     }
 
     private static func edits(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection(PaletteKey.chordModifiers)
+        let modifiers = event.modifierFlags.intersection(PanelKey.chordModifiers)
         if modifiers == .command {
             return ["v", "\u{7F}"].contains(event.charactersIgnoringModifiers?.lowercased())
         }
@@ -199,29 +199,6 @@ private final class KeyPanel: NSPanel {
         guard let first = event.characters?.unicodeScalars.first else { return true }
         // AppKit gives arrows and other function keys private-use characters.
         return !(0xF700...0xF8FF).contains(first.value)
-    }
-
-    // A menu bar app may have no Edit menu to handle these shortcuts.
-    private static func editAction(for event: NSEvent) -> Selector? {
-        guard event.modifierFlags.intersection(PaletteKey.chordModifiers) == .command else { return nil }
-        return switch event.charactersIgnoringModifiers?.lowercased() {
-        case "c": #selector(NSText.copy(_:))
-        case "v": #selector(NSText.paste(_:))
-        case "x": #selector(NSText.cut(_:))
-        case "a": #selector(NSResponder.selectAll(_:))
-        default: nil
-        }
-    }
-
-    var hasSelection: Bool {
-        let copy = #selector(NSText.copy(_:))
-        guard let target = NSApp.target(forAction: copy, to: nil, from: self) else { return false }
-        guard let validator = target as? NSUserInterfaceValidations else { return true }
-        return validator.validateUserInterfaceItem(NSMenuItem(title: "", action: copy, keyEquivalent: ""))
-    }
-
-    private var isComposing: Bool {
-        (firstResponder as? NSTextView)?.hasMarkedText() ?? false
     }
 
     override var canBecomeKey: Bool { true }

@@ -31,6 +31,8 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
     case saveHistory
     case keepAudio
     case transcriptsFolder
+    case callAlerts
+    case afterCall
     case memory
     case phonePairing
     case phoneReturn
@@ -70,6 +72,8 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         case .saveHistory: "Save history"
         case .keepAudio: "Keep audio for 24 hours"
         case .transcriptsFolder: "Transcripts folder"
+        case .callAlerts: "Offer to transcribe calls"
+        case .afterCall: "After a call, run"
         case .memory: "Memory"
         case .phonePairing: "Phone pairing"
         case .phoneReturn: "Allow your iPhone to press Return"
@@ -112,7 +116,9 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         case .ask: ["keyboard shortcut", "assistant", "question"]
         case .saveHistory: ["History", "dictations", "transcripts", "chats"]
         case .keepAudio: ["History", "recordings", "transcribe again"]
-        case .transcriptsFolder: ["History", "Mac Audio", "transcripts", "location"]
+        case .transcriptsFolder: ["History", "Transcribe", "transcripts", "location"]
+        case .callAlerts: ["meeting", "transcription", "detect", "Zoom", "FaceTime"]
+        case .afterCall: ["Calls", "meeting", "Note", "short note", "summary", "prompt"]
         case .memory: ["Claude", "facts", "remember"]
         case .phonePairing: ["iPhone", "Apple Watch", "pair", "code"]
         case .phoneReturn: ["iPhone", "Return", "Enter", "send", "hold"]
@@ -142,8 +148,8 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         case .phoneReturn: "Your Mac presses Return only where your iPhone’s text went."
         case .openAtLogin, .assistant, .showStatusPill, .speakingRate, .storage, .ariaSetup, .speechModel, .deliver,
             .output, .microphone, .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder,
-            .serverRecognition, .ariaKey, .openAria, .ask, .transcriptsFolder, .memory, .phonePairing,
-            .checkForUpdates, .installUpdates:
+            .serverRecognition, .ariaKey, .openAria, .ask, .transcriptsFolder, .callAlerts, .afterCall, .memory,
+            .phonePairing, .checkForUpdates, .installUpdates:
             nil
         }
     }
@@ -167,7 +173,7 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
             .dictation
         case .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder, .serverRecognition: .recognition
         case .ariaKey, .openAria, .ask: .shortcuts
-        case .saveHistory, .keepAudio, .transcriptsFolder, .memory: .privacy
+        case .saveHistory, .keepAudio, .transcriptsFolder, .callAlerts, .afterCall, .memory: .privacy
         case .phonePairing, .phoneReturn: .phone
         case .checkForUpdates, .installUpdates: .about
         }

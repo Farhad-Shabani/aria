@@ -6,6 +6,8 @@ struct SettingValues {
     var streamingUnavailable: [Aria_Daemon_V1_StreamingUnavailableOutput] = []
     var transcriptsDir = ""
     var assistantName: String?
+    /// The chosen assistant, or Aria's default. `nil` until the daemon says.
+    var assistantInUse: Aria_Daemon_V1_AssistantId?
     var hasDaemonFailed = false
     var local: Set<LocalSetting> = []
     var microphones: MicrophoneList?
@@ -67,7 +69,8 @@ extension SettingsRow {
         case .ariaSetup: SettingControl(kind: .changesElsewhere(value: nil))
         case .speakingRate, .deliver, .output, .cleanUpText, .microphone, .muteWhileRecording, .keepMicrophoneOpen,
             .returnSends, .autoStop, .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder, .ariaKey,
-            .openAria, .ask, .saveHistory, .keepAudio, .transcriptsFolder, .memory, .phoneReturn:
+            .openAria, .ask, .saveHistory, .keepAudio, .transcriptsFolder, .callAlerts, .afterCall, .memory,
+            .phoneReturn:
             nil
         }
     }
@@ -146,6 +149,9 @@ extension SettingsRow {
             guard !values.transcriptsDir.isEmpty else { return nil }
             return SettingControl(
                 kind: .changesElsewhere(value: (values.transcriptsDir as NSString).abbreviatingWithTildeInPath))
+        case .callAlerts:
+            return .toggle(\.transcriptionCallAlerts, isOn: settings.transcriptionCallAlerts)
+        case .afterCall: return Self.afterCall(settings, in: values)
         case .memory: return .toggle(\.memoryEnabled, isOn: settings.memoryEnabled)
         case .phoneReturn:
             return .toggle(
@@ -163,6 +169,32 @@ extension SettingsRow {
         let isOn = values.local.contains(setting)
         return SettingControl(
             kind: .toggle(isOn: isOn, edit: .local(setting, !isOn)), note: help, offReason: offReason)
+    }
+
+    private static func afterCall(_ settings: Aria_Daemon_V1_Settings, in values: SettingValues) -> SettingControl {
+        let prompts = settings.prompts.entries.filter(\.enabled)
+        // A chosen prompt that is gone or off runs nothing, so the row shows Nothing.
+        let stored = AfterCallPrompt(settings.transcriptionAfterCall)
+        let chosen = stored.name(among: prompts) == nil ? .nothing : stored
+        let choices: [(prompt: AfterCallPrompt, title: String)] =
+            [(.builtInNote, PromptSource.builtInNoteTitle)] + prompts.map { (.stored(id: $0.id), $0.name) }
+            + [(.nothing, "Nothing")]
+        return SettingControl(
+            kind: .options(
+                choices.map { prompt, title in
+                    let wire = prompt.wire
+                    return SettingOption(
+                        id: wire, title: title, isChosen: prompt == chosen,
+                        edit: .daemon(\.transcriptionAfterCall, wire))
+                }),
+            note: chosen == .nothing ? nil : whoGetsACall(settings, in: values),
+            offReason: settings.historyEnabled ? nil : turnOnFirst(.saveHistory))
+    }
+
+    private static func whoGetsACall(_ settings: Aria_Daemon_V1_Settings, in values: SettingValues) -> String {
+        if settings.assistantID == .localModel { return "The call’s text goes only to the model server on your Mac." }
+        let now = (values.assistantName ?? values.assistantInUse?.fullName).map { " Now: \($0)." } ?? ""
+        return "Your assistant gets the call’s text.\(now)"
     }
 
     private static func assistant(in values: SettingValues) -> String {

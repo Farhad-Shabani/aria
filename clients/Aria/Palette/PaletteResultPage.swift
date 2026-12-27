@@ -2,7 +2,7 @@ import SwiftUI
 
 struct PaletteResultPage: View {
     @ObservedObject var controller: PaletteController
-    @ObservedObject var run: PaletteRun
+    @ObservedObject var run: PromptRunner
     @ObservedObject var history: HistoryState
 
     var body: some View {
@@ -64,12 +64,12 @@ struct PaletteResultPage: View {
             actions: controller.actions, perform: controller.perform, toggleMenu: controller.toggleMenu)
         switch run.result?.state {
         case .running?:
-            PaletteFooterButton(title: "Cancel", key: .escape) { controller.escape() }
+            PanelFooterButton(title: "Cancel", key: .escape) { controller.escape() }
         case .replied?:
             // Return works here wherever focus is. With nothing typed, it types the result.
             if let title = controller.returnTitle {
                 BarDivider()
-                PaletteFooterButton(title: title, key: .return) { controller.returnOnFollowUp() }
+                PanelFooterButton(title: title, key: .return) { controller.returnOnFollowUp() }
                     .disabled(!controller.canReturnOnFollowUp)
             }
         case .failed?, nil:

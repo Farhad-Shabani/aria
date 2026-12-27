@@ -8,7 +8,7 @@ enum CaretCoordinates {
     }
 }
 
-final class CaretPanel: NSPanel {
+class CaretPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 

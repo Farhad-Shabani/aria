@@ -25,9 +25,9 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Aria uses the microphone to hear what you dictate.</string>
+	<string>Aria uses the microphone to hear what you dictate, and your side of a call you transcribe.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Aria uses your Mac’s audio to transcribe what it plays. Transcripts stay on your Mac.</string>
+	<string>Aria uses your Mac’s audio to transcribe what it plays, such as a call.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Aria pastes what you dictate into your terminal, so Vim-mode editors read it as text, not commands.</string>
 	<key>LSUIElement</key>

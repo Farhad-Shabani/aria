@@ -12,17 +12,30 @@ final class DockPresenceTests: XCTestCase {
         return window
     }
 
-    func testAShownTitledWindowNeedsTheDockIcon() {
-        let shown = window()
-        shown.orderFront(nil)
-        XCTAssertTrue(DockPresence.needsDockIcon(windows: [shown]))
+    /// Says that it shows, since a test must not open a window.
+    private final class ShownWindow: NSWindow {
+        override var isVisible: Bool { true }
     }
 
-    func testAClosedWindowNeedsNoDockIcon() {
-        let closed = window()
-        closed.orderFront(nil)
-        closed.close()
-        XCTAssertFalse(DockPresence.needsDockIcon(windows: [closed]))
+    private final class ShownPanel: NSPanel {
+        override var isVisible: Bool { true }
+    }
+
+    private func shownWindow(_ style: NSWindow.StyleMask = .titled) -> NSWindow {
+        ShownWindow(contentRect: .zero, styleMask: style, backing: .buffered, defer: true)
+    }
+
+    func testOnlyAShownTitledWindowNeedsTheDockIcon() {
+        XCTAssertTrue(DockPresence.needsDockIcon(windows: [shownWindow()]))
+        XCTAssertFalse(DockPresence.needsDockIcon(windows: [window()]), "it is closed")
+        let panel = ShownPanel(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
+        XCTAssertFalse(DockPresence.needsDockIcon(windows: [panel, shownWindow(.borderless)]))
+    }
+
+    func testAShownWindowNeedsTheDockIconEvenUnderAKeyPanel() {
+        let palette = NSPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+        XCTAssertEqual(
+            DockPresence.policy(windows: [shownWindow()], keyWindow: palette, current: .accessory), .regular)
     }
 
     func testAMinimizedWindowKeepsTheDockIcon() {
@@ -33,27 +46,11 @@ final class DockPresenceTests: XCTestCase {
         XCTAssertTrue(DockPresence.needsDockIcon(windows: [minimized]))
     }
 
-    func testPanelsAndUntitledWindowsNeedNoDockIcon() {
-        let panel = NSPanel(contentRect: .zero, styleMask: .titled, backing: .buffered, defer: true)
-        addTeardownBlock { @MainActor in panel.orderOut(nil) }
-        let untitled = window(.borderless)
-        panel.orderFront(nil)
-        untitled.orderFront(nil)
-        XCTAssertFalse(DockPresence.needsDockIcon(windows: [panel, untitled]))
-    }
-
     func testAKeyPanelKeepsTheDockIconUntilItLetsGo() {
         let closed = window()
         let palette = NSPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
         XCTAssertEqual(DockPresence.policy(windows: [closed], keyWindow: palette, current: .regular), .regular)
         XCTAssertEqual(DockPresence.policy(windows: [closed], keyWindow: nil, current: .regular), .accessory)
-    }
-
-    func testAShownWindowNeedsTheDockIconEvenUnderAKeyPanel() {
-        let shown = window()
-        shown.orderFront(nil)
-        let palette = NSPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
-        XCTAssertEqual(DockPresence.policy(windows: [shown], keyWindow: palette, current: .accessory), .regular)
     }
 
     func testAKeyPanelOverAnotherAppAddsNoDockIcon() {

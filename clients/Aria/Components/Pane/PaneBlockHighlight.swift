@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct PaletteBlockHighlight: ViewModifier {
+struct PaneBlockHighlight: ViewModifier {
     static let inset: CGFloat = 8
     static let verticalMargin = PageLayout.verticalInset - inset
 

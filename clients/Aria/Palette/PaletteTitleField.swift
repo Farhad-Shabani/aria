@@ -62,8 +62,8 @@ struct PaletteTitleActions: View {
     @ObservedObject var controller: PaletteController
 
     var body: some View {
-        PaletteFooterButton(title: "Cancel", key: .escape) { controller.escape() }
+        PanelFooterButton(title: "Cancel", key: .escape) { controller.escape() }
         BarDivider()
-        PaletteFooterButton(title: "Save", key: .return) { controller.saveTitle() }
+        PanelFooterButton(title: "Save", key: .return) { controller.saveTitle() }
     }
 }

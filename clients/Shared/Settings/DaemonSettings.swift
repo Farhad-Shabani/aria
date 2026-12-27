@@ -37,6 +37,9 @@ final class DaemonSettings: ObservableObject {
     @Published private(set) var lastError: (any Error)?
     /// The chosen assistant's name, as the daemon last said. Nil until it answers.
     @Published private(set) var assistantName: String?
+    /// Who gets questions, prompts, and call notes, as the daemon last said. Nil until it answers,
+    /// or when an older daemon doesn't say.
+    @Published private(set) var assistantInUse: Aria_Daemon_V1_AssistantId?
 
     /// How many conflicts in a row one edit can hit before Aria stops
     /// retrying and tells the person. By then another writer is probably still
@@ -73,7 +76,7 @@ final class DaemonSettings: ObservableObject {
         answer?.streamingUnavailable ?? []
     }
 
-    /// Where Mac Audio saves transcripts, as the daemon last said. Empty before it answers, and
+    /// Where Aria saves transcripts, as the daemon last said. Empty before it answers, and
     /// from an older daemon.
     var transcriptsDir: String {
         answer?.transcriptsDir ?? ""
@@ -140,6 +143,7 @@ final class DaemonSettings: ObservableObject {
     private func adopt(_ answer: Aria_Daemon_V1_SettingsSnapshot) {
         self.answer = answer
         assistantName = answer.assistantName.isEmpty ? nil : answer.assistantName
+        assistantInUse = answer.assistantInUse == .unspecified ? nil : answer.assistantInUse
         show()
     }
 

@@ -1,23 +1,25 @@
 import SwiftUI
 
-final class PalettePanesView: NSView {
+final class PanesView: NSView {
     private static let fieldBlur: CGFloat = 16
     private static let pageBlur: CGFloat = 34
 
-    var ground = PaletteGround.current {
+    var ground = PaneGround.current {
         didSet { if ground != oldValue { makePanes() } }
     }
+    private let paneLayout: PaneLayout
     private var field = NSView()
     private var page = NSView()
     private let rims = [CALayer(), CALayer()]
 
-    init() {
+    init(layout: PaneLayout = .palette) {
+        paneLayout = layout
         super.init(frame: .zero)
         wantsLayer = true
         for rim in rims {
             rim.borderWidth = 1
             rim.borderColor = NSColor.white.withAlphaComponent(0.1).cgColor
-            rim.cornerRadius = PaneMetrics.radius
+            rim.cornerRadius = layout.radius
             rim.zPosition = 1
             layer?.addSublayer(rim)
         }
@@ -36,14 +38,8 @@ final class PalettePanesView: NSView {
 
     override func layout() {
         super.layout()
-        (field.frame, page.frame) = Self.frames(in: bounds)
+        (field.frame, page.frame) = paneLayout.frames(in: bounds)
         for (rim, pane) in zip(rims, [field, page]) { rim.frame = pane.frame }
-    }
-
-    /// The y-axis points down.
-    static func frames(in bounds: CGRect) -> (field: CGRect, page: CGRect) {
-        let (field, rest) = bounds.divided(atDistance: PaletteBarMetrics.headerHeight, from: .minYEdge)
-        return (field, rest.divided(atDistance: PaletteBarMetrics.paneGap, from: .minYEdge).remainder)
     }
 
     private func makePanes() {
@@ -51,12 +47,12 @@ final class PalettePanesView: NSView {
         let scheme = effectiveAppearance.paneScheme
         if ground == .glass {
             let glass = GlassPane(scheme)
-            field = GlassPaneView(blur: Self.fieldBlur, glass: glass)
-            page = GlassPaneView(blur: Self.pageBlur, glass: glass)
+            field = GlassPaneView(blur: Self.fieldBlur, glass: glass, radius: paneLayout.radius)
+            page = GlassPaneView(blur: Self.pageBlur, glass: glass, radius: paneLayout.radius)
         } else {
             let edge = BrandColor.text(in: scheme).color.opacity(ground == .highContrast ? 0.4 : 0.1)
-            field = FrostPaneView(scheme: scheme, edge: edge)
-            page = FrostPaneView(scheme: scheme, edge: edge)
+            field = FrostPaneView(scheme: scheme, edge: edge, radius: paneLayout.radius)
+            page = FrostPaneView(scheme: scheme, edge: edge, radius: paneLayout.radius)
         }
         addSubview(field)
         addSubview(page)
@@ -67,17 +63,17 @@ final class PalettePanesView: NSView {
 private final class FrostPaneView: NSVisualEffectView {
     private let tint = CALayer()
 
-    init(scheme: ColorScheme, edge: Color) {
+    init(scheme: ColorScheme, edge: Color, radius: CGFloat) {
         super.init(frame: .zero)
         material = scheme == .light ? .popover : .hudWindow
         blendingMode = .behindWindow
         state = .active
         wantsLayer = true
-        layer?.cornerRadius = PaneMetrics.radius
+        layer?.cornerRadius = radius
         layer?.masksToBounds = true
         layer?.borderWidth = 1
         layer?.borderColor = NSColor(edge).cgColor
-        tint.backgroundColor = NSColor(PaletteGround.tint(for: scheme)).cgColor
+        tint.backgroundColor = NSColor(PaneGround.tint(for: scheme)).cgColor
         layer?.addSublayer(tint)
     }
 

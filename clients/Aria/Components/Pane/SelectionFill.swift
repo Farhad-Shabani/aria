@@ -8,7 +8,7 @@ extension View {
 }
 
 private struct SelectionFill: View {
-    @Environment(\.paletteGround) private var ground
+    @Environment(\.paneGround) private var ground
 
     var body: some View {
         if ground == .glass {

@@ -1,8 +1,7 @@
 import Foundation
 
-/// A prompt run on a history entry from the palette, followed from its chat
-/// events until it replies or fails.
-struct PaletteResult: Equatable {
+/// A prompt run on a history entry, followed from its chat events until it replies or fails.
+struct PromptRun: Equatable {
     enum State: Equatable {
         /// What the assistant is doing, such as `thinking`.
         case running(String)
@@ -13,22 +12,27 @@ struct PaletteResult: Equatable {
     struct Failure: Equatable {
         let message: String
         let canRetry: Bool
+        /// The daemon already settled what the run was for.
+        let isOutdated: Bool
 
         init(_ message: String) {
             self.message = message
+            isOutdated = false
             canRetry = true
         }
 
         /// A missing prompt, or a missing, empty or unreadable entry, fails
         /// the same way each time.
         init(code: Aria_Daemon_V1_ErrorCode) {
-            message = PaletteResult.message(for: code)
+            isOutdated = code == .sessionChanged
+            message = PromptRun.message(for: code)
             canRetry = ![.promptMissing, .historyMissing, .historyEntryEmpty, .historyTranscriptUnreadable].contains(
                 code)
         }
     }
 
     static let lost = "Aria lost track of this prompt. Try again."
+    static let notFinal = "Aria is still working on this call. Try again once it’s done."
     static let failed = "Aria couldn’t run this prompt. Try again."
 
     let promptName: String
@@ -96,10 +100,13 @@ struct PaletteResult: Equatable {
         switch code {
         case .assistantSignedOut: "The assistant is signed out. Sign in, then try again."
         case .assistantUnavailable: "The assistant isn’t installed. Choose one in Settings."
+        case .assistantChanged: "Your assistant changed, so Aria sent nothing. Try again."
         case .promptUnreadable: "Aria can’t read this prompt’s file. Check it in Settings."
         case .promptMissing: "This prompt was removed. Choose another one."
+        case .busy: "Aria is busy. Try again in a moment."
         case .cancelled: "The prompt was canceled."
         case .historyMissing: "This entry is no longer in history."
+        case .historyChanged: "Some of the words were deleted meanwhile, so Aria saved nothing. Try again."
         case .historyEntryEmpty: "This entry has no text to run a prompt on."
         case .historyTranscriptUnreadable: "Aria can’t read this whole transcript, so the prompt didn’t run."
         default: failed

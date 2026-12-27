@@ -8,23 +8,23 @@ import os
 private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "SetupClient")
 
 /// Detail for the log. Callers write their own text for the user, except
-/// while setup is busy or Mac Audio is transcribing.
+/// while setup is busy or a transcription runs.
 enum SetupClientError: Error, Equatable {
     case cancelled
     /// Another setup run holds the lock, here or in Terminal.
     case busy
-    /// Mac Audio is transcribing, and setup would end it.
+    /// A transcription runs, and setup would end it.
     case transcribing
     case failed(String)
     case invalidOutput(SetupFrames.FrameError)
 
     static let busyMessage = "Aria is finishing another change. Try again when it’s done."
     static let transcribingMessage =
-        "Aria can’t finish this while transcribing your Mac’s audio. Try again when it stops."
+        "Aria can’t finish this while it transcribes. Try again when it stops."
 
     /// The code `aria` exits with while another setup run holds the lock.
     static let busyStatus: Int32 = 75
-    /// The code `aria setup` exits with while Mac Audio runs.
+    /// The code `aria setup` exits with while a transcription runs.
     static let transcribingStatus: Int32 = 79
 
     static func message(for error: any Error, otherwise fallback: String) -> String {

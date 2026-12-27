@@ -45,12 +45,14 @@ struct Ribbon: View {
     let voice: VoiceEmphasis?
     /// The waves fade until a voice is loud enough to hear.
     let isTooQuiet: Bool
+    /// `nil` draws at the screen's rate.
+    var frameInterval: Double?
 
     @State private var model = RibbonModel()
 
     // Moves under Reduce Motion too: it is the only sign the mic hears you.
     var body: some View {
-        TimelineView(.animation) { context in
+        TimelineView(.animation(minimumInterval: frameInterval)) { context in
             draw(model.outline(at: context.date, state: state, level: level.value))
         }
         .frame(width: RibbonTuning.width, height: RibbonTuning.height)

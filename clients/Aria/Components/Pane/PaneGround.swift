@@ -7,16 +7,16 @@ extension NSAppearance {
 }
 
 extension EnvironmentValues {
-    @Entry fileprivate(set) var paletteGround = PaletteGround.frost
+    @Entry fileprivate(set) var paneGround = PaneGround.frost
 }
 
 extension View {
-    func paletteGround(_ ground: PaletteGround) -> some View {
-        environment(\.paletteGround, ground).environment(\.usesStrongInk, ground == .highContrast)
+    func paneGround(_ ground: PaneGround) -> some View {
+        environment(\.paneGround, ground).environment(\.usesStrongInk, ground == .highContrast)
     }
 }
 
-enum PaletteGround {
+enum PaneGround {
     case glass
     case frost
     case highContrast
@@ -25,10 +25,10 @@ enum PaletteGround {
         scheme == .light ? .white.opacity(0.76) : BrandColor.deep.color.opacity(0.6)
     }
 
-    @MainActor static var current: PaletteGround {
+    @MainActor static var current: PaneGround {
         let workspace = NSWorkspace.shared
         let choice = UserDefaults.standard.object(forKey: GlassSetting.enabledKey) as? Bool
-        return PaletteGround(
+        return PaneGround(
             isGlassEnabled: choice ?? GlassSetting.isEnabledByDefault,
             reduceTransparency: workspace.accessibilityDisplayShouldReduceTransparency,
             increaseContrast: workspace.accessibilityDisplayShouldIncreaseContrast)

@@ -6,11 +6,10 @@ enum PaletteBarMetrics {
     /// Where a row's symbol column starts. The bars line up with it.
     static let leading = listInset + PaletteRowMetrics.padding
     static let textStart = leading + PaletteRowMetrics.symbolWidth + PaletteRowMetrics.columnSpacing
-    static let headerHeight = PaneMetrics.radius * 2
+    static let headerHeight = PaneLayout.palette.barHeight
     static let buttonSide = headerHeight - listInset * 2
-    static let paneGap: CGFloat = 8
-    static let pillHeight: CGFloat = 22
-    static let barHeight = listInset + pillHeight
+    static let paneGap = PaneLayout.palette.gap
+    static let barHeight = listInset + PaneMetrics.pillHeight
 }
 
 struct PaletteBars<Header: View, Subheader: View, Content: View, Bottom: View>: View {
@@ -19,7 +18,7 @@ struct PaletteBars<Header: View, Subheader: View, Content: View, Bottom: View>: 
     @ViewBuilder let subheader: Subheader
     @ViewBuilder let content: Content
     @ViewBuilder let bottom: Bottom
-    @Environment(\.paletteGround) private var ground
+    @Environment(\.paneGround) private var ground
 
     var body: some View {
         VStack(spacing: PaletteBarMetrics.paneGap) {
@@ -65,7 +64,7 @@ extension PaletteBars where Subheader == EmptyView {
 
 extension View {
     func paletteSubheader() -> some View {
-        frame(height: PaletteBarMetrics.pillHeight)
+        frame(height: PaneMetrics.pillHeight)
             .padding(.top, PaletteBarMetrics.listInset)
             .padding(.horizontal, PaletteBarMetrics.leading)
     }

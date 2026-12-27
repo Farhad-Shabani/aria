@@ -32,17 +32,17 @@ struct GlassPane {
 }
 
 final class GlassPaneView: NSView {
-    private static let radius = PaneMetrics.radius
-
+    private let radius: CGFloat
     private let capture = WindowServerGlass.makeCapture(group: GlassPane.group, scale: GlassPane.captureScale)
     private let bent = WindowServerGlass.makeBackdrop(group: GlassPane.rimGroup)
     private let core = WindowServerGlass.makeBackdrop(group: GlassPane.group, scale: GlassPane.captureScale)
 
-    init(blur: CGFloat, glass: GlassPane) {
+    init(blur: CGFloat, glass: GlassPane, radius: CGFloat) {
+        self.radius = radius
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = true
-        layer?.cornerRadius = Self.radius
+        layer?.cornerRadius = radius
         core.mask = CALayer()
         WindowServerGlass.setFilters(
             [.blur(radius: 1.4, fillsEdges: true)] + glass.rim.filters, on: bent)
@@ -64,9 +64,9 @@ final class GlassPaneView: NSView {
         defer { CATransaction.commit() }
         for backdrop in [capture, bent, core] { backdrop.frame = bounds }
         core.mask?.frame = bounds
-        guard bounds.height >= Self.radius * 2, bounds.width >= Self.radius * 2 else { return }
+        guard bounds.height >= radius * 2, bounds.width >= radius * 2 else { return }
 
-        let shape = GlassLens.pane(height: bounds.height, radius: Self.radius)
+        let shape = GlassLens.pane(height: bounds.height, radius: radius)
         WindowServerGlass.setMesh(shape.mesh(width: bounds.width), on: bent)
         let scale = window?.backingScaleFactor ?? 2
         core.mask?.contents = shape.featherImage(scale: scale)

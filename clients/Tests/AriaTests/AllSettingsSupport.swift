@@ -30,8 +30,8 @@ extension AllSettings {
                         path: { URL(filePath: "/dev/null") }, exists: { _ in true }, create: {},
                         openInTextEditor: { _ in }))),
             effects: .init(
-                isOn: isOn, set: set, refreshLocal: {}, localChanges: Empty().eraseToAnyPublisher(), keys: keys,
-                setKey: setKey))
+                isOn: isOn, set: set, refreshLocal: {},
+                localChanges: Empty().eraseToAnyPublisher(), keys: keys, setKey: setKey))
     }
 }
 

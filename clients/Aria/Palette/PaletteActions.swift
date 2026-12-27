@@ -4,8 +4,8 @@ import Foundation
 /// from the state alone. The controller does them.
 struct PaletteActions {
     let model: PaletteModel
-    /// The run the result page shows.
-    var result: PaletteResult?
+    /// The last prompt run from the palette, which the result page or a transcript's tab shows.
+    var result: PromptRun?
     var isSystemTranscriptionRunning = false
     var isStopping = false
     var transcript = SystemTranscript()
@@ -24,11 +24,14 @@ struct PaletteActions {
     var canSwitchPhonePairing = false
     /// One edit at a time, so a held key doesn't send the same one again.
     var isEditingDictionary = false
-    /// One save or discard of an unsaved transcript at a time.
+    /// Covers unsaved transcripts and saved sessions.
     var isChangingUnsaved = false
     var dictation = PaletteDictation.Phase.idle
     var needsRestart = false
     var canRestart = false
+    var tabs: TranscriptTabs?
+    var linkedChat: ChatKey?
+    var isLinkedChatReplying = false
 
     var all: [PaletteAction] {
         pageActions.map { action in
@@ -47,6 +50,10 @@ struct PaletteActions {
         case .commands:
             guard model.input == nil else { return [] }
             if model.isInSettings { return settingActions }
+            if model.listing == .missingTranscripts {
+                let all = PaletteAction(kind: .restoreAllSessions, isInFooter: true, isEnabled: !isChangingUnsaved)
+                return rowActions + [all]
+            }
             let add = model.unlistedWord.map {
                 [PaletteAction(kind: .addWord($0), isInFooter: true, isEnabled: !isEditingDictionary)]
             }
@@ -122,7 +129,11 @@ struct PaletteActions {
             }
         case .result(let result):
             return [PaletteAction(kind: .copyText(result.text)), PaletteAction(kind: .open(.result(result)))]
-        case .unsaved, nil: return []
+        case .session(let session):
+            let delete = PaletteAction(kind: .deleteSession(session), isInFooter: true, isEnabled: !isChangingUnsaved)
+            let open = session.standsForEntry ? session.entryID.map { [PaletteAction(kind: .openEntry($0))] } : nil
+            return session.isFinishing ? [] : [delete] + (open ?? [])
+        case .unsaved, .missingTranscripts, nil: return []
         }
     }
 
@@ -141,7 +152,7 @@ struct PaletteActions {
         if chat.canStop, let key = chat.key { actions.append(PaletteAction(kind: .stopAsk(key), isInFooter: true)) }
         guard model.keepsHistory else { return actions }
         if let entry = ask.flatMap(chat.entry(of:)) {
-            actions.append(PaletteAction(kind: .runPrompt(on: entry), isEnabled: model.canAttach))
+            actions.append(PaletteAction(kind: .runPrompt(on: entry), isEnabled: model.canAttach(entry)))
         }
         guard let key = chat.key else { return actions }
         actions.append(
@@ -178,6 +189,7 @@ struct PaletteActions {
 
     func typesOnReturn(_ item: PaletteItem) -> Bool {
         hasFrontApp && item.isTypable && !history.isClearing
+            && item.entry.map { model.missingSession(of: $0.id) == nil } ?? true
     }
 
     enum FollowUpReturn: Equatable {
@@ -185,6 +197,7 @@ struct PaletteActions {
         case dictation
         /// Sends the follow-up in the chat on screen.
         case send
+        case followUp(ChatKey)
         /// Starts a chat that quotes the text on screen, from history entry `entry`.
         case start(quote: String, entry: UInt64)
         case type(String)
@@ -202,9 +215,15 @@ struct PaletteActions {
             else { return nil }
             return .type(text)
         case .entry, .result:
+            // The daemon can't take a second question until it replied to the first.
+            if isLinkedChatReplying { return nil }
+            if isTyped, let linkedChat { return .followUp(linkedChat) }
             guard let quote = followUpQuote, quote.fits else { return nil }
             if isTyped { return .start(quote: quote.text, entry: quote.entry) }
-            return hasFrontApp ? .type(quote.text) : nil
+            guard hasFrontApp else { return nil }
+            guard let tabs else { return .type(quote.text) }
+            // A stray Return must not type a whole call.
+            return tabs.result.map { .type($0.text) }
         case .commands, .liveTranscript, .phonePairing, .prompt, .unsaved:
             return nil
         }
@@ -223,8 +242,8 @@ struct PaletteActions {
     }
 
     /// What a follow-up on the entry or result page quotes: the focused result, else the entry.
-    /// A transcript counts only when read in full. A chat's reply has none, since its chat takes
-    /// follow-ups.
+    /// A transcript counts only when read in full, and one too long to quote gives way to the result
+    /// on screen. A chat's reply has none, since its chat takes follow-ups.
     var followUpQuote: Quote? {
         let quote: Quote
         switch model.page {
@@ -235,9 +254,16 @@ struct PaletteActions {
             } else {
                 switch detail.kind {
                 case .ask: return nil
-                case .systemTranscription(_, let read) where read != .whole: return nil
-                case .systemTranscription:
-                    quote = Quote(text: detail.copyText, entry: detail.id, source: .transcript)
+                case .systemTranscription(_, let read):
+                    let whole = Quote(text: detail.copyText, entry: detail.id, source: .transcript)
+                    if read == .whole, whole.fits {
+                        quote = whole
+                    } else if let result = tabs?.result {
+                        quote = Quote(text: result.text, entry: detail.id, source: .result)
+                    } else {
+                        guard read == .whole else { return nil }
+                        quote = whole
+                    }
                 case .dictation: quote = Quote(text: detail.copyText, entry: detail.id, source: .dictation)
                 }
             }
@@ -264,8 +290,10 @@ struct PaletteActions {
         case .entry:
             guard let detail else { return isLoadingDetail ? .off(hint: "Loading…") : nil }
             guard detail.status != .deletionPending else { return nil }
+            if isLinkedChatReplying { return .off(hint: "Replying…") }
+            if linkedChat != nil { return .on(hint: "Ask about this transcript") }
             guard let quote = followUpQuote else {
-                return detail.resultCount > 0 ? .off(hint: "Select a result to ask about it") : nil
+                return tabs == nil && detail.resultCount > 0 ? .off(hint: "Select a result to ask about it") : nil
             }
             return askField(quoting: quote)
         case .result:
@@ -314,7 +342,7 @@ struct PaletteActions {
             return switch followUpReturn {
             case .dictation?: dictation.title
             case .send?: "Send"
-            case .start?: "Ask"
+            case .start?, .followUp?: "Ask"
             case .type?: app.map { "Type into \($0)" }
             case nil: nil
             }
@@ -327,7 +355,7 @@ struct PaletteActions {
             case .startTranscription, .startDictation, .startAsk: "Start"
             case .startChat: "Send to \(model.assistantName ?? "Your Assistant")"
             case .useGuide: "Use in Chat"
-            case .runPrompt, .runOneOff: "Run Prompt"
+            case .runPrompt, .runOneOff, .runBuiltInNote: "Run Prompt"
             case .openSettings, .openSettingsFile, .openSetup, .newPrompt: "Open"
             case .changeSetting(_, let title): title
             case .clearHistory: "Clear…"
@@ -337,6 +365,7 @@ struct PaletteActions {
             case .listDictionary: "Show"
             case .listedWord: nil
             }
+        case .session(let session): session.actionTitle
         case .some(let item):
             if typesOnReturn(item), let app { "Type into \(app)" } else { "Open" }
         case nil: nil
@@ -356,25 +385,40 @@ struct PaletteActions {
     /// `isOpen` when the entry's own page shows, where it can be transcribed again.
     private func actions(for entry: HistoryItem, isOpen: Bool) -> [PaletteAction] {
         var actions: [PaletteAction] = []
-        if entry.canCopy {
+        let missing = model.missingSession(of: entry.id)
+        if entry.canCopy, tabs?.current != .note, isOpen || missing == nil {
+            let shown = tabs?.result.map { PaletteAction.Kind.copyText($0.text) } ?? .copyDetail
             actions.append(
                 PaletteAction(
-                    kind: isOpen ? .copyDetail : .copyEntry(entry), isInFooter: isOpen, isEnabled: !history.isClearing))
+                    kind: isOpen ? shown : .copyEntry(entry), isInFooter: isOpen, isEnabled: !history.isClearing))
         }
-        if isOpen, let written = model.focusedResult(on: entry.id)?.text ?? entry.reply {
+        if isOpen, let written = tabs?.result?.text ?? model.focusedResult(on: entry.id)?.text ?? entry.reply {
             actions += copyCode(in: [written])
         }
-        actions.append(PaletteAction(kind: .runPrompt(on: entry), isInFooter: true, isEnabled: model.canAttach))
+        if isOpen, let result, result.input.id == entry.id, case .replied(let text) = result.state,
+            tabs?.result?.text == text, case .oneOff(let instructions)? = result.source
+        {
+            actions.append(PaletteAction(kind: .saveAsPrompt(instructions: instructions), isInFooter: true))
+        }
+        if let missing {
+            actions.append(
+                PaletteAction(kind: .restoreSession(missing), isInFooter: true, isEnabled: !isChangingUnsaved))
+        } else if !entry.isTranscriptUnavailable {
+            actions.append(
+                PaletteAction(kind: .runPrompt(on: entry), isInFooter: tabs == nil, isEnabled: model.canAttach(entry)))
+        }
         if isOpen, entry.canRegenerate || entry.isRegenerating || history.regeneratingID == entry.id {
             actions.append(PaletteAction(kind: .transcribeAgain, isEnabled: history.canRegenerate(entry)))
         }
         if entry.canRename {
             actions.append(PaletteAction(kind: .rename(entry), isEnabled: history.canRename(entry.id)))
         }
-        if case .systemTranscription(let transcript, _) = entry.kind, entry.status != .deletionPending {
-            actions.append(PaletteAction(kind: .showInFinder(URL(filePath: transcript))))
+        if let file = entry.transcriptFile, entry.status != .deletionPending, missing == nil,
+            !entry.isTranscriptUnavailable
+        {
+            actions.append(PaletteAction(kind: .showInFinder(file)))
         }
-        actions.append(PaletteAction(kind: .delete(entry), isEnabled: history.canDelete(entry)))
+        actions.append(PaletteAction(kind: .delete(entry), isEnabled: history.canDelete(entry) && !model.isLive(entry)))
         if !isOpen { actions.append(PaletteAction(kind: .open(.entry(entry)))) }
         return actions
     }

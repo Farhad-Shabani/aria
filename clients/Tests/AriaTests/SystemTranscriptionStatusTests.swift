@@ -7,15 +7,18 @@ import XCTest
 final class SystemTranscriptionStatusTests: XCTestCase {
     private struct Unreachable: Error {}
 
-    private func event(_ stage: Aria_Daemon_V1_SystemTranscriptionStage) -> Aria_Daemon_V1_SystemTranscriptionEvent {
+    private func event(
+        _ stage: Aria_Daemon_V1_SystemTranscriptionStage, of session: String = ""
+    ) -> Aria_Daemon_V1_SystemTranscriptionEvent {
         var event = Aria_Daemon_V1_SystemTranscriptionEvent()
         event.stage = stage
+        event.sessionID = session
         return event
     }
 
     func testAStartedSessionIsRunningUntilItEnds() {
         for ending in [Aria_Daemon_V1_SystemTranscriptionStage.stopped, .failed] {
-            let status = SystemTranscriptionStatus(readStatus: { .idle })
+            let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
             status.handle(event(.started))
             XCTAssertTrue(status.isRunning)
             status.handle(event(ending))
@@ -25,7 +28,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
 
     func testAnEndedSessionFallsSilent() {
         for ending in [Aria_Daemon_V1_SystemTranscriptionStage.stopped, .failed] {
-            let status = SystemTranscriptionStatus(readStatus: { .idle })
+            let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
             status.handle(event(.started))
             status.hear(level: 0.8)
             XCTAssertEqual(status.level.value, 0.8)
@@ -35,7 +38,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testARevisionBeforeAnySegmentLeavesTheClockToTheSegment() {
-        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
         let now = Date(timeIntervalSince1970: 10_000)
         status.handle(event(.linesRevised), now: now)
         var segment = event(.segmentTranscribed)
@@ -46,14 +49,14 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testALevelShowsASessionThatStartedBeforeAriaOpened() {
-        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
         status.hear(level: 0.4)
         XCTAssertTrue(status.isRunning)
         XCTAssertEqual(status.level.value, 0.4)
     }
 
     func testALevelDuringASessionPublishesNothing() {
-        let status = SystemTranscriptionStatus(readStatus: { .running })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .running })
         status.handle(event(.started))
         var published = 0
         let watching = status.objectWillChange.sink { published += 1 }
@@ -65,7 +68,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testALevelLateForAStoppedSessionLeavesItStopped() async {
-        let status = SystemTranscriptionStatus(readStatus: { .idle }, stopSession: {})
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle }, stopSession: {})
         status.handle(event(.started))
         await status.stop()
         status.hear(level: 0.5)
@@ -79,7 +82,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     func testALevelDuringAReadKeepsTheRead() async {
         let reading = AsyncStream<Void>.makeStream()
         let finishing = AsyncStream<Void>.makeStream()
-        let status = SystemTranscriptionStatus(readStatus: {
+        let status = SystemTranscriptionStatus.stub(readStatus: {
             reading.continuation.yield()
             for await _ in finishing.stream { break }
             return .idle
@@ -98,7 +101,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     func testAStageDuringAReadWinsOverTheRead() async {
         let reading = AsyncStream<Void>.makeStream()
         let finishing = AsyncStream<Void>.makeStream()
-        let status = SystemTranscriptionStatus(readStatus: {
+        let status = SystemTranscriptionStatus.stub(readStatus: {
             reading.continuation.yield()
             for await _ in finishing.stream { break }
             return .idle
@@ -114,14 +117,14 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testAFailedReadLeavesTheStateAlone() async {
-        let status = SystemTranscriptionStatus(readStatus: { throw Unreachable() })
+        let status = SystemTranscriptionStatus.stub(readStatus: { throw Unreachable() })
         status.handle(event(.started))
         await status.catchUp()
         XCTAssertTrue(status.isRunning)
     }
 
     func testStoppingEndsTheSession() async {
-        let status = SystemTranscriptionStatus(readStatus: { .running }, stopSession: {})
+        let status = SystemTranscriptionStatus.stub(readStatus: { .running }, stopSession: {})
         status.handle(event(.started))
         await status.stop()
         XCTAssertFalse(status.isRunning)
@@ -130,7 +133,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testAStopErrorFromASessionThatEndedIsNotAFailedStop() async {
-        let status = SystemTranscriptionStatus(readStatus: { .idle }, stopSession: { throw Unreachable() })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle }, stopSession: { throw Unreachable() })
         status.handle(event(.started))
         await status.stop()
         XCTAssertFalse(status.isRunning)
@@ -138,7 +141,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testASessionThatOutlivesAStopErrorIsAFailedStop() async {
-        let status = SystemTranscriptionStatus(readStatus: { .running }, stopSession: { throw Unreachable() })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .running }, stopSession: { throw Unreachable() })
         status.handle(event(.started))
         await status.stop()
         XCTAssertTrue(status.isRunning)
@@ -146,7 +149,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testANewSessionClearsAnEarlierFailedStop() async {
-        let status = SystemTranscriptionStatus(readStatus: { .running }, stopSession: { throw Unreachable() })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .running }, stopSession: { throw Unreachable() })
         status.handle(event(.started))
         await status.stop()
         status.handle(event(.stopped))
@@ -154,8 +157,99 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         XCTAssertFalse(status.didFailToStop)
     }
 
+    func testALateStopLeavesANewerSessionAlone() async {
+        for fails in [false, true] {
+            let oldStop = Gate()
+            let newStop = Gate()
+            let stops = AsyncStream<Gate>.makeStream()
+            stops.continuation.yield(oldStop)
+            stops.continuation.yield(newStop)
+            let status = SystemTranscriptionStatus.stub(
+                readStatus: { .running },
+                stopSession: {
+                    var gates = stops.stream.makeAsyncIterator()
+                    let gate = await gates.next()
+                    await gate?.wait()
+                    if fails { throw Unreachable() }
+                })
+            status.handle(event(.started, of: "old"))
+            let stoppingOld = Task { await status.stop() }
+            await oldStop.reached()
+            // A late Started of the same session doesn't count as a newer one.
+            status.handle(event(.started, of: "old"))
+            XCTAssertTrue(status.isStopping)
+
+            status.handle(event(.stopped, of: "old"))
+            status.handle(event(.started, of: "new"))
+            XCTAssertFalse(status.isStopping)
+            let stoppingNew = Task { await status.stop() }
+            await newStop.reached()
+            oldStop.open()
+            await stoppingOld.value
+
+            XCTAssertTrue(status.isRunning)
+            XCTAssertTrue(status.isStopping, "the newer session's own stop still runs")
+            XCTAssertFalse(status.didFailToStop)
+            status.hear(level: 0.5)
+            XCTAssertEqual(status.level.value, 0.5)
+            newStop.open()
+            await stoppingNew.value
+            XCTAssertEqual(status.isRunning, fails)
+        }
+    }
+
+    func testTheLastWordsOfAnEarlierSessionLeaveTheOneThatRunsAlone() {
+        let status = SystemTranscriptionStatus.stub(readStatus: { .running })
+        let said = { [self] (words: String, session: String) in
+            var line = event(.segmentTranscribed, of: session)
+            line.text = words
+            return line
+        }
+        status.handle(event(.started, of: "old"))
+        status.handle(event(.started, of: "new"))
+        status.handle(said("Mine.", "new"))
+        status.handle(said("Late.", "old"))
+        status.handle(event(.failed, of: "old"))
+
+        XCTAssertTrue(status.isRunning)
+        XCTAssertNil(status.failure)
+        XCTAssertEqual(status.transcript.lines.map(\.text), ["Mine."])
+        status.handle(event(.stopped, of: "new"))
+        status.handle(said("Later still.", "old"))
+        XCTAssertFalse(status.isRunning)
+    }
+
+    func testANewStreamCanTellOfAnotherSessionWhoseStartWasMissed() {
+        let status = SystemTranscriptionStatus.stub(readStatus: { .running })
+        let said = { [self] (words: String, session: String) in
+            var line = event(.segmentTranscribed, of: session)
+            line.text = words
+            return line
+        }
+        status.handle(event(.started, of: "old"))
+        status.handle(said("Earlier.", "old"))
+        status.handle(nil)
+        status.handle(said("Mine.", "new"))
+        status.handle(said("Late.", "old"))
+
+        XCTAssertTrue(status.isRunning)
+        XCTAssertEqual(status.transcript.lines.map(\.text), ["Mine."])
+    }
+
+    func testWhatIsLeftInTheStreamOfAStoppedSessionShowsNothing() async {
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle }, stopSession: {})
+        status.handle(event(.started, of: "call"))
+        await status.stop()
+        for stage in [Aria_Daemon_V1_SystemTranscriptionStage.started, .segmentTranscribed] {
+            status.handle(event(stage, of: "call"))
+            XCTAssertFalse(status.isRunning)
+        }
+        status.handle(event(.started, of: "next"))
+        XCTAssertTrue(status.isRunning)
+    }
+
     func testReconcilingClearsASessionThatEndedWithoutAStage() async {
-        let daemon = ScriptedDaemon(reads: [true, false])
+        let daemon = ScriptedDaemon(reads: [.running, .idle])
         let status = reconciled(by: daemon)
         status.startReconciling()
         await settled { daemon.readCount >= 2 && !status.isRunning }
@@ -164,7 +258,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testALostStreamWithNoSessionStopsReconciling() async {
-        let daemon = ScriptedDaemon(reads: [false])
+        let daemon = ScriptedDaemon(reads: [.idle])
         let status = reconciled(by: daemon)
         status.startReconciling()
         await settled { daemon.readCount >= 1 }
@@ -177,7 +271,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testALostStreamStillShowsASessionTheDaemonRuns() async {
-        let status = reconciled(by: ScriptedDaemon(reads: [true]))
+        let status = reconciled(by: ScriptedDaemon(reads: [.running]))
         status.handle(event(.started))
 
         status.handle(nil)
@@ -189,32 +283,34 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     private func reconciled(by daemon: ScriptedDaemon) -> SystemTranscriptionStatus {
-        SystemTranscriptionStatus(readStatus: { daemon.read() }, reconcileInterval: .milliseconds(1))
-    }
-
-    private func settled(_ condition: () -> Bool) async {
-        for _ in 0..<500 where !condition() {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        SystemTranscriptionStatus.stub(readStatus: { daemon.read() }, reconcileInterval: .milliseconds(1))
     }
 
     func testAnAcceptedStartRunsAndARefusedOneSaysSo() async {
-        let started = SystemTranscriptionStatus(
-            readStatus: { .idle }, startSession: { .init(isUnlabeled: true) })
+        let started = SystemTranscriptionStatus.stub(
+            readStatus: { .idle }, startSession: { _ in .init(isUnlabeled: true) })
         await started.start()
         XCTAssertTrue(started.isRunning)
         XCTAssertTrue(started.isUnlabeled, "Start's reply says so before STARTED arrives")
         XCTAssertFalse(started.didFailToStart)
 
-        let refused = SystemTranscriptionStatus(readStatus: { .idle }, startSession: { throw Unreachable() })
+        let refused = SystemTranscriptionStatus.stub(readStatus: { .idle }, startSession: { _ in throw Unreachable() })
         await refused.start()
         XCTAssertFalse(refused.isRunning)
         XCTAssertTrue(refused.didFailToStart)
         XCTAssertFalse(refused.isStarting)
+
+        let late = SystemTranscriptionStatus.stub(readStatus: { .running }, startSession: { _ in throw Unreachable() })
+        await late.start()
+        XCTAssertTrue(late.isRunning)
+        XCTAssertFalse(late.didFailToStart, "the daemon began it after the call gave up")
+
+        refused.handle(event(.started))
+        XCTAssertFalse(refused.didFailToStart)
     }
 
     func testAStartedSessionNamesItsFile() {
-        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
         var started = event(.started)
         started.transcriptPath = "/tmp/standup.txt"
         status.handle(started)
@@ -222,7 +318,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testOnlyASessionStartedWithoutTheSpeakerModelIsUnlabeled() {
-        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
         var unlabeled = event(.started)
         unlabeled.speakerModelMissing = true
         status.handle(unlabeled)
@@ -234,7 +330,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
 
     func testAReadTellsWhetherASessionJoinedLateIsUnlabeled() async {
         let file = URL(filePath: "/tmp/standup.txt")
-        let unlabeled = SystemTranscriptionStatus(readStatus: {
+        let unlabeled = SystemTranscriptionStatus.stub(readStatus: {
             .init(isRunning: true, transcriptFile: file, isUnlabeled: true, ending: nil)
         })
         await unlabeled.catchUp()
@@ -242,7 +338,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
 
         var missing = event(.started)
         missing.speakerModelMissing = true
-        let labeled = SystemTranscriptionStatus(readStatus: {
+        let labeled = SystemTranscriptionStatus.stub(readStatus: {
             .init(isRunning: true, transcriptFile: file, isUnlabeled: false, ending: nil)
         })
         labeled.handle(missing)
@@ -253,7 +349,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
 
     func testAReadNamesTheFileOfASessionJoinedLate() async {
         let file = URL(filePath: "/tmp/standup.txt")
-        let status = SystemTranscriptionStatus(readStatus: {
+        let status = SystemTranscriptionStatus.stub(readStatus: {
             .init(isRunning: true, transcriptFile: file, isUnlabeled: false, ending: nil)
         })
         await status.catchUp()
@@ -261,7 +357,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testAReadThatKnowsNoSessionKeepsTheLastFile() async {
-        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
         var stopped = event(.stopped)
         stopped.transcriptPath = "/tmp/standup.txt"
         status.handle(event(.started))
@@ -270,49 +366,13 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         XCTAssertEqual(status.transcriptFile, URL(filePath: "/tmp/standup.txt"))
     }
 
-    func testOnlyASessionThatStoppedItselfSaysSoUntilTheNextRuns() {
-        let status = SystemTranscriptionStatus(readStatus: { .idle })
-        var autoStopped = event(.stopped)
-        autoStopped.stopReason = .autoStop
-        status.handle(event(.started))
-        status.handle(autoStopped)
-        XCTAssertTrue(status.wasAutoStopped)
-        status.hear(level: 0.2)
-        XCTAssertFalse(status.wasAutoStopped, "a session Aria joined by its levels")
-        status.handle(event(.stopped))
-        XCTAssertFalse(status.wasAutoStopped)
-    }
-
     func testASessionThatKeptNoFileNamesNone() {
-        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
         var started = event(.started)
         started.transcriptPath = "/tmp/standup.txt"
         status.handle(started)
         status.handle(event(.stopped))
-        XCTAssertNil(status.transcriptFile, "it heard nothing, so its file is gone")
-    }
-
-    func testAReadOfASessionThatKeptNoFileNamesNone() async {
-        let status = SystemTranscriptionStatus(readStatus: {
-            .init(isRunning: false, transcriptFile: nil, isUnlabeled: false, ending: .autoStopped)
-        })
-        var started = event(.started)
-        started.transcriptPath = "/tmp/standup.txt"
-        status.handle(started)
-        status.handle(nil)
-        await status.catchUp()
-        XCTAssertNil(status.transcriptFile)
-        XCTAssertTrue(status.wasAutoStopped)
-    }
-
-    func testAReadTellsThatTheLastSessionStoppedItself() async {
-        let status = SystemTranscriptionStatus(readStatus: {
-            .init(
-                isRunning: false, transcriptFile: URL(filePath: "/tmp/standup.txt"), isUnlabeled: false,
-                ending: .autoStopped)
-        })
-        await status.catchUp()
-        XCTAssertTrue(status.wasAutoStopped, "its STOPPED went out before Aria listened")
+        XCTAssertNil(status.transcriptFile, "no transcript text remains, so its file is gone")
     }
 
     private func failed(_ code: Aria_Daemon_V1_ErrorCode) -> Aria_Daemon_V1_SystemTranscriptionEvent {
@@ -322,7 +382,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testAFailedSessionSaysSoUntilTheNextRuns() {
-        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
         status.handle(event(.started))
         status.handle(failed(.systemTranscriptionCaptureFailed))
         XCTAssertEqual(status.failure, .other)
@@ -339,18 +399,18 @@ final class SystemTranscriptionStatusTests: XCTestCase {
 
     func testAReadReportsAFailureOnce() async {
         let denied = ended(.systemTranscriptionPermissionDenied)
-        let status = SystemTranscriptionStatus(readStatus: { denied })
+        let status = SystemTranscriptionStatus.stub(readStatus: { denied })
         await status.catchUp()
         XCTAssertEqual(status.failure, .permissionDenied, "its FAILED went out before Aria listened")
 
-        status.dismissFailure()
+        status.dismissFailures()
         await status.catchUp()
         XCTAssertNil(status.failure, "dismissed")
     }
 
     func testAReadWithNoCodeKeepsTheStreamsReason() async {
         let uncoded = ended(.unspecified)
-        let status = SystemTranscriptionStatus(readStatus: { uncoded })
+        let status = SystemTranscriptionStatus.stub(readStatus: { uncoded })
         status.handle(event(.started))
         status.handle(failed(.systemTranscriptionPermissionDenied))
 
@@ -361,10 +421,10 @@ final class SystemTranscriptionStatusTests: XCTestCase {
 
     func testALaterSessionsFailureShowsAfterAnEarlierOneWasDismissed() async {
         let denied = ended(.systemTranscriptionPermissionDenied)
-        let status = SystemTranscriptionStatus(readStatus: { denied })
+        let status = SystemTranscriptionStatus.stub(readStatus: { denied })
         status.handle(event(.started))
         status.handle(failed(.systemTranscriptionCaptureFailed))
-        status.dismissFailure()
+        status.dismissFailures()
         status.handle(nil)
 
         await status.catchUp()
@@ -373,7 +433,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testASessionTheDaemonLostShowsOnce() async {
-        let status = SystemTranscriptionStatus(readStatus: { .idle })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .idle })
         status.handle(event(.started))
         status.handle(nil)
         XCTAssertNil(status.failure, "the session can still be running")
@@ -382,13 +442,13 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         await status.catchUp()
         XCTAssertEqual(status.failure, .lost)
 
-        status.dismissFailure()
+        status.dismissFailures()
         await status.catchUp()
         XCTAssertNil(status.failure)
     }
 
     func testASessionIsLostAtOnceWhenItsDaemonStaysDown() async {
-        let status = SystemTranscriptionStatus(readStatus: { throw DaemonFailure.unavailable })
+        let status = SystemTranscriptionStatus.stub(readStatus: { throw DaemonFailure.unavailable })
         status.handle(event(.started))
 
         status.handle(nil)
@@ -400,7 +460,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     func testAStopAskedForHereIsNeverALostSession() async {
         let stopping = AsyncStream<Void>.makeStream()
         let finishing = AsyncStream<Void>.makeStream()
-        let status = SystemTranscriptionStatus(
+        let status = SystemTranscriptionStatus.stub(
             readStatus: { .idle },
             stopSession: {
                 stopping.continuation.yield()
@@ -423,7 +483,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         control.running = true
         let poller = StatusPoller(client: control, probeInterval: .milliseconds(1))
         await poller.pollOnce()
-        let status = SystemTranscriptionStatus(readStatus: { throw DaemonFailure.unavailable })
+        let status = SystemTranscriptionStatus.stub(readStatus: { throw DaemonFailure.unavailable })
         status.isAriaTurnedOff = { poller.isTurnedOff }
         status.handle(event(.started))
 
@@ -436,8 +496,8 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testASessionThatOutlivesTheStreamIsNotLost() async {
-        let daemon = ScriptedDaemon(reads: [true, false])
-        let status = SystemTranscriptionStatus(readStatus: { daemon.read() })
+        let daemon = ScriptedDaemon(reads: [.running, .idle])
+        let status = SystemTranscriptionStatus.stub(readStatus: { daemon.read() })
         status.handle(event(.started))
         status.handle(nil)
 
@@ -448,26 +508,12 @@ final class SystemTranscriptionStatusTests: XCTestCase {
         XCTAssertNil(status.failure, "it stopped as asked, and the read came before the stage")
     }
 
-    func testALaterSessionsEndingReplacesAnEarlierFailure() async {
-        let status = SystemTranscriptionStatus(readStatus: {
-            .init(isRunning: false, transcriptFile: nil, isUnlabeled: false, ending: .autoStopped)
-        })
-        status.handle(event(.started))
-        status.handle(failed(.systemTranscriptionCaptureFailed))
-        status.handle(nil)
-
-        await status.catchUp()
-
-        XCTAssertNil(status.failure, "it ran and ended while the stream was down")
-        XCTAssertTrue(status.wasAutoStopped)
-    }
-
     func testAFailureThatBeatsStartsReplyStands() async {
         let replying = AsyncStream<Void>.makeStream()
         let starting = AsyncStream<Void>.makeStream()
-        let status = SystemTranscriptionStatus(
+        let status = SystemTranscriptionStatus.stub(
             readStatus: { .idle },
-            startSession: {
+            startSession: { _ in
                 starting.continuation.yield()
                 for await _ in replying.stream { break }
                 return .init(isUnlabeled: false)
@@ -485,7 +531,7 @@ final class SystemTranscriptionStatusTests: XCTestCase {
     }
 
     func testASessionJoinedLateDatesItsStartFromTheFirstOffset() {
-        let status = SystemTranscriptionStatus(readStatus: { .running })
+        let status = SystemTranscriptionStatus.stub(readStatus: { .running })
         let now = Date(timeIntervalSince1970: 1000)
         var segment = event(.segmentTranscribed)
         segment.offset = .init(seconds: 90)
@@ -508,10 +554,10 @@ extension SystemTranscriptionSnapshot {
 private final class ScriptedDaemon: @unchecked Sendable {
     // Every access holds `lock`.
     private let lock = NSLock()
-    private var reads: [Bool]
+    private var reads: [SystemTranscriptionSnapshot]
     private var reachedCount = 0
 
-    init(reads: [Bool]) {
+    init(reads: [SystemTranscriptionSnapshot]) {
         self.reads = reads
     }
 
@@ -522,8 +568,7 @@ private final class ScriptedDaemon: @unchecked Sendable {
     func read() -> SystemTranscriptionSnapshot {
         lock.withLock {
             reachedCount += 1
-            let isRunning = reads.count > 1 ? reads.removeFirst() : reads[0]
-            return isRunning ? .running : .idle
+            return reads.count > 1 ? reads.removeFirst() : reads[0]
         }
     }
 }

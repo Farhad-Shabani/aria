@@ -1,5 +1,5 @@
 enum HistoryFailure: Error, Equatable {
-    case offline, storage, missing, audioUnavailable, projectUnavailable, tooLarge, busy, chatReplying,
+    case offline, storage, missing, audioUnavailable, projectUnavailable, tooLarge, busy, chatReplying, clearReplying,
         chatRenameReplying, chatNameTaken, cancelled,
         timeout, queryTooLong, nameTooLong, tooLongToType, copyFailed, unsupported, clearUncertain, failed
 
@@ -31,6 +31,7 @@ enum HistoryFailure: Error, Equatable {
         case .projectUnavailable: "This dictation’s project folder is missing. Restore it, then transcribe again."
         case .tooLarge: "The text is too large for history to store."
         case .busy: "Aria is busy. Try again in a moment."
+        case .clearReplying: "Aria can’t clear history while a chat is replying."
         case .chatReplying: "Aria can’t delete this chat while it’s replying."
         case .chatRenameReplying: "Aria can’t rename this chat while it’s replying."
         case .chatNameTaken: "Another chat already has that name."

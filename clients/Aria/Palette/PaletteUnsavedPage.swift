@@ -22,7 +22,7 @@ struct PaletteUnsavedPage: View {
                 if let error = unsaved.error {
                     NoticeText(notice: error)
                 } else if let failure = systemTranscription.failure, isLastSession {
-                    TranscriptionFailureNote(failure: failure, dismiss: systemTranscription.dismissFailure)
+                    TranscriptionFailureNote(failure: failure, dismiss: systemTranscription.dismissFailures)
                 } else if unsaved.isHistoryFull && controller.model.keepsHistory {
                     Text(UnsavedTranscripts.historyFullNotice)
                 }
@@ -34,7 +34,7 @@ struct PaletteUnsavedPage: View {
         .task(id: transcript) {
             // History may have made room since the list was read.
             await unsaved.refresh()
-            text = await unsaved.text(of: transcript)
+            if let read = await unsaved.text(of: transcript) { text = read }
         }
         .confirmationDialog(
             "Discard This Transcript?",
@@ -47,10 +47,20 @@ struct PaletteUnsavedPage: View {
             Button("Discard", role: .destructive) { controller.finishTranscript(.discard, returningTo: destination) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("Its transcript file will be deleted. This can’t be undone.")
+            Text("Its transcript file and any saved audio will be deleted. This can’t be undone.")
         }
-        .onChange(of: unsaved.error) { _, error in
-            if let error { NSAccessibility.announce(error) }
+        .confirmationDialog(
+            "Aria Is Still Improving This Transcript",
+            isPresented: Binding(
+                get: { controller.model.earlySave != nil }, set: { if !$0 { controller.model.earlySave = nil } }),
+            titleVisibility: .visible, presenting: controller.model.earlySave
+        ) { destination in
+            Button("Save When Ready") { controller.chooseFile(whenReady: true, returningTo: destination) }
+                .keyboardShortcut(.defaultAction)
+            Button("Save Now") { controller.chooseFile(returningTo: destination) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Choose the place now. If you quit Aria before it’s ready, the transcript stays in the search bar.")
         }
     }
 
@@ -93,22 +103,25 @@ struct PaletteUnsavedPage: View {
     }
 }
 
-/// An unsaved transcript's row, pinned at the top of the commands page.
 struct PaletteUnsavedRow: View {
-    let transcript: UnsavedTranscript
+    let title: String
+    let detail: String
+    var isFinishing = false
     let isSelected: Bool
     let action: () -> Void
 
     var body: some View {
         PaletteRow(symbol: HistorySection.systemTranscription.symbol, isSelected: isSelected, action: action) {
-            Text(UnsavedTranscripts.title)
+            Text(title)
                 .paletteRowText()
         } accessory: {
-            // The date sits outside the row's button, as an entry row's place does, so its tap gesture opens the row.
-            Text(transcript.startedAt.formatted(date: .abbreviated, time: .shortened))
-                .paletteRowDetail()
-                .contentShape(Rectangle())
-                .onTapGesture(perform: action)
+            // The detail sits outside the row's button, so it needs its own tap gesture.
+            HStack(spacing: 6) {
+                if isFinishing { ProgressView().controlSize(.mini).accessibilityHidden(true) }
+                Text(detail).paletteRowDetail()
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: action)
         }
     }
 }

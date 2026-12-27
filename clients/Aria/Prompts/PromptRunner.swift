@@ -1,12 +1,11 @@
 import Foundation
 import os
 
-private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "Palette")
+private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "PromptRunner")
 
-/// The prompt the palette runs on a history entry. One at a time: starting
-/// another cancels the one before.
+/// Runs one prompt on a history entry at a time. Starting another cancels the one before.
 @MainActor
-final class PaletteRun: ObservableObject {
+final class PromptRunner: ObservableObject {
     struct Effects {
         /// Runs a prompt on a history entry, typing nothing, and returns its
         /// ticket. The daemon reads the entry in full and saves the reply.
@@ -16,10 +15,11 @@ final class PaletteRun: ObservableObject {
 
     private static let keptTickets = 16
 
-    /// The run the result page shows. `nil` once it is canceled or the palette closes.
-    @Published private(set) var result: PaletteResult?
+    /// The last run started or shown here. `nil` once it is canceled or released.
+    @Published private(set) var result: PromptRun?
     private var task: Task<Void, Never>?
     private var generation = 0
+    @Published private var starting = 0
     /// Tickets of runs started here, kept a while after so their late events
     /// stay out of the pill too.
     private var tickets: [UInt64] = []
@@ -31,11 +31,15 @@ final class PaletteRun: ObservableObject {
         cancel()
         generation += 1
         let generation = generation
-        result = PaletteResult(promptName: name, source: source, input: input)
+        result = PromptRun(promptName: name, source: source, input: input)
+        starting += 1
         task = Task {
             do {
-                let ticket = try await effects.run(input.id, source)
+                // A cancel must not reach this call. The daemon may already have the prompt, and then only
+                // its ticket can stop it.
+                let ticket = try await Task { try await effects.run(input.id, source) }.value
                 remember(ticket)
+                starting -= 1
                 guard !Task.isCancelled else {
                     cancel(ticket: ticket)
                     return
@@ -43,8 +47,9 @@ final class PaletteRun: ObservableObject {
                 guard generation == self.generation else { return }
                 result?.started(ticket: ticket)
             } catch {
+                starting -= 1
                 guard generation == self.generation, !Task.isCancelled else { return }
-                result?.fail(Self.failure(for: error))
+                result?.fail(Self.failure(for: error, running: source))
             }
         }
     }
@@ -57,7 +62,7 @@ final class PaletteRun: ObservableObject {
 
     func show(saved result: PromptResult, on input: HistoryItem) {
         cancel()
-        self.result = PaletteResult(saved: result, on: input)
+        self.result = PromptRun(saved: result, on: input)
     }
 
     /// Stops the prompt, which then saves nothing.
@@ -68,8 +73,7 @@ final class PaletteRun: ObservableObject {
         result = nil
     }
 
-    /// The palette closed: the run goes on unseen, and the daemon saves its
-    /// reply in the entry's thread.
+    /// Lets go of the run, which goes on unseen. The daemon saves its reply in the entry's thread.
     func release() {
         generation += 1
         task = nil
@@ -80,10 +84,13 @@ final class PaletteRun: ObservableObject {
         result?.apply(event)
     }
 
-    /// Whether the pill should leave this ticket's events to the palette.
+    /// Whether the status pill should leave this ticket's events alone.
     func shows(ticket: UInt64) -> Bool {
         tickets.contains(ticket)
     }
+
+    /// Also for a run canceled meanwhile, which the daemon may already have.
+    var awaitsTicket: Bool { starting > 0 }
 
     private func remember(_ ticket: UInt64) {
         tickets.append(ticket)
@@ -100,11 +107,20 @@ final class PaletteRun: ObservableObject {
         }
     }
 
-    private static func failure(for error: Error) -> PaletteResult.Failure {
+    private static func failure(for error: Error, running source: PromptSource) -> PromptRun.Failure {
         if let failure = error as? HistoryFailure { return .init(failure.message) }
         let failure = error as? DaemonFailure
         if failure?.isOffline == true { return .init(DaemonFailure.offlineMessage) }
+        if source == .builtInNote, failure == .refused(.busy) { return .init(PromptRun.notFinal) }
         if case .refused(let code)? = failure { return .init(code: code) }
-        return .init(PaletteResult.failed)
+        return .init(PromptRun.failed)
+    }
+}
+
+extension PromptRunner.Effects {
+    @MainActor static var live: Self {
+        .init(
+            run: { entry, source in try await ChatClient.runPromptForReply(entry: entry, source: source) },
+            cancel: { ticket in try await ChatClient.cancel(ticket: ticket) })
     }
 }

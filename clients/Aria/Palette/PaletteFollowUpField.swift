@@ -19,7 +19,7 @@ struct PaletteFollowUpField: NSViewRepresentable {
         context.coordinator.controller = controller
         let (hint, isEnabled) =
             switch self.field {
-            case .on(let hint): (hint, !controller.model.isRenaming)
+            case .on(let hint): (hint, !controller.model.isRenaming && controller.reader.naming == nil)
             case .off(let hint): (hint, false)
             }
         field.isEnabled = isEnabled
