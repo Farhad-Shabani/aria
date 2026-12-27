@@ -573,16 +573,17 @@ impl<C: Collector> Worker<C> {
         let rebuilt = built.is_some();
         let Published { evicted, stats } =
             self.runtime.publish(root, names, built, plan, cancel)?;
-        log_scan_completed(
+        ScanSummary {
             scan_ms,
             build_ms,
-            &coverage,
+            coverage: &coverage,
             found,
             terms,
             boost_phrases,
             rebuilt,
             stats,
-        );
+        }
+        .log();
         self.clear_evicted(&evicted);
         Ok(())
     }
@@ -680,56 +681,49 @@ impl<C: Collector> Worker<C> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn log_scan_completed(
+struct ScanSummary<'a> {
     scan_ms: u64,
     build_ms: u64,
-    coverage: &Coverage,
+    coverage: &'a Coverage,
     found: usize,
     terms: usize,
     boost_phrases: usize,
     rebuilt: bool,
     stats: PublishStats,
-) {
-    let notable = rebuilt
-        || stats.evictions > 0
-        || coverage.completeness.is_partial()
-        || scan_ms >= SLOW_SCAN_MS;
-    if notable {
-        tracing::info!(
-            scan_ms,
-            build_ms,
-            entries = coverage.entries,
-            content_files = coverage.content_files,
-            content_bytes = coverage.content_bytes,
-            found,
-            terms,
-            boost_phrases,
-            completeness = coverage.completeness.as_str(),
-            rebuilt,
-            table_bytes = stats.table_bytes,
-            live_bytes = stats.live_bytes,
-            projects = stats.projects,
-            evictions = stats.evictions,
-            "vocabulary scan completed"
-        );
-    } else {
-        tracing::debug!(
-            scan_ms,
-            build_ms,
-            entries = coverage.entries,
-            content_files = coverage.content_files,
-            content_bytes = coverage.content_bytes,
-            found,
-            terms,
-            boost_phrases,
-            completeness = coverage.completeness.as_str(),
-            rebuilt,
-            table_bytes = stats.table_bytes,
-            live_bytes = stats.live_bytes,
-            projects = stats.projects,
-            evictions = stats.evictions,
-            "vocabulary scan completed"
-        );
+}
+
+impl ScanSummary<'_> {
+    fn log(&self) {
+        macro_rules! emit {
+            ($level:expr) => {
+                tracing::event!(
+                    $level,
+                    scan_ms = self.scan_ms,
+                    build_ms = self.build_ms,
+                    entries = self.coverage.entries,
+                    content_files = self.coverage.content_files,
+                    content_bytes = self.coverage.content_bytes,
+                    found = self.found,
+                    terms = self.terms,
+                    boost_phrases = self.boost_phrases,
+                    completeness = self.coverage.completeness.as_str(),
+                    rebuilt = self.rebuilt,
+                    table_bytes = self.stats.table_bytes,
+                    live_bytes = self.stats.live_bytes,
+                    projects = self.stats.projects,
+                    evictions = self.stats.evictions,
+                    "vocabulary scan completed"
+                );
+            };
+        }
+        let notable = self.rebuilt
+            || self.stats.evictions > 0
+            || self.coverage.completeness.is_partial()
+            || self.scan_ms >= SLOW_SCAN_MS;
+        if notable {
+            emit!(tracing::Level::INFO);
+        } else {
+            emit!(tracing::Level::DEBUG);
+        }
     }
 }

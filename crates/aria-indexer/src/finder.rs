@@ -27,21 +27,6 @@ pub enum LookupOutcome {
     Cancelled,
 }
 
-impl LookupOutcome {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Preset => "preset",
-            Self::Pending => "pending",
-            Self::Found => "found",
-            Self::Fallback => "fallback",
-            Self::None => "none",
-            Self::Timeout => "timeout",
-            Self::Cancelled => "cancelled",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LookupSummary {
     pub outcome: LookupOutcome,

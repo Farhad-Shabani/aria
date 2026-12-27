@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::layer::{
@@ -114,8 +114,7 @@ impl<L: Layer> Rewrites<L> {
             text = corrected.text;
             attachment = corrected.attachment;
         }
-        let vocabulary_us =
-            u64::try_from(vocabulary_started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let vocabulary_elapsed = vocabulary_started.elapsed();
         check_cancelled(cancel)?;
         // Cleanup can leave nothing, and then this fails as `NoSpeech`.
         let transcript = Transcript::new(text)?;
@@ -123,7 +122,7 @@ impl<L: Layer> Rewrites<L> {
             return Ok(CorrectedTranscript {
                 transcript,
                 attachment,
-                vocabulary_us,
+                vocabulary_elapsed,
             });
         }
         let started = Instant::now();
@@ -135,7 +134,7 @@ impl<L: Layer> Rewrites<L> {
                     return Ok(CorrectedTranscript {
                         transcript,
                         attachment,
-                        vocabulary_us,
+                        vocabulary_elapsed,
                     });
                 }
                 layers.apply_in(&mut text, language, cancel)
@@ -153,7 +152,7 @@ impl<L: Layer> Rewrites<L> {
             return Ok(CorrectedTranscript {
                 transcript,
                 attachment,
-                vocabulary_us,
+                vocabulary_elapsed,
             });
         }
         result?;
@@ -175,7 +174,7 @@ impl<L: Layer> Rewrites<L> {
         Ok(CorrectedTranscript {
             transcript: Transcript::new(text)?,
             attachment,
-            vocabulary_us,
+            vocabulary_elapsed,
         })
     }
 }
@@ -319,7 +318,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct CorrectedTranscript {
     pub(crate) transcript: Transcript,
     pub(crate) attachment: Attachment,
-    pub(crate) vocabulary_us: u64,
+    pub(crate) vocabulary_elapsed: Duration,
 }
 
 /// What a press corrects its whole transcript with.

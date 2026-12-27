@@ -119,7 +119,7 @@ impl PressNames for IndexedNames {
     }
 
     fn lookup(&self) -> VocabularyLookupSummary {
-        let summary = self.0.lookup_summary();
+        let summary = self.0.lookup();
         let outcome = match summary.outcome {
             LookupOutcome::Off => VocabularyLookup::Off,
             LookupOutcome::Preset => VocabularyLookup::Preset,
