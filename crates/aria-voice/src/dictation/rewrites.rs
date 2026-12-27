@@ -109,10 +109,13 @@ impl<L: Layer> Rewrites<L> {
             Backtrack.apply_in(&mut text, language, cancel)?;
         }
         let mut attachment = Attachment::default();
+        let vocabulary_started = Instant::now();
         if let Some(corrected) = spoken(vocabulary).correct_spoken_in(&text, writing, language) {
             text = corrected.text;
             attachment = corrected.attachment;
         }
+        let vocabulary_us =
+            u64::try_from(vocabulary_started.elapsed().as_micros()).unwrap_or(u64::MAX);
         check_cancelled(cancel)?;
         // Cleanup can leave nothing, and then this fails as `NoSpeech`.
         let transcript = Transcript::new(text)?;
@@ -120,6 +123,7 @@ impl<L: Layer> Rewrites<L> {
             return Ok(CorrectedTranscript {
                 transcript,
                 attachment,
+                vocabulary_us,
             });
         }
         let started = Instant::now();
@@ -131,6 +135,7 @@ impl<L: Layer> Rewrites<L> {
                     return Ok(CorrectedTranscript {
                         transcript,
                         attachment,
+                        vocabulary_us,
                     });
                 }
                 layers.apply_in(&mut text, language, cancel)
@@ -148,6 +153,7 @@ impl<L: Layer> Rewrites<L> {
             return Ok(CorrectedTranscript {
                 transcript,
                 attachment,
+                vocabulary_us,
             });
         }
         result?;
@@ -169,6 +175,7 @@ impl<L: Layer> Rewrites<L> {
         Ok(CorrectedTranscript {
             transcript: Transcript::new(text)?,
             attachment,
+            vocabulary_us,
         })
     }
 }
@@ -312,6 +319,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) struct CorrectedTranscript {
     pub(crate) transcript: Transcript,
     pub(crate) attachment: Attachment,
+    pub(crate) vocabulary_us: u64,
 }
 
 /// What a press corrects its whole transcript with.

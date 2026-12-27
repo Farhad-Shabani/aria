@@ -15,7 +15,7 @@ use super::super::hosted::Hosting;
 use super::super::inference::client::RemoteRecognizer;
 use super::DictationSetup;
 use aria_indexer::Runtime as VocabularyRuntime;
-use aria_indexer::{PressVocabulary, Readiness};
+use aria_indexer::{LookupOutcome, PressVocabulary, Readiness};
 use aria_kit::audio::{CaptureError, RecordingReader, WakeWordControl, WakeWordMonitor};
 use aria_kit::transcription::FavoredWords;
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
@@ -28,7 +28,7 @@ use aria_voice::dictation::{
     Cleanup, Cursor, DictationCoordinator, DictationError, DictationEventEmitter,
     DictationExecutor, DictationPipeline, DictationPolicy, DictationPolicyError, DictationSettings,
     Executed, ExecutionControl, PressAudio, PressNames, ProjectLookup, Rewrites, SoundMuting,
-    Transcribed, VocabularyReadiness,
+    Transcribed, VocabularyLookup, VocabularyLookupSummary, VocabularyReadiness,
 };
 use aria_voice::stt::{
     Language, Mode, Recognizer, Stream, Streaming, Transcription, TranscriptionError, Whole,
@@ -116,6 +116,24 @@ impl PressNames for IndexedNames {
             Readiness::Ready => VocabularyReadiness::Ready,
             Readiness::Empty => VocabularyReadiness::Empty,
         })
+    }
+
+    fn lookup(&self) -> VocabularyLookupSummary {
+        let summary = self.0.lookup_summary();
+        let outcome = match summary.outcome {
+            LookupOutcome::Off => VocabularyLookup::Off,
+            LookupOutcome::Preset => VocabularyLookup::Preset,
+            LookupOutcome::Pending => VocabularyLookup::Pending,
+            LookupOutcome::Found => VocabularyLookup::Found,
+            LookupOutcome::Fallback => VocabularyLookup::Fallback,
+            LookupOutcome::None => VocabularyLookup::None,
+            LookupOutcome::Timeout => VocabularyLookup::Timeout,
+            LookupOutcome::Cancelled => VocabularyLookup::Cancelled,
+        };
+        VocabularyLookupSummary {
+            outcome,
+            elapsed_ms: summary.elapsed_ms,
+        }
     }
 }
 

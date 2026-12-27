@@ -162,6 +162,17 @@ impl PressNames for Vocabulary {
     fn readiness(&self) -> Option<VocabularyReadiness> {
         self.project.as_ref().map(|_| VocabularyReadiness::Ready)
     }
+
+    fn lookup(&self) -> aria_voice::dictation::VocabularyLookupSummary {
+        aria_voice::dictation::VocabularyLookupSummary {
+            outcome: if self.project.is_some() {
+                aria_voice::dictation::VocabularyLookup::Preset
+            } else {
+                aria_voice::dictation::VocabularyLookup::Off
+            },
+            elapsed_ms: None,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

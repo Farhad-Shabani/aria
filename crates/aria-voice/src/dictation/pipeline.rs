@@ -49,6 +49,8 @@ use super::{
     StopMode, Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
+#[cfg(test)]
+use super::{VocabularyLookup, VocabularyLookupSummary};
 
 /// Records a press, hears it, and publishes each segment to its sinks.
 /// Where the text goes — history, the cursor — is the sinks' business.
@@ -707,6 +709,7 @@ where
             self.rewrites.prepare(&settings.cleanup);
         }
 
+        let mut vocab = VocabularyTelemetry::default();
         // A crash ends as a failure, so what follows a failed press follows
         // it too: history keeps the recording, and the sinks hear the end.
         let result = control.catching_crash(|| {
@@ -738,6 +741,7 @@ where
                     events,
                     sinks,
                     &mut *names,
+                    &mut vocab,
                 )
             };
             log_capture_stage(&recording, stage_started);
@@ -808,6 +812,21 @@ where
                 events,
             );
         }
+        let lookup = names.lookup();
+        let readiness = names.readiness();
+        tracing::info!(
+            stage = "vocabulary",
+            lookup = lookup.outcome.as_str(),
+            lookup_ms = lookup.elapsed_ms,
+            readiness = readiness.map_or("none", VocabularyReadiness::as_str),
+            ready_at_start = vocab.ready_at_start,
+            project_terms = vocab.project_terms,
+            boost_phrases = vocab.boost_phrases,
+            favored_updates = vocab.favored_updates,
+            correction_passes = vocab.correction_passes,
+            correction_us = vocab.correction_us,
+            "dictation vocabulary summary"
+        );
         result
             .map(|result| (result, delivered))
             .map_err(without_review)
@@ -854,6 +873,7 @@ where
     /// Hears the dictation to its end, publishing each segment as it
     /// finalizes. The completion comes back still pending in complete
     /// delivery, where the caller publishes it as the delivery stage.
+    #[allow(clippy::too_many_arguments)]
     fn hear<N: PressNames>(
         &self,
         settings: &DictationSettings,
@@ -865,6 +885,7 @@ where
         events: &DictationEventEmitter,
         sinks: &mut S,
         names: &mut N,
+        vocab: &mut VocabularyTelemetry,
     ) -> Result<Dictated, DictationError> {
         let destination = sinks.destination();
         let sample = destination.as_ref().and_then(Destination::recording_caret);
@@ -882,6 +903,7 @@ where
         self.transcription
             .favor(&applied_favored, &cancel)
             .map_err(started)?;
+        vocab.record_favored(&applied_favored);
         let operation = match settings.delivery_mode {
             DeliveryMode::Streaming => self
                 .transcription
@@ -915,7 +937,7 @@ where
         let mut announced = Announced::default();
         // Each correction reads the newest names, so names that get ready
         // during the press still serve its untyped text.
-        let names = Names::new(names, control.recording_id(), events);
+        let names = Names::new(names, control.recording_id(), events).with_telemetry(vocab);
         let mut published = Published::new(settings, names, control, events, started_at);
         published.delivery.caret = caret;
         if admission == Admission::OwnerOnly && !streaming {
@@ -994,6 +1016,7 @@ where
                         self.transcription
                             .favor(&next_favored, &cancel)
                             .map_err(started)?;
+                        published.ends.names.record_favored(&next_favored);
                         applied_favored = next_favored;
                     }
                 }
@@ -1036,6 +1059,7 @@ where
                         CorrectedTranscript {
                             transcript,
                             attachment: Attachment::default(),
+                            vocabulary_us: 0,
                         },
                         own_voice,
                     ));
@@ -1058,6 +1082,9 @@ where
             };
             let favored = Some(published.ends.names.press.favored())
                 .filter(|newest| *newest != applied_favored);
+            if let Some(newest) = &favored {
+                published.ends.names.record_favored(newest);
+            }
             let kept = match preview {
                 Err(TranscriptionError::NoSpeech) => {
                     if !has_unvoiced_speech(whole.samples()) {
@@ -1100,6 +1127,10 @@ where
                     &cancel,
                 )
                 .map_err(started)?;
+            published
+                .ends
+                .names
+                .record_correction_us(finished.vocabulary_us);
             Ok((finished, false))
         });
         match completion {
@@ -1193,6 +1224,7 @@ where
             self.transcription
                 .favor(&next_favored, cancel)
                 .map_err(started)?;
+            published.ends.names.record_favored(&next_favored);
         }
         let decoded = self
             .filtered_complete(
@@ -1215,6 +1247,10 @@ where
                 cancel,
             )
             .map_err(started)?;
+        published
+            .ends
+            .names
+            .record_correction_us(finished.vocabulary_us);
         if let Some(engine) = decoded.served_by {
             sinks.served_by(engine);
         }
@@ -1243,6 +1279,42 @@ struct SegmentEnds<'a, N> {
     deferred_since: Option<Instant>,
 }
 
+#[derive(Default)]
+struct VocabularyTelemetry {
+    ready_at_start: Option<bool>,
+    project_terms: usize,
+    boost_phrases: usize,
+    favored_updates: u32,
+    correction_passes: u32,
+    correction_us: u64,
+}
+
+impl VocabularyTelemetry {
+    fn record_favored(&mut self, favored: &FavoredWords) {
+        self.favored_updates = self.favored_updates.saturating_add(1);
+        self.boost_phrases = favored.project_iter().count();
+    }
+
+    fn record_vocabulary_read(
+        &mut self,
+        readiness: Option<VocabularyReadiness>,
+        term_count: usize,
+    ) {
+        self.ready_at_start
+            .get_or_insert(readiness == Some(VocabularyReadiness::Ready));
+        self.project_terms = term_count;
+    }
+
+    fn record_correction(&mut self, elapsed: Duration) {
+        self.record_correction_us(u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX));
+    }
+
+    fn record_correction_us(&mut self, us: u64) {
+        self.correction_passes = self.correction_passes.saturating_add(1);
+        self.correction_us = self.correction_us.saturating_add(us);
+    }
+}
+
 /// A press's names, read before each correction, and the readiness last
 /// announced for them. Text already typed keeps the names it typed with.
 struct Names<'a, N> {
@@ -1251,6 +1323,7 @@ struct Names<'a, N> {
     recording: RecordingId,
     events: &'a DictationEventEmitter,
     announced: Option<VocabularyReadiness>,
+    telemetry: Option<&'a mut VocabularyTelemetry>,
 }
 
 impl<'a, N: PressNames> Names<'a, N> {
@@ -1261,6 +1334,30 @@ impl<'a, N: PressNames> Names<'a, N> {
             recording,
             events,
             announced: None,
+            telemetry: None,
+        }
+    }
+
+    fn with_telemetry(mut self, telemetry: &'a mut VocabularyTelemetry) -> Self {
+        self.telemetry = Some(telemetry);
+        self
+    }
+
+    fn record_favored(&mut self, favored: &FavoredWords) {
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.record_favored(favored);
+        }
+    }
+
+    fn record_correction(&mut self, elapsed: Duration) {
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.record_correction(elapsed);
+        }
+    }
+
+    fn record_correction_us(&mut self, us: u64) {
+        if let Some(telemetry) = &mut self.telemetry {
+            telemetry.record_correction_us(us);
         }
     }
 
@@ -1295,6 +1392,11 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
         // After every read, so the last readiness sent is the one the
         // correction used, the press's final correction included.
         self.names.announce();
+        let readiness = self.names.announced;
+        let term_count = next.term_count();
+        if let Some(telemetry) = &mut self.names.telemetry {
+            telemetry.record_vocabulary_read(readiness, term_count);
+        }
         let changed = !self
             .names
             .current
@@ -1308,7 +1410,9 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
 
     fn push(&mut self, segment: &TranscriptSegment) -> Option<Sourced> {
         self.vocabulary();
+        let started = Instant::now();
         let typed = self.corrector.push_sourced(segment, segment.as_str());
+        self.names.record_correction(started.elapsed());
         self.deferred_since = self.corrector.is_holding().then(Instant::now);
         typed
     }
@@ -1316,10 +1420,15 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
     /// Releases deferred words after a pause. "cd forward slash" keeps
     /// waiting for its next word, and its wait starts over.
     fn release_paused(&mut self) -> Option<Sourced> {
-        if self.corrector.is_holding() {
+        let holding = self.corrector.is_holding();
+        if holding {
             self.vocabulary();
         }
+        let started = holding.then(Instant::now);
         let released = self.corrector.release_paused_sourced();
+        if let Some(started) = started {
+            self.names.record_correction(started.elapsed());
+        }
         self.deferred_since = self.corrector.is_holding().then(Instant::now);
         released
     }
@@ -1341,7 +1450,10 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
     /// ready now.
     fn finish(mut self) -> SourcedEnd {
         self.vocabulary();
-        self.corrector.finish_sourced()
+        let started = Instant::now();
+        let ended = self.corrector.finish_sourced();
+        self.names.record_correction(started.elapsed());
+        ended
     }
 
     /// Whether the deferred words have waited [`DEFERRED_WAIT`] by `now`.
@@ -1935,6 +2047,7 @@ impl Delivery<'_> {
             finished: CorrectedTranscript {
                 transcript,
                 attachment: Attachment::default(),
+                vocabulary_us: 0,
             },
             own_voice,
             _caret: None,
@@ -4586,6 +4699,7 @@ mod tests {
         super::CorrectedTranscript {
             transcript,
             attachment: Attachment::default(),
+            vocabulary_us: 0,
         }
     }
 
@@ -4678,6 +4792,13 @@ mod tests {
                 VocabularyReadiness::Ready
             })
         }
+
+        fn lookup(&self) -> VocabularyLookupSummary {
+            VocabularyLookupSummary {
+                outcome: VocabularyLookup::Found,
+                elapsed_ms: Some(12),
+            }
+        }
     }
 
     struct Bracketed(Arc<Mutex<Vec<String>>>);
@@ -4735,6 +4856,13 @@ mod tests {
 
         fn readiness(&self) -> Option<VocabularyReadiness> {
             None
+        }
+
+        fn lookup(&self) -> VocabularyLookupSummary {
+            VocabularyLookupSummary {
+                outcome: VocabularyLookup::Off,
+                elapsed_ms: None,
+            }
         }
     }
 
@@ -4947,6 +5075,13 @@ mod tests {
 
         fn readiness(&self) -> Option<VocabularyReadiness> {
             None
+        }
+
+        fn lookup(&self) -> VocabularyLookupSummary {
+            VocabularyLookupSummary {
+                outcome: VocabularyLookup::Off,
+                elapsed_ms: None,
+            }
         }
     }
 
@@ -5163,6 +5298,7 @@ mod tests {
         );
         let mut names = ScriptedNames::new(2, "Aria-STT", "aria-stt");
         let (events, stages) = stage_events();
+        let captured = CapturedLogs::start(tracing::Level::INFO);
 
         pipeline
             .execute(
@@ -5178,6 +5314,92 @@ mod tests {
             announced(&stages),
             [VocabularyReadiness::Loading, VocabularyReadiness::Ready]
         );
+        let log = captured.text();
+        let summaries: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("dictation vocabulary summary"))
+            .collect();
+        assert_eq!(summaries.len(), 1, "{log}");
+        for field in [
+            "stage=\"vocabulary\"",
+            "lookup=\"found\"",
+            "lookup_ms=12",
+            "readiness=\"ready\"",
+            "ready_at_start=false",
+            "project_terms=1",
+            "boost_phrases=0",
+            "favored_updates=1",
+            "correction_passes=",
+            "correction_us=",
+        ] {
+            assert!(
+                summaries[0].contains(field),
+                "{field} missing from {}",
+                summaries[0]
+            );
+        }
+        for private in ["/projects/aria", "Aria-STT", "aria-stt", "open"] {
+            assert!(
+                !summaries[0].contains(private),
+                "{private} leaked in {}",
+                summaries[0]
+            );
+        }
+    }
+
+    #[test]
+    fn complete_press_logs_one_privacy_safe_vocabulary_summary() {
+        let (_directory, capture) = judged_capture();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
+            Bracketed(Arc::default()),
+        );
+        let mut names = ScriptedNames::new(1, "Aria-STT", "aria-stt");
+        let events = DictationEventEmitter::unsubscribed();
+        let captured = CapturedLogs::start(tracing::Level::INFO);
+
+        pipeline
+            .execute(
+                settings(DeliveryMode::Complete, OutputMode::Insert),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(),
+                &events,
+                &mut names,
+            )
+            .unwrap();
+
+        let log = captured.text();
+        let summaries: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("dictation vocabulary summary"))
+            .collect();
+        assert_eq!(summaries.len(), 1, "{log}");
+        for field in [
+            "stage=\"vocabulary\"",
+            "lookup=\"found\"",
+            "lookup_ms=12",
+            "readiness=\"ready\"",
+            "ready_at_start=true",
+            "project_terms=1",
+            "boost_phrases=0",
+            "favored_updates=1",
+            "correction_passes=",
+            "correction_us=",
+        ] {
+            assert!(
+                summaries[0].contains(field),
+                "{field} missing from {}",
+                summaries[0]
+            );
+        }
+        for private in ["/projects/aria", "Aria-STT", "aria-stt", "open"] {
+            assert!(
+                !summaries[0].contains(private),
+                "{private} leaked in {}",
+                summaries[0]
+            );
+        }
     }
 
     fn announced(stages: &std::sync::mpsc::Receiver<DictationStage>) -> Vec<VocabularyReadiness> {

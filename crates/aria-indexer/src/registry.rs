@@ -196,6 +196,19 @@ struct Live {
     slot: Slot,
 }
 
+pub(super) struct Published {
+    pub(super) evicted: Vec<Slot>,
+    pub(super) stats: PublishStats,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PublishStats {
+    pub(super) table_bytes: usize,
+    pub(super) live_bytes: usize,
+    pub(super) projects: usize,
+    pub(super) evictions: usize,
+}
+
 struct Entry {
     live: Option<Live>,
     failure: Option<Failure>,
@@ -1245,7 +1258,7 @@ impl Runtime {
         built: Option<NameTable>,
         plan: &Plan,
         cancel: &AtomicBool,
-    ) -> Result<Vec<Slot>, Error> {
+    ) -> Result<Published, Error> {
         let mut removed = Removed::default();
         let mut registry = self.registry_for(cancel, root)?;
         // Only the worker changes the table's names, so the build's base is
@@ -1299,11 +1312,21 @@ impl Runtime {
                 used,
             },
         );
+        let stats = PublishStats {
+            table_bytes: registry.table.estimated_bytes(),
+            live_bytes: registry.used(),
+            projects: registry
+                .entries
+                .values()
+                .filter(|entry| entry.live.is_some())
+                .count(),
+            evictions: evicted.len() + usize::from(plan.victim.is_some()),
+        };
         drop(registry);
         drop(replaced);
         drop(removed);
         drop(made_room);
-        Ok(evicted)
+        Ok(Published { evicted, stats })
     }
 
     /// The registry, while `cancel` is still `root`'s queued scan and the
@@ -1558,11 +1581,15 @@ pub(crate) mod tests {
 
     impl CapturedLogs {
         fn start() -> Self {
+            Self::start_at(tracing::Level::TRACE)
+        }
+
+        fn start_at(level: tracing::Level) -> Self {
             let bytes = Arc::new(Mutex::new(Vec::new()));
             let sink = Sink(Arc::clone(&bytes));
             let subscriber = tracing_subscriber::fmt()
                 .with_writer(move || sink.clone())
-                .with_max_level(tracing::Level::TRACE)
+                .with_max_level(level)
                 .with_ansi(false)
                 .finish();
             Self {
@@ -2979,7 +3006,8 @@ pub(crate) mod tests {
 
         let retired = runtime
             .publish(&root, names, built, &plan, &cancel)
-            .unwrap();
+            .unwrap()
+            .evicted;
 
         assert_eq!(retired, [evicted]);
         assert!(runtime.registry().table.holds(evicted));
@@ -3701,6 +3729,7 @@ pub(crate) mod tests {
         let log = logs.text();
         for expected in [
             "vocabulary collection completed",
+            "vocabulary scan completed",
             "retaining available snapshot",
             "changed during discovery",
             "is gone",
@@ -3709,6 +3738,51 @@ pub(crate) mod tests {
         }
         assert!(!log.contains(NAME), "{log}");
         assert!(!log.contains(temporary.path().to_str().unwrap()), "{log}");
+    }
+
+    #[test]
+    fn an_unchanged_fast_refresh_stays_out_of_info_logs() {
+        const NAME: &str = "quiet-refresh-kit";
+        let temporary = tempfile::tempdir().unwrap();
+        let selected = project(temporary.path(), NAME);
+        let (runtime, mut worker) = local_runtime(temporary.path());
+        let logs = CapturedLogs::start_at(tracing::Level::INFO);
+
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let first = logs.text();
+        assert_eq!(
+            first.matches("vocabulary scan completed").count(),
+            1,
+            "{first}"
+        );
+        for field in [
+            "scan_ms=",
+            "build_ms=",
+            "entries=",
+            "terms=",
+            "boost_phrases=",
+            "completeness=\"whole\"",
+            "rebuilt=true",
+            "table_bytes=",
+            "live_bytes=",
+            "projects=1",
+            "evictions=0",
+        ] {
+            assert!(first.contains(field), "{field} missing from {first}");
+        }
+        assert!(!first.contains(NAME), "{first}");
+        assert!(
+            !first.contains(temporary.path().to_str().unwrap()),
+            "{first}"
+        );
+
+        refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let second = logs.text();
+        assert_eq!(
+            second.matches("vocabulary scan completed").count(),
+            1,
+            "unchanged fast refresh should not emit INFO: {second}"
+        );
     }
 
     /// Holds its first scan until the test says go, then scans as
@@ -4455,7 +4529,9 @@ pub(crate) mod tests {
         let (plan, built) = built(&runtime, &newest, &names).unwrap();
 
         cancel.store(true, Ordering::Release);
-        let published = runtime.publish(&newest, names, built, &plan, &cancel);
+        let published = runtime
+            .publish(&newest, names, built, &plan, &cancel)
+            .map(|published| published.evicted);
 
         assert!(matches!(published, Err(Error::Cancelled)), "{published:?}");
         let registry = runtime.registry();

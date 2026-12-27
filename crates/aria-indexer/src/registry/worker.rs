@@ -16,13 +16,16 @@ use super::memory::Memory;
 use super::personal::{Pairs, PersonalError, PersonalSources, SourcesStamp};
 use super::{
     Command, DictionaryState, Entry, Error, LIVE_BYTES, MAX_PERSONAL_RETRY, MAX_PROJECTS,
-    PERSONAL_RETRY, REFRESH_BUDGET, REFRESH_INTERVAL, Removed, Requester, Runtime, SCAN_BUDGET,
-    SOURCES_POLL, SlotUse, TABLE_BUDGET, fits,
+    PERSONAL_RETRY, PublishStats, Published, REFRESH_BUDGET, REFRESH_INTERVAL, Removed, Requester,
+    Runtime, SCAN_BUDGET, SOURCES_POLL, SlotUse, TABLE_BUDGET, fits,
 };
 use crate::collection::Collector;
 use crate::names::ProjectNames;
 use crate::project::ProjectRoot;
+use crate::scan::Coverage;
 use crate::status::Failure;
+
+const SLOW_SCAN_MS: u64 = 250;
 
 #[derive(Clone, Copy)]
 enum Room {
@@ -519,6 +522,7 @@ impl<C: Collector> Worker<C> {
         if !self.runtime.persistent {
             return Ok(());
         }
+        let scan_started = Instant::now();
         let (names, coverage) =
             match ProjectNames::scan(root, &mounts, &mut self.collector, scan, token) {
                 Ok(scanned) => scanned,
@@ -532,6 +536,7 @@ impl<C: Collector> Worker<C> {
                     return Err(error.into());
                 }
             };
+        let scan_ms = u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         tracing::debug!(
             entries = coverage.entries,
             hidden = coverage.hidden,
@@ -548,17 +553,36 @@ impl<C: Collector> Worker<C> {
         // Names go in only under the rules the table was built with.
         self.rebuild_stale_table();
         let plan = self.runtime.registry().plan(root, &names)?;
-        let built = match &plan.base {
-            None => None,
+        let (built, build_ms) = match &plan.base {
+            None => (None, 0),
             Some(base) => {
+                let build_started = Instant::now();
                 let mut table = base.clone();
                 for &slot in &plan.clear {
                     table = table.cleared(slot, plan.room, token)?;
                 }
-                Some(names.added_to(&table, plan.slot, plan.room, token)?)
+                let built = names.added_to(&table, plan.slot, plan.room, token)?;
+                let build_ms =
+                    u64::try_from(build_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                (Some(built), build_ms)
             }
         };
-        let evicted = self.runtime.publish(root, names, built, &plan, cancel)?;
+        let found = names.found();
+        let terms = names.terms();
+        let boost_phrases = names.boost_phrases().len();
+        let rebuilt = built.is_some();
+        let Published { evicted, stats } =
+            self.runtime.publish(root, names, built, &plan, cancel)?;
+        log_scan_completed(
+            scan_ms,
+            build_ms,
+            &coverage,
+            found,
+            terms,
+            boost_phrases,
+            rebuilt,
+            stats,
+        );
         self.clear_evicted(&evicted);
         Ok(())
     }
@@ -653,5 +677,59 @@ impl<C: Collector> Worker<C> {
         }
         drop(evicted);
         true
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_scan_completed(
+    scan_ms: u64,
+    build_ms: u64,
+    coverage: &Coverage,
+    found: usize,
+    terms: usize,
+    boost_phrases: usize,
+    rebuilt: bool,
+    stats: PublishStats,
+) {
+    let notable = rebuilt
+        || stats.evictions > 0
+        || coverage.completeness.is_partial()
+        || scan_ms >= SLOW_SCAN_MS;
+    if notable {
+        tracing::info!(
+            scan_ms,
+            build_ms,
+            entries = coverage.entries,
+            content_files = coverage.content_files,
+            content_bytes = coverage.content_bytes,
+            found,
+            terms,
+            boost_phrases,
+            completeness = coverage.completeness.as_str(),
+            rebuilt,
+            table_bytes = stats.table_bytes,
+            live_bytes = stats.live_bytes,
+            projects = stats.projects,
+            evictions = stats.evictions,
+            "vocabulary scan completed"
+        );
+    } else {
+        tracing::debug!(
+            scan_ms,
+            build_ms,
+            entries = coverage.entries,
+            content_files = coverage.content_files,
+            content_bytes = coverage.content_bytes,
+            found,
+            terms,
+            boost_phrases,
+            completeness = coverage.completeness.as_str(),
+            rebuilt,
+            table_bytes = stats.table_bytes,
+            live_bytes = stats.live_bytes,
+            projects = stats.projects,
+            evictions = stats.evictions,
+            "vocabulary scan completed"
+        );
     }
 }

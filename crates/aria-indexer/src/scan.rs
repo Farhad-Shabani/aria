@@ -83,4 +83,12 @@ impl Completeness {
     pub fn is_partial(self) -> bool {
         self != Self::Whole
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Whole => "whole",
+            Self::Partial => "partial",
+            Self::OutOfTime => "out_of_time",
+        }
+    }
 }

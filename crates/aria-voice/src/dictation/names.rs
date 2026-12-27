@@ -7,6 +7,39 @@ use aria_platform::delivery::Destination;
 
 use super::event::VocabularyReadiness;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VocabularyLookup {
+    Off,
+    Preset,
+    Pending,
+    Found,
+    Fallback,
+    None,
+    Timeout,
+    Cancelled,
+}
+
+impl VocabularyLookup {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Preset => "preset",
+            Self::Pending => "pending",
+            Self::Found => "found",
+            Self::Fallback => "fallback",
+            Self::None => "none",
+            Self::Timeout => "timeout",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VocabularyLookupSummary {
+    pub outcome: VocabularyLookup,
+    pub elapsed_ms: Option<u64>,
+}
+
 /// One press's names, which corrections read as the press goes. Nothing
 /// here blocks: a press never waits for its project.
 pub trait PressNames {
@@ -31,6 +64,9 @@ pub trait PressNames {
     /// Where the project's names stand, once the project is known. Unlike
     /// `names`, a read queues no scan.
     fn readiness(&self) -> Option<VocabularyReadiness>;
+
+    /// How the press's project lookup ended, without queueing a scan.
+    fn lookup(&self) -> VocabularyLookupSummary;
 }
 
 /// Names known before the press starts, with no project.
@@ -53,5 +89,16 @@ impl PressNames for FixedNames {
 
     fn readiness(&self) -> Option<VocabularyReadiness> {
         None
+    }
+
+    fn lookup(&self) -> VocabularyLookupSummary {
+        VocabularyLookupSummary {
+            outcome: if self.0.term_count() > 0 {
+                VocabularyLookup::Preset
+            } else {
+                VocabularyLookup::Off
+            },
+            elapsed_ms: None,
+        }
     }
 }
