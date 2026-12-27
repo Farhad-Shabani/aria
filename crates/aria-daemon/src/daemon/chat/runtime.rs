@@ -669,24 +669,39 @@ impl ChatRuntime {
     /// Runs one job to its end. Everything a caller learns arrives as an
     /// event under `ticket`.
     pub(in crate::daemon) fn execute(&self, ticket: Ticket, job: ChatJob, control: &JobControl) {
-        #[cfg(test)]
-        if let Some(overrides) = &self.assistant_overrides {
-            (overrides.execute)(self, ticket, job, control);
-            return;
-        }
-        match self.cli(job.assistant_id()) {
-            Some(cli) => self.execute_with(|_| cli, ticket, job, control),
-            None => {
-                let provider = job.provider().cloned();
-                self.execute_with(
-                    |history| {
-                        LocalAssistant::new(provider.as_ref(), None, SavedHistory { history })
-                    },
-                    ticket,
-                    job,
-                    control,
-                );
+        let assistant_id = job.assistant_id();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(overrides) = &self.assistant_overrides {
+                (overrides.execute)(self, ticket, job, control);
+                return;
             }
+            match self.cli(job.assistant_id()) {
+                Some(cli) => self.execute_with(|_| cli, ticket, job, control),
+                None => {
+                    let provider = job.provider().cloned();
+                    self.execute_with(
+                        |history| {
+                            LocalAssistant::new(provider.as_ref(), None, SavedHistory { history })
+                        },
+                        ticket,
+                        job,
+                        control,
+                    );
+                }
+            }
+        }));
+        if outcome.is_err() {
+            tracing::error!(%ticket, "a chat job panicked");
+            self.emitter.emit(ChatStage {
+                ticket,
+                assistant_id,
+                kind: ChatStageKind::Failed {
+                    code: RpcErrorCode::Internal,
+                    message: "the operation ended unexpectedly".to_owned(),
+                    history_entry_id: None,
+                },
+            });
         }
     }
 
@@ -748,18 +763,6 @@ impl ChatRuntime {
             ticket,
             assistant_id,
             kind,
-        });
-    }
-
-    pub(super) fn report_panic(&self, ticket: Ticket, assistant_id: AssistantId) {
-        self.emitter.emit(ChatStage {
-            ticket,
-            assistant_id,
-            kind: ChatStageKind::Failed {
-                code: RpcErrorCode::Internal,
-                message: "the operation ended unexpectedly".to_owned(),
-                history_entry_id: None,
-            },
         });
     }
 

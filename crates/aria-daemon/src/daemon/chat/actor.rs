@@ -517,16 +517,7 @@ impl ChatActor {
             // Dropped however the job ends: done, panicked, or never run.
             let _escapable = escapable;
             match job {
-                Job::Run(job) => {
-                    let assistant_id = job.assistant_id();
-                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        runtime.execute(ticket, job, &control);
-                    }));
-                    if outcome.is_err() {
-                        tracing::error!(%ticket, "a chat job panicked");
-                        runtime.report_panic(ticket, assistant_id);
-                    }
-                }
+                Job::Run(job) => runtime.execute(ticket, job, &control),
                 Job::Deliver(DeliverJob { call, reply, .. }) => {
                     reply.run("chat delivery", || runtime.deliver(&call, &control));
                 }
