@@ -180,12 +180,16 @@ fn an_absent_layer_leaves_the_text_raw() {
 }
 
 #[test]
-fn skipped_layers_do_not_bound_raw_segments() {
-    let text = "x".repeat(MAX_TEXT_BYTES + 1);
-    let english = Layered::new((), Some(&RemoveHesitations));
-    for language in [Language::Automatic, "de".parse().unwrap()] {
-        assert!(!english.understands(&language));
-        let transcription = Transcription::complete(Scripted::new([&text])).with(&english);
+fn large_raw_segments_pass_through_layers_within_the_growth_bound() {
+    let text = "x".repeat(MAX_GROWTH_BYTES + 1);
+    let vocabulary = VocabularyMatcher::new(["Cargo.toml"]).unwrap();
+    let stack = Layered::new(Some(&RemoveHesitations), &vocabulary);
+    for language in [
+        Language::Automatic,
+        "de".parse().unwrap(),
+        Language::ENGLISH,
+    ] {
+        let transcription = Transcription::complete(Scripted::new([&text])).with(&stack);
         let mut recording = recorded(&[1, 2]);
         assert_eq!(
             transcription
@@ -195,31 +199,23 @@ fn skipped_layers_do_not_bound_raw_segments() {
             text
         );
     }
-    let transcription = Transcription::complete(Scripted::new([text])).with(english);
-    assert!(matches!(
-        transcription.transcribe(&mut recorded(&[1, 2]), &Language::ENGLISH),
-        Err(TranscriptionError::Processing(Error::TooLarge))
-    ));
 }
 
 #[test]
-fn direct_application_bounds_only_active_layers() {
+fn direct_application_bounds_growth_for_active_layers_only() {
     let german = "de".parse().unwrap();
     let cancel = CancelToken::never();
-    let mut text = "x".repeat(MAX_TEXT_BYTES + 1);
-    Some(RemoveHesitations)
-        .apply_in(&mut text, &german, &cancel)
-        .unwrap();
-    Layered::new((), RemoveHesitations)
-        .apply_in(&mut text, &german, &cancel)
-        .unwrap();
-    let restricted = Layered::new(Some(Expand(1).only(["en"])), RemoveHesitations);
+    let mut text = "x".to_owned();
+    let restricted = Layered::new(
+        Some(Append(MAX_GROWTH_BYTES + 1).only(["en"])),
+        RemoveHesitations,
+    );
     restricted.apply_in(&mut text, &german, &cancel).unwrap();
+    assert_eq!(text, "x");
     assert!(matches!(
         restricted.apply_in(&mut text, &Language::ENGLISH, &cancel),
         Err(TranscriptionError::Processing(Error::TooLarge))
     ));
-    assert_eq!(text.len(), MAX_TEXT_BYTES + 1);
 }
 
 #[test]
@@ -591,7 +587,7 @@ fn cancellation_or_failure_in_the_tail_never_exposes_raw_completion() {
 fn vocabulary_layer_rejects_personal_expansion_before_replacing_text() {
     let rules = vocabulary::PersonalRules::new(
         Vec::new(),
-        vec![("x".to_owned(), "y".repeat(MAX_TEXT_BYTES + 1))],
+        vec![("x".to_owned(), "y".repeat(MAX_GROWTH_BYTES + 2))],
     );
     let vocabulary = VocabularyMatcher::compile(&[], rules).unwrap();
     let mut text = "x".to_owned();
@@ -611,26 +607,64 @@ impl Layer for Expand {
     }
 }
 
+struct Append(usize);
+
+impl Layer for Append {
+    fn apply(&self, text: &mut String, _: &CancelToken) -> Result<(), TranscriptionError> {
+        text.extend(std::iter::repeat_n('x', self.0));
+        Ok(())
+    }
+}
+
 #[test]
-fn text_bounds_cover_each_segment_before_and_after_a_layer() {
-    for (input_bytes, output_bytes) in [
-        (MAX_TEXT_BYTES, MAX_TEXT_BYTES),
-        (MAX_TEXT_BYTES + 1, 1),
-        (1, MAX_TEXT_BYTES + 1),
+fn growth_bounds_cover_each_layer_and_the_whole_stack() {
+    for (input_bytes, output_bytes, allowed) in [
+        (MAX_GROWTH_BYTES + 1, MAX_GROWTH_BYTES + 1, true),
+        (MAX_GROWTH_BYTES + 1, 1, true),
+        (1, MAX_GROWTH_BYTES + 1, true),
+        (1, MAX_GROWTH_BYTES + 2, false),
+        (MAX_GROWTH_BYTES + 1, 2 * MAX_GROWTH_BYTES + 1, true),
+        (MAX_GROWTH_BYTES + 1, 2 * MAX_GROWTH_BYTES + 2, false),
     ] {
         let mut recording = recorded(&[1, 2]);
         let transcription = Transcription::complete(Scripted::new(["x".repeat(input_bytes)]))
             .with(Expand(output_bytes));
         let result = transcription.transcribe(&mut recording, &Language::ENGLISH);
-        if input_bytes <= MAX_TEXT_BYTES && output_bytes <= MAX_TEXT_BYTES {
-            assert_eq!(result.unwrap().as_str().len(), output_bytes);
+        if allowed {
+            assert_eq!(
+                result.unwrap().as_str().len(),
+                output_bytes,
+                "({input_bytes}, {output_bytes})"
+            );
         } else {
-            assert!(matches!(
-                result,
-                Err(TranscriptionError::Processing(Error::TooLarge))
-            ));
+            assert!(
+                matches!(result, Err(TranscriptionError::Processing(Error::TooLarge))),
+                "({input_bytes}, {output_bytes})"
+            );
         }
     }
+
+    let half_plus = MAX_GROWTH_BYTES / 2 + 1;
+    let stacked = Transcription::complete(Scripted::new(["a"]))
+        .with(Append(half_plus))
+        .with(Append(half_plus));
+    assert!(matches!(
+        stacked.transcribe(&mut recorded(&[1, 2]), &Language::ENGLISH),
+        Err(TranscriptionError::Processing(Error::TooLarge))
+    ));
+
+    let cancel = CancelToken::never();
+    let direct = Layered::new(Append(half_plus), Append(half_plus));
+    let mut text = "a".to_owned();
+    assert!(matches!(
+        direct.apply(&mut text, &cancel),
+        Err(TranscriptionError::Processing(Error::TooLarge))
+    ));
+    let mut text = "a".to_owned();
+    assert!(matches!(
+        direct.apply_in(&mut text, &Language::ENGLISH, &cancel),
+        Err(TranscriptionError::Processing(Error::TooLarge))
+    ));
 }
 
 #[test]
@@ -640,13 +674,13 @@ fn a_session_accumulates_past_the_segment_bound() {
         Cadence::from_millis(100, 20_000),
         Scripted::new(["alpha", "alpha beta"]),
     )
-    .with(Expand(MAX_TEXT_BYTES / 2));
+    .with(Expand(MAX_GROWTH_BYTES / 2));
     let mut operation = transcription.start(&Language::ENGLISH).unwrap();
     first_stride(&mut operation, &mut recording, &mut capture);
     last_stride(&mut recording, capture);
     while operation.next_finalized(&mut recording).unwrap().is_some() {}
     assert_eq!(
         operation.completed().unwrap().as_str().len(),
-        MAX_TEXT_BYTES + 1
+        MAX_GROWTH_BYTES + 1
     );
 }
