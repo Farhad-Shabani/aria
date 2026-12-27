@@ -8,8 +8,8 @@ use objc2_foundation::{NSArray, NSString};
 use objc2_ui_kit::UIPasteboard;
 
 use super::{
-    DeliveryError, DeliveryOutcome, Finished, OutputMode, TextDelivery, validate_text,
-    validate_timeout,
+    DeliveryError, DeliveryOutcome, Finished, OutputMode, ReturnIntent, TextDelivery,
+    validate_text, validate_timeout,
 };
 
 pub struct IosTextDelivery;
@@ -67,6 +67,7 @@ impl TextDelivery for IosTextDelivery {
     fn press_return(
         &self,
         _prepared: &Self::Prepared,
+        _intent: ReturnIntent,
         _should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
         Err(DeliveryError::InsertionUnsupported)

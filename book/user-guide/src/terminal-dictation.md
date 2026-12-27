@@ -70,7 +70,7 @@ letters don't run as commands. This needs [Automation](./permissions.md)
 permission. Without it, Aria types single-line text as keystrokes.
 
 If you switch tmux panes in Ghostty, `--stream` can pause until you switch
-back. `insert-and-submit` doesn't wait.
+back. `insert-and-submit` doesn't wait. In Ghostty, it doesn't press **Return**.
 
 ## Save to history
 

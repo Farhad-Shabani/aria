@@ -11,7 +11,7 @@ use super::{
 };
 use aria_kit::transcription::Writing;
 use aria_platform::delivery::{
-    Application, Caret, DeliveryError, Finished, Input, OutputMode, Placement, ReturnSupport,
+    Application, Caret, DeliveryError, Finished, Input, OutputMode, Placement, ReturnIntent,
     TargetFocus, TargetPolicy, TextDelivery,
 };
 use std::sync::Arc;
@@ -87,14 +87,14 @@ impl<D: TextDelivery> Target<D> {
         D::Prepared: 'static,
     {
         delivery.target_process(&self.prepared)?;
-        if delivery.return_support(&self.prepared) == ReturnSupport::Unavailable {
+        if !delivery.return_support(&self.prepared).offers() {
             return None;
         }
         let application = delivery.target_application(&self.prepared).cloned();
         let delivery = Arc::clone(delivery);
-        Some(ReturnOffer::new(application, move |cancel| {
+        Some(ReturnOffer::new(application, move |intent, cancel| {
             self.watching.guarded(&*delivery, &self.prepared, || {
-                delivery.press_return(&self.prepared, || cancel.is_cancelled())
+                delivery.press_return(&self.prepared, intent, || cancel.is_cancelled())
             })
         }))
     }
@@ -253,9 +253,7 @@ impl<D: TextDelivery> Session<D> {
             .then(|| delivery.target_process(&target.prepared))
             .flatten();
         let armed = return_process
-            .filter(|_| {
-                delivery.return_support(&target.prepared) == ReturnSupport::OfferAndIntercept
-            })
+            .filter(|_| delivery.return_support(&target.prepared).intercepts())
             .map(|process| control.arm_return(process, delivery.initial_focus(&target.prepared)));
         let insertion = match delivery.paces(&target.prepared) {
             Some(input) if !matches!(plan, Plan::Complete(_)) => {
@@ -357,7 +355,7 @@ impl<D: TextDelivery> Session<D> {
         {
             // A terminal can show that its caret moves only after a post.
             // Focus samples alone cannot establish that.
-            if delivery.return_support(&self.target.prepared) != ReturnSupport::OfferAndIntercept {
+            if !delivery.return_support(&self.target.prepared).intercepts() {
                 if let Some(armed) = armed {
                     armed.hold_for_person();
                 }
@@ -531,7 +529,10 @@ impl<D: TextDelivery> Session<D> {
             Err(DeliveryError::Cancelled) => return Err(DeliveryError::Cancelled),
             Err(error) => {
                 tracing::warn!(%error, "submission typed the text but pressed no Return");
-                self.control.drop_submitted_return();
+                match taken {
+                    Some(taken) => self.press_return(taken, delivery),
+                    None => self.control.drop_submitted_return(),
+                }
             }
             Ok(Finished::Submitted) => {
                 if let Some(taken) = taken {
@@ -566,7 +567,11 @@ impl<D: TextDelivery> Session<D> {
             self.target
                 .watching
                 .guarded(delivery, &self.target.prepared, || {
-                    delivery.press_return(&self.target.prepared, should_cancel(&self.control))
+                    delivery.press_return(
+                        &self.target.prepared,
+                        ReturnIntent::Asked,
+                        should_cancel(&self.control),
+                    )
                 })
         }) {
             Ok(()) => taken.mark_pressed(),
@@ -806,7 +811,7 @@ mod tests {
 
     use super::*;
     use crate::dictation::ActiveDictation;
-    use aria_platform::delivery::{Application, DeliveryOutcome as Posted};
+    use aria_platform::delivery::{Application, DeliveryOutcome as Posted, ReturnSupport};
 
     fn cursor() -> (CallLog, Cursor<RecordingDelivery>) {
         let log = CallLog::default();
@@ -829,6 +834,7 @@ mod tests {
         /// Refuses the person's Return. The field leaving alone doesn't:
         /// only the app is checked, as with an unreadable field.
         return_refusal: std::sync::Mutex<Option<fn() -> DeliveryError>>,
+        submit_refusal: std::sync::Mutex<Option<fn() -> DeliveryError>>,
         front: std::sync::Mutex<Option<Application>>,
         on_bind: Option<OnBind>,
         prepared_caret: Option<Caret>,
@@ -920,6 +926,9 @@ mod tests {
         ) -> Result<Finished, DeliveryError> {
             if prepared.mode == OutputMode::InsertAndSubmit {
                 self.refuses_caret()?;
+                if let Some(refusal) = *self.submit_refusal.lock().unwrap() {
+                    return Err(refusal());
+                }
             }
             self.delivery.finish(&prepared.mode, should_cancel)
         }
@@ -975,13 +984,15 @@ mod tests {
         fn press_return(
             &self,
             prepared: &PreparedField,
+            intent: ReturnIntent,
             should_cancel: impl Fn() -> bool,
         ) -> Result<(), DeliveryError> {
             if let Some(refusal) = *self.return_refusal.lock().unwrap() {
                 return Err(refusal());
             }
             self.refuses_caret()?;
-            self.delivery.press_return(&prepared.mode, should_cancel)
+            self.delivery
+                .press_return(&prepared.mode, intent, should_cancel)
         }
 
         fn caret(&self, _prepared: &PreparedField) -> Caret {
@@ -1019,6 +1030,7 @@ mod tests {
             },
             refusal: std::sync::Mutex::new(None),
             return_refusal: std::sync::Mutex::new(None),
+            submit_refusal: std::sync::Mutex::new(None),
             front: std::sync::Mutex::new(None),
             on_bind: None,
             prepared_caret: None,
@@ -1857,7 +1869,9 @@ mod tests {
         cursor.dictation_finished(Ok(()));
 
         let offer = cursor.take_return_offer().unwrap();
-        offer.press(&aria_kit::cancel::CancelToken::new()).unwrap();
+        offer
+            .press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
+            .unwrap();
         assert_eq!(
             log.entries(),
             [
@@ -2221,6 +2235,24 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_submission_leaves_only_the_persons_return_to_press() {
+        for takes_return in [true, false] {
+            let (log, mut cursor, control) =
+                streaming_at(OutputMode::InsertAndSubmit, Caret::default());
+            *cursor.delivery.submit_refusal.lock().unwrap() =
+                Some(|| DeliveryError::TargetUnverified);
+            cursor.segment(Utterance::anonymous("hello")).unwrap();
+
+            assert!(!takes_return || control.take_return());
+            cursor.completed(Utterance::anonymous("hello")).unwrap();
+
+            let returns = log.entries().iter().filter(|e| *e == "return").count();
+            assert_eq!(returns, usize::from(takes_return));
+            assert_eq!(control.return_dropped(), !takes_return);
+        }
+    }
+
+    #[test]
     fn a_return_during_field_binding_stays_with_the_original_field() {
         for text in [None, Some("hello")] {
             let log = CallLog::default();
@@ -2314,8 +2346,29 @@ mod tests {
             cursor.dictation_finished(Ok(()));
             let offer = cursor.take_return_offer().unwrap();
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:go"]);
-            offer.press(&aria_kit::cancel::CancelToken::new()).unwrap();
+            offer
+                .press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
+                .unwrap();
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:go", "return"]);
+        }
+    }
+
+    #[test]
+    fn a_return_only_the_keyboard_may_press_is_never_offered() {
+        for takes_return in [true, false] {
+            let log = CallLog::default();
+            let delivery = wandering(&log);
+            *delivery.return_support.lock().unwrap() = ReturnSupport::InterceptOnly;
+            let (mut cursor, control) =
+                start_press(delivery, DeliveryMode::Streaming, OutputMode::Insert);
+            cursor.segment(streamed("go")).unwrap();
+            assert!(!takes_return || control.take_return());
+            cursor.completed(Utterance::anonymous("go")).unwrap();
+            cursor.dictation_finished(Ok(()));
+
+            let pressed = log.entries().iter().any(|entry| entry == "return");
+            assert_eq!(pressed, takes_return);
+            assert!(cursor.take_return_offer().is_none());
         }
     }
 
@@ -2544,11 +2597,35 @@ mod tests {
         cursor.dictation_finished(Ok(()));
 
         let late = cursor.take_return_offer().expect("typed text offers one");
-        late.press(&aria_kit::cancel::CancelToken::new())
+        late.press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
             .expect("the field still holds the text");
 
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
         assert!(cursor.take_return_offer().is_none());
+    }
+
+    #[test]
+    fn an_offer_tells_delivery_whether_the_person_asked() {
+        for (intent, logged) in [
+            (ReturnIntent::Asked, "return"),
+            (ReturnIntent::Automatic, "automatic return"),
+        ] {
+            let (log, mut cursor) = cursor();
+            cursor
+                .dictation_started(
+                    &settings(DeliveryMode::Complete, OutputMode::Insert),
+                    &ExecutionControl::for_test(),
+                )
+                .unwrap();
+            cursor.completed(Utterance::anonymous("hello")).unwrap();
+            cursor.dictation_finished(Ok(()));
+
+            let offer = cursor.take_return_offer().unwrap();
+            offer
+                .press(intent, &aria_kit::cancel::CancelToken::new())
+                .unwrap();
+            assert_eq!(log.entries().last().unwrap(), logged);
+        }
     }
 
     #[test]
@@ -2683,7 +2760,7 @@ mod tests {
         let late = cursor.take_return_offer().expect("typed text offers one");
         *cursor.delivery.return_refusal.lock().unwrap() = Some(|| DeliveryError::TargetChanged);
 
-        let pressed = late.press(&aria_kit::cancel::CancelToken::new());
+        let pressed = late.press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new());
 
         assert!(matches!(
             pressed,
@@ -2744,6 +2821,7 @@ mod tests {
             fn press_return(
                 &self,
                 _prepared: &Self::Prepared,
+                _intent: ReturnIntent,
                 _should_cancel: impl Fn() -> bool,
             ) -> Result<(), DeliveryError> {
                 // Names no target process, so it never takes a Return.
@@ -3131,9 +3209,10 @@ mod tests {
             fn press_return(
                 &self,
                 prepared: &OutputMode,
+                intent: ReturnIntent,
                 should_cancel: impl Fn() -> bool,
             ) -> Result<(), DeliveryError> {
-                self.delivery.press_return(prepared, should_cancel)
+                self.delivery.press_return(prepared, intent, should_cancel)
             }
 
             fn deliver(
@@ -3433,7 +3512,7 @@ mod tests {
                     cancel.cancel();
                 }
 
-                let pressed = offer.press(&cancel);
+                let pressed = offer.press(ReturnIntent::Asked, &cancel);
 
                 let returned = log.entries().iter().any(|entry| entry == "return");
                 assert_eq!(pressed.is_ok(), returned, "{refusing} {cancelled}");

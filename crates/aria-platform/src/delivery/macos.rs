@@ -15,7 +15,7 @@ use objc2_foundation::NSString;
 
 use super::{
     Application, Caret, CaretSample, CaretUpdate, CaretWatch, DeliveryError, DeliveryOutcome,
-    Finished, Input, OutputMode, Placement, ReturnSupport, TargetFocus, TextDelivery,
+    Finished, Input, OutputMode, Placement, ReturnIntent, ReturnSupport, TargetFocus, TextDelivery,
     validate_text, validate_timeout,
 };
 use crate::accessibility::Trust;
@@ -141,30 +141,77 @@ impl MacOsDeliveryTarget {
 }
 
 impl PreparedInsertion {
-    fn reserve_return(&self, taken: bool) -> Result<Post, DeliveryError> {
+    fn reserve_return(&self, intent: ReturnIntent) -> Result<Post, DeliveryError> {
         if let Some(undo) = &self.destination.undo
             && !undo.reserve_return()
         {
             return Err(DeliveryError::SubmissionSpent);
         }
-        Ok(if taken && self.anchoring.borrow().can_replay() {
+        Ok(if intent == ReturnIntent::Asked && self.can_replay() {
             Post::Replay
         } else {
             Post::Return
         })
     }
 
+    fn can_replay(&self) -> bool {
+        let destination = &self.destination;
+        let anchoring = self.anchoring.borrow();
+        // The terminal alone can't name the pane an unbound press started in.
+        anchoring.can_replay()
+            || (!anchoring.is_bound()
+                && destination.pins_ghostty()
+                && destination.route.pins_pane())
+    }
+
     fn check_return(
         &self,
-        post: Post,
+        intent: ReturnIntent,
         should_cancel: &impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
-        guard(
-            &self.destination,
-            (&mut self.anchoring.borrow_mut(), post),
-            should_cancel,
-            observe,
+        self.check_return_with(
+            intent,
+            || {
+                self.anchoring
+                    .borrow()
+                    .check_submission(Instant::now() + FIELD_BUDGET)
+            },
+            |post| {
+                guard(
+                    &self.destination,
+                    (&mut self.anchoring.borrow_mut(), post),
+                    should_cancel,
+                    observe,
+                )
+            },
         )
+    }
+
+    fn check_return_with(
+        &self,
+        intent: ReturnIntent,
+        check_submission: impl FnOnce() -> Result<(), DeliveryError>,
+        guard: impl FnOnce(Post) -> Result<(), DeliveryError>,
+    ) -> Result<(), DeliveryError> {
+        let post = self.reserve_return(intent)?;
+        if intent == ReturnIntent::Asked {
+            return guard(post);
+        }
+        // The terminal accepted the paste, so only the Return is in doubt.
+        if self.anchoring.borrow().ignores_caret() && !self.destination.route.posts_text_as_keys() {
+            return Err(DeliveryError::SubmissionUnverified);
+        }
+        // The guard must be the last check before the key.
+        let Err(refusal) = check_submission() else {
+            return guard(post);
+        };
+        // The guard still shows whether the text landed. `CaretMoved` would
+        // trigger a retry, which could miss this refusal.
+        Err(match guard(post) {
+            Ok(()) => refusal,
+            Err(DeliveryError::CaretMoved) => DeliveryError::TargetUnverified,
+            Err(error) => error,
+        })
     }
 }
 
@@ -243,11 +290,32 @@ impl InsertionTarget {
         }
     }
 
+    fn surface(&self) -> Surface {
+        let is_ghostty = || {
+            self.application
+                .as_ref()
+                .and_then(|app| app.bundle_id.as_deref())
+                .is_some_and(paste::is_ghostty)
+        };
+        match &self.route {
+            Route::Field(_) => Surface::Field,
+            _ if is_ghostty() => Surface::Ghostty,
+            Route::Terminal(_) => Surface::Terminal,
+            Route::Paste(_) | Route::Tmux(_) => Surface::Paste,
+        }
+    }
+
+    fn pins_ghostty(&self) -> bool {
+        matches!(self.route, Route::Paste(_) | Route::Tmux(_))
+            && matches!(self.surface(), Surface::Ghostty)
+    }
+
     fn check_focus(&self, press: (&Anchoring, Post)) -> Result<Option<LastLook>, DeliveryError> {
         self.check_focus_with(
             press,
             || self.route.check_pin(self.process),
-            caret::read_focus,
+            |process, deadline| caret::read_focus_on(self.surface(), process, deadline),
+            |focus| focus.check_focus(Instant::now() + FIELD_BUDGET),
         )
     }
 
@@ -256,6 +324,7 @@ impl InsertionTarget {
         (anchoring, post): (&Anchoring, Post),
         check_pin: impl Fn() -> Result<(), DeliveryError>,
         mut read: impl FnMut(u32, Instant) -> Result<caret::Focus, caret::Refusal>,
+        confirm: impl FnOnce(&caret::Focus) -> Result<(), caret::Refusal>,
     ) -> Result<Option<LastLook>, DeliveryError> {
         let process = self.process;
         // Discard can still be keeping marked text. Only skip undo when no
@@ -301,14 +370,29 @@ impl InsertionTarget {
                     }
                     _ => {}
                 }
-                self.route.surface().check(focus)
+                self.surface().check(focus)
             })
             .inspect_err(|refusal| {
                 tracing::debug!(reason = refusal.reason(), "no text field has focus");
             });
+        // Return follows focus, which can move while the pin check waits.
+        let returning = focus
+            .as_ref()
+            .ok()
+            .filter(|_| post.is_return() && !self.route.posts_text_as_keys())
+            .cloned();
         let look = anchoring.look(focus, post, deadline);
         check_pin()?;
-        look
+        let look = look?;
+        if let Some(focus) = returning {
+            confirm(&focus).map_err(|refusal| match refusal {
+                caret::Refusal::Unreadable(_) => refusal.into_error(),
+                caret::Refusal::NoText(reason) | caret::Refusal::Changed(reason) => {
+                    anchor::target_changed(reason)
+                }
+            })?;
+        }
+        Ok(look)
     }
 }
 
@@ -330,7 +414,7 @@ impl Destination {
         let surface = self.surface;
         let mut terminal = match &self.focused {
             Some(Focused::Paste(paste)) => {
-                Some(paste.recording_cursor(process, Arc::clone(&field)))
+                Some(paste.recording_cursor(process, Arc::clone(&field), surface))
             }
             _ => None,
         };
@@ -426,12 +510,18 @@ enum Surface {
     Field,
     Terminal,
     Paste,
+    Ghostty,
 }
 
 impl Surface {
+    /// Ghostty reports offset 0 or a screen highlight, never its cursor.
+    fn ignores_caret(self, role: &str) -> bool {
+        matches!(self, Self::Ghostty) && role == "AXTextArea"
+    }
+
     fn check(self, mut focus: caret::Focus) -> Result<caret::Focus, caret::Refusal> {
         match self {
-            Self::Terminal | Self::Paste if focus.shown == ShownCaret::Unknown => {
+            Self::Terminal | Self::Paste | Self::Ghostty if focus.shown == ShownCaret::Unknown => {
                 return Err(caret::Refusal::Changed("terminal selection unreadable"));
             }
             // A scripted paste targets the pinned surface, not an editor
@@ -454,14 +544,6 @@ enum Focused {
 }
 
 impl Route {
-    fn surface(&self) -> Surface {
-        match self {
-            Self::Field(_) => Surface::Field,
-            Self::Terminal(_) => Surface::Terminal,
-            Self::Paste(_) | Self::Tmux(_) => Surface::Paste,
-        }
-    }
-
     fn choose(process: u32, application: Option<&Application>) -> Self {
         let bundle_id = application.and_then(|app| app.bundle_id.as_deref());
         let tab = match bundle_id {
@@ -494,9 +576,18 @@ impl Route {
     /// Whether text may wait for a press that knows no field. Keys post
     /// only into a text field, and a tmux paste finds its pane again.
     fn lets_text_wait(&self) -> bool {
+        self.posts_text_as_keys() || self.pins_pane()
+    }
+
+    fn posts_text_as_keys(&self) -> bool {
+        matches!(self, Self::Field(_) | Self::Terminal(_))
+    }
+
+    fn pins_pane(&self) -> bool {
         match self {
-            Self::Field(_) | Self::Terminal(_) | Self::Tmux(_) => true,
+            Self::Tmux(_) => true,
             Self::Paste(paste) => paste.pins_target(),
+            Self::Field(_) | Self::Terminal(_) => false,
         }
     }
 
@@ -687,12 +778,7 @@ impl TextDelivery for MacOsTextDelivery {
             }
             // A refusal posts nothing, so the Return stays owed.
             Submission::Owed => autoreleasepool(|_| {
-                let post = target.reserve_return(false)?;
-                target
-                    .anchoring
-                    .borrow()
-                    .check_submission(Instant::now() + FIELD_BUDGET)?;
-                target.check_return(post, &should_cancel)?;
+                target.check_return(ReturnIntent::Automatic, &should_cancel)?;
                 submission.set(Submission::Spent);
                 post_key(RETURN_VIRTUAL_KEY).map(|()| Finished::Submitted)
             }),
@@ -702,6 +788,7 @@ impl TextDelivery for MacOsTextDelivery {
     fn press_return(
         &self,
         prepared: &Self::Prepared,
+        intent: ReturnIntent,
         should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
         let target = prepared
@@ -710,12 +797,11 @@ impl TextDelivery for MacOsTextDelivery {
             .ok_or(DeliveryError::TargetUnavailable)?;
         autoreleasepool(|_| {
             if let InsertionMode::Submit(submission) = &target.mode
-                && (submission.get() != Submission::Owed || !target.anchoring.borrow().can_replay())
+                && (submission.get() != Submission::Owed || !target.can_replay())
             {
                 return Err(DeliveryError::SubmissionSpent);
             }
-            let post = target.reserve_return(true)?;
-            target.check_return(post, &should_cancel)?;
+            target.check_return(intent, &should_cancel)?;
             if let InsertionMode::Submit(submission) = &target.mode {
                 submission.set(Submission::Spent);
             }
@@ -828,8 +914,21 @@ impl TextDelivery for MacOsTextDelivery {
         {
             return ReturnSupport::Unavailable;
         }
-        let terminal = !matches!(target.destination.route, Route::Field(_));
-        target.anchoring.borrow().return_support(terminal)
+        let destination = &target.destination;
+        let anchoring = target.anchoring.borrow();
+        // A press can start unbound, as in tmux copy mode. Its Return must
+        // still end the dictation.
+        let support = if !anchoring.is_bound() && destination.pins_ghostty() {
+            ReturnSupport::InterceptOnly
+        } else {
+            anchoring.return_support(!matches!(destination.route, Route::Field(_)))
+        };
+        match support {
+            ReturnSupport::InterceptOnly if destination.route.pins_pane() => {
+                ReturnSupport::OfferAndIntercept
+            }
+            support => support,
+        }
     }
 
     fn initial_focus(&self, prepared: &Self::Prepared) -> TargetFocus {
@@ -851,7 +950,7 @@ impl TextDelivery for MacOsTextDelivery {
             captured: target.captured,
             focused,
             field: Arc::clone(&target.field),
-            surface: target.route.surface(),
+            surface: target.surface(),
         })
     }
 
@@ -899,10 +998,11 @@ impl TextDelivery for MacOsTextDelivery {
         autoreleasepool(|_| {
             judge(destination, observe()).ok()?;
             let deadline = Instant::now() + placement::READ_BUDGET;
-            let (field, caret) = target
-                .anchoring
-                .borrow()
-                .resting_caret(destination.process, deadline)?;
+            let (field, caret) = target.anchoring.borrow().resting_caret(
+                destination.surface(),
+                destination.process,
+                deadline,
+            )?;
             placement::read(&field, caret, deadline)
         })
     }
@@ -977,7 +1077,7 @@ fn read_in_pin(destination: &InsertionTarget) -> PinnedRead {
     read_in_pin_with(
         destination,
         || destination.route.check_pin(destination.process),
-        caret::read_focus,
+        |process, deadline| caret::read_focus_on(destination.surface(), process, deadline),
         caret::context,
     )
 }
@@ -996,8 +1096,8 @@ fn read_in_pin_with(
         );
     }
     let deadline = Instant::now() + caret::READ_BUDGET;
-    let focus = read(destination.process, deadline)
-        .and_then(|focus| destination.route.surface().check(focus));
+    let focus =
+        read(destination.process, deadline).and_then(|focus| destination.surface().check(focus));
     let caret = match &focus {
         Ok(focus) if focus.selection().is_some() => {
             context(focus, deadline).unwrap_or_else(|reason| {
@@ -1163,7 +1263,7 @@ fn guard_with(
     }
     let focus = check_focus((anchoring, post));
     // A route's focus check can wait on its app, and the user may leave
-    // meanwhile. Text or a Return posted after it goes wherever focus is then,
+    // meanwhile. A key posted after it goes wherever focus is then,
     // and a refusal names what changed first.
     judge(destination, observe())?;
     let look = focus.map_err(refusal)?;
@@ -1503,6 +1603,7 @@ mod tests {
                     (&anchoring, Post::Segment),
                     || Ok(()),
                     |_, _| Ok(selected()),
+                    |_| Ok(()),
                 );
                 if chosen {
                     assert!(result.is_ok(), "{mode:?}");
@@ -1524,7 +1625,7 @@ mod tests {
     fn a_taken_return_before_typing_requires_the_original_bare_caret() {
         let target = prepared(OutputMode::Insert, text_field(1), PREPARED_TARGET);
         let insertion = target.0.as_ref().unwrap();
-        let post = insertion.reserve_return(true).unwrap();
+        let post = insertion.reserve_return(ReturnIntent::Asked).unwrap();
         let look = |shown| {
             insertion.destination.check_focus_with(
                 (&insertion.anchoring.borrow(), post),
@@ -1535,6 +1636,7 @@ mod tests {
                         ..text_field(1)
                     })
                 },
+                |_| Ok(()),
             )
         };
         assert!(look(text_field(1).shown).is_ok());
@@ -1702,7 +1804,7 @@ mod tests {
         assert_eq!(undo.undo(), crate::delivery::UndoOutcome::Removed);
         assert_eq!(&*field.lock().unwrap(), "Draft: ");
         assert!(matches!(
-            delivery.press_return(&prepared, || false),
+            delivery.press_return(&prepared, ReturnIntent::Asked, || false),
             Err(DeliveryError::SubmissionSpent)
         ));
     }
@@ -1903,6 +2005,7 @@ mod tests {
                                 ..text_field(1)
                             })
                         },
+                        |_| Ok(()),
                     )
                 },
             );
@@ -1933,6 +2036,7 @@ mod tests {
             (&Anchoring::Unavailable, Post::Segment),
             || Ok(()),
             |_, _| focus.take().ok_or(caret::Refusal::Unreadable("timed out")),
+            |_| Ok(()),
         );
         assert!(matches!(look, Ok(Some(LastLook::Bind(_)))));
     }
@@ -1965,9 +2069,290 @@ mod tests {
                     ..text_field(1)
                 })
             },
+            |_| panic!("confirmed focus after the pane changed"),
         );
         assert!(matches!(result, Err(DeliveryError::TargetChanged)));
         assert_eq!(pin_checks.get(), 1);
+    }
+
+    fn in_app(bundle_id: &str, route: Route) -> InsertionTarget {
+        InsertionTarget {
+            application: Some(Application {
+                name: String::new(),
+                bundle_id: Some(bundle_id.to_owned()),
+            }),
+            route,
+            ..keys()
+        }
+    }
+
+    fn prepared_in(
+        target: InsertionTarget,
+        focus: impl Fn() -> caret::Focus,
+    ) -> MacOsDeliveryTarget {
+        prepared_pinned(target, || Ok(()), focus)
+    }
+
+    fn prepared_pinned(
+        target: InsertionTarget,
+        pin: impl Fn() -> Result<(), DeliveryError>,
+        focus: impl Fn() -> caret::Focus,
+    ) -> MacOsDeliveryTarget {
+        MacOsDeliveryTarget::prepare_with(
+            OutputMode::Insert,
+            || permitted(Ok(PREPARED_TARGET)),
+            |_| target,
+            |target| read_in_pin_with(target, pin, |_, _| Ok(focus()), |_, _| Ok(Caret::default())),
+        )
+        .unwrap()
+    }
+
+    fn guard_in(
+        target: &MacOsDeliveryTarget,
+        post: Post,
+        pin: impl Fn() -> Result<(), DeliveryError>,
+        focus: impl Fn() -> caret::Focus,
+    ) -> Result<(), DeliveryError> {
+        let target = target.0.as_ref().unwrap();
+        guard_with(
+            &target.destination,
+            (&mut target.anchoring.borrow_mut(), post),
+            &|| false,
+            || permitted(Ok(PREPARED_TARGET)),
+            |press| {
+                target
+                    .destination
+                    .check_focus_with(press, &pin, |_, _| Ok(focus()), |_| Ok(()))
+            },
+        )
+    }
+
+    const GHOSTTY: &str = "com.mitchellh.ghostty";
+
+    fn screen(element_pid: i32) -> caret::Focus {
+        caret::Focus {
+            shown: ShownCaret::Ignored,
+            ..text_field(element_pid)
+        }
+    }
+
+    fn plain_ghostty() -> Route {
+        Route::Paste(Paste::Ghostty(paste::GhosttyTerminal::for_test()))
+    }
+
+    #[test]
+    fn ghostty_takes_only_the_persons_return_and_offers_a_phone_one_only_with_its_pane() {
+        let routes: [(fn() -> Route, ReturnSupport); 3] = [
+            (tmux_route, ReturnSupport::OfferAndIntercept),
+            (plain_ghostty, ReturnSupport::InterceptOnly),
+            (|| Route::Terminal(None), ReturnSupport::InterceptOnly),
+        ];
+        for (route, expected) in routes {
+            let prepared = prepared_in(in_app(GHOSTTY, route()), || screen(1));
+            let target = prepared.0.as_ref().unwrap();
+            let support = || delivery().return_support(&prepared);
+            assert_eq!(delivery().initial_focus(&prepared), TargetFocus::Ready);
+            assert_eq!(support(), expected);
+
+            for text in ["fix", " this"] {
+                guard_in(&prepared, Post::Segment, || Ok(()), || screen(1)).unwrap();
+                target
+                    .anchoring
+                    .borrow_mut()
+                    .after_typing(text, Observation::OnNextPost);
+                assert_eq!(support(), expected);
+            }
+            // A refused space would drop the Return behind it.
+            guard_in(&prepared, Post::ClosingSpace, || Ok(()), || screen(1)).unwrap();
+            let own = target.reserve_return(ReturnIntent::Asked).unwrap();
+            guard_in(&prepared, own, || Ok(()), || screen(1)).unwrap();
+            let automatic = target.reserve_return(ReturnIntent::Automatic).unwrap();
+            assert!(matches!(
+                guard_in(&prepared, automatic, || Ok(()), || screen(1)),
+                Err(DeliveryError::TargetUnverified)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_return_in_ghostty_needs_the_pane_and_screen_the_press_started_in() {
+        let prepared = prepared_in(in_app(GHOSTTY, tmux_route()), || screen(1));
+        let target = prepared.0.as_ref().unwrap();
+        let own = target.reserve_return(ReturnIntent::Asked).unwrap();
+        let other_pane = guard_in(
+            &prepared,
+            own,
+            || Err(DeliveryError::TargetChanged),
+            || screen(1),
+        );
+        let other_screen = guard_in(&prepared, own, || Ok(()), || screen(2));
+        for refused in [other_pane, other_screen] {
+            assert!(matches!(refused, Err(DeliveryError::TargetChanged)));
+        }
+    }
+
+    #[test]
+    fn a_return_is_refused_once_focus_leaves_during_the_pin_check() {
+        let prepared = prepared_in(in_app(GHOSTTY, tmux_route()), || screen(1));
+        let target = prepared.0.as_ref().unwrap();
+        let own = target.reserve_return(ReturnIntent::Asked).unwrap();
+        let check = |post| {
+            let left = Cell::new(false);
+            target.destination.check_focus_with(
+                (&target.anchoring.borrow(), post),
+                || {
+                    left.set(true);
+                    Ok(())
+                },
+                |_, _| Ok(screen(1)),
+                |_| {
+                    if left.get() {
+                        Err(caret::Refusal::Changed("focus moved during the read"))
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+        };
+
+        assert!(matches!(check(own), Err(DeliveryError::TargetChanged)));
+        assert!(check(Post::Segment).is_ok(), "text names its terminal");
+    }
+
+    #[test]
+    fn an_automatic_return_is_refused_alone_only_once_its_text_is_confirmed() {
+        let refused = || Err(DeliveryError::SubmissionUnverified);
+        let unlanded = |_| Err(DeliveryError::TargetUnverified);
+        let field = prepared(OutputMode::Insert, text_field(1), PREPARED_TARGET);
+        let field = field.0.as_ref().unwrap();
+
+        assert!(matches!(
+            field.check_return_with(ReturnIntent::Automatic, refused, |_| Ok(())),
+            Err(DeliveryError::SubmissionUnverified)
+        ));
+        assert!(matches!(
+            field.check_return_with(ReturnIntent::Automatic, refused, unlanded),
+            Err(DeliveryError::TargetUnverified)
+        ));
+        let moved = |_| Err(DeliveryError::CaretMoved);
+        assert!(matches!(
+            field.check_return_with(ReturnIntent::Automatic, refused, moved),
+            Err(DeliveryError::TargetUnverified)
+        ));
+        assert!(matches!(
+            field.check_return_with(ReturnIntent::Automatic, || Ok(()), moved),
+            Err(DeliveryError::CaretMoved)
+        ));
+        assert!(
+            field
+                .check_return_with(ReturnIntent::Asked, refused, |_| Ok(()))
+                .is_ok()
+        );
+
+        let routes: [(fn() -> Route, bool); 3] = [
+            (tmux_route, true),
+            (plain_ghostty, true),
+            (|| Route::Terminal(None), false),
+        ];
+        for (route, confirms_text) in routes {
+            let prepared = prepared_in(in_app(GHOSTTY, route()), || screen(1));
+            let target = prepared.0.as_ref().unwrap();
+            let result = target.check_return_with(ReturnIntent::Automatic, || Ok(()), unlanded);
+            assert_eq!(
+                matches!(result, Err(DeliveryError::SubmissionUnverified)),
+                confirms_text
+            );
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn ghosttys_own_text_fields_keep_the_caret_checks() {
+        let target = prepared_in(in_app(GHOSTTY, Route::Terminal(None)), || text_field(1));
+
+        assert_eq!(delivery().return_support(&target), ReturnSupport::OfferOnly);
+        let selected = guard_in(
+            &target,
+            Post::Segment,
+            || Ok(()),
+            || caret::Focus {
+                shown: ShownCaret::Selection(cidre::cf::Range { loc: 0, len: 3 }),
+                ..text_field(1)
+            },
+        );
+        assert!(matches!(selected, Err(DeliveryError::TextSelected)));
+    }
+
+    #[test]
+    fn a_return_after_leaving_copy_mode_ends_a_press_that_started_in_it() {
+        let routes: [(fn() -> Route, bool); 2] = [(tmux_route, true), (plain_ghostty, false)];
+        for (route, knows_pane) in routes {
+            for speech in [true, false] {
+                let prepared = prepared_pinned(
+                    in_app(GHOSTTY, route()),
+                    || Err(DeliveryError::TargetChanged),
+                    || screen(1),
+                );
+                let support = delivery().return_support(&prepared);
+                assert_eq!(delivery().initial_focus(&prepared), TargetFocus::Blocked);
+                assert!(support.intercepts());
+                assert_eq!(support.offers(), knows_pane);
+                if speech {
+                    guard_in(&prepared, Post::Segment, || Ok(()), || screen(1)).unwrap();
+                }
+                let own = prepared
+                    .0
+                    .as_ref()
+                    .unwrap()
+                    .reserve_return(ReturnIntent::Asked)
+                    .unwrap();
+                if !speech && !knows_pane {
+                    assert!(matches!(
+                        guard_in(&prepared, own, || Ok(()), || screen(1)),
+                        Err(DeliveryError::TargetUnverified)
+                    ));
+                    continue;
+                }
+                assert!(matches!(
+                    guard_in(
+                        &prepared,
+                        own,
+                        || Err(DeliveryError::TargetChanged),
+                        || screen(1)
+                    ),
+                    Err(DeliveryError::TargetChanged)
+                ));
+                guard_in(&prepared, own, || Ok(()), || screen(1)).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn return_never_follows_words_into_a_pane_from_another_text_area() {
+        let beside = || caret::Focus {
+            shown: ShownCaret::Selection(cidre::cf::Range { loc: 40, len: 0 }),
+            ..text_field(1)
+        };
+        let prepared = prepared_in(in_app("com.googlecode.iterm2", tmux_route()), beside);
+        let target = prepared.0.as_ref().unwrap();
+        guard_in(&prepared, Post::Segment, || Ok(()), beside).unwrap();
+        target
+            .anchoring
+            .borrow_mut()
+            .after_typing("fix", Observation::OnNextPost);
+
+        assert_eq!(
+            delivery().return_support(&prepared),
+            ReturnSupport::OfferOnly
+        );
+        let own = target.reserve_return(ReturnIntent::Asked).unwrap();
+        let look = target.destination.check_focus_with(
+            (&target.anchoring.borrow(), own),
+            || Ok(()),
+            |_, _| Ok(beside()),
+            |_| Ok(()),
+        );
+        assert!(matches!(look, Err(DeliveryError::TargetUnverified)));
     }
 
     fn tmux_route() -> Route {
@@ -2156,7 +2541,11 @@ mod tests {
         let blocked_tmux = Route::Tmux(pane(true));
         let tmux_route = Route::Tmux(pane(false));
         let field_route = Route::Field(None);
-        let selected = tmux_route.surface().check(caret::Focus {
+        let pinned = InsertionTarget {
+            route: Route::Tmux(pane(false)),
+            ..keys()
+        };
+        let selected = pinned.surface().check(caret::Focus {
             shown: ShownCaret::Selection(cidre::cf::Range { loc: 0, len: 2 }),
             ..text_field(1)
         });

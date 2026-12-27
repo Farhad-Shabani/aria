@@ -18,7 +18,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 use crate::ipc::wire;
 use aria_assistant::chat::DeliverCall;
-use aria_platform::delivery::{DeliveryOutcome, OutputMode};
+use aria_platform::delivery::{DeliveryError, DeliveryOutcome, OutputMode, ReturnIntent};
 use aria_settings::ApplicationId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_voice::dictation::{Delivered, DictationError, DictationSettings, ReturnOffer};
@@ -1031,7 +1031,8 @@ impl ReturnPolicy {
     /// What follows the text. Nobody may be watching a recording whose
     /// audio stalled, or whose client is gone, so it takes no offer and its
     /// Return isn't pressed. `listens` is read again just before the key, as
-    /// the client can go while the press checks focus.
+    /// the client can go while the press checks focus. Only
+    /// `SubmissionUnverified` leaves the text out of doubt.
     fn after_text(
         self,
         return_offer: Option<ReturnOffer>,
@@ -1051,10 +1052,17 @@ impl ReturnPolicy {
             Self::Press => {
                 let pressing = cancel.clone();
                 let withheld = CancelToken::from_fn(move || pressing.is_cancelled() || !listens());
-                match return_offer.press(&withheld) {
+                match return_offer.press(ReturnIntent::Automatic, &withheld) {
                     Ok(()) => Ok(AfterText::Submitted),
-                    Err(DictationError::Cancelled) if !cancel.is_cancelled() => {
-                        Ok(AfterText::Nothing)
+                    Err(
+                        DictationError::Cancelled
+                        | DictationError::Delivery(DeliveryError::SubmissionUnverified),
+                    ) => {
+                        if cancel.is_cancelled() {
+                            Err(DictationError::Cancelled)
+                        } else {
+                            Ok(AfterText::Nothing)
+                        }
                     }
                     Err(error) => Err(error),
                 }
@@ -1346,7 +1354,7 @@ where
         let _claim = microphone
             .admit_return_press()
             .ok_or(DictationError::Busy)?;
-        return_offer.press(&cancel)
+        return_offer.press(ReturnIntent::Asked, &cancel)
     })
     .await;
     Some(match pressed {
@@ -1629,7 +1637,12 @@ mod tests {
             name: typed_into.to_owned(),
             bundle_id: None,
         };
-        let return_offer = testing::return_offer(Some(application), move |_cancel| {
+        let decided = match policy {
+            ReturnPolicy::Press => ReturnIntent::Automatic,
+            ReturnPolicy::Offer | ReturnPolicy::Never => ReturnIntent::Asked,
+        };
+        let return_offer = testing::return_offer(Some(application), move |intent, _cancel| {
+            assert_eq!(intent, decided);
             counted.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
@@ -2541,7 +2554,7 @@ mod tests {
     ) -> (ReturnOffer, Arc<AtomicUsize>) {
         let pressed = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&pressed);
-        let return_offer = testing::return_offer(None, move |cancel| {
+        let return_offer = testing::return_offer(None, move |_, cancel| {
             before_the_key();
             if cancel.is_cancelled() {
                 return Err(aria_platform::delivery::DeliveryError::Cancelled);
@@ -2604,6 +2617,35 @@ mod tests {
 
         assert!(matches!(after, AfterText::Nothing));
         assert_eq!(pressed.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_refused_automatic_return_fails_a_recording_only_when_its_text_is_in_doubt() {
+        let after = |refusal: DeliveryError, cancelled: bool| {
+            let cancel = CancelToken::new();
+            if cancelled {
+                cancel.cancel();
+            }
+            ReturnPolicy::Press.after_text(
+                Some(testing::return_offer(None, |_, _| Err(refusal))),
+                Some(FeedEnd::Ended),
+                || true,
+                &cancel,
+            )
+        };
+
+        assert!(matches!(
+            after(DeliveryError::SubmissionUnverified, false),
+            Ok(AfterText::Nothing)
+        ));
+        assert!(matches!(
+            after(DeliveryError::SubmissionUnverified, true),
+            Err(DictationError::Cancelled)
+        ));
+        assert!(matches!(
+            after(DeliveryError::TargetUnverified, false),
+            Err(DictationError::DeliveryTargetChanged)
+        ));
     }
 
     /// The Mac ended the recording and the phone left before it said its

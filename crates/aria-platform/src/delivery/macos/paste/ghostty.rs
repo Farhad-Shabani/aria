@@ -42,6 +42,14 @@ pub(in crate::delivery::macos) struct Terminal {
 }
 
 impl Terminal {
+    #[cfg(test)]
+    pub(in crate::delivery::macos) fn for_test() -> Self {
+        Self {
+            id: "surface".into(),
+            window: None,
+        }
+    }
+
     pub(super) fn focused(process: u32) -> Result<Self, &'static str> {
         let target = scripting::target(process)?;
         scripting::permit(&target, process, (SUITE, INPUT_TEXT))?;
@@ -241,16 +249,13 @@ pub(super) fn confirmed_id(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::delivery::macos::{Paste, Route};
+    use crate::delivery::macos::{Paste, Route, Surface};
     use crate::delivery::{CaretUpdate, CaretWatch, TargetFocus};
 
     #[test]
     fn a_surface_without_a_recording_cursor_can_still_watch_focus() {
-        let terminal = Paste::Ghostty(Terminal {
-            id: "surface".into(),
-            window: None,
-        });
-        let mut sample = terminal.recording_cursor(u32::MAX, Default::default());
+        let terminal = Paste::Ghostty(Terminal::for_test());
+        let mut sample = terminal.recording_cursor(u32::MAX, Default::default(), Surface::Ghostty);
         let cancel = CancelToken::new();
         let recording = sample(
             &|| panic!("no focus check requested"),

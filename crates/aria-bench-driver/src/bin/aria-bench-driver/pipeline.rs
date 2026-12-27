@@ -321,6 +321,7 @@ impl<F: Fn(&str) + Send + Sync + 'static> TextDelivery for Typing<F> {
     fn press_return(
         &self,
         _prepared: &(),
+        _intent: aria_platform::delivery::ReturnIntent,
         _should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
         Err(DeliveryError::TargetUnavailable)

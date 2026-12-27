@@ -118,7 +118,26 @@ pub enum ReturnSupport {
     // A requested Return can check landing at press time. Swallowing a real
     // key cannot wait for that check.
     OfferOnly,
+    // Someone tapping a phone can't see where Return goes.
+    InterceptOnly,
     OfferAndIntercept,
+}
+
+impl ReturnSupport {
+    pub fn offers(self) -> bool {
+        matches!(self, Self::OfferOnly | Self::OfferAndIntercept)
+    }
+
+    pub fn intercepts(self) -> bool {
+        matches!(self, Self::InterceptOnly | Self::OfferAndIntercept)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnIntent {
+    Asked,
+    /// The output mode presses it once the text lands.
+    Automatic,
 }
 
 /// Where a delivery ended up. A request may allow either; a delivery did one.
@@ -175,11 +194,14 @@ pub trait TextDelivery: Send + Sync + 'static {
         should_cancel: impl Fn() -> bool,
     ) -> Result<Finished, DeliveryError>;
 
-    /// Presses the person's Return after the text, or at the unchanged
-    /// starting caret when the recording held no speech.
+    /// Presses Return after the text. Refused once the caret leaves the text.
+    /// An asked Return also goes out at the unmoved starting caret when the
+    /// recording held no speech. `SubmissionUnverified` puts only the Return
+    /// in doubt, not the text.
     fn press_return(
         &self,
         prepared: &Self::Prepared,
+        intent: ReturnIntent,
         should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError>;
 
@@ -220,7 +242,8 @@ pub trait TextDelivery: Send + Sync + 'static {
     }
 
     /// A closing space requires a bare caret immediately after the typed text.
-    /// Extending active marked text skips that check.
+    /// Extending active marked text skips that check. So does a terminal that
+    /// never reports its cursor.
     fn deliver_closing_space(
         &self,
         prepared: &Self::Prepared,
@@ -529,7 +552,6 @@ pub enum DeliveryError {
     #[error("insert and press Return presses its own Return, once")]
     SubmissionSpent,
 
-    #[cfg(target_os = "macos")]
     #[error(
         "Aria couldn’t confirm this field allows automatic submission, so it didn’t send Return"
     )]

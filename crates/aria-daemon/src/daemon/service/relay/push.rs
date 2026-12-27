@@ -834,7 +834,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_return_offer_that_lapsed_is_not_answered_again() {
-        let mac = Mac::offering(testing::return_offer(None, |_| Ok(())));
+        let mac = Mac::offering(testing::return_offer(None, |_, _| Ok(())));
         mac.push(0, &[1, 0], Audio).await.expect("recording");
         let stopped = mac.push(1, &[], Stop).await.expect("completed");
         tokio::time::pause();
@@ -851,7 +851,7 @@ mod tests {
 
     #[tokio::test]
     async fn declining_an_offer_keeps_the_delivered_text_for_cancel_and_stop_retries() {
-        let mac = Mac::offering(testing::return_offer(None, |_| panic!("declined")));
+        let mac = Mac::offering(testing::return_offer(None, |_, _| panic!("declined")));
         mac.push(0, &[1, 0], Audio).await.expect("recording");
         let mut completed = mac.push(1, &[], Stop).await.expect("completed");
         assert!(completed.last_mut().unwrap().return_offer.take().is_some());
@@ -870,14 +870,17 @@ mod tests {
         for pressed in [false, true] {
             let (checking, ready) = tokio::sync::oneshot::channel();
             let (resume, waiting) = std::sync::mpsc::channel();
-            let mac = Arc::new(Mac::offering(testing::return_offer(None, move |cancel| {
-                checking.send(()).unwrap();
-                waiting.recv_timeout(WAIT).unwrap();
-                if !pressed && cancel.is_cancelled() {
-                    return Err(DeliveryError::Cancelled);
-                }
-                Ok(())
-            })));
+            let mac = Arc::new(Mac::offering(testing::return_offer(
+                None,
+                move |_, cancel| {
+                    checking.send(()).unwrap();
+                    waiting.recv_timeout(WAIT).unwrap();
+                    if !pressed && cancel.is_cancelled() {
+                        return Err(DeliveryError::Cancelled);
+                    }
+                    Ok(())
+                },
+            )));
             mac.push(0, &[1, 0], Audio).await.expect("recording");
             let mut completed = mac.push(1, &[], Stop).await.expect("completed");
             let submitting = tokio::spawn({

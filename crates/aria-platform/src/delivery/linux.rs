@@ -15,8 +15,8 @@ use aria_primitives::cancel::CancelToken;
 
 use self::desktop::{AfterFailure, Budget, Desktop, JobError, KeyboardState, Refusal};
 use super::{
-    DeliveryError, DeliveryOutcome, Finished, OutputMode, TextDelivery, validate_text,
-    validate_timeout,
+    DeliveryError, DeliveryOutcome, Finished, OutputMode, ReturnIntent, TextDelivery,
+    validate_text, validate_timeout,
 };
 
 /// The portal uses this ID to find the desktop entry installed by `aria service install`.
@@ -231,6 +231,7 @@ impl TextDelivery for LinuxTextDelivery {
     fn press_return(
         &self,
         _prepared: &Self::Prepared,
+        _intent: ReturnIntent,
         _should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
         Err(DeliveryError::SubmissionUnsupported)

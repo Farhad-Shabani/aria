@@ -167,6 +167,7 @@ impl From<&ChatError> for RpcErrorCode {
                 | DeliveryError::ClipboardRejected
                 | DeliveryError::TargetUnavailable
                 | DeliveryError::FocusUnreadable
+                | DeliveryError::SubmissionUnverified
                 | DeliveryError::InsertionUnsupported,
             ) => Self::DeliveryFailed,
             #[cfg(target_os = "linux")]
@@ -178,7 +179,6 @@ impl From<&ChatError> for RpcErrorCode {
             #[cfg(target_os = "macos")]
             ChatError::Delivery(
                 DeliveryError::SubmissionSpent
-                | DeliveryError::SubmissionUnverified
                 | DeliveryError::PasteUnconfirmed
                 | DeliveryError::InsertionNotPermitted
                 | DeliveryError::SecureInput
