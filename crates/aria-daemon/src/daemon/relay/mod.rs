@@ -562,6 +562,7 @@ pub(in crate::daemon) fn redacted(status: Status) -> Status {
         | RpcErrorCode::PromptWriteFailed
         | RpcErrorCode::ChatNameTaken
         | RpcErrorCode::PromptChanged
+        | RpcErrorCode::AssistantChanged
         | RpcErrorCode::SpeakerModelMissing
         | RpcErrorCode::SpeakerAlreadyEnrolled
         | RpcErrorCode::SpeakerNotEnrolled
@@ -572,6 +573,7 @@ pub(in crate::daemon) fn redacted(status: Status) -> Status {
         | RpcErrorCode::SystemTranscriptionPermissionDenied
         | RpcErrorCode::SystemTranscriptionCaptureFailed
         | RpcErrorCode::UnsavedTranscriptMissing
+        | RpcErrorCode::SessionChanged
         | RpcErrorCode::HistoryMissing
         | RpcErrorCode::HistoryAudioUnavailable
         | RpcErrorCode::HistoryUnavailable
@@ -579,6 +581,7 @@ pub(in crate::daemon) fn redacted(status: Status) -> Status {
         | RpcErrorCode::HistoryEntryEmpty
         | RpcErrorCode::HistoryTranscriptUnreadable
         | RpcErrorCode::HistoryFull
+        | RpcErrorCode::HistoryChanged
         | RpcErrorCode::Unknown(_) => SOMETHING_WENT_WRONG.to_owned(),
     };
     failure_status(RpcFailure::new(failure.code, message))

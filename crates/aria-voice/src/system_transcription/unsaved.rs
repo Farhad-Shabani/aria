@@ -3,11 +3,12 @@
 //! saves or discards it.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 use aria_primitives::error_chain;
 use aria_settings::rpc::RpcErrorCode;
+use sha2::{Digest as _, Sha256};
 
 use super::{FolderError, OutputError, TranscriptFile, TranscriptFolders};
 use crate::history::{HistoryError, OwnedFiles, Store, TranscriptRead};
@@ -45,23 +46,23 @@ impl UnsavedFolder {
         })
     }
 
-    /// Every unsaved transcript but `running`'s, oldest first. It removes
+    /// Every unsaved transcript but those in `writing`, oldest first. It removes
     /// blank ones first, since a session a crash ended before it heard
     /// anything leaves nothing to offer. A folder check that can't run, as
     /// while a linked drive is away, keeps blank ones.
     ///
-    /// `list(Some(running))` → `[2026-11-25T10-00-00Z-1a2b3c4d.txt]`, without the
+    /// `list(&[running])` → `[2026-11-25T10-00-00Z-1a2b3c4d.txt]`, without the
     /// running session's file or a blank one.
-    pub fn list(&self, running: Option<&Path>) -> Result<UnsavedTranscriptList, UnsavedError> {
+    pub fn list(&self, writing: &[PathBuf]) -> Result<UnsavedTranscriptList, UnsavedError> {
         match self.folders.check() {
-            Ok(()) => self.remove_blank(running)?,
+            Ok(()) => self.remove_blank(writing)?,
             Err(FolderError::Unchecked(error)) => {
                 tracing::warn!(error = %error_chain(&error), "unsaved transcripts listed without a folder check");
             }
             Err(error) => return Err(error.into()),
         }
         Ok(UnsavedTranscriptList {
-            transcripts: self.transcripts(running)?,
+            transcripts: self.transcripts(writing)?,
             history_full: self.history_full,
             unsaved_dir: self.folders.unsaved().to_path_buf(),
         })
@@ -93,17 +94,23 @@ impl UnsavedFolder {
         })
     }
 
-    /// Discards `name`, unless `running` still writes it. Refused while
-    /// history can't open, since only history knows the files it names.
-    pub fn discard(&self, name: &str, running: Option<&Path>) -> Result<(), UnsavedError> {
+    /// Checks that `name` can be discarded, even once its file is gone. Refuses
+    /// while a session writes it. Also refuses while history can't open, since
+    /// only history knows the files it names.
+    pub fn discardable(
+        &self,
+        name: &str,
+        writing: &[PathBuf],
+    ) -> Result<Discardable, UnsavedError> {
         self.folders.check()?;
         if self.owned.is_none() {
             return Err(UnsavedError::History(HistoryError::Unavailable));
         }
         match self.get(name) {
-            Ok(transcript) if running == Some(transcript.path.as_path()) => Err(UnsavedError::Busy),
-            Ok(transcript) => transcript.discard(),
-            Err(UnsavedError::Missing) => Ok(()),
+            Ok(transcript) if writing.contains(&transcript.path) => Err(UnsavedError::Busy),
+            Ok(_) | Err(UnsavedError::Missing) => Ok(Discardable {
+                path: self.folders.unsaved().join(name),
+            }),
             Err(error) => Err(error),
         }
     }
@@ -113,13 +120,13 @@ impl UnsavedFolder {
     /// session is writing. Refused while history can't open, since only
     /// history knows the files it names.
     ///
-    /// `open_to_export(name, "/Users/me/Documents/meeting.txt", None)` → the
+    /// `open_to_export(name, "/Users/me/Documents/meeting.txt", &[])` → the
     /// transcript, open to read from its start.
     pub fn open_to_export(
         &self,
         name: &str,
         destination: &Path,
-        running: Option<&Path>,
+        writing: &[PathBuf],
     ) -> Result<File, UnsavedError> {
         self.folders.check()?;
         let Some(owned) = &self.owned else {
@@ -127,7 +134,9 @@ impl UnsavedFolder {
         };
         let transcript = self.get(name)?;
         let writes = |path: &Path| {
-            running.is_some_and(|running| transcript_file::is_same_path(path, running))
+            writing
+                .iter()
+                .any(|written| transcript_file::is_same_path(path, written))
         };
         if writes(&transcript.path) || writes(destination) {
             return Err(UnsavedError::Busy);
@@ -136,9 +145,9 @@ impl UnsavedFolder {
         Ok(transcript_file::open(&transcript.path)?)
     }
 
-    /// Every unsaved transcript but `running`'s and those history owns,
+    /// Every unsaved transcript but those in `writing` and those history owns,
     /// oldest first.
-    fn transcripts(&self, running: Option<&Path>) -> Result<Vec<UnsavedTranscript>, UnsavedError> {
+    fn transcripts(&self, writing: &[PathBuf]) -> Result<Vec<UnsavedTranscript>, UnsavedError> {
         let entries = match fs::read_dir(self.folders.unsaved()) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -162,7 +171,7 @@ impl UnsavedFolder {
                 }
                 Err(error) => return Err(error),
             };
-            if running != Some(transcript.path.as_path()) {
+            if !writing.contains(&transcript.path) {
                 found.push(transcript);
             }
         }
@@ -170,13 +179,13 @@ impl UnsavedFolder {
         Ok(found)
     }
 
-    /// Removes every blank unsaved transcript but `running`'s. Removes
+    /// Removes every blank unsaved transcript but those in `writing`. Removes
     /// nothing while history can't say what it owns.
-    fn remove_blank(&self, running: Option<&Path>) -> Result<(), UnsavedError> {
+    fn remove_blank(&self, writing: &[PathBuf]) -> Result<(), UnsavedError> {
         if self.owned.is_none() {
             return Ok(());
         }
-        for transcript in self.transcripts(running)? {
+        for transcript in self.transcripts(writing)? {
             remove_if_blank(&transcript.path)?;
         }
         Ok(())
@@ -217,12 +226,53 @@ impl UnsavedTranscript {
         let (text, read) = TranscriptRead::of(transcript_file::read_file(&mut file)?);
         Ok(UnsavedText { text, read })
     }
+}
 
-    fn discard(self) -> Result<(), UnsavedError> {
+/// An unsaved transcript [`UnsavedFolder::discardable`] lets go. The file can
+/// be gone already, while a session still has its text and audio.
+pub struct Discardable {
+    path: PathBuf,
+}
+
+impl Discardable {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// With `copied`, only that text goes.
+    pub fn discard(self, copied: Option<&CopiedText>) -> Result<(), UnsavedError> {
+        if let Some(copied) = copied
+            && copied.is_at(&self.path).map_err(UnsavedError::Io)? == Some(false)
+        {
+            return Err(UnsavedError::Changed);
+        }
         match transcript_file::unlink(&self.path).map_err(UnsavedError::Io)? {
             Removal::Removed | Removal::Missing | Removal::Unavailable => Ok(()),
             Removal::Foreign => Err(UnsavedError::Foreign),
         }
+    }
+}
+
+/// The text a client copied before it discards the transcript, as its SHA-256.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopiedText(pub [u8; 32]);
+
+impl CopiedText {
+    pub(crate) fn is(self, text: &[u8]) -> bool {
+        Sha256::digest(text).as_slice() == self.0
+    }
+
+    /// Whether the file at `path` has it. `None` when no file is there.
+    pub(crate) fn is_at(self, path: &Path) -> io::Result<Option<bool>> {
+        let mut file = match transcript_file::open(path) {
+            Ok(file) => file,
+            Err(OpenError::Missing) => return Ok(None),
+            Err(OpenError::Foreign) => return Err(io::ErrorKind::PermissionDenied.into()),
+            Err(OpenError::Io(error)) => return Err(error),
+        };
+        let mut text = Vec::new();
+        file.read_to_end(&mut text)?;
+        Ok(Some(self.is(&text)))
     }
 }
 
@@ -269,6 +319,8 @@ pub enum UnsavedError {
     InvalidName,
     #[error("the unsaved transcript is gone")]
     Missing,
+    #[error("the transcript has a newer text than the copy")]
+    Changed,
     #[error("the unsaved transcript isn't a regular file of yours")]
     Foreign,
     #[error("the unsaved transcript isn't text")]
@@ -291,7 +343,7 @@ impl From<&UnsavedError> for RpcErrorCode {
     fn from(error: &UnsavedError) -> Self {
         match error {
             UnsavedError::InvalidName | UnsavedError::Owned => Self::InvalidRequest,
-            UnsavedError::Missing => Self::UnsavedTranscriptMissing,
+            UnsavedError::Missing | UnsavedError::Changed => Self::UnsavedTranscriptMissing,
             UnsavedError::Foreign => Self::PermissionDenied,
             UnsavedError::NotText => Self::HistoryTranscriptUnreadable,
             UnsavedError::Busy => Self::Busy,
@@ -355,6 +407,10 @@ mod tests {
         }
     }
 
+    fn discard(folder: &UnsavedFolder, name: &str) -> Result<(), UnsavedError> {
+        folder.discardable(name, &[])?.discard(None)
+    }
+
     fn written(folder: &UnsavedFolder, name: &str, text: &str) -> PathBuf {
         fs::create_dir_all(folder.folders.unsaved()).unwrap();
         let path = folder.folders.unsaved().join(name);
@@ -380,8 +436,10 @@ mod tests {
         let blank = written(&folder, "2026-11-25T09-00-00Z-0000000c.txt", " \n");
         let starting = written(&folder, "2026-11-25T12-00-00Z-0000000d.txt", "");
 
-        folder.remove_blank(Some(&starting)).unwrap();
-        let listed = folder.transcripts(Some(&running)).unwrap();
+        folder
+            .remove_blank(std::slice::from_ref(&starting))
+            .unwrap();
+        let listed = folder.transcripts(&[running]).unwrap();
 
         assert_eq!(
             listed
@@ -413,7 +471,7 @@ mod tests {
             "[00:00:01] first",
         );
 
-        let listed = folder.transcripts(None).unwrap();
+        let listed = folder.transcripts(&[]).unwrap();
 
         assert_eq!(
             listed
@@ -438,13 +496,13 @@ mod tests {
             .to_str()
             .unwrap()
             .to_owned();
-        folder.discard(&stale, None).unwrap();
+        discard(&folder, &stale).unwrap();
 
         let (sink, second) = UnsavedSession::start(folder.folders.unsaved()).unwrap();
         drop(sink);
         fs::write(second.path(), "[00:00:01] second").unwrap();
         let read = folder.get(&stale);
-        folder.discard(&stale, None).unwrap();
+        discard(&folder, &stale).unwrap();
 
         assert_ne!(second.path(), first.path());
         let Err(missing) = read else {
@@ -480,7 +538,7 @@ mod tests {
                     owned.clone()
                 ]))),
             )
-            .transcripts(None)
+            .transcripts(&[])
             .unwrap();
 
             assert!(listed.is_empty(), "{}", owned.display());
@@ -499,8 +557,8 @@ mod tests {
         let name = saved.file_name().unwrap().to_str().unwrap().to_owned();
 
         let folder = UnsavedFolder::open(home.path(), Some(&history)).unwrap();
-        let listed = folder.list(None).unwrap();
-        let discarded = folder.discard(&name, None);
+        let listed = folder.list(&[]).unwrap();
+        let discarded = discard(&folder, &name);
 
         assert!(listed.transcripts.is_empty());
         assert!(discarded.is_err());
@@ -516,7 +574,7 @@ mod tests {
         written(&folder, name, &text);
 
         let mut source = folder
-            .open_to_export(name, &home.path().join("meeting.txt"), None)
+            .open_to_export(name, &home.path().join("meeting.txt"), &[])
             .unwrap();
 
         let mut read = String::new();
@@ -535,7 +593,7 @@ mod tests {
         let name = "2026-11-25T10-00-00Z-0000000a.txt";
         written(&folder, name, "[00:00:01] heard");
 
-        let Err(refused) = folder.open_to_export(name, &destination, None).map(drop) else {
+        let Err(refused) = folder.open_to_export(name, &destination, &[]).map(drop) else {
             panic!("a file history saved was replaced")
         };
 
@@ -557,7 +615,7 @@ mod tests {
         std::os::unix::fs::symlink(&secret, folder.folders.unsaved().join(name)).unwrap();
         let destination = home.path().join("meeting.txt");
 
-        let refused = folder.open_to_export(name, &destination, None).map(drop);
+        let refused = folder.open_to_export(name, &destination, &[]).map(drop);
 
         assert!(matches!(refused, Err(UnsavedError::Foreign)));
         assert!(!destination.exists());
@@ -576,37 +634,37 @@ mod tests {
         fs::write(&output, "[00:00:01] live").unwrap();
         let onto_output = home.path().join("NOTES.TXT");
 
-        for (folder, name, destination, running, code) in [
+        for (folder, name, destination, writing, code) in [
             (
                 &opened,
                 "2026-11-25T11-00-00Z-0000000b.txt",
                 &destination,
-                None,
+                &[][..],
                 RpcErrorCode::UnsavedTranscriptMissing,
             ),
             (
                 &opened,
                 name,
                 &destination,
-                Some(running.as_path()),
+                std::slice::from_ref(&running),
                 RpcErrorCode::Busy,
             ),
             (
                 &opened,
                 name,
                 &onto_output,
-                Some(output.as_path()),
+                std::slice::from_ref(&output),
                 RpcErrorCode::Busy,
             ),
             (
                 &unchecked,
                 name,
                 &destination,
-                None,
+                &[][..],
                 RpcErrorCode::HistoryUnavailable,
             ),
         ] {
-            let refused = folder.open_to_export(name, destination, running).map(drop);
+            let refused = folder.open_to_export(name, destination, writing).map(drop);
 
             let Err(error) = refused else {
                 panic!("{code:?} was accepted")
@@ -636,15 +694,36 @@ mod tests {
 
         let check = TranscriptFolders::at(home).check();
         let folder = UnsavedFolder::open(home, Some(&history)).unwrap();
-        let listed = folder.list(None).unwrap();
+        let listed = folder.list(&[]).unwrap();
 
         assert!(matches!(check, Err(FolderError::Unchecked(_))));
         assert_eq!(listed.transcripts.len(), 2);
         assert!(heard.exists() && blank.exists());
         assert!(
             folder
-                .discard("2026-11-25T11-00-00Z-0000000b.txt", None)
+                .discardable("2026-11-25T11-00-00Z-0000000b.txt", &[])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_text_that_changed_after_its_copy_is_not_discarded() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = folder(home.path(), Some(OwnedFiles::default()));
+        let name = "2026-11-25T10-00-00Z-1a2b3c4d.txt";
+        let path = written(&folder, name, "newer");
+        let discard = |text: &str| {
+            let copied = CopiedText(Sha256::digest(text).into());
+            folder
+                .discardable(name, &[])
+                .unwrap()
+                .discard(Some(&copied))
+        };
+
+        assert!(matches!(discard("older"), Err(UnsavedError::Changed)));
+        assert!(path.exists());
+        discard("newer").unwrap();
+        assert!(!path.exists());
+        discard("older").unwrap();
     }
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use aria_kit::synthesis::SpeakingRate;
 use aria_kit::transcription::Language;
 
-use super::{ApplicationOverrides, Choices, Chord, Prompts};
+use super::{AfterCall, ApplicationOverrides, Choices, Chord, Prompts};
 use super::{LlmCleanupTarget, LocalProvider, SettingsError, is_valid_model_id};
 use crate::config::AssistantId;
 use crate::rpc::RpcErrorCode;
@@ -42,6 +42,12 @@ pub struct Settings {
     pub vocabulary_dir: Option<super::Directory>,
     pub history_enabled: bool,
     pub history_keep_audio: bool,
+    pub transcription_language: Language,
+    pub transcription_audio_retention: AudioRetention,
+    /// An app's [`ApplicationOverride`](super::ApplicationOverride) can say
+    /// otherwise.
+    pub transcription_call_alerts: bool,
+    pub transcription_after_call: AfterCall,
     pub assistant_id: Option<AssistantId>,
     pub assistant_models: BTreeMap<AssistantId, String>,
     /// Questions you speak are sent to Claude to remember facts.
@@ -147,6 +153,10 @@ impl Default for Settings {
             vocabulary_dir: None,
             history_enabled: true,
             history_keep_audio: false,
+            transcription_language: Language::Automatic,
+            transcription_audio_retention: AudioRetention::default(),
+            transcription_call_alerts: true,
+            transcription_after_call: AfterCall::default(),
             assistant_id: None,
             assistant_models: BTreeMap::new(),
             memory_enabled: false,
@@ -231,6 +241,17 @@ pub enum DeliveryMode {
     #[default]
     Complete,
     Streaming,
+}
+
+/// How long Aria keeps a finished session's audio.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AudioRetention {
+    #[default]
+    UntilFinal,
+    /// For 24 hours after the final transcript is saved.
+    OneDay,
+    /// Until the transcript is deleted.
+    WithTranscript,
 }
 
 /// Why dictation with some output can't stream here, so it delivers after

@@ -2,10 +2,17 @@
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use aria_primitives::error_chain;
 use time::OffsetDateTime;
+use time::macros::format_description;
 
 use super::paragraphs::{Paragraph, relabeled};
+use super::side::Side;
 use crate::history::{CreateError, Store};
 use crate::speaker::Label;
 use crate::transcript_file::{self, Creation};
@@ -17,7 +24,26 @@ pub struct TranscriptFile {
     file: File,
     path: PathBuf,
     owner: Owner,
+    /// Has the file's entry, when there is one.
+    history: Option<Arc<Store>>,
     separate: bool,
+    started: OffsetDateTime,
+    wrote: Wrote,
+}
+
+/// Whether the transcript has any words, whatever became of its file.
+#[derive(Clone, Default)]
+pub struct Wrote(Arc<AtomicBool>);
+
+impl Wrote {
+    pub fn words(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn words_for_tests() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
 }
 
 /// Whose path a session's file sits at, which decides whether a rewrite may
@@ -49,10 +75,14 @@ impl TranscriptFile {
     /// a name nothing has on disk or in history. Returns the entry's id.
     pub(crate) fn create_recorded(
         directory: &Path,
-        history: &Store,
+        history: &Arc<Store>,
     ) -> Result<(Self, PathBuf, u64), CreateError> {
         let (file, path, id) = history.create_transcript(directory)?;
-        Ok((Self::opened(file, path.clone(), Owner::Aria), path, id))
+        let file = Self {
+            history: Some(Arc::clone(history)),
+            ..Self::opened(file, path.clone(), Owner::Aria)
+        };
+        Ok((file, path, id))
     }
 
     /// The caller's exact file, appended to when it already exists. A file or
@@ -67,58 +97,128 @@ impl TranscriptFile {
         &self.path
     }
 
+    pub fn wrote(&self) -> Wrote {
+        self.wrote.clone()
+    }
+
     fn opened(file: File, path: PathBuf, owner: Owner) -> Self {
         Self {
             file,
             path,
             owner,
+            history: None,
             separate: false,
+            started: OffsetDateTime::now_utc(),
+            wrote: Wrote::default(),
         }
     }
 
     pub(super) fn append(&mut self, paragraphs: &[Paragraph]) -> io::Result<()> {
+        // Nothing else dates a file the caller named, and the clock in it
+        // starts with the session, not the call.
+        if self.owner == Owner::Caller && !self.separate && !paragraphs.is_empty() {
+            self.file.write_all(start_line(self.started)?.as_bytes())?;
+        }
         for paragraph in paragraphs {
             if self.separate {
                 self.file.write_all(b"\n")?;
             }
-            self.file.write_all(
-                render(paragraph.at, paragraph.label.as_ref(), &paragraph.text).as_bytes(),
-            )?;
+            self.file
+                .write_all(render_paragraph(paragraph).as_bytes())?;
             self.separate = true;
+            self.wrote.0.store(true, Ordering::Release);
         }
         self.file.flush()
     }
 
-    /// Rewrites `history`, every paragraph written so far, as [`relabeled`]
-    /// groups it under `labels`. The streamed file stands until the
-    /// replacement is whole.
-    fn rewrite(&mut self, history: &[Paragraph], labels: Vec<Option<Label>>) -> io::Result<()> {
+    /// Rewrites `history`, every paragraph so far, as [`relabeled`] groups it
+    /// under `labels`. The file on disk stands until the replacement is whole.
+    fn rewrite(
+        &mut self,
+        history: Vec<Paragraph>,
+        labels: Vec<Option<Label>>,
+    ) -> io::Result<Vec<Paragraph>> {
         if history.is_empty() || self.owner == Owner::Caller {
+            return Ok(history);
+        }
+        let relabeled = relabeled(&history, labels);
+        self.replace(&relabeled)?;
+        Ok(relabeled)
+    }
+
+    /// One side can come out late, when it waited until the call was proven.
+    pub(super) fn sorted(&mut self, mut paragraphs: Vec<Paragraph>) -> io::Result<Vec<Paragraph>> {
+        if self.owner == Owner::Aria && !paragraphs.is_sorted_by_key(|line| line.span.start) {
+            paragraphs.sort_by_key(|line| line.span.start);
+            self.replace(&paragraphs)?;
+        }
+        Ok(paragraphs)
+    }
+
+    /// Replaces every paragraph. A file the caller named only grows, so it stays
+    /// as it is.
+    pub(super) fn replace(&mut self, paragraphs: &[Paragraph]) -> io::Result<()> {
+        if self.owner == Owner::Caller {
             return Ok(());
         }
         let mut contents = Vec::new();
-        for (index, paragraph) in relabeled(history, labels).iter().enumerate() {
-            if index > 0 {
+        for paragraph in paragraphs {
+            if !contents.is_empty() {
                 contents.push(b'\n');
             }
-            contents.extend_from_slice(
-                render(paragraph.at, paragraph.label.as_ref(), &paragraph.text).as_bytes(),
-            );
+            contents.extend_from_slice(render_paragraph(paragraph).as_bytes());
         }
         self.file = transcript_file::rewrite(&self.path, &self.file, &contents)?;
+        self.separate = !contents.is_empty();
+        self.wrote.0.store(self.separate, Ordering::Release);
         Ok(())
     }
 
-    /// Rewrites `history`, every paragraph written so far, under the labels
-    /// `relabel` gives each one's embedding.
+    /// Call it once the file is without the words of `span`, in samples. When
+    /// it `had_words` of it, what was made from them goes too.
+    pub(super) fn erased(&self, span: Range<u64>, had_words: bool) {
+        if let Some(history) = &self.history
+            && let Err(error) = history.erased_live(&self.path, span, had_words)
+        {
+            // The end of the session does it again.
+            tracing::warn!(error = %error_chain(&error), "what was made from erased words waits to be deleted");
+        }
+    }
+
+    /// Rewrites `history`, every paragraph so far, under the labels that
+    /// `relabel` gives the embeddings. Returns the paragraphs as the file has
+    /// them.
     pub(super) fn relabel(
         &mut self,
-        history: &[Paragraph],
+        history: Vec<Paragraph>,
         relabel: impl FnOnce(&[Option<Vec<f32>>]) -> Vec<Option<Label>>,
-    ) -> io::Result<()> {
-        let embeddings: Vec<Option<Vec<f32>>> = history.iter().map(Paragraph::embedding).collect();
-        self.rewrite(history, relabel(&embeddings))
+    ) -> io::Result<Vec<Paragraph>> {
+        let embeddings: Vec<Option<Vec<f32>>> = history
+            .iter()
+            .map(|paragraph| match paragraph.side {
+                Side::Theirs => paragraph.embedding(),
+                Side::Yours => None,
+            })
+            .collect();
+        let labels = relabel(&embeddings)
+            .into_iter()
+            .zip(&history)
+            .map(|(label, paragraph)| match label {
+                _ if paragraph.side == Side::Yours => paragraph.label.clone(),
+                _ => label,
+            })
+            .collect();
+        self.rewrite(history, labels)
     }
+}
+
+fn start_line(at: OffsetDateTime) -> io::Result<String> {
+    let at = at
+        .format(format_description!(
+            "[year]-[month]-[day] [hour]:[minute] UTC"
+        ))
+        .map_err(io::Error::other)?;
+    Ok(format!("Transcription started {at}\n\n"))
 }
 
 pub fn stamp(at_seconds: u64) -> String {
@@ -130,7 +230,13 @@ pub fn stamp(at_seconds: u64) -> String {
     )
 }
 
-fn render(at: u64, label: Option<&Label>, text: &str) -> String {
+fn render_paragraph(paragraph: &Paragraph) -> String {
+    let label = paragraph.side.name_of(paragraph.label.as_ref());
+    render(paragraph.at, label.as_deref(), &paragraph.text)
+}
+
+/// `at` is in whole seconds.
+pub(super) fn render(at: u64, label: Option<&str>, text: &str) -> String {
     let stamp = stamp(at);
     match label {
         Some(label) => format!("{stamp} {label}: {text}\n"),
@@ -144,12 +250,42 @@ mod tests {
     use super::super::transcript::testing::{hear, hear_with, heard, open_in_tempdir, spanning};
     use super::*;
     use crate::speaker::SpeakerName;
+    use aria_kit::transcription::SentenceBoundary;
     use aria_platform::sqlite::AtRest;
     use std::fs;
     use std::time::{Duration, Instant};
 
     fn enrolled(name: &str) -> Label {
         Label::Enrolled(SpeakerName::new(name).expect("a usable name"))
+    }
+
+    #[test]
+    fn lines_that_came_out_late_end_up_where_they_were_said() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut sink, path) = TranscriptFile::create(directory.path()).unwrap();
+        let mut transcript = Transcript::new(&mut sink);
+        hear(&mut transcript, spanning(0, 1, None, "one"));
+        hear(&mut transcript, spanning(20, 1, None, "three"));
+        let late = spanning(10, 1, None, "two");
+        let until = late.at + 1;
+        transcript.push(
+            Side::Yours,
+            late,
+            until,
+            None,
+            SentenceBoundary::GoesOn,
+            None,
+        );
+        transcript.set_next(None).unwrap();
+        let lines = transcript.finish().unwrap();
+
+        let sorted = sink.sorted(lines).unwrap();
+
+        assert!(sorted.is_sorted_by_key(|line| line.span.start));
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "[00:00:00] one\n\n[00:00:10] Your Microphone: two\n\n[00:00:20] three\n"
+        );
     }
 
     #[test]
@@ -166,7 +302,7 @@ mod tests {
         );
         hear(&mut transcript, heard(None, "first"));
         let lines = transcript.finish().unwrap();
-        sink.rewrite(&lines, vec![Some(Label::Anonymous(2))])
+        sink.rewrite(lines, vec![Some(Label::Anonymous(2))])
             .unwrap();
         fs::OpenOptions::new()
             .append(true)
@@ -200,9 +336,14 @@ mod tests {
         drop(sink);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
 
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "earlier\n[00:00:00] Speaker 1: heard\n"
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("earlier\nTranscription started 2"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(" UTC\n\n[00:00:00] Speaker 1: heard\n"),
+            "{text}"
         );
     }
 
@@ -221,12 +362,13 @@ mod tests {
             .write_all(b"\na note\n")
             .unwrap();
 
-        sink.rewrite(&lines, vec![Some(Label::Anonymous(2))])
+        sink.rewrite(lines, vec![Some(Label::Anonymous(2))])
             .unwrap();
 
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "[00:00:00] Speaker 1: heard\n\na note\n"
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.ends_with("[00:00:00] Speaker 1: heard\n\na note\n"),
+            "{text}"
         );
     }
 
@@ -302,7 +444,7 @@ mod tests {
         );
         let lines = transcript.finish().expect("the write succeeds");
         sink.rewrite(
-            &lines,
+            lines,
             Vec::from([Some(Label::Anonymous(1)), Some(Label::Anonymous(1))]),
         )
         .expect("the rewrite succeeds");
@@ -341,7 +483,7 @@ mod tests {
             Some(&[0.0, 1.0]),
         );
         let lines = transcript.finish().expect("the write succeeds");
-        sink.relabel(&lines, |embeddings| {
+        sink.relabel(lines, |embeddings| {
             assert_eq!(embeddings, [Some(vec![1.0, 0.0]), Some(vec![0.0, 1.0])]);
             vec![Some(enrolled("alex")), Some(Label::Anonymous(1))]
         })
@@ -356,6 +498,39 @@ mod tests {
     }
 
     #[test]
+    fn a_relabel_leaves_your_side_out_and_gives_it_nobodys_name() {
+        let (_directory, mut sink, path) = open_in_tempdir();
+        let mut transcript = Transcript::new(&mut sink);
+        let voice = Some(&[1.0, 0.0][..]);
+        hear_with(&mut transcript, spanning(0, 1, None, "Well I"), None, voice);
+        let mine = spanning(1, 1, None, "mine");
+        let until = mine.at + 1;
+        transcript.push(
+            Side::Yours,
+            mine,
+            until,
+            None,
+            SentenceBoundary::GoesOn,
+            voice,
+        );
+        transcript.set_next(None).unwrap();
+        hear_with(&mut transcript, spanning(2, 1, None, "agree"), None, voice);
+        let lines = transcript.finish().unwrap();
+
+        sink.relabel(lines, |embeddings| {
+            assert_eq!(embeddings[1], None);
+            vec![None, None, Some(enrolled("Maya"))]
+        })
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[00:00:00] Maya: Well I\n\n[00:00:01] Your Microphone: mine\n\n\
+             [00:00:02] Maya: agree\n"
+        );
+    }
+
+    #[test]
     fn a_rewrite_folds_an_unnamed_fragment_into_the_utterance_it_opens() {
         let (_directory, mut sink, path) = open_in_tempdir();
         let mut transcript = Transcript::new(&mut sink);
@@ -366,7 +541,7 @@ mod tests {
             heard(Some(&Label::Anonymous(2)), "disagree."),
         );
         let lines = transcript.finish().expect("the write succeeds");
-        sink.rewrite(&lines, vec![None, Some(Label::Anonymous(2))])
+        sink.rewrite(lines, vec![None, Some(Label::Anonymous(2))])
             .expect("the rewrite succeeds");
         drop(sink);
 
@@ -390,7 +565,7 @@ mod tests {
             hear(&mut transcript, spanning(at, 1, Some(&speaker), text));
         }
         let lines = transcript.finish().expect("the write succeeds");
-        sink.rewrite(&lines, vec![Some(Label::Anonymous(1)); 3])
+        sink.rewrite(lines, vec![Some(Label::Anonymous(1)); 3])
             .expect("the rewrite succeeds");
         drop(sink);
 

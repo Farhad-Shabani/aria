@@ -94,14 +94,26 @@ message SettingsSnapshot {
   // The chosen assistant's name for display, such as "Claude Code". Empty
   // when no assistant is chosen.
   string assistant_name = 4;
-  // The absolute folder where Mac Audio saves the transcripts that history
-  // names: `~/.aria/transcripts`, which never moves. Empty for a paired
-  // phone.
+  // The assistant that questions, prompts, and call notes go to: the chosen
+  // one, or Aria's default. UNSPECIFIED from a daemon that doesn't say.
+  AssistantId assistant_in_use = 6;
+  // The absolute folder where Aria saves the transcripts that history names:
+  // `~/.aria/transcripts`, which never moves. Empty for a paired phone.
   string transcripts_dir = 5;
 }
 
 message SettingsConflict {
   SettingsSnapshot current = 1;
+}
+
+enum AudioRetention {
+  AUDIO_RETENTION_UNSPECIFIED = 0;
+  // Deleted once the final transcript is saved.
+  AUDIO_RETENTION_UNTIL_FINAL = 1;
+  // Deleted 24 hours after the final transcript is saved.
+  AUDIO_RETENTION_ONE_DAY = 2;
+  // Deleted with the transcript.
+  AUDIO_RETENTION_WITH_TRANSCRIPT = 3;
 }
 
 message AssistantModelSetting {
@@ -156,6 +168,22 @@ message Settings {
 
   bool history_enabled = 16;
   bool history_keep_audio = 17;
+
+  // Transcription
+
+  // A language code such as "en" or "en-us", or "auto" to detect. Empty for
+  // a paired phone.
+  string transcription_language = 31;
+
+  // How long Aria keeps a finished session's audio. Unspecified for a paired
+  // phone.
+  AudioRetention transcription_audio_retention = 30;
+  // Aria offers to transcribe when another app is in a call. An app's override
+  // can say otherwise. False for a paired phone.
+  bool transcription_call_alerts = 32;
+  // What the assistant writes from a call's transcript once it is final:
+  // "note", "prompt:<id>", or "none". Empty for a paired phone.
+  string transcription_after_call = 33;
 
   // Assistant
 
@@ -245,6 +273,13 @@ message SettingsPatch {
   optional bool history_enabled = 16;
   optional bool history_keep_audio = 17;
 
+  // Transcription
+
+  optional string transcription_language = 31;
+  optional AudioRetention transcription_audio_retention = 30;
+  optional bool transcription_call_alerts = 32;
+  optional string transcription_after_call = 33;
+
   // Assistant
 
   optional AssistantId assistant_id = 7;
@@ -329,6 +364,19 @@ message ApplicationOverride {
   // The overrides stay stored for when it is switched back on.
   bool excluded = 2;
   DictationOverrides overrides = 3;
+  // Whether Aria offers to transcribe this app's calls, in front or not. The
+  // daemon never sends UNSPECIFIED.
+  ApplicationCallAlerts call_alerts = 4;
+}
+
+enum ApplicationCallAlerts {
+  // From a client that doesn't know the choice. In an update, the app keeps
+  // the choice it has.
+  APPLICATION_CALL_ALERTS_UNSPECIFIED = 0;
+  // Does what `transcription_call_alerts` says.
+  APPLICATION_CALL_ALERTS_FOLLOW = 1;
+  APPLICATION_CALL_ALERTS_ON = 2;
+  APPLICATION_CALL_ALERTS_OFF = 3;
 }
 
 message StreamingUnavailableOutput {

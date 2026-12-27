@@ -189,7 +189,7 @@ keys! {
     DictationVocabularyDir: "dictation.vocabulary.dir", Live, Phone, Everyone, [], Kind::Path, None,
         "The folder whose project dictation uses when the app in front gives none.";
     HistoryEnabled: "history.enabled", Live, Phone, Everyone, [], Kind::Bool, Some("true"),
-        "Saves history. Off, a Mac Audio transcript waits unsaved until you save or discard it.";
+        "Saves history. Off, a transcript of a call or video waits unsaved until you save or discard it.";
     HistoryKeepAudio: "history.keep_audio", Live, Phone, Everyone, [], Kind::Bool, Some("false"),
         "Keeps audio for saved dictations for up to 24 hours.";
     SystemTranscriptionBackend: "transcription.backend", Live, Mac, Everyone, [], Kind::Choice(backend::STREAMING), None,
@@ -198,6 +198,14 @@ keys! {
         "Absent means setup's download for that engine.";
     SystemTranscriptionDevice: "transcription.device", Live, Mac, Everyone, [], Kind::Choice(&["cpu", "gpu"]), None,
         "cpu or gpu. parakeet only.";
+    SystemTranscriptionLanguage: "transcription.language", Live, Mac, Everyone, [], Kind::Text, Some("\"auto\""),
+        "The language of calls and videos you transcribe: a code such as \"en\" or \"en-us\", or \"auto\" to detect.";
+    SystemTranscriptionAudioRetention: "transcription.audio_retention", Live, Mac, Everyone, [], Kind::Choice(&["temporary", "24h", "linked"]), Some("temporary"),
+        "When Aria deletes the recording: temporary when the transcript is ready, 24h a day later, or linked when you delete the transcript.";
+    SystemTranscriptionCallAlerts: "transcription.call_alerts", Live, Mac, Everyone, [], Kind::Bool, Some("true"),
+        "Offers to transcribe when another app is in a call. Nothing is recorded until you accept.";
+    SystemTranscriptionAfterCall: "transcription.after_call", Live, Mac, Everyone, [], Kind::Text, Some("\"note\""),
+        "Use note for Aria's call note, prompt:<id> for your own prompt, or none to skip sending the transcript to your assistant.";
     AssistantId: "assistant.id", Live, Mac, Everyone, [], Kind::Choice(&["claude-code", "codex", "local-model", "antigravity"]), Some("claude-code"),
         "Who answers `aria ask`: claude-code, codex, local-model, or antigravity.";
     AssistantModels: "assistant.models", Live, Mac, Everyone, [], Kind::Models, None,
@@ -219,7 +227,7 @@ keys! {
     Prompts: "prompts", Live, Mac, Everyone, [], Kind::Prompts, None,
         "What to make of a recording, keyed by id. At most 16, each chord once, listed in file order.";
     ApplicationOverrides: "application_overrides", Live, Mac, Everyone, [], Kind::Overrides, None,
-        "Settings for one app while it's in front, keyed by bundle id. At most 64.";
+        "Settings for one app, keyed by bundle id: how dictation works while it's in front, and call_alerts, whether Aria offers to transcribe its calls. At most 64.";
     ShortcutsAriaKey: "shortcuts.aria_key", Live, Mac, Everyone, [], Kind::Choice(&["right_option", "fn"]), Some("right_option"),
         "The Aria key: right_option or fn. Tap to dictate, hold to talk.";
     ShortcutsAsk: "shortcuts.ask", Live, Mac, Everyone, [], Kind::ShortcutEntry, Some("\"shift\""),

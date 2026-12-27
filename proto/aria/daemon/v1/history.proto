@@ -12,17 +12,17 @@ import "google/protobuf/timestamp.proto";
 service HistoryService {
   rpc List(ListHistoryRequest) returns (ListHistoryResponse);
   rpc Get(GetHistoryRequest) returns (HistoryEntry);
-  // Missing entries succeed. Active regeneration, or a Mac Audio session
-  // still recording, refuses deletion with BUSY. Audio cleanup may remain
-  // pending. So may a transcript file on a drive that isn't connected, or in
-  // a folder Aria can't write. Aria removes it once it can. List reports
-  // cleanup warnings.
+  // Missing entries succeed. Active regeneration, or a transcription still
+  // recording, refuses deletion with BUSY. Audio cleanup may remain pending. So
+  // may a transcript file on a drive that isn't connected, or in a folder Aria
+  // can't write. Aria removes it once it can. List reports cleanup warnings.
   rpc Delete(DeleteHistoryRequest) returns (DeleteHistoryResponse);
   // Delete the section's rows, or all rows, then remove their audio and
   // orphaned recordings. Any active regeneration refuses the whole operation
-  // with BUSY. Later saves survive. Settings and active dictation are
-  // unchanged. Do not retry automatically after a timeout or disconnect,
-  // because the result is uncertain.
+  // with BUSY, and so does a chat that replies when chats would go. Later saves
+  // survive. Settings and active dictation are unchanged. Do not retry
+  // automatically after a timeout or disconnect, because the result is
+  // uncertain.
   rpc Clear(ClearHistoryRequest) returns (ClearHistoryResponse);
   // Transcribe retained audio again and replace saved text; never deliver it.
   // Defaults to the original engine and language. Failure preserves saved text.
@@ -127,6 +127,8 @@ message GetChatResponse {
   optional uint64 next_before_id = 2;
   // The text the chat is about, when it started from one.
   optional string quote = 3;
+  // The transcript's entry, when the chat is about one.
+  optional uint64 transcript_entry_id = 4;
 }
 
 // A prompt's reply, saved under the history entry it ran on. Results don't
@@ -142,7 +144,7 @@ message PromptResult {
 
 message HistoryEntry {
   uint64 id = 1;
-  // Absent until someone names the entry.
+  // Absent until someone names the entry, or Aria's note on a call does.
   optional string title = 2;
   // UNSPECIFIED, from a daemon before sections, is a DICTATION.
   HistorySection section = 3;
@@ -150,6 +152,9 @@ message HistoryEntry {
   google.protobuf.Duration duration = 5;
 
   HistorySource source = 6;
+  // The app a DICTATION went to. For the SYSTEM_TRANSCRIPTION of a call, what
+  // the call was in, such as "Google Meet", without a bundle ID. Absent when a
+  // transcript is of no call, or of one whose end the daemon missed.
   HistoryApplication application = 7;
   // The folder the entry was made in: the project whose vocabulary a
   // dictation used, or the folder an ask worked in. Absent when none.
@@ -186,12 +191,18 @@ message HistoryEntry {
   // The chat a CHAT entry's ask continued. Absent for an ask in its folder's
   // own chat.
   ChatKey chat = 24;
+  // The recorded session SystemTranscriptionService.GetTranscript reads. Set by
+  // Get only, and absent when the session has no lines to edit.
+  optional string session_id = 26;
+  // The newest chat about a SYSTEM_TRANSCRIPTION entry's transcript. Set by Get
+  // only.
+  ChatKey transcript_chat = 27;
 }
 
 // A system transcription's transcript file. The entry's `text` is the file's
 // first KiB, which search covers. Get reads up to 1 MiB of the file instead.
 // Only Delete and Clear end the entry, and they delete the file as well:
-// Mac Audio entries never expire or make room for others. An entry whose
+// transcription entries never expire or make room for others. An entry whose
 // session still runs has no `duration` and an empty `text`.
 message HistoryTranscript {
   string path = 1;

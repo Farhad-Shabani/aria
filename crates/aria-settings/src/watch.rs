@@ -16,7 +16,7 @@ use super::{
     Apply, CheckedSettings, Key, Patch, Revision, SettingsError, SettingsFault, SettingsStatus,
     Written,
 };
-use super::{Directory, Microphone};
+use super::{CallAlertSettings, CallNote, Directory, Microphone};
 use aria_platform::hotkey::AriaKey;
 use aria_primitives::error_chain;
 
@@ -78,11 +78,24 @@ struct RecentWrite {
 struct State {
     /// The last valid file.
     loaded: Arc<Loaded>,
+    // A watch can coalesce an opt-out with the next opt-in.
+    note_refusals: u64,
     /// What operations read: live keys from `loaded`, restart keys from the
     /// startup snapshot.
     effective: Arc<CheckedSettings>,
     stamp: Option<Stamp>,
     recent: Vec<RecentWrite>,
+}
+
+pub struct CallNoteSettings {
+    settings: Arc<CheckedSettings>,
+    pub refusals: u64,
+}
+
+impl CallNoteSettings {
+    pub fn prompt(&self) -> &CallNote {
+        &self.settings.choices().call_note
+    }
 }
 
 pub struct SettingsCache {
@@ -94,6 +107,7 @@ pub struct SettingsCache {
     microphone: watch::Sender<Microphone>,
     hold_microphone: watch::Sender<bool>,
     project_vocabulary: watch::Sender<Option<Directory>>,
+    call_alerts: watch::Sender<CallAlertSettings>,
     status: watch::Sender<SettingsStatus>,
 }
 
@@ -120,6 +134,7 @@ impl SettingsCache {
         let (microphone, _) = watch::channel(loaded.settings.microphone());
         let (hold_microphone, _) = watch::channel(loaded.settings.hold_microphone());
         let (project_vocabulary, _) = watch::channel(loaded.settings.project_vocabulary());
+        let (call_alerts, _) = watch::channel(loaded.settings.call_alerts());
         let (status, _) = watch::channel(SettingsStatus {
             revision: loaded.revision.get(),
             ..Default::default()
@@ -132,6 +147,7 @@ impl SettingsCache {
             startup,
             state: Mutex::new(State {
                 loaded: Arc::new(loaded),
+                note_refusals: u64::from(!effective.choices().call_note.is_on()),
                 effective,
                 stamp,
                 recent: Vec::new(),
@@ -140,6 +156,7 @@ impl SettingsCache {
             microphone,
             hold_microphone,
             project_vocabulary,
+            call_alerts,
             status,
         })
     }
@@ -150,6 +167,14 @@ impl SettingsCache {
 
     pub(crate) fn snapshot(&self) -> Arc<Loaded> {
         Arc::clone(&self.lock_state().loaded)
+    }
+
+    pub(crate) fn call_note(&self) -> CallNoteSettings {
+        let state = self.lock_state();
+        CallNoteSettings {
+            settings: Arc::clone(&state.effective),
+            refusals: state.note_refusals,
+        }
     }
 
     /// What an operation admitted now reads: restart keys stay frozen.
@@ -179,6 +204,11 @@ impl SettingsCache {
     /// changes.
     pub fn project_vocabulary(&self) -> watch::Receiver<Option<Directory>> {
         self.project_vocabulary.subscribe()
+    }
+
+    /// Fires only when it changes.
+    pub fn call_alerts(&self) -> watch::Receiver<CallAlertSettings> {
+        self.call_alerts.subscribe()
     }
 
     /// Fires on every change of the status: a fault, a fix, a restart key,
@@ -338,10 +368,14 @@ impl SettingsCache {
     /// Takes a valid file as the cache. Owns every live watch sender, so a
     /// hand edit re-arms them the same way a write does.
     fn install(&self, state: &mut State, loaded: Loaded, effective: CheckedSettings) {
+        if state.effective.choices().call_note.is_on() && !effective.choices().call_note.is_on() {
+            state.note_refusals += 1;
+        }
         state.effective = Arc::new(effective);
         send_if_changed(&self.aria_key, loaded.settings.aria_key());
         send_if_changed(&self.microphone, loaded.settings.microphone());
         send_if_changed(&self.hold_microphone, loaded.settings.hold_microphone());
+        send_if_changed(&self.call_alerts, loaded.settings.call_alerts());
         send_if_changed(
             &self.project_vocabulary,
             loaded.settings.project_vocabulary(),
@@ -571,6 +605,41 @@ mod tests {
                 .map(Directory::as_str),
             Some("/src/writ")
         );
+    }
+
+    #[test]
+    fn each_app_can_say_otherwise_about_call_alerts() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let store = store(dir.path(), "");
+        let mut alerts = store.call_alerts();
+        assert!(alerts.borrow_and_update().includes("us.zoom.xos"));
+
+        let quiet = "[application_overrides.\"us.zoom.xos\"]\ncall_alerts = false\n";
+        hand_edit(&store, quiet);
+        reloaded(store.poll().expect("polls"));
+        assert!(alerts.has_changed().expect("alive"));
+        {
+            let alerts = alerts.borrow_and_update();
+            assert!(!alerts.includes("us.zoom.xos"));
+            assert!(alerts.includes("com.apple.FaceTime"));
+            assert!(!alerts.is_off_everywhere());
+        }
+
+        hand_edit(
+            &store,
+            &format!("[transcription]\ncall_alerts = false\n{quiet}"),
+        );
+        reloaded(store.poll().expect("polls"));
+        assert!(alerts.borrow_and_update().is_off_everywhere());
+
+        let only_zoom = "[transcription]\ncall_alerts = false\n\
+            [application_overrides.\"us.zoom.xos\"]\ncall_alerts = true\n";
+        hand_edit(&store, only_zoom);
+        reloaded(store.poll().expect("polls"));
+        let alerts = alerts.borrow_and_update();
+        assert!(alerts.includes("us.zoom.xos"));
+        assert!(!alerts.includes("com.apple.FaceTime"));
+        assert!(!alerts.is_off_everywhere());
     }
 
     #[test]
@@ -826,22 +895,31 @@ mod tests {
     fn an_invalid_edit_keeps_the_last_good_values_until_it_is_fixed() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let store = store(dir.path(), "[memory]\nenabled = true\n");
+        let before = store.call_note().refusals;
 
-        hand_edit(&store, "[memory]\nenabled = true\nenabld = false\n");
+        hand_edit(
+            &store,
+            "[memory]\nenabled = true\nenabld = false\n[history]\nenabled = false\n",
+        );
         let reload = store.poll().expect("polls");
 
         assert!(matches!(reload, Reload::Invalid(_)), "{reload:?}");
         assert_eq!(store.snapshot().settings.memory.enabled, Some(true));
+        assert_eq!(store.call_note().refusals, before);
         let mut status = store.status();
         let fault = status.borrow_and_update().fault.clone().expect("a fault");
         assert!(fault.message.contains("enabld"), "{}", fault.message);
         assert_eq!(fault.position, Some(Position { line: 3, column: 1 }));
 
-        hand_edit(&store, "[memory]\nenabled = false\n");
+        hand_edit(
+            &store,
+            "[memory]\nenabled = false\n[history]\nenabled = false\n",
+        );
         reloaded(store.poll().expect("polls"));
         assert!(status.has_changed().expect("alive"));
         assert_eq!(status.borrow_and_update().fault, None);
         assert_eq!(store.snapshot().settings.memory.enabled, Some(false));
+        assert_ne!(store.call_note().refusals, before);
     }
 
     #[test]

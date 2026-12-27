@@ -164,7 +164,7 @@ final class SystemTranscriptionStatus: ObservableObject {
             isRunning = false
             ending = .failed(Failure(event.errorCode))
             transcriptFile = SystemTranscriptionClient.transcriptFile(atPath: event.transcriptPath)
-        case .unspecified, .UNRECOGNIZED:
+        case .flowChanged, .unspecified, .UNRECOGNIZED:
             break
         }
     }

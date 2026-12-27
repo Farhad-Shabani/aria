@@ -6,6 +6,7 @@ package aria.daemon.v1;
 
 import "aria/daemon/v1/dictation.proto";
 import "aria/daemon/v1/errors.proto";
+import "google/protobuf/timestamp.proto";
 
 service ChatService {
   rpc ListAssistants(ListAssistantsRequest) returns (ListAssistantsResponse);
@@ -66,6 +67,23 @@ service ChatService {
   // memory, or tools. Progress and the outcome arrive as `ChatEvent`s under
   // the ticket, as for `Ask`, and `Cancel` stops it.
   rpc RunPrompt(RunPromptRequest) returns (AskResponse);
+  // The call notes still to write, the oldest call first, without those whose
+  // last run failed. A note is owed from the end of a call until it is written
+  // or cancelled, also across a restart, and for 7 days at most. The daemon
+  // starts none by itself.
+  rpc ListOwedNotes(ListOwedNotesRequest) returns (ListOwedNotesResponse);
+  // Write a call's note: run what `transcription_after_call` says now on its
+  // transcript, as RunPrompt runs a prompt on a history entry. It sends the
+  // whole transcript to the assistant, so call it only while the person sees
+  // who gets it and can cancel. One being written answers its ticket. A run
+  // that fails can be tried again here. Refused with BUSY until the transcript
+  // is final, SESSION_CHANGED when the session is owed no note,
+  // ASSISTANT_CHANGED when `assistant_id` isn't who would get it, and
+  // INVALID_REQUEST when the settings say none.
+  rpc WriteNote(WriteNoteRequest) returns (WriteNoteResponse);
+  // The person wants no note on that call. Ends one being written. Also
+  // succeeds for a session that is owed none.
+  rpc CancelNote(CancelNoteRequest) returns (CancelNoteResponse);
   // Save a prompt: its file first, then its entry in the prompt list, so a
   // failed write leaves the list as it was. The daemon rereads settings.toml and
   // changes only this entry, so another client's edits to other prompts
@@ -261,6 +279,12 @@ message StartChat {
   // uses its first nonblank line to name the chat. At most 128 KiB of UTF-8.
   // Blank text is INVALID_REQUEST.
   optional string quote = 2;
+  // The history entry `quote` comes from. Without `quote`, it is
+  // INVALID_REQUEST. A chat about a transcript is deleted with it.
+  // Refused with HISTORY_MISSING once the entry is gone, or when words
+  // were deleted from the transcript and neither its text nor a prompt result
+  // has `quote`.
+  optional uint64 quoted_entry_id = 3;
 }
 
 // Start a chat with a typed question. AskRequest.own_voice must be false.
@@ -291,6 +315,13 @@ message ChatKey {
   string name = 2;
 }
 
+enum BuiltInPrompt {
+  // Invalid.
+  BUILT_IN_PROMPT_UNSPECIFIED = 0;
+  // What `note` in `transcription_after_call` runs.
+  BUILT_IN_PROMPT_NOTE = 1;
+}
+
 message RunPromptRequest {
   // Required.
   oneof input {
@@ -308,6 +339,12 @@ message RunPromptRequest {
     // 16 KiB of UTF-8, not blank. A result saved under the entry is named
     // after their first non-blank line.
     string instructions = 7;
+    // A prompt that Aria comes with. A call has one run at a time of its own
+    // note or BUILT_IN_PROMPT_NOTE. While that one runs, asking again answers
+    // its ticket. A note from another prompt is BUSY, as is a transcript that
+    // Aria still changes by itself. When the settings name `note`, it
+    // takes the place of an owed note.
+    BuiltInPrompt built_in = 9;
   }
   // The bundle ID of the app in front when the chord was first pressed. The
   // result is typed only there. Empty when unknown. Needs `output_mode`.
@@ -321,6 +358,42 @@ message RunPromptRequest {
   // as the REPLIED event's text.
   optional OutputMode output_mode = 5;
 }
+
+message ListOwedNotesRequest {}
+
+message ListOwedNotesResponse {
+  repeated OwedNote notes = 1;
+}
+
+message OwedNote {
+  string session_id = 1;
+  // The name of the call, as in SessionFlow. Empty when unknown.
+  string call_name = 2;
+  google.protobuf.Timestamp ended_at = 3;
+  // Set while the note is being written, under this ticket.
+  optional uint64 ticket = 4;
+  // Who is writing it. Set with `ticket`.
+  optional AssistantId assistant_id = 6;
+  // The history entry with the call's transcript.
+  uint64 entry_id = 5;
+}
+
+message WriteNoteRequest {
+  string session_id = 1;
+  // The assistant the person saw named. Unset starts nothing: it answers the
+  // ticket of a note being written, and SESSION_CHANGED once none is.
+  optional AssistantId assistant_id = 2;
+}
+
+message WriteNoteResponse {
+  uint64 ticket = 1;
+}
+
+message CancelNoteRequest {
+  string session_id = 1;
+}
+
+message CancelNoteResponse {}
 
 message SavePromptRequest {
   // The stored prompt to edit. An edit keeps its chord and whether it's on. A

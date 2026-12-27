@@ -15,6 +15,7 @@ use aria_primitives::error_chain;
 use aria_settings::config::ConfigError;
 use aria_settings::rpc::RpcErrorCode;
 use aria_voice::config::CaptureConfig;
+use aria_voice::system_transcription::{Reservation, ReservedAudio};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -50,6 +51,7 @@ pub(in crate::daemon) enum CaptureBackend {
         hold: watch::Receiver<bool>,
         /// `None` for a daemon that serves no phone.
         phone: Option<PhoneInput>,
+        reserved: ReservedAudio,
     },
     WavReplay(WavReplayCapture),
     Hosted(Hosted),
@@ -62,6 +64,15 @@ pub(in crate::daemon) struct PhoneInput {
     /// Also records what a relay pushes in. The gate runs one recording at a
     /// time.
     capture: PushedCapture<LeveledVad<SileroVad>>,
+}
+
+/// Keeps what the recording under `stop` hears out of a session's audio. A
+/// capture drops its stop once it has its last sample.
+fn reserving(stop: StopSignal, reservation: Reservation) -> StopSignal {
+    StopSignal::from_fn(move || {
+        let _held = &reservation;
+        stop.should_stop()
+    })
 }
 
 /// How a phone recording started, or the stop it hands back for the Mac.
@@ -114,6 +125,7 @@ impl PhoneInput {
         mode: RecordingMode,
         inputs: Inputs,
         stop: StopSignal,
+        reserved: &ReservedAudio,
     ) -> Started {
         let attached = self.phones.is_attached();
         if target(preference, inputs, attached, self.available) == Target::Mac {
@@ -154,6 +166,7 @@ impl PhoneInput {
             }
         };
         tracing::info!(stage = "recording", "recording on the phone");
+        let stop = reserving(stop, reserved.reserve_remote());
         let phones = Arc::clone(&self.phones);
         let id = recording.id;
         let capture = self.capture.start(
@@ -340,6 +353,7 @@ impl AudioCapture for CaptureBackend {
                 microphone,
                 preference,
                 phone,
+                reserved,
                 ..
             } => {
                 let inputs = match source {
@@ -347,6 +361,7 @@ impl AudioCapture for CaptureBackend {
                     Source::Pushed(feed) => {
                         let phone = phone.as_ref().ok_or(CaptureError::PushedUnsupported)?;
                         tracing::info!(stage = "recording", "recording pushed audio");
+                        let stop = reserving(stop, reserved.reserve_remote());
                         return phone.capture.start(mode, feed, stop);
                     }
                 };
@@ -356,12 +371,13 @@ impl AudioCapture for CaptureBackend {
                 // input is a no-op.
                 microphone.use_input(input(&preference))?;
                 let stop = match phone {
-                    Some(phone) => match phone.start(&preference, mode, inputs, stop) {
+                    Some(phone) => match phone.start(&preference, mode, inputs, stop, reserved) {
                         Started::Phone(recording) => return recording,
                         Started::Mac(stop) => stop,
                     },
                     None => stop,
                 };
+                let stop = reserving(stop, reserved.reserve());
                 microphone.start(mode, Source::Microphone(inputs), stop)
             }
             Self::WavReplay(capture) => capture.start(mode, source, stop),
@@ -445,6 +461,7 @@ impl PreparedCapture {
 
     pub(in crate::daemon) fn open(
         self,
+        reserved: ReservedAudio,
     ) -> Result<(CaptureBackend, Option<WakeWordMonitor>), CaptureError> {
         let (microphone, wake, preference, hold, phone) = match self {
             Self::Replay(replay) => return Ok((CaptureBackend::WavReplay(replay), None)),
@@ -470,6 +487,7 @@ impl PreparedCapture {
                 preference,
                 hold,
                 phone,
+                reserved,
             },
             monitor,
         ))
@@ -494,6 +512,7 @@ mod tests {
         input: Arc<PhoneInput>,
         phones: Arc<PhoneMicrophone>,
         setting: watch::Sender<Preference>,
+        reserved: ReservedAudio,
     }
 
     impl Phone {
@@ -516,14 +535,22 @@ mod tests {
                 input: Arc::new(input),
                 phones,
                 setting,
+                reserved: ReservedAudio::default(),
             }
         }
 
         async fn start(&self, inputs: Inputs, stop: StopSignal) -> Started {
             let input = Arc::clone(&self.input);
             let preference = self.setting.borrow().clone();
+            let reserved = self.reserved.clone();
             tokio::task::spawn_blocking(move || {
-                input.start(&preference, RecordingMode::UntilStopped, inputs, stop)
+                input.start(
+                    &preference,
+                    RecordingMode::UntilStopped,
+                    inputs,
+                    stop,
+                    &reserved,
+                )
             })
             .await
             .expect("starting doesn't panic")
@@ -554,6 +581,7 @@ mod tests {
         };
         let mut recording = recording.expect("audio arrived");
         tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(phone.reserved.is_held(), "a session leaves these words out");
         stopper.stop();
         let audio = tokio::task::spawn_blocking(move || {
             recording.fill().expect("the recording finishes");
@@ -563,6 +591,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(audio, Duration::from_millis(200));
+        assert!(!phone.reserved.is_held());
         assert!(matches!(
             fake.commands.recv().await,
             Some(PhoneCommand::Stop(_))

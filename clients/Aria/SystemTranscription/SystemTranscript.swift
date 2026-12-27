@@ -40,7 +40,7 @@ struct SystemTranscript: Equatable {
             break
         case .linesRevised:
             revise(from: event.revisedFrom, with: event.revisedLines)
-        case .stopped, .failed, .unspecified, .UNRECOGNIZED:
+        case .flowChanged, .stopped, .failed, .unspecified, .UNRECOGNIZED:
             break
         }
     }

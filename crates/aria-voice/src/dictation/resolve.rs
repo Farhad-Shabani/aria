@@ -18,15 +18,17 @@ impl DictationSettings {
         let application_overrides = application_id
             .as_deref()
             .and_then(|id| settings.application_overrides.get(id));
-        let target = TargetPolicy {
-            overridden_for: application_overrides.and(application_id),
-            excluded: settings.application_overrides.excluded_ids(),
-        };
         // Exclusion of every app, not just this one, travels in `target`.
         let ApplicationOverride {
-            excluded: _,
+            excluded,
             overrides,
+            call_alerts: _,
         } = application_overrides.unwrap_or_default();
+        let is_overridden = excluded || overrides != DictationOverrides::default();
+        let target = TargetPolicy {
+            overridden_for: application_id.filter(|_| is_overridden),
+            excluded: settings.application_overrides.excluded_ids(),
+        };
         // Destructured so a new override field left unused here fails lint.
         let DictationOverrides {
             output_mode: application_output,
@@ -123,6 +125,7 @@ mod tests {
                 ApplicationId::new(SLACK).expect("valid"),
                 ApplicationOverride {
                     excluded: false,
+                    call_alerts: Some(false),
                     overrides,
                 },
             )])
@@ -253,6 +256,7 @@ mod tests {
             ApplicationId::new(SLACK).expect("valid"),
             ApplicationOverride {
                 excluded: true,
+                call_alerts: None,
                 overrides: DictationOverrides::default(),
             },
         )])
@@ -293,6 +297,20 @@ mod tests {
                 .target
                 .overridden_for,
             None
+        );
+
+        let only_quiet_calls = with_slack(
+            OutputMode::Insert,
+            DeliveryMode::Streaming,
+            DictationOverrides::default(),
+        );
+        let request = DictationRequest::new(StopMode::OnSilence);
+        assert_eq!(
+            DictationSettings::resolve(only_quiet_calls, request, front(SLACK))
+                .target
+                .overridden_for,
+            None,
+            "a choice about calls says nothing about dictation"
         );
     }
 

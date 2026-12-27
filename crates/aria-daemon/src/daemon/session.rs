@@ -26,8 +26,11 @@ use aria_voice::dictation::{
 use aria_voice::enrollment::{EnrolledSpeaker, EnrollmentRequest, EnrollmentResult};
 use aria_voice::speaker::SpeakerName;
 use aria_voice::speech::{SpeechOutcome, SpeechRequest};
-use aria_voice::system_transcription::{SpeakerModel, SystemTranscriptionStage};
+use aria_voice::system_transcription::{
+    Answer, SessionStage, SpeakerModel, SystemTranscriptionStage,
+};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tonic_health::pb::health_check_response::ServingStatus;
@@ -453,10 +456,17 @@ impl DaemonSession {
 
 impl DaemonSession {
     /// `output` names the exact transcript file. The daemon resolves
-    /// nothing, so a relative path is made absolute here.
+    /// nothing, so a relative path is made absolute here. `explained` is the
+    /// version of the recording explanation just shown to the person. Without
+    /// it, audio is kept only when a person started the session and saw the
+    /// explanation before. A caller that `follows_calls` puts the session's
+    /// questions to someone.
     pub fn system_transcription_start(
         &self,
         output: Option<PathBuf>,
+        explained: Option<u32>,
+        person_started: bool,
+        follows_calls: bool,
     ) -> Result<SystemTranscriptionStarted, SystemTranscriptionCommandError> {
         let output = output
             .map(|path| {
@@ -465,7 +475,12 @@ impl DaemonSession {
             })
             .transpose()?;
         self.client
-            .system_transcription_start(output.map(|path| path.display().to_string()))
+            .system_transcription_start(
+                output.map(|path| path.display().to_string()),
+                explained,
+                person_started,
+                follows_calls,
+            )
             .map_err(SystemTranscriptionCommandError::Call)
     }
 
@@ -492,6 +507,28 @@ impl DaemonSession {
         self.client.system_transcription_stop()
     }
 
+    pub fn answer_session(
+        &self,
+        session: &str,
+        question: u32,
+        answer: Answer,
+    ) -> Result<(), ClientError> {
+        self.client
+            .answer_session(session.to_owned(), question, answer)
+    }
+
+    /// `None` leaves the microphone as it is. `deletes` also takes back what it
+    /// recorded so far.
+    pub fn set_session_microphone(
+        &self,
+        session: &str,
+        is_wanted: Option<bool>,
+        deletes: bool,
+    ) -> Result<(), ClientError> {
+        self.client
+            .set_session_microphone(session.to_owned(), is_wanted, deletes)
+    }
+
     pub fn system_transcription_status(&self) -> Result<SystemTranscriptionSnapshot, ClientError> {
         self.client.system_transcription_status()
     }
@@ -515,6 +552,7 @@ impl DaemonSession {
             events,
             transcript: status.transcript,
             speaker_model: status.speaker_model,
+            session_id: status.flow.map(|flow| flow.session_id),
             ended: false,
         })
     }
@@ -527,6 +565,9 @@ pub struct SystemTranscriptionFollow {
     pub transcript: PathBuf,
     /// From the status read, since Started may go out before this subscribes.
     pub speaker_model: SpeakerModel,
+    /// Another one's stages can come in between, while it writes its last
+    /// words. `None` from an older daemon without session IDs.
+    session_id: Option<Arc<str>>,
     ended: bool,
 }
 
@@ -539,7 +580,12 @@ impl Iterator for SystemTranscriptionFollow {
         }
         loop {
             match self.events.next()? {
-                Ok(DaemonEvent::SystemTranscription(stage)) => {
+                Ok(DaemonEvent::SystemTranscription(SessionStage { session_id, .. }))
+                    if self
+                        .session_id
+                        .as_ref()
+                        .is_some_and(|own| *own != session_id) => {}
+                Ok(DaemonEvent::SystemTranscription(SessionStage { stage, .. })) => {
                     self.ended = matches!(
                         stage,
                         SystemTranscriptionStage::Stopped { .. }

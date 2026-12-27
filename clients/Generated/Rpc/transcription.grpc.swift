@@ -113,6 +113,149 @@ public enum Aria_Daemon_V1_SystemTranscriptionService: Sendable {
                 type: .serverStreaming
             )
         }
+        /// Namespace for "FinishSession" metadata.
+        public enum FinishSession: Sendable {
+            /// Request type for "FinishSession".
+            public typealias Input = Aria_Daemon_V1_FinishSessionRequest
+            /// Response type for "FinishSession".
+            public typealias Output = Aria_Daemon_V1_FinishSessionResponse
+            /// Descriptor for "FinishSession".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "FinishSession",
+                type: .unary
+            )
+        }
+        /// Namespace for "RestoreSession" metadata.
+        public enum RestoreSession: Sendable {
+            /// Request type for "RestoreSession".
+            public typealias Input = Aria_Daemon_V1_RestoreSessionRequest
+            /// Response type for "RestoreSession".
+            public typealias Output = Aria_Daemon_V1_RestoreSessionResponse
+            /// Descriptor for "RestoreSession".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "RestoreSession",
+                type: .unary
+            )
+        }
+        /// Namespace for "DeleteSession" metadata.
+        public enum DeleteSession: Sendable {
+            /// Request type for "DeleteSession".
+            public typealias Input = Aria_Daemon_V1_DeleteSessionRequest
+            /// Response type for "DeleteSession".
+            public typealias Output = Aria_Daemon_V1_DeleteSessionResponse
+            /// Descriptor for "DeleteSession".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "DeleteSession",
+                type: .unary
+            )
+        }
+        /// Namespace for "GetTranscript" metadata.
+        public enum GetTranscript: Sendable {
+            /// Request type for "GetTranscript".
+            public typealias Input = Aria_Daemon_V1_GetTranscriptRequest
+            /// Response type for "GetTranscript".
+            public typealias Output = Aria_Daemon_V1_GetTranscriptResponse
+            /// Descriptor for "GetTranscript".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "GetTranscript",
+                type: .unary
+            )
+        }
+        /// Namespace for "RenameSpeaker" metadata.
+        public enum RenameSpeaker: Sendable {
+            /// Request type for "RenameSpeaker".
+            public typealias Input = Aria_Daemon_V1_RenameSpeakerRequest
+            /// Response type for "RenameSpeaker".
+            public typealias Output = Aria_Daemon_V1_RenameSpeakerResponse
+            /// Descriptor for "RenameSpeaker".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "RenameSpeaker",
+                type: .unary
+            )
+        }
+        /// Namespace for "RetryFinalPass" metadata.
+        public enum RetryFinalPass: Sendable {
+            /// Request type for "RetryFinalPass".
+            public typealias Input = Aria_Daemon_V1_RetryFinalPassRequest
+            /// Response type for "RetryFinalPass".
+            public typealias Output = Aria_Daemon_V1_RetryFinalPassResponse
+            /// Descriptor for "RetryFinalPass".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "RetryFinalPass",
+                type: .unary
+            )
+        }
+        /// Namespace for "PauseSession" metadata.
+        public enum PauseSession: Sendable {
+            /// Request type for "PauseSession".
+            public typealias Input = Aria_Daemon_V1_PauseSessionRequest
+            /// Response type for "PauseSession".
+            public typealias Output = Aria_Daemon_V1_PauseSessionResponse
+            /// Descriptor for "PauseSession".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "PauseSession",
+                type: .unary
+            )
+        }
+        /// Namespace for "ContinueSession" metadata.
+        public enum ContinueSession: Sendable {
+            /// Request type for "ContinueSession".
+            public typealias Input = Aria_Daemon_V1_ContinueSessionRequest
+            /// Response type for "ContinueSession".
+            public typealias Output = Aria_Daemon_V1_ContinueSessionResponse
+            /// Descriptor for "ContinueSession".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "ContinueSession",
+                type: .unary
+            )
+        }
+        /// Namespace for "AnswerSession" metadata.
+        public enum AnswerSession: Sendable {
+            /// Request type for "AnswerSession".
+            public typealias Input = Aria_Daemon_V1_AnswerSessionRequest
+            /// Response type for "AnswerSession".
+            public typealias Output = Aria_Daemon_V1_AnswerSessionResponse
+            /// Descriptor for "AnswerSession".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "AnswerSession",
+                type: .unary
+            )
+        }
+        /// Namespace for "SetSessionMicrophone" metadata.
+        public enum SetSessionMicrophone: Sendable {
+            /// Request type for "SetSessionMicrophone".
+            public typealias Input = Aria_Daemon_V1_SetSessionMicrophoneRequest
+            /// Response type for "SetSessionMicrophone".
+            public typealias Output = Aria_Daemon_V1_SetSessionMicrophoneResponse
+            /// Descriptor for "SetSessionMicrophone".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "SetSessionMicrophone",
+                type: .unary
+            )
+        }
+        /// Namespace for "TurnOffCallAlerts" metadata.
+        public enum TurnOffCallAlerts: Sendable {
+            /// Request type for "TurnOffCallAlerts".
+            public typealias Input = Aria_Daemon_V1_TurnOffCallAlertsRequest
+            /// Response type for "TurnOffCallAlerts".
+            public typealias Output = Aria_Daemon_V1_TurnOffCallAlertsResponse
+            /// Descriptor for "TurnOffCallAlerts".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.SystemTranscriptionService"),
+                method: "TurnOffCallAlerts",
+                type: .unary
+            )
+        }
         /// Descriptors for all methods in the "aria.daemon.v1.SystemTranscriptionService" service.
         public static let descriptors: [GRPCCore.MethodDescriptor] = [
             Start.descriptor,
@@ -121,7 +264,18 @@ public enum Aria_Daemon_V1_SystemTranscriptionService: Sendable {
             ListUnsaved.descriptor,
             ReadUnsaved.descriptor,
             DiscardUnsaved.descriptor,
-            ExportUnsaved.descriptor
+            ExportUnsaved.descriptor,
+            FinishSession.descriptor,
+            RestoreSession.descriptor,
+            DeleteSession.descriptor,
+            GetTranscript.descriptor,
+            RenameSpeaker.descriptor,
+            RetryFinalPass.descriptor,
+            PauseSession.descriptor,
+            ContinueSession.descriptor,
+            AnswerSession.descriptor,
+            SetSessionMicrophone.descriptor,
+            TurnOffCallAlerts.descriptor
         ]
     }
 }
@@ -260,7 +414,9 @@ extension Aria_Daemon_V1_SystemTranscriptionService {
         /// >
         /// > Delete an unsaved transcript. One already gone counts as deleted.
         /// > Refused with HISTORY_UNAVAILABLE while history can't open, since only
-        /// > history knows the files it names.
+        /// > history knows the files it names. Refused with UNSAVED_TRANSCRIPT_MISSING
+        /// > once the text the caller copied is gone, because the transcript has a
+        /// > newer one. See `copied_sha256`.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_DiscardUnsavedTranscriptRequest` message.
@@ -305,6 +461,271 @@ extension Aria_Daemon_V1_SystemTranscriptionService {
             deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ExportUnsavedTranscriptResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.StreamingClientResponse<Aria_Daemon_V1_ExportUnsavedTranscriptResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "FinishSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Start writing an interrupted session's transcript from its saved audio.
+        /// > Answers once the work begins. ListUnsaved shows FINISHING until it ends.
+        /// > Refused with BUSY while a session records or another one finishes, and
+        /// > UNSAVED_TRANSCRIPT_MISSING once the session is gone.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_FinishSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_FinishSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_FinishSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func finishSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_FinishSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_FinishSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_FinishSessionResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_FinishSessionResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "RestoreSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Put a session's missing transcript back in history, or among the
+        /// > unsaved transcripts when history won't save it.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RestoreSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RestoreSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RestoreSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func restoreSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RestoreSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RestoreSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RestoreSessionResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RestoreSessionResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "DeleteSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Delete a session's audio, transcript, and history entry. One already
+        /// > gone counts as deleted. Refused with BUSY while it records.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_DeleteSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_DeleteSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_DeleteSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func deleteSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_DeleteSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_DeleteSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_DeleteSessionResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_DeleteSessionResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "GetTranscript" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > An ended session's lines and speakers. Fails with
+        /// > UNSAVED_TRANSCRIPT_MISSING when the session has none.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_GetTranscriptRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_GetTranscriptRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_GetTranscriptResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func getTranscript<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_GetTranscriptRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_GetTranscriptRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_GetTranscriptResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_GetTranscriptResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "RenameSpeaker" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Name a speaker, and answer the transcript after it. Refused with
+        /// > INVALID_REQUEST for a speaker that isn't there or a file someone changed
+        /// > outside Aria, and BUSY while other work holds the session.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RenameSpeakerRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RenameSpeakerRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RenameSpeakerResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func renameSpeaker<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RenameSpeakerRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RenameSpeakerRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RenameSpeakerResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RenameSpeakerResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "RetryFinalPass" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Try a failed final pass again. It runs when nothing else needs the
+        /// > machine. Fails with HISTORY_AUDIO_UNAVAILABLE once the audio is gone.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RetryFinalPassRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RetryFinalPassRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RetryFinalPassResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func retryFinalPass<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RetryFinalPassRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RetryFinalPassRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RetryFinalPassResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RetryFinalPassResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "PauseSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Record nothing until ContinueSession. The transcript marks how long the
+        /// > pause lasted. Refused with SESSION_CHANGED once that session isn't the one
+        /// > running, as is ContinueSession.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_PauseSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_PauseSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_PauseSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func pauseSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_PauseSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_PauseSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_PauseSessionResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_PauseSessionResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "ContinueSession" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_ContinueSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_ContinueSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_ContinueSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func continueSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_ContinueSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_ContinueSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ContinueSessionResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ContinueSessionResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "AnswerSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Answer the running session's open question. Refused with SESSION_CHANGED
+        /// > once it closed, and with INVALID_REQUEST for an answer it doesn't take.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_AnswerSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_AnswerSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_AnswerSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func answerSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_AnswerSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_AnswerSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_AnswerSessionResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_AnswerSessionResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "SetSessionMicrophone" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Adds the person's microphone to the running session, or removes it.
+        /// > Refused with UNSUPPORTED when the session can't record it, and with
+        /// > SESSION_CHANGED once that session ended. A request with `delete_recorded`
+        /// > works on an ended session too, unless it adds the microphone.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_SetSessionMicrophoneRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_SetSessionMicrophoneRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_SetSessionMicrophoneResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func setSessionMicrophone<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_SetSessionMicrophoneRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_SetSessionMicrophoneRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_SetSessionMicrophoneResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_SetSessionMicrophoneResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "TurnOffCallAlerts" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Stops alerts for the app behind a CallAlert, also one that is gone by now.
+        /// > Refused with SESSION_CHANGED for an ID this daemon doesn't know.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_TurnOffCallAlertsRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_TurnOffCallAlertsRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_TurnOffCallAlertsResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func turnOffCallAlerts<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_TurnOffCallAlertsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_TurnOffCallAlertsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_TurnOffCallAlertsResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_TurnOffCallAlertsResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
     }
 
@@ -498,7 +919,9 @@ extension Aria_Daemon_V1_SystemTranscriptionService {
         /// >
         /// > Delete an unsaved transcript. One already gone counts as deleted.
         /// > Refused with HISTORY_UNAVAILABLE while history can't open, since only
-        /// > history knows the files it names.
+        /// > history knows the files it names. Refused with UNSAVED_TRANSCRIPT_MISSING
+        /// > once the text the caller copied is gone, because the transcript has a
+        /// > newer one. See `copied_sha256`.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_DiscardUnsavedTranscriptRequest` message.
@@ -558,6 +981,392 @@ extension Aria_Daemon_V1_SystemTranscriptionService {
             try await self.client.serverStreaming(
                 request: request,
                 descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.ExportUnsaved.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "FinishSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Start writing an interrupted session's transcript from its saved audio.
+        /// > Answers once the work begins. ListUnsaved shows FINISHING until it ends.
+        /// > Refused with BUSY while a session records or another one finishes, and
+        /// > UNSAVED_TRANSCRIPT_MISSING once the session is gone.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_FinishSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_FinishSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_FinishSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func finishSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_FinishSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_FinishSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_FinishSessionResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_FinishSessionResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.FinishSession.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "RestoreSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Put a session's missing transcript back in history, or among the
+        /// > unsaved transcripts when history won't save it.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RestoreSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RestoreSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RestoreSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func restoreSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RestoreSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RestoreSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RestoreSessionResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RestoreSessionResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.RestoreSession.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "DeleteSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Delete a session's audio, transcript, and history entry. One already
+        /// > gone counts as deleted. Refused with BUSY while it records.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_DeleteSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_DeleteSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_DeleteSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func deleteSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_DeleteSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_DeleteSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_DeleteSessionResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_DeleteSessionResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.DeleteSession.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "GetTranscript" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > An ended session's lines and speakers. Fails with
+        /// > UNSAVED_TRANSCRIPT_MISSING when the session has none.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_GetTranscriptRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_GetTranscriptRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_GetTranscriptResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func getTranscript<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_GetTranscriptRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_GetTranscriptRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_GetTranscriptResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_GetTranscriptResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.GetTranscript.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "RenameSpeaker" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Name a speaker, and answer the transcript after it. Refused with
+        /// > INVALID_REQUEST for a speaker that isn't there or a file someone changed
+        /// > outside Aria, and BUSY while other work holds the session.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RenameSpeakerRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RenameSpeakerRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RenameSpeakerResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func renameSpeaker<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RenameSpeakerRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RenameSpeakerRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RenameSpeakerResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RenameSpeakerResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.RenameSpeaker.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "RetryFinalPass" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Try a failed final pass again. It runs when nothing else needs the
+        /// > machine. Fails with HISTORY_AUDIO_UNAVAILABLE once the audio is gone.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_RetryFinalPassRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_RetryFinalPassRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_RetryFinalPassResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func retryFinalPass<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_RetryFinalPassRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_RetryFinalPassRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_RetryFinalPassResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RetryFinalPassResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.RetryFinalPass.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "PauseSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Record nothing until ContinueSession. The transcript marks how long the
+        /// > pause lasted. Refused with SESSION_CHANGED once that session isn't the one
+        /// > running, as is ContinueSession.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_PauseSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_PauseSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_PauseSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func pauseSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_PauseSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_PauseSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_PauseSessionResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_PauseSessionResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.PauseSession.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "ContinueSession" method.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_ContinueSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_ContinueSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_ContinueSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func continueSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_ContinueSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_ContinueSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ContinueSessionResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ContinueSessionResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.ContinueSession.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "AnswerSession" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Answer the running session's open question. Refused with SESSION_CHANGED
+        /// > once it closed, and with INVALID_REQUEST for an answer it doesn't take.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_AnswerSessionRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_AnswerSessionRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_AnswerSessionResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func answerSession<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_AnswerSessionRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_AnswerSessionRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_AnswerSessionResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_AnswerSessionResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.AnswerSession.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "SetSessionMicrophone" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Adds the person's microphone to the running session, or removes it.
+        /// > Refused with UNSUPPORTED when the session can't record it, and with
+        /// > SESSION_CHANGED once that session ended. A request with `delete_recorded`
+        /// > works on an ended session too, unless it adds the microphone.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_SetSessionMicrophoneRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_SetSessionMicrophoneRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_SetSessionMicrophoneResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func setSessionMicrophone<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_SetSessionMicrophoneRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_SetSessionMicrophoneRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_SetSessionMicrophoneResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_SetSessionMicrophoneResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.SetSessionMicrophone.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "TurnOffCallAlerts" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Stops alerts for the app behind a CallAlert, also one that is gone by now.
+        /// > Refused with SESSION_CHANGED for an ID this daemon doesn't know.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_TurnOffCallAlertsRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_TurnOffCallAlertsRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_TurnOffCallAlertsResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func turnOffCallAlerts<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_TurnOffCallAlertsRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_TurnOffCallAlertsRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_TurnOffCallAlertsResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_TurnOffCallAlertsResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_SystemTranscriptionService.Method.TurnOffCallAlerts.descriptor,
                 serializer: serializer,
                 deserializer: deserializer,
                 options: options,
@@ -719,7 +1528,9 @@ extension Aria_Daemon_V1_SystemTranscriptionService.ClientProtocol {
     /// >
     /// > Delete an unsaved transcript. One already gone counts as deleted.
     /// > Refused with HISTORY_UNAVAILABLE while history can't open, since only
-    /// > history knows the files it names.
+    /// > history knows the files it names. Refused with UNSAVED_TRANSCRIPT_MISSING
+    /// > once the text the caller copied is gone, because the transcript has a
+    /// > newer one. See `copied_sha256`.
     ///
     /// - Parameters:
     ///   - request: A request containing a single `Aria_Daemon_V1_DiscardUnsavedTranscriptRequest` message.
@@ -771,6 +1582,337 @@ extension Aria_Daemon_V1_SystemTranscriptionService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_ExportUnsavedTranscriptRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_ExportUnsavedTranscriptResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "FinishSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Start writing an interrupted session's transcript from its saved audio.
+    /// > Answers once the work begins. ListUnsaved shows FINISHING until it ends.
+    /// > Refused with BUSY while a session records or another one finishes, and
+    /// > UNSAVED_TRANSCRIPT_MISSING once the session is gone.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_FinishSessionRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func finishSession<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_FinishSessionRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_FinishSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.finishSession(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_FinishSessionRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_FinishSessionResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "RestoreSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Put a session's missing transcript back in history, or among the
+    /// > unsaved transcripts when history won't save it.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_RestoreSessionRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func restoreSession<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_RestoreSessionRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RestoreSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.restoreSession(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RestoreSessionRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_RestoreSessionResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "DeleteSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Delete a session's audio, transcript, and history entry. One already
+    /// > gone counts as deleted. Refused with BUSY while it records.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_DeleteSessionRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func deleteSession<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_DeleteSessionRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_DeleteSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.deleteSession(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_DeleteSessionRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_DeleteSessionResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "GetTranscript" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > An ended session's lines and speakers. Fails with
+    /// > UNSAVED_TRANSCRIPT_MISSING when the session has none.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_GetTranscriptRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func getTranscript<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_GetTranscriptRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_GetTranscriptResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.getTranscript(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_GetTranscriptRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_GetTranscriptResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "RenameSpeaker" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Name a speaker, and answer the transcript after it. Refused with
+    /// > INVALID_REQUEST for a speaker that isn't there or a file someone changed
+    /// > outside Aria, and BUSY while other work holds the session.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_RenameSpeakerRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func renameSpeaker<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_RenameSpeakerRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RenameSpeakerResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.renameSpeaker(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RenameSpeakerRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_RenameSpeakerResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "RetryFinalPass" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Try a failed final pass again. It runs when nothing else needs the
+    /// > machine. Fails with HISTORY_AUDIO_UNAVAILABLE once the audio is gone.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_RetryFinalPassRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func retryFinalPass<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_RetryFinalPassRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RetryFinalPassResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.retryFinalPass(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RetryFinalPassRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_RetryFinalPassResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "PauseSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Record nothing until ContinueSession. The transcript marks how long the
+    /// > pause lasted. Refused with SESSION_CHANGED once that session isn't the one
+    /// > running, as is ContinueSession.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_PauseSessionRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func pauseSession<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_PauseSessionRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_PauseSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.pauseSession(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_PauseSessionRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_PauseSessionResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "ContinueSession" method.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_ContinueSessionRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func continueSession<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_ContinueSessionRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ContinueSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.continueSession(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_ContinueSessionRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_ContinueSessionResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "AnswerSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Answer the running session's open question. Refused with SESSION_CHANGED
+    /// > once it closed, and with INVALID_REQUEST for an answer it doesn't take.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_AnswerSessionRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func answerSession<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_AnswerSessionRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_AnswerSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.answerSession(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_AnswerSessionRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_AnswerSessionResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "SetSessionMicrophone" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Adds the person's microphone to the running session, or removes it.
+    /// > Refused with UNSUPPORTED when the session can't record it, and with
+    /// > SESSION_CHANGED once that session ended. A request with `delete_recorded`
+    /// > works on an ended session too, unless it adds the microphone.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_SetSessionMicrophoneRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func setSessionMicrophone<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_SetSessionMicrophoneRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_SetSessionMicrophoneResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.setSessionMicrophone(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_SetSessionMicrophoneRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_SetSessionMicrophoneResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "TurnOffCallAlerts" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Stops alerts for the app behind a CallAlert, also one that is gone by now.
+    /// > Refused with SESSION_CHANGED for an ID this daemon doesn't know.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_TurnOffCallAlertsRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func turnOffCallAlerts<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_TurnOffCallAlertsRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_TurnOffCallAlertsResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.turnOffCallAlerts(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_TurnOffCallAlertsRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_TurnOffCallAlertsResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -949,7 +2091,9 @@ extension Aria_Daemon_V1_SystemTranscriptionService.ClientProtocol {
     /// >
     /// > Delete an unsaved transcript. One already gone counts as deleted.
     /// > Refused with HISTORY_UNAVAILABLE while history can't open, since only
-    /// > history knows the files it names.
+    /// > history knows the files it names. Refused with UNSAVED_TRANSCRIPT_MISSING
+    /// > once the text the caller copied is gone, because the transcript has a
+    /// > newer one. See `copied_sha256`.
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -1008,6 +2152,381 @@ extension Aria_Daemon_V1_SystemTranscriptionService.ClientProtocol {
             metadata: metadata
         )
         return try await self.exportUnsaved(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "FinishSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Start writing an interrupted session's transcript from its saved audio.
+    /// > Answers once the work begins. ListUnsaved shows FINISHING until it ends.
+    /// > Refused with BUSY while a session records or another one finishes, and
+    /// > UNSAVED_TRANSCRIPT_MISSING once the session is gone.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func finishSession<Result>(
+        _ message: Aria_Daemon_V1_FinishSessionRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_FinishSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_FinishSessionRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.finishSession(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "RestoreSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Put a session's missing transcript back in history, or among the
+    /// > unsaved transcripts when history won't save it.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func restoreSession<Result>(
+        _ message: Aria_Daemon_V1_RestoreSessionRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RestoreSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_RestoreSessionRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.restoreSession(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "DeleteSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Delete a session's audio, transcript, and history entry. One already
+    /// > gone counts as deleted. Refused with BUSY while it records.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func deleteSession<Result>(
+        _ message: Aria_Daemon_V1_DeleteSessionRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_DeleteSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_DeleteSessionRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.deleteSession(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "GetTranscript" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > An ended session's lines and speakers. Fails with
+    /// > UNSAVED_TRANSCRIPT_MISSING when the session has none.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func getTranscript<Result>(
+        _ message: Aria_Daemon_V1_GetTranscriptRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_GetTranscriptResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_GetTranscriptRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.getTranscript(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "RenameSpeaker" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Name a speaker, and answer the transcript after it. Refused with
+    /// > INVALID_REQUEST for a speaker that isn't there or a file someone changed
+    /// > outside Aria, and BUSY while other work holds the session.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func renameSpeaker<Result>(
+        _ message: Aria_Daemon_V1_RenameSpeakerRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RenameSpeakerResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_RenameSpeakerRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.renameSpeaker(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "RetryFinalPass" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Try a failed final pass again. It runs when nothing else needs the
+    /// > machine. Fails with HISTORY_AUDIO_UNAVAILABLE once the audio is gone.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func retryFinalPass<Result>(
+        _ message: Aria_Daemon_V1_RetryFinalPassRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_RetryFinalPassResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_RetryFinalPassRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.retryFinalPass(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "PauseSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Record nothing until ContinueSession. The transcript marks how long the
+    /// > pause lasted. Refused with SESSION_CHANGED once that session isn't the one
+    /// > running, as is ContinueSession.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func pauseSession<Result>(
+        _ message: Aria_Daemon_V1_PauseSessionRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_PauseSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_PauseSessionRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.pauseSession(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "ContinueSession" method.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func continueSession<Result>(
+        _ message: Aria_Daemon_V1_ContinueSessionRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ContinueSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_ContinueSessionRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.continueSession(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "AnswerSession" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Answer the running session's open question. Refused with SESSION_CHANGED
+    /// > once it closed, and with INVALID_REQUEST for an answer it doesn't take.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func answerSession<Result>(
+        _ message: Aria_Daemon_V1_AnswerSessionRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_AnswerSessionResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_AnswerSessionRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.answerSession(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "SetSessionMicrophone" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Adds the person's microphone to the running session, or removes it.
+    /// > Refused with UNSUPPORTED when the session can't record it, and with
+    /// > SESSION_CHANGED once that session ended. A request with `delete_recorded`
+    /// > works on an ended session too, unless it adds the microphone.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func setSessionMicrophone<Result>(
+        _ message: Aria_Daemon_V1_SetSessionMicrophoneRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_SetSessionMicrophoneResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_SetSessionMicrophoneRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.setSessionMicrophone(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "TurnOffCallAlerts" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Stops alerts for the app behind a CallAlert, also one that is gone by now.
+    /// > Refused with SESSION_CHANGED for an ID this daemon doesn't know.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func turnOffCallAlerts<Result>(
+        _ message: Aria_Daemon_V1_TurnOffCallAlertsRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_TurnOffCallAlertsResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_TurnOffCallAlertsRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.turnOffCallAlerts(
             request: request,
             options: options,
             onResponse: handleResponse

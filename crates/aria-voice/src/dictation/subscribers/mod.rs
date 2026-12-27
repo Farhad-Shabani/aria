@@ -93,6 +93,7 @@ fn message(code: RpcErrorCode) -> &'static str {
         | RpcErrorCode::PromptWriteFailed
         | RpcErrorCode::ChatNameTaken
         | RpcErrorCode::PromptChanged
+        | RpcErrorCode::AssistantChanged
         | RpcErrorCode::Unauthenticated
         | RpcErrorCode::PermissionDenied
         | RpcErrorCode::Unsupported
@@ -101,6 +102,7 @@ fn message(code: RpcErrorCode) -> &'static str {
         | RpcErrorCode::SystemTranscriptionPermissionDenied
         | RpcErrorCode::SystemTranscriptionCaptureFailed
         | RpcErrorCode::UnsavedTranscriptMissing
+        | RpcErrorCode::SessionChanged
         | RpcErrorCode::HistoryMissing
         | RpcErrorCode::HistoryAudioUnavailable
         | RpcErrorCode::HistoryUnavailable
@@ -108,6 +110,7 @@ fn message(code: RpcErrorCode) -> &'static str {
         | RpcErrorCode::HistoryEntryEmpty
         | RpcErrorCode::HistoryTranscriptUnreadable
         | RpcErrorCode::HistoryFull
+        | RpcErrorCode::HistoryChanged
         | RpcErrorCode::Unknown(_) => "Something went wrong. See the daemon log.",
     }
 }

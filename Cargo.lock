@@ -562,7 +562,6 @@ dependencies = [
  "aria-tts",
  "cidre",
  "getrandom 0.4.3",
- "rtrb",
  "rusqlite",
  "rustix",
  "serde",

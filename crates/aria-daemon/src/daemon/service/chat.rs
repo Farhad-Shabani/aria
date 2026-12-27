@@ -26,6 +26,7 @@ use aria_settings::{ChatKey, ChatName, PromptId};
 use super::super::chat::{ChatHandle, ChatRuntime};
 use super::super::host::DaemonLifetime;
 use super::super::server::ActivityGuard;
+use super::super::system_transcription::{CallNotes, NoteStart};
 use super::super::tasks::RuntimeTasks;
 use super::invalid_request;
 
@@ -39,6 +40,7 @@ pub(in crate::daemon) struct ChatRpc {
     /// Resolving reads the disk and starts no assistant, so it answers here
     /// rather than queueing behind a running chat.
     runtime: Arc<ChatRuntime>,
+    notes: Arc<CallNotes>,
     lifetime: DaemonLifetime,
     shutdown: CancellationToken,
     jobs: TaskTracker,
@@ -49,12 +51,14 @@ impl ChatRpc {
     pub(in crate::daemon) fn new(
         chat: ChatHandle,
         runtime: Arc<ChatRuntime>,
+        notes: Arc<CallNotes>,
         lifetime: DaemonLifetime,
         tasks: &RuntimeTasks,
     ) -> Self {
         Self {
             chat,
             runtime,
+            notes,
             lifetime,
             shutdown: tasks.cancellation(),
             jobs: tasks.tracker(),
@@ -465,17 +469,80 @@ impl wire::chat_service_server::ChatService for ChatRpc {
         self.require_persistent(METHOD)?;
         let call = PromptCall::try_from(request.into_inner())
             .map_err(|error| invalid_request(METHOD, &error))?;
-        let runtime = Arc::clone(&self.runtime);
-        let job = super::blocking(METHOD, move || runtime.prepare_prompt(call))
+        let begun = super::blocking(METHOD, {
+            let (notes, runtime) = (Arc::clone(&self.notes), Arc::clone(&self.runtime));
+            move || notes.run_prompt(call, &runtime)
+        })
+        .await?
+        .map_err(|error| super::failed(METHOD, error))?;
+        let ticket = match begun {
+            NoteStart::Before(ticket) => ticket,
+            NoteStart::Now(job) => self
+                .chat
+                .run_prompt(*job)
+                .await
+                .map_err(|error| super::failed(METHOD, &error))?,
+        };
+        tracing::info!(method = METHOD, status = "ok", %ticket, "request served");
+        Ok(Response::new(ticket.into()))
+    }
+
+    async fn list_owed_notes(
+        &self,
+        _request: Request<wire::ListOwedNotesRequest>,
+    ) -> Result<Response<wire::ListOwedNotesResponse>, Status> {
+        const METHOD: &str = "ChatService/ListOwedNotes";
+        let notes = Arc::clone(&self.notes);
+        let owed = super::blocking(METHOD, move || notes.owed())
             .await?
-            .map_err(|error| super::failed(METHOD, &error))?;
-        match self.chat.run_prompt(job).await {
-            Ok(ticket) => {
-                tracing::info!(method = METHOD, status = "ok", %ticket, "request served");
-                Ok(Response::new(ticket.into()))
+            .map_err(|failure| super::failed(METHOD, failure))?;
+        super::served(METHOD);
+        Ok(Response::new(owed.into()))
+    }
+
+    async fn write_note(
+        &self,
+        request: Request<wire::WriteNoteRequest>,
+    ) -> Result<Response<wire::WriteNoteResponse>, Status> {
+        const METHOD: &str = "ChatService/WriteNote";
+        self.require_persistent(METHOD)?;
+        let (session, assistant_id): (String, _) = request
+            .into_inner()
+            .try_into()
+            .map_err(|error| super::invalid_request(METHOD, &error))?;
+        let begun = super::blocking(METHOD, {
+            let (notes, runtime) = (Arc::clone(&self.notes), Arc::clone(&self.runtime));
+            move || match assistant_id {
+                Some(assistant_id) => notes.begin(&session, assistant_id, &runtime),
+                None => notes.join(&session).map(NoteStart::Before),
             }
-            Err(error) => Err(super::failed(METHOD, &error)),
-        }
+        })
+        .await?
+        .map_err(|failure| super::failed(METHOD, failure))?;
+        let ticket = match begun {
+            NoteStart::Before(ticket) => ticket,
+            NoteStart::Now(job) => self
+                .chat
+                .run_prompt(*job)
+                .await
+                .map_err(|error| super::failed(METHOD, &error))?,
+        };
+        tracing::info!(method = METHOD, status = "ok", %ticket, "request served");
+        Ok(Response::new(wire::WriteNoteResponse { ticket: ticket.0 }))
+    }
+
+    async fn cancel_note(
+        &self,
+        request: Request<wire::CancelNoteRequest>,
+    ) -> Result<Response<wire::CancelNoteResponse>, Status> {
+        const METHOD: &str = "ChatService/CancelNote";
+        let session = request.into_inner().session_id;
+        let notes = Arc::clone(&self.notes);
+        super::blocking(METHOD, move || notes.cancel(&session))
+            .await?
+            .map_err(|failure| super::failed(METHOD, failure))?;
+        super::served(METHOD);
+        Ok(Response::new(wire::CancelNoteResponse {}))
     }
 
     async fn save_prompt(
@@ -590,17 +657,28 @@ mod tests {
 
     use crate::daemon::chat::{AssistantOverrides, Log, logging_assistants, runtime_with};
     use crate::daemon::session::STARTUP_TIMEOUT;
+    use crate::daemon::system_transcription::ended_call;
     use crate::daemon::tasks::Supervised;
     use crate::daemon::testing::{HostedDaemon, client_runtime, code};
     use crate::ipc::wire::chat_service_server::ChatService;
     use crate::ipc::wire::sign_in_assistant_response::Event;
+
+    fn serving(
+        chat: ChatHandle,
+        runtime: &Arc<ChatRuntime>,
+        lifetime: DaemonLifetime,
+        tasks: &RuntimeTasks,
+    ) -> ChatRpc {
+        let notes = runtime.call_notes();
+        ChatRpc::new(chat, Arc::clone(runtime), notes, lifetime, tasks)
+    }
 
     fn rpc(directory: &Path, lifetime: DaemonLifetime) -> (Arc<ChatRuntime>, ChatRpc) {
         let log = Arc::new(Mutex::new(Log::default()));
         let (runtime, _events) = runtime_with(directory, logging_assistants(&log));
         let runtime = Arc::new(runtime);
         let (handle, _actor) = crate::daemon::chat::channel(Arc::clone(&runtime));
-        let rpc = ChatRpc::new(handle, Arc::clone(&runtime), lifetime, &RuntimeTasks::new());
+        let rpc = serving(handle, &runtime, lifetime, &RuntimeTasks::new());
         (runtime, rpc)
     }
 
@@ -623,7 +701,7 @@ mod tests {
         let tasks = RuntimeTasks::new();
         let shutdown = tasks.cancellation();
         let actor = tokio::spawn(actor.run(shutdown.clone()));
-        let rpc = ChatRpc::new(handle, runtime, lifetime, &tasks);
+        let rpc = serving(handle, &runtime, lifetime, &tasks);
         Harness {
             rpc,
             shutdown,
@@ -844,6 +922,7 @@ mod tests {
             wire::ask_request::Chat::Start(wire::StartChat {
                 workdir: workdir.clone(),
                 quote: None,
+                quoted_entry_id: None,
             })
         };
 
@@ -1004,6 +1083,114 @@ mod tests {
         assert!(prompts.entries().is_empty());
         let refused = remove().await.expect_err("no prompt has that ID now");
         assert_eq!(code(&refused), RpcErrorCode::PromptMissing);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_owed_note_is_listed_written_once_final_and_then_gone() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, _events) = runtime_with(directory.path(), logging_assistants(&log));
+        let harness = harness(runtime, DaemonLifetime::Persistent);
+        let rpc = &harness.rpc;
+        let history = rpc.runtime.history();
+        let (session, entry) = ended_call(directory.path(), history, &rpc.notes);
+        assert!(rpc.notes.owe(&session, entry, Some("Zoom")));
+        let owed = || async {
+            let request = tonic::Request::new(wire::ListOwedNotesRequest {});
+            let listed = rpc.list_owed_notes(request).await.expect("the notes list");
+            listed.into_inner().notes
+        };
+        let write = || async {
+            let request = tonic::Request::new(wire::WriteNoteRequest {
+                session_id: session.clone(),
+                assistant_id: Some(wire::AssistantId::ClaudeCode.into()),
+            });
+            rpc.write_note(request).await
+        };
+        let pending = owed().await;
+        assert_eq!(pending[0].call_name, "Zoom");
+        assert_eq!(pending[0].session_id, session);
+        let early = write().await.expect_err("the transcript isn't final");
+        assert_eq!(code(&early), RpcErrorCode::Busy);
+
+        let folder = rpc.notes.folder().expect("the sessions open");
+        folder.make_final_for_tests(&session).expect("it is final");
+        write().await.expect("the note begins");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while rpc.notes.join(&session).is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the note is written");
+        assert!(owed().await.is_empty());
+
+        assert_eq!(history.results(entry).expect("results list").len(), 1);
+        let gone = write().await.expect_err("nothing is owed now");
+        assert_eq!(code(&gone), RpcErrorCode::SessionChanged);
+        let cancel = wire::CancelNoteRequest {
+            session_id: session.clone(),
+        };
+        rpc.cancel_note(tonic::Request::new(cancel))
+            .await
+            .expect("a note nobody owes can be cancelled");
+        harness.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_note_ends_its_run_and_is_handed_to_nobody() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let (begun, has_begun) = std::sync::mpsc::channel();
+        let log = Arc::new(Mutex::new(Log {
+            waits_for_cancel: true,
+            meanwhile: Some(Box::new(move || begun.send(()).unwrap())),
+            ..Log::default()
+        }));
+        let (runtime, events) = runtime_with(directory.path(), logging_assistants(&log));
+        let harness = harness(runtime, DaemonLifetime::Persistent);
+        let rpc = &harness.rpc;
+        let (session, entry) = ended_call(directory.path(), rpc.runtime.history(), &rpc.notes);
+        assert!(rpc.notes.owe(&session, entry, Some("Zoom")));
+        let folder = rpc.notes.folder().expect("the sessions open");
+        folder.make_final_for_tests(&session).expect("it is final");
+        let write = |assistant_id: Option<wire::AssistantId>| {
+            rpc.write_note(tonic::Request::new(wire::WriteNoteRequest {
+                session_id: session.clone(),
+                assistant_id: assistant_id.map(Into::into),
+            }))
+        };
+        write(Some(wire::AssistantId::ClaudeCode))
+            .await
+            .expect("the note begins");
+        has_begun
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the assistant runs");
+
+        // All that is left of a CancelNote whose client went away.
+        rpc.notes.cancel(&session).expect("it is cancelled");
+        let joined = write(None).await.map(drop).map_err(|status| code(&status));
+        let begun = write(Some(wire::AssistantId::ClaudeCode)).await;
+        let begun = begun.map(drop).map_err(|status| code(&status));
+        let ended =
+            std::iter::from_fn(|| events.recv_timeout(Duration::from_secs(2)).ok()).any(|stage| {
+                matches!(
+                    stage.kind,
+                    aria_assistant::chat::ChatStageKind::Failed {
+                        code: RpcErrorCode::Cancelled,
+                        ..
+                    }
+                )
+            });
+
+        assert_eq!(
+            (joined, begun, ended),
+            (
+                Err(RpcErrorCode::SessionChanged),
+                Err(RpcErrorCode::SessionChanged),
+                true
+            )
+        );
+        harness.stop().await;
     }
 
     #[tokio::test]
@@ -1356,7 +1543,7 @@ mod tests {
         let runtime = Arc::new(runtime);
         let (handle, _actor) = crate::daemon::chat::channel(Arc::clone(&runtime));
         let tasks = RuntimeTasks::new();
-        let rpc = ChatRpc::new(handle, runtime, DaemonLifetime::OnDemand, &tasks);
+        let rpc = serving(handle, &runtime, DaemonLifetime::OnDemand, &tasks);
         (rpc, scripted)
     }
 
@@ -2017,7 +2204,7 @@ mod tests {
         let mut parked = parking(assistants);
         let runtime = Arc::new(runtime);
         let (handle, _actor) = crate::daemon::chat::channel(Arc::clone(&runtime));
-        let rpc = ChatRpc::new(handle, runtime, DaemonLifetime::OnDemand, &tasks);
+        let rpc = serving(handle, &runtime, DaemonLifetime::OnDemand, &tasks);
         let running = rpc
             .sign_in(sign_in_request(
                 wire::AssistantId::Codex,

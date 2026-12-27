@@ -130,6 +130,28 @@ pub enum SaveHistory {
 }
 
 impl TranscriptFolders {
+    pub fn unsaved_files(&self) -> io::Result<Vec<PathBuf>> {
+        let entries = match std::fs::read_dir(&self.unsaved) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        entries
+            .map(|entry| Ok(entry?.path()))
+            .filter(|path| {
+                path.as_ref().map_or(true, |path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| transcript_file::session_start(name).is_some())
+                })
+            })
+            .collect()
+    }
+
+    /// Where the transcript of the session `name` can be.
+    pub fn files_of(&self, name: &str) -> [PathBuf; 2] {
+        [&self.transcripts, &self.unsaved].map(|folder| folder.join(format!("{name}.txt")))
+    }
+
     pub fn at(home: &Path) -> Self {
         Self {
             aria: home.join(ARIA_DIRECTORY),
@@ -180,6 +202,10 @@ impl TranscriptFolders {
     pub fn remove_staging(&self) {
         transcript_file::remove_staging(&self.transcripts);
         transcript_file::remove_staging(&self.unsaved);
+    }
+
+    pub(crate) fn transcripts(&self) -> &Path {
+        &self.transcripts
     }
 
     pub(crate) fn unsaved(&self) -> &Path {

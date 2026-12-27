@@ -133,6 +133,11 @@ impl Gate {
         }
     }
 
+    /// A dictation holds the gate past its recording, until its text is out.
+    pub fn is_held(&self) -> bool {
+        self.hold().is_some()
+    }
+
     /// Admits an enrollment. `None` when something is already recording.
     pub fn admit_enrollment(self: &Arc<Self>) -> Option<Claim> {
         self.try_admit(Holder::Enrollment)

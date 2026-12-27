@@ -102,6 +102,34 @@ pub fn enrolled(config: &SpeakerConfig) -> Vec<Profile> {
     usable_profiles(read_enrolled(&config.profiles_dir))
 }
 
+const AT_MICROPHONE: &str = " (Your Microphone)";
+
+/// The enrolled profiles, with the owner named `You`. Everyone else's name says
+/// where they were heard, since the same voice can come from the Mac too, and a
+/// transcript that was cut short has only its names to tell the two apart.
+pub fn enrolled_at_microphone(config: &SpeakerConfig) -> Vec<Profile> {
+    let you = SpeakerName::new("You").expect("a usable name");
+    enrolled(config)
+        .into_iter()
+        .filter_map(|profile| {
+            let name = match profile.role {
+                Role::Owner => you.clone(),
+                _ => at_microphone(&profile.name)?,
+            };
+            Some(Profile { name, ..profile })
+        })
+        .collect()
+}
+
+/// `None` when there is no room for it. The voice then gets a number.
+pub(crate) fn at_microphone(name: &SpeakerName) -> Option<SpeakerName> {
+    SpeakerName::new(format!("{name}{AT_MICROPHONE}")).ok()
+}
+
+pub(crate) fn is_at_microphone(name: &str) -> bool {
+    name.ends_with(AT_MICROPHONE)
+}
+
 /// Check `unreadable` even on success. Only compatible profiles participate in
 /// speaker matching.
 pub fn read_enrolled(profiles_dir: &std::path::Path) -> Result<StoredProfiles, ProfileError> {

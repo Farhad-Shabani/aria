@@ -9,8 +9,8 @@ use clap::Parser;
 /// can succeed. Aria.app tells it apart from a failure by this code.
 const SETUP_BUSY: u8 = 75;
 
-/// A Mac Audio session runs, and setup's service restart would end it.
-/// Outside the sysexits range, since none of its codes means that.
+/// A transcription runs, and setup's service restart would end it. Outside the
+/// sysexits range, since none of its codes means that.
 const SETUP_TRANSCRIBING: u8 = 79;
 
 fn main() -> ExitCode {

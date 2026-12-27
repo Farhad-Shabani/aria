@@ -10,7 +10,9 @@ use serde::Deserialize;
 use super::{Login, Program, Reply, Tools, provider_failure};
 use crate::chat::{
     AssistantError, AssistantKind, AssistantModel, BrowserOpener, CommandLineApp, SessionSpec,
-    SignInMethod, Step, TerminalSignIn, models, process::run_cli, prompt_run,
+    SignInMethod, Step, TerminalSignIn, models,
+    process::run_cli,
+    prompt_run::{AnswerShape, PromptAnswer},
 };
 
 pub(in crate::chat) static PROGRAM: Program = Program {
@@ -106,11 +108,11 @@ pub(super) fn prompt_command(
     binary: &Path,
     workdir: &Path,
     user_home: &Path,
-    model_id: Option<&str>,
+    (model_id, shape): (Option<&str>, AnswerShape),
     cancel: &CancelToken,
 ) -> Result<Command, AssistantError> {
     let schema = workdir.join("schema.json");
-    std::fs::write(&schema, prompt_run::SCHEMA).map_err(AssistantError::RunDirectory)?;
+    std::fs::write(&schema, shape.schema()).map_err(AssistantError::RunDirectory)?;
     let home = prompt_home(workdir, user_home)?;
     let exec = exec_command(binary, workdir, Some(&home), Tools::Off, cancel)?;
     Ok(prompt_args(exec, workdir, &schema, model_id))
@@ -302,7 +304,10 @@ pub(super) fn parse_chat(stdout: &str, resumed: Option<&str>) -> Result<Reply, A
 
 /// The answer is the last assistant message of a completed turn; earlier ones
 /// may be the assistant narrating what it is about to do.
-pub(super) fn parse_prompt(stdout: &str) -> Result<String, AssistantError> {
+pub(super) fn parse_prompt(
+    stdout: &str,
+    shape: AnswerShape,
+) -> Result<PromptAnswer, AssistantError> {
     let mut last_message = None;
     let mut completed = false;
     for event in events(stdout) {
@@ -327,7 +332,7 @@ pub(super) fn parse_prompt(stdout: &str) -> Result<String, AssistantError> {
         last_message.ok_or_else(|| AssistantError::Malformed("no assistant reply".to_owned()))?;
     let answer = serde_json::from_str(&message)
         .map_err(|_| AssistantError::Malformed("the assistant reply is not JSON".to_owned()))?;
-    prompt_run::answer_text(answer)
+    shape.read(answer)
 }
 
 fn events(stdout: &str) -> impl Iterator<Item = Result<Event, AssistantError>> + '_ {
@@ -383,12 +388,14 @@ mod tests {
     printf 'home=%s\n' "$CODEX_HOME" > '{log}'
     printf 'held=%s\n' "$(ls "$CODEX_HOME" 2>/dev/null | tr '\n' ' ')" >> '{log}'
     printf '%s\n' "$@" >> '{log}'
+    cp "$PWD/schema.json" '{schema}' 2>/dev/null
     cat > /dev/null
     echo '{{"type":"thread.started","thread_id":"t-1"}}'
-    echo '{{"type":"item.completed","item":{{"id":"i0","type":"agent_message","text":"{{\"text\":\"ok\"}}"}}}}'
+    echo '{{"type":"item.completed","item":{{"id":"i0","type":"agent_message","text":"{{\"text\":\"ok\",\"title\":\"Friday release\"}}"}}}}'
     echo '{{"type":"turn.completed","usage":{{}}}}'
     "#,
-                log = log.display()
+                log = log.display(),
+                schema = directory.join("schema.log").display()
             ),
         );
         CliAssistant {
@@ -527,14 +534,19 @@ mod tests {
                 kind: aria_settings::PromptKind::Rewrite,
                 instructions: "Tidy it.",
                 transcript: "hello",
+                shape: AnswerShape::TitledText,
             },
             &CancelToken::never(),
             Duration::from_secs(10),
         );
 
-        assert_eq!(reply.unwrap(), "ok");
+        let answer = reply.unwrap();
+        assert_eq!(answer.text, "ok");
+        assert_eq!(answer.title.as_deref(), Some("Friday release"));
         let log = std::fs::read_to_string(directory.path().join("exec.log")).unwrap();
         assert_eq!(log.lines().nth(1), Some("held=auth.json config.toml "));
+        let schema = std::fs::read_to_string(directory.path().join("schema.log")).unwrap();
+        assert_eq!(schema, AnswerShape::TitledText.schema());
         let (settings, subcommand) = exec_log(directory.path());
         assert!(
             subcommand.starts_with(&["exec".into(), "--ignore-rules".into(), "--ephemeral".into()]),
@@ -754,7 +766,8 @@ mod tests {
             ]
             .join("\n");
 
-        assert_eq!(parse_prompt(&stdout).expect("text"), "Send it by Friday.");
+        let answer = parse_prompt(&stdout, AnswerShape::Text).expect("text");
+        assert_eq!(answer.text, "Send it by Friday.");
     }
 
     #[test]
@@ -772,15 +785,15 @@ mod tests {
         );
 
         assert!(matches!(
-            parse_prompt(&unfinished),
+            parse_prompt(&unfinished, AnswerShape::Text),
             Err(AssistantError::Malformed(_))
         ));
         assert!(matches!(
-            parse_prompt(&failed),
+            parse_prompt(&failed, AnswerShape::Text),
             Err(AssistantError::Failed(reason)) if !reason.contains("secret")
         ));
         assert!(matches!(
-            parse_prompt(&prose),
+            parse_prompt(&prose, AnswerShape::Text),
             Err(AssistantError::Malformed(_))
         ));
     }

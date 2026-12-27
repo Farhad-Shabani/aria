@@ -922,9 +922,9 @@ fn try_it_out(
     Ok(TryOut::Done { heard, spoke })
 }
 
-/// Runs only before setup restarts a daemon that serves, which would end
-/// its Mac Audio session. One that can't answer is let through: refusing
-/// would leave setup, the way to repair it, stuck.
+/// Runs only before setup restarts a daemon that serves, which would end its
+/// transcription. One that can't answer is let through: refusing would leave
+/// setup, the way to repair it, stuck.
 fn check_transcription_idle(socket: &Path) -> Result<(), SetupError> {
     let status = match probe_daemon(socket) {
         Ok(Liveness::Ready(client)) => client
@@ -1085,7 +1085,7 @@ pub enum SetupError {
     #[error("another setup is already running")]
     Busy,
 
-    #[error("Mac Audio is transcribing, and setup would end it; try again when it stops")]
+    #[error("Aria is transcribing, and setup would end it; try again when it stops")]
     Transcribing,
 
     #[error("speech recognition runs on the paired server; run `aria setup --local` first")]

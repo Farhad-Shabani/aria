@@ -112,8 +112,10 @@ fn without_mac_choices(snapshot: &mut wire::SettingsSnapshot) {
         streaming_unavailable: _,
         assistant_name: _,
         transcripts_dir,
+        assistant_in_use,
     } = snapshot;
     transcripts_dir.clear();
+    *assistant_in_use = wire::AssistantId::Unspecified as i32;
     if let Some(wire::Settings {
         output_mode: _,
         delivery_mode: _,
@@ -144,6 +146,10 @@ fn without_mac_choices(snapshot: &mut wire::SettingsSnapshot) {
         prompts,
         application_overrides,
         provider_endpoint,
+        transcription_language,
+        transcription_audio_retention,
+        transcription_call_alerts,
+        transcription_after_call,
     }) = settings
     {
         *assistant_id = None;
@@ -155,6 +161,10 @@ fn without_mac_choices(snapshot: &mut wire::SettingsSnapshot) {
         *prompts = Some(wire::Prompts::default());
         *application_overrides = Some(wire::ApplicationOverrides::default());
         *provider_endpoint = None;
+        transcription_language.clear();
+        *transcription_audio_retention = wire::AudioRetention::Unspecified as i32;
+        *transcription_call_alerts = false;
+        transcription_after_call.clear();
     }
 }
 
@@ -182,6 +192,10 @@ pub(super) fn scoped(patch: wire::SettingsPatch) -> Result<wire::SettingsPatch, 
         vocabulary_dir,
         history_enabled,
         history_keep_audio,
+        transcription_language,
+        transcription_audio_retention,
+        transcription_call_alerts,
+        transcription_after_call,
         assistant_id,
         assistant_models,
         memory_enabled,
@@ -222,6 +236,22 @@ pub(super) fn scoped(patch: wire::SettingsPatch) -> Result<wire::SettingsPatch, 
         (Key::DictationVocabularyDir, vocabulary_dir.is_some()),
         (Key::HistoryEnabled, history_enabled.is_some()),
         (Key::HistoryKeepAudio, history_keep_audio.is_some()),
+        (
+            Key::SystemTranscriptionLanguage,
+            transcription_language.is_some(),
+        ),
+        (
+            Key::SystemTranscriptionAudioRetention,
+            transcription_audio_retention.is_some(),
+        ),
+        (
+            Key::SystemTranscriptionCallAlerts,
+            transcription_call_alerts.is_some(),
+        ),
+        (
+            Key::SystemTranscriptionAfterCall,
+            transcription_after_call.is_some(),
+        ),
         (Key::AssistantId, assistant_id.is_some()),
         (Key::AssistantModels, !assistant_models.is_empty()),
         (Key::MemoryEnabled, memory_enabled.is_some()),
@@ -527,6 +557,7 @@ mod tests {
             revision: 1,
             streaming_unavailable: Vec::new(),
             assistant_name: String::new(),
+            assistant_in_use: wire::AssistantId::ClaudeCode.into(),
             transcripts_dir: "/Users/you/.aria/transcripts".to_owned(),
             settings: Some(wire::Settings {
                 assistant_id: Some(wire::AssistantId::Codex as i32),
@@ -551,6 +582,10 @@ mod tests {
                 microphone: "coreaudio:00-11-22-33-44-55:input".to_owned(),
                 phone_submits: true,
                 provider_endpoint: Some("http://127.0.0.1:11434/v1/chat/completions".to_owned()),
+                transcription_language: "fr".to_owned(),
+                transcription_audio_retention: wire::AudioRetention::WithTranscript as i32,
+                transcription_call_alerts: true,
+                transcription_after_call: "none".to_owned(),
                 ..Default::default()
             }),
         };
@@ -558,6 +593,7 @@ mod tests {
         without_mac_choices(&mut snapshot);
 
         assert_eq!(snapshot.transcripts_dir, "");
+        assert_eq!(snapshot.assistant_in_use(), wire::AssistantId::Unspecified);
         let settings = snapshot.settings.unwrap();
         assert_eq!(settings.assistant_id, None);
         assert!(settings.assistant_models.is_empty());
@@ -570,6 +606,13 @@ mod tests {
             Some(wire::ApplicationOverrides::default())
         );
         assert_eq!(settings.provider_endpoint, None);
+        assert_eq!(settings.transcription_language, "");
+        assert_eq!(
+            settings.transcription_audio_retention,
+            wire::AudioRetention::Unspecified as i32
+        );
+        assert!(!settings.transcription_call_alerts);
+        assert_eq!(settings.transcription_after_call, "");
         assert!(
             settings.phone_submits,
             "the phone shows whether it may press Return"
@@ -637,6 +680,22 @@ mod tests {
             },
             wire::SettingsPatch {
                 provider_endpoint: Some("http://127.0.0.1:8080/v1/chat/completions".to_owned()),
+                ..Default::default()
+            },
+            wire::SettingsPatch {
+                transcription_language: Some("fr".to_owned()),
+                ..Default::default()
+            },
+            wire::SettingsPatch {
+                transcription_audio_retention: Some(wire::AudioRetention::WithTranscript as i32),
+                ..Default::default()
+            },
+            wire::SettingsPatch {
+                transcription_call_alerts: Some(false),
+                ..Default::default()
+            },
+            wire::SettingsPatch {
+                transcription_after_call: Some("none".to_owned()),
                 ..Default::default()
             },
             wire::SettingsPatch {

@@ -1,5 +1,5 @@
 use std::borrow::Borrow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::DeliveryMode;
 use aria_platform::delivery::OutputMode;
@@ -46,16 +46,37 @@ pub struct DictationOverrides {
     pub delivery_mode: Option<DeliveryMode>,
 }
 
-/// What one application changes about Aria while it is in front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ApplicationOverride {
     /// Aria starts no recording and delivers nothing. `overrides` are kept
     /// for when the app is switched back on.
     pub excluded: bool,
+    /// Applies only while the app is in front.
     pub overrides: DictationOverrides,
+    /// Applies whether or not the app is in front. `None` inherits.
+    pub call_alerts: Option<bool>,
 }
 
-/// Overrides keyed by the application that must be in front for them to apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallAlertSettings {
+    pub(crate) by_default: bool,
+    pub(crate) apps: BTreeMap<String, bool>,
+}
+
+impl CallAlertSettings {
+    pub fn includes(&self, application_id: &str) -> bool {
+        self.choice_for(application_id).unwrap_or(self.by_default)
+    }
+
+    pub fn choice_for(&self, application_id: &str) -> Option<bool> {
+        self.apps.get(application_id).copied()
+    }
+
+    pub fn is_off_everywhere(&self) -> bool {
+        !self.by_default && !self.apps.values().any(|&is_on| is_on)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApplicationOverrides(BTreeMap<ApplicationId, ApplicationOverride>);
 
@@ -91,9 +112,11 @@ impl ApplicationOverrides {
         self.0.iter()
     }
 
-    /// Drops choices that change nothing. A value equal to the shared
-    /// setting goes, so the app follows that setting when it changes. A
-    /// delivery choice Copy can't stream stays, for when the output changes.
+    /// Drops choices that change nothing. A value equal to the shared setting
+    /// goes, so the app follows that setting when it changes. A delivery choice
+    /// Copy can't stream stays, for when the output changes. A call alert
+    /// choice always stays, so a no to one app outlasts a while with all alerts
+    /// off.
     pub(crate) fn without_inert(self, output: OutputMode, delivery: DeliveryMode) -> Self {
         let map = self
             .0
@@ -111,6 +134,37 @@ impl ApplicationOverrides {
             })
             .collect();
         Self(map)
+    }
+}
+
+/// A new list of apps from a client, which can be older than call alerts.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ApplicationOverridesPatch {
+    /// Replaces every entry.
+    pub overrides: ApplicationOverrides,
+    /// The apps whose `call_alerts` the client said nothing about. Each keeps
+    /// the choice it has.
+    pub keeps_call_alerts: BTreeSet<ApplicationId>,
+}
+
+impl From<ApplicationOverrides> for ApplicationOverridesPatch {
+    fn from(overrides: ApplicationOverrides) -> Self {
+        Self {
+            overrides,
+            keeps_call_alerts: BTreeSet::new(),
+        }
+    }
+}
+
+impl ApplicationOverridesPatch {
+    pub(crate) fn apply_to(self, current: &ApplicationOverrides) -> ApplicationOverrides {
+        let mut next = self.overrides;
+        for id in &self.keeps_call_alerts {
+            if let Some(entry) = next.0.get_mut(id) {
+                entry.call_alerts = current.0.get(id).and_then(|stored| stored.call_alerts);
+            }
+        }
+        next
     }
 }
 
@@ -137,6 +191,7 @@ mod tests {
     fn copy() -> ApplicationOverride {
         ApplicationOverride {
             excluded: false,
+            call_alerts: None,
             overrides: DictationOverrides {
                 output_mode: Some(OutputMode::Copy),
                 delivery_mode: None,
@@ -199,6 +254,7 @@ mod tests {
             normalized.get("com.app"),
             Some(ApplicationOverride {
                 excluded: true,
+                call_alerts: None,
                 overrides: DictationOverrides::default(),
             })
         );

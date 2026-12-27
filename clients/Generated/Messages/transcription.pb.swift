@@ -27,6 +27,50 @@ fileprivate nonisolated struct _GeneratedWithProtocGenSwiftVersion: SwiftProtobu
   typealias Version = _2
 }
 
+/// Why a session keeps no audio, so a crash loses what wasn't written yet.
+public nonisolated enum Aria_Daemon_V1_TextOnlyReason: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// The start had none of `explained_version`, `shows_recording`, and
+  /// `person_started`, or the person hasn't seen the recording explanation.
+  case notExplained // = 1
+
+  /// Aria's encrypted storage can't open, as while the Keychain is locked.
+  case storageUnavailable // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .notExplained
+    case 2: self = .storageUnavailable
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .notExplained: return 1
+    case .storageUnavailable: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_TextOnlyReason] = [
+    .unspecified,
+    .notExplained,
+    .storageUnavailable,
+  ]
+
+}
+
 /// What keeps a session's transcript once it ends.
 public nonisolated enum Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
@@ -38,7 +82,7 @@ public nonisolated enum Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf.Enum, Swi
   /// Unsaved, because history is off.
   case historyOff // = 2
 
-  /// Unsaved, because Mac Audio history is full.
+  /// Unsaved, because history holds the most transcriptions it can.
   case historyFull // = 3
 
   /// The file the caller named. History never names it.
@@ -82,6 +126,352 @@ public nonisolated enum Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf.Enum, Swi
 
 }
 
+public nonisolated enum Aria_Daemon_V1_SavedSessionState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// Cut short. FinishSession writes its transcript from the saved audio.
+  case interrupted // = 1
+
+  /// FinishSession is at work on it, or Aria is still putting its whole text in
+  /// its file.
+  case finishing // = 2
+
+  /// Its transcript or history entry is gone, and nobody deleted it in Aria.
+  /// RestoreSession puts it back. With an `entry_id`, only the file is gone, and
+  /// the entry keeps its title, results, and chats.
+  case missing // = 3
+
+  /// Its final pass failed, or hasn't run and its audio is due soon. The live
+  /// transcript stands, and RetryFinalPass tries again until `audio_deadline`.
+  case passFailed // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .interrupted
+    case 2: self = .finishing
+    case 3: self = .missing
+    case 4: self = .passFailed
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .interrupted: return 1
+    case .finishing: return 2
+    case .missing: return 3
+    case .passFailed: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_SavedSessionState] = [
+    .unspecified,
+    .interrupted,
+    .finishing,
+    .missing,
+    .passFailed,
+  ]
+
+}
+
+public nonisolated enum Aria_Daemon_V1_SessionMicrophone: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+
+  /// This session can't record it, as one that keeps no audio. The same from a
+  /// daemon that never does.
+  case unspecified // = 0
+  case off // = 1
+  case on // = 2
+
+  /// It should be on and can't be opened. Aria keeps trying, and records the
+  /// other side.
+  case failing // = 3
+
+  /// It is open, and Aria isn't sure of a call yet. What it hears waits in
+  /// memory. Aria keeps it once it hears the call, and drops it if there is
+  /// none.
+  case waiting // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .off
+    case 2: self = .on
+    case 3: self = .failing
+    case 4: self = .waiting
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .off: return 1
+    case .on: return 2
+    case .failing: return 3
+    case .waiting: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_SessionMicrophone] = [
+    .unspecified,
+    .off,
+    .on,
+    .failing,
+    .waiting,
+  ]
+
+}
+
+public nonisolated enum Aria_Daemon_V1_SessionQuestionKind: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// The call may be over. Recording goes on meanwhile.
+  case callOver // = 1
+
+  /// A call began in another app. Nothing is recorded until the answer.
+  case anotherCall // = 2
+
+  /// The Mac slept. Nothing is recorded until the answer.
+  case slept // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .callOver
+    case 2: self = .anotherCall
+    case 3: self = .slept
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .callOver: return 1
+    case .anotherCall: return 2
+    case .slept: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_SessionQuestionKind] = [
+    .unspecified,
+    .callOver,
+    .anotherCall,
+    .slept,
+  ]
+
+}
+
+public nonisolated enum Aria_Daemon_V1_SessionAnswer: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// Go on in this transcript with what the session followed.
+  case `continue` // = 1
+
+  /// End the session, and start another one that follows calls.
+  case startNew // = 2
+  case end // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .continue
+    case 2: self = .startNew
+    case 3: self = .end
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .continue: return 1
+    case .startNew: return 2
+    case .end: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_SessionAnswer] = [
+    .unspecified,
+    .continue,
+    .startNew,
+    .end,
+  ]
+
+}
+
+public nonisolated enum Aria_Daemon_V1_FinalPassState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case done // = 1
+
+  /// It starts once nothing else needs the machine.
+  case waiting // = 2
+  case running // = 3
+  case failed // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .done
+    case 2: self = .waiting
+    case 3: self = .running
+    case 4: self = .failed
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .done: return 1
+    case .waiting: return 2
+    case .running: return 3
+    case .failed: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_FinalPassState] = [
+    .unspecified,
+    .done,
+    .waiting,
+    .running,
+    .failed,
+  ]
+
+}
+
+public nonisolated enum Aria_Daemon_V1_SpeakerNameSource: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// Nobody named it. It has a number.
+  case number // = 1
+  case person // = 2
+  case voiceProfile // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .number
+    case 2: self = .person
+    case 3: self = .voiceProfile
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .number: return 1
+    case .person: return 2
+    case .voiceProfile: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_SpeakerNameSource] = [
+    .unspecified,
+    .number,
+    .person,
+    .voiceProfile,
+  ]
+
+}
+
+public nonisolated enum Aria_Daemon_V1_AudioSaving: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case onTime // = 1
+
+  /// Nothing was written for 5 s or longer. The audio waits in memory.
+  case late // = 2
+
+  /// Some audio is lost, or saving stopped. The transcript goes on.
+  case incomplete // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .onTime
+    case 2: self = .late
+    case 3: self = .incomplete
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .onTime: return 1
+    case .late: return 2
+    case .incomplete: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_AudioSaving] = [
+    .unspecified,
+    .onTime,
+    .late,
+    .incomplete,
+  ]
+
+}
+
 /// Why a system transcription that did not fail ended.
 public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStopReason: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
@@ -92,6 +482,12 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStopReason: SwiftProto
 
   /// The session heard no speech for too long and ended itself.
   case autoStop // = 2
+
+  /// The call it followed ended.
+  case callEnded // = 3
+
+  /// A question held recording, and nobody answered it for too long.
+  case unanswered // = 4
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -103,6 +499,8 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStopReason: SwiftProto
     case 0: self = .unspecified
     case 1: self = .asked
     case 2: self = .autoStop
+    case 3: self = .callEnded
+    case 4: self = .unanswered
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -112,6 +510,8 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStopReason: SwiftProto
     case .unspecified: return 0
     case .asked: return 1
     case .autoStop: return 2
+    case .callEnded: return 3
+    case .unanswered: return 4
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -121,6 +521,8 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStopReason: SwiftProto
     .unspecified,
     .asked,
     .autoStop,
+    .callEnded,
+    .unanswered,
   ]
 
 }
@@ -185,9 +587,13 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
   case started // = 5
 
   /// Waiting text has set. `revised_lines` replace every line a follower holds
-  /// from `revised_from` on, and earlier lines never change. A subscriber that
+  /// from `revised_from` on. Earlier lines change only once the person deletes
+  /// what their microphone recorded. A subscriber that
   /// attaches while a session runs gets one first, holding the newest lines.
   case linesRevised // = 6
+
+  /// `flow` replaces the one before it. One follows STARTED.
+  case flowChanged // = 7
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -203,6 +609,7 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
     case 4: self = .speakerMerged
     case 5: self = .started
     case 6: self = .linesRevised
+    case 7: self = .flowChanged
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -216,6 +623,7 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
     case .speakerMerged: return 4
     case .started: return 5
     case .linesRevised: return 6
+    case .flowChanged: return 7
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -229,6 +637,7 @@ public nonisolated enum Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf.E
     .speakerMerged,
     .started,
     .linesRevised,
+    .flowChanged,
   ]
 
 }
@@ -250,11 +659,55 @@ public nonisolated struct Aria_Daemon_V1_StartSystemTranscriptionRequest: Sendab
   /// Clears the value of `transcriptPath`. Subsequent reads from it will return its default value.
   public mutating func clearTranscriptPath() {self._transcriptPath = nil}
 
+  /// The version of the recording explanation this client showed the person,
+  /// from `explanation_needed`. Absent when it showed none. Any other version is
+  /// refused with INVALID_REQUEST.
+  public var explainedVersion: UInt32 {
+    get {_explainedVersion ?? 0}
+    set {_explainedVersion = newValue}
+  }
+  /// Returns true if `explainedVersion` has been explicitly set.
+  public var hasExplainedVersion: Bool {self._explainedVersion != nil}
+  /// Clears the value of `explainedVersion`. Subsequent reads from it will return its default value.
+  public mutating func clearExplainedVersion() {self._explainedVersion = nil}
+
+  /// This client shows which app the session follows and puts its questions to
+  /// the person. The session then follows the call, records the person's
+  /// microphone while the call lasts, and ends with it. Without this it records
+  /// everything the Mac plays and no microphone, asks nothing, and runs until
+  /// Stop or auto-stop.
+  public var followsCalls: Bool = false
+
+  /// The ID of the CallAlert the person answered. Aria then takes that app to be
+  /// in a call without more proof. Only with `follows_calls`. Refused with
+  /// SESSION_CHANGED once that call is known to be over.
+  public var callAlert: UInt32 {
+    get {_callAlert ?? 0}
+    set {_callAlert = newValue}
+  }
+  /// Returns true if `callAlert` has been explicitly set.
+  public var hasCallAlert: Bool {self._callAlert != nil}
+  /// Clears the value of `callAlert`. Subsequent reads from it will return its default value.
+  public mutating func clearCallAlert() {self._callAlert = nil}
+
+  /// This client shows what the session records for as long as it runs. The
+  /// session then keeps audio without the explanation, which the person still
+  /// counts as not having seen.
+  public var showsRecording: Bool = false
+
+  /// A person started this session and knows that Aria keeps its audio. That
+  /// counts only once they saw the recording explanation. A start without this,
+  /// `explained_version`, and `shows_recording`, as from a script or an older
+  /// client, keeps only the text.
+  public var personStarted: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _transcriptPath: String? = nil
+  fileprivate var _explainedVersion: UInt32? = nil
+  fileprivate var _callAlert: UInt32? = nil
 }
 
 public nonisolated struct Aria_Daemon_V1_StartSystemTranscriptionResponse: Sendable {
@@ -272,6 +725,13 @@ public nonisolated struct Aria_Daemon_V1_StartSystemTranscriptionResponse: Senda
   /// speakers.
   public var speakerModelMissing: Bool = false
 
+  /// Why the session keeps no audio. Unspecified when it keeps audio, or from
+  /// a daemon that never does.
+  public var textOnlyReason: Aria_Daemon_V1_TextOnlyReason = .unspecified
+
+  /// Empty from an older daemon that doesn't assign session IDs.
+  public var sessionID: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -281,6 +741,19 @@ public nonisolated struct Aria_Daemon_V1_ListUnsavedTranscriptsRequest: Sendable
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
+
+  /// This client shows `sessions`. The daemon then leaves the transcript of a
+  /// cut-short session out of `transcripts`, where discarding it would also
+  /// delete the audio that can finish it.
+  public var showsSessions: Bool = false
+
+  /// The sessions whose `audio_deadline` the person has had on screen. The
+  /// daemon deletes an interrupted session's audio only a day after that. More
+  /// than 1,000 are refused with INVALID_REQUEST.
+  public var seenDeadlines: [String] = []
+
+  /// Text to look for in the transcripts, in any case. See `has_query`.
+  public var query: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -294,15 +767,85 @@ public nonisolated struct Aria_Daemon_V1_ListUnsavedTranscriptsResponse: Sendabl
 
   public var transcripts: [Aria_Daemon_V1_UnsavedTranscript] = []
 
-  /// Whether Mac Audio history is full, which is why a session with history
-  /// on runs unsaved. False while history can't open.
+  /// Whether history holds the most transcriptions it can, which is why a
+  /// session with history on runs unsaved. False while history can't open.
   public var historyFull: Bool = false
 
   public var unsavedDir: String = String()
 
+  /// Sessions the person can finish or restore, oldest first.
+  public var sessions: [Aria_Daemon_V1_SavedSession] = []
+
+  /// Aria's storage can't open. `sessions` is then empty, even if there are
+  /// some.
+  public var sessionsUnavailable: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+}
+
+/// A session whose transcript is cut short or gone, and that Aria can bring
+/// back from what it saved.
+public nonisolated struct Aria_Daemon_V1_SavedSession: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var id: String = String()
+
+  public var startedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_startedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_startedAt = newValue}
+  }
+  /// Returns true if `startedAt` has been explicitly set.
+  public var hasStartedAt: Bool {self._startedAt != nil}
+  /// Clears the value of `startedAt`. Subsequent reads from it will return its default value.
+  public mutating func clearStartedAt() {self._startedAt = nil}
+
+  /// How much of it Aria saved.
+  public var duration: SwiftProtobuf.Google_Protobuf_Duration {
+    get {_duration ?? SwiftProtobuf.Google_Protobuf_Duration()}
+    set {_duration = newValue}
+  }
+  /// Returns true if `duration` has been explicitly set.
+  public var hasDuration: Bool {self._duration != nil}
+  /// Clears the value of `duration`. Subsequent reads from it will return its default value.
+  public mutating func clearDuration() {self._duration = nil}
+
+  public var state: Aria_Daemon_V1_SavedSessionState = .unspecified
+
+  /// When its audio is due to be deleted. Absent when it stays.
+  public var audioDeadline: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_audioDeadline ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_audioDeadline = newValue}
+  }
+  /// Returns true if `audioDeadline` has been explicitly set.
+  public var hasAudioDeadline: Bool {self._audioDeadline != nil}
+  /// Clears the value of `audioDeadline`. Subsequent reads from it will return its default value.
+  public mutating func clearAudioDeadline() {self._audioDeadline = nil}
+
+  public var finishFailed: Bool = false
+
+  /// The history entry of its transcript, which ListHistory lists too. Absent
+  /// when it has none.
+  public var entryID: UInt64 {
+    get {_entryID ?? 0}
+    set {_entryID = newValue}
+  }
+  /// Returns true if `entryID` has been explicitly set.
+  public var hasEntryID: Bool {self._entryID != nil}
+  /// Clears the value of `entryID`. Subsequent reads from it will return its default value.
+  public mutating func clearEntryID() {self._entryID = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _startedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _duration: SwiftProtobuf.Google_Protobuf_Duration? = nil
+  fileprivate var _audioDeadline: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _entryID: UInt64? = nil
 }
 
 public nonisolated struct Aria_Daemon_V1_UnsavedTranscript: Sendable {
@@ -333,12 +876,27 @@ public nonisolated struct Aria_Daemon_V1_UnsavedTranscript: Sendable {
   /// Clears the value of `duration`. Subsequent reads from it will return its default value.
   public mutating func clearDuration() {self._duration = nil}
 
+  /// The session GetTranscript reads. Absent when it has no lines.
+  public var sessionID: String {
+    get {_sessionID ?? String()}
+    set {_sessionID = newValue}
+  }
+  /// Returns true if `sessionID` has been explicitly set.
+  public var hasSessionID: Bool {self._sessionID != nil}
+  /// Clears the value of `sessionID`. Subsequent reads from it will return its default value.
+  public mutating func clearSessionID() {self._sessionID = nil}
+
+  /// The transcript has the request's `query`. A new one may take a moment
+  /// to be searchable.
+  public var hasQuery_p: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _startedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
   fileprivate var _duration: SwiftProtobuf.Google_Protobuf_Duration? = nil
+  fileprivate var _sessionID: String? = nil
 }
 
 public nonisolated struct Aria_Daemon_V1_ReadUnsavedTranscriptRequest: Sendable {
@@ -375,9 +933,22 @@ public nonisolated struct Aria_Daemon_V1_DiscardUnsavedTranscriptRequest: Sendab
 
   public var name: String = String()
 
+  /// The SHA-256 of the bytes ExportUnsaved sent, 32 bytes long. The daemon
+  /// then discards only that text. Absent discards whatever text there is.
+  public var copiedSha256: Data {
+    get {_copiedSha256 ?? Data()}
+    set {_copiedSha256 = newValue}
+  }
+  /// Returns true if `copiedSha256` has been explicitly set.
+  public var hasCopiedSha256: Bool {self._copiedSha256 != nil}
+  /// Clears the value of `copiedSha256`. Subsequent reads from it will return its default value.
+  public mutating func clearCopiedSha256() {self._copiedSha256 = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _copiedSha256: Data? = nil
 }
 
 public nonisolated struct Aria_Daemon_V1_DiscardUnsavedTranscriptResponse: Sendable {
@@ -418,6 +989,492 @@ public nonisolated struct Aria_Daemon_V1_ExportUnsavedTranscriptResponse: Sendab
   public init() {}
 }
 
+public nonisolated struct Aria_Daemon_V1_FinishSessionRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_FinishSessionResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RestoreSessionRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RestoreSessionResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_DeleteSessionRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_DeleteSessionResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_PauseSessionRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_PauseSessionResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_ContinueSessionRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_ContinueSessionResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_AnswerSessionRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var questionID: UInt32 = 0
+
+  public var answer: Aria_Daemon_V1_SessionAnswer = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_AnswerSessionResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_SessionFlow: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  /// The app the session follows and records alone. Empty while it records
+  /// everything the Mac plays. Aria can't tell when one call in it gives way
+  /// to the next, whose words would then join this transcript.
+  public var appName: String = String()
+
+  public var paused: Bool = false
+
+  public var question: Aria_Daemon_V1_SessionQuestion {
+    get {_question ?? Aria_Daemon_V1_SessionQuestion()}
+    set {_question = newValue}
+  }
+  /// Returns true if `question` has been explicitly set.
+  public var hasQuestion: Bool {self._question != nil}
+  /// Clears the value of `question`. Subsequent reads from it will return its default value.
+  public mutating func clearQuestion() {self._question = nil}
+
+  /// The session records no more and writes its last words. STOPPED or FAILED
+  /// comes next. Nothing can be paused or answered.
+  public var ended: Bool = false
+
+  /// While the session is paused or a question holds it, what the microphone
+  /// does once the session goes on. It can be set then too.
+  public var microphone: Aria_Daemon_V1_SessionMicrophone = .unspecified
+
+  /// Aria can't read which apps use audio. So it can't tell a call, and leaves
+  /// the microphone off unless the person adds it.
+  public var appsUnreadable: Bool = false
+
+  /// What the Mac plays can't be heard now. Aria keeps trying, and records the
+  /// microphone.
+  public var macAudioFailing: Bool = false
+
+  /// The microphone recorded something that can be deleted, also after it was
+  /// turned off.
+  public var microphoneRecorded: Bool = false
+
+  /// The name of the call the session follows, also while it records other apps
+  /// beside it: the website the call is on, or its app. Absent outside a call.
+  public var callName: String {
+    get {_callName ?? String()}
+    set {_callName = newValue}
+  }
+  /// Returns true if `callName` has been explicitly set.
+  public var hasCallName: Bool {self._callName != nil}
+  /// Clears the value of `callName`. Subsequent reads from it will return its default value.
+  public mutating func clearCallName() {self._callName = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _question: Aria_Daemon_V1_SessionQuestion? = nil
+  fileprivate var _callName: String? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_SetSessionMicrophoneRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  /// Holds for the rest of the session, whatever the call does. Unset leaves the
+  /// microphone as it is, which needs `delete_recorded`.
+  public var on: Bool {
+    get {_on ?? false}
+    set {_on = newValue}
+  }
+  /// Returns true if `on` has been explicitly set.
+  public var hasOn: Bool {self._on != nil}
+  /// Clears the value of `on`. Subsequent reads from it will return its default value.
+  public mutating func clearOn() {self._on = nil}
+
+  /// Deletes what the microphone recorded so far: its audio and its lines. A
+  /// file the caller of Start named keeps the lines it has.
+  public var deleteRecorded: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _on: Bool? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_SetSessionMicrophoneResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_SessionQuestion: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Never used twice in a session.
+  public var id: UInt32 = 0
+
+  public var kind: Aria_Daemon_V1_SessionQuestionKind = .unspecified
+
+  /// The name of the call it is about, as in SessionFlow. Empty for SLEPT
+  /// without a call.
+  public var callName: String = String()
+
+  /// Whether CONTINUE is an answer. Without it, Aria can't record what the
+  /// session followed apart from the new call.
+  public var canContinue: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_GetTranscriptRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_GetTranscriptResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var transcript: Aria_Daemon_V1_Transcript {
+    get {_transcript ?? Aria_Daemon_V1_Transcript()}
+    set {_transcript = newValue}
+  }
+  /// Returns true if `transcript` has been explicitly set.
+  public var hasTranscript: Bool {self._transcript != nil}
+  /// Clears the value of `transcript`. Subsequent reads from it will return its default value.
+  public mutating func clearTranscript() {self._transcript = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _transcript: Aria_Daemon_V1_Transcript? = nil
+}
+
+/// What Aria heard in one session, with the names the person gave.
+public nonisolated struct Aria_Daemon_V1_Transcript: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var startedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_startedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_startedAt = newValue}
+  }
+  /// Returns true if `startedAt` has been explicitly set.
+  public var hasStartedAt: Bool {self._startedAt != nil}
+  /// Clears the value of `startedAt`. Subsequent reads from it will return its default value.
+  public mutating func clearStartedAt() {self._startedAt = nil}
+
+  public var duration: SwiftProtobuf.Google_Protobuf_Duration {
+    get {_duration ?? SwiftProtobuf.Google_Protobuf_Duration()}
+    set {_duration = newValue}
+  }
+  /// Returns true if `duration` has been explicitly set.
+  public var hasDuration: Bool {self._duration != nil}
+  /// Clears the value of `duration`. Subsequent reads from it will return its default value.
+  public mutating func clearDuration() {self._duration = nil}
+
+  /// In the order they were said.
+  public var lines: [Aria_Daemon_V1_SessionLine] = []
+
+  /// Every speaker the lines name.
+  public var speakers: [Aria_Daemon_V1_SessionSpeaker] = []
+
+  /// Someone changed the transcript's file outside Aria, so no speaker can be
+  /// named. Aria would overwrite what they wrote.
+  public var fileChanged: Bool = false
+
+  public var finalPass: Aria_Daemon_V1_FinalPass {
+    get {_finalPass ?? Aria_Daemon_V1_FinalPass()}
+    set {_finalPass = newValue}
+  }
+  /// Returns true if `finalPass` has been explicitly set.
+  public var hasFinalPass: Bool {self._finalPass != nil}
+  /// Clears the value of `finalPass`. Subsequent reads from it will return its default value.
+  public mutating func clearFinalPass() {self._finalPass = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _startedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _duration: SwiftProtobuf.Google_Protobuf_Duration? = nil
+  fileprivate var _finalPass: Aria_Daemon_V1_FinalPass? = nil
+}
+
+/// Aria transcribes a session's whole recording again once it ends. The new
+/// transcript replaces the live one and keeps every name the person gave. Lines
+/// get new IDs, and so do speakers it hears as another voice.
+public nonisolated struct Aria_Daemon_V1_FinalPass: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var state: Aria_Daemon_V1_FinalPassState = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RetryFinalPassRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RetryFinalPassResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_SessionLine: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Never used twice in a session.
+  public var id: UInt32 = 0
+
+  /// Where it starts in the session.
+  public var start: SwiftProtobuf.Google_Protobuf_Duration {
+    get {_start ?? SwiftProtobuf.Google_Protobuf_Duration()}
+    set {_start = newValue}
+  }
+  /// Returns true if `start` has been explicitly set.
+  public var hasStart: Bool {self._start != nil}
+  /// Clears the value of `start`. Subsequent reads from it will return its default value.
+  public mutating func clearStart() {self._start = nil}
+
+  public var text: String = String()
+
+  /// Absent when unknown.
+  public var speakerID: UInt32 {
+    get {_speakerID ?? 0}
+    set {_speakerID = newValue}
+  }
+  /// Returns true if `speakerID` has been explicitly set.
+  public var hasSpeakerID: Bool {self._speakerID != nil}
+  /// Clears the value of `speakerID`. Subsequent reads from it will return its default value.
+  public mutating func clearSpeakerID() {self._speakerID = nil}
+
+  /// It only repeats what the others said, which the microphone heard from the
+  /// loudspeakers. The transcript's file and search leave it out.
+  public var `repeat`: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _start: SwiftProtobuf.Google_Protobuf_Duration? = nil
+  fileprivate var _speakerID: UInt32? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_SessionSpeaker: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Never used twice in a session.
+  public var id: UInt32 = 0
+
+  /// What to show: the person's name for it, or `heard_label`.
+  public var name: String = String()
+
+  /// What Aria called it, such as "Speaker 1" or an enrolled name.
+  public var heardLabel: String = String()
+
+  public var nameSource: Aria_Daemon_V1_SpeakerNameSource = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RenameSpeakerRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var speakerID: UInt32 = 0
+
+  /// One line of at most 64 characters. Empty goes back to `heard_label`, and
+  /// the same words as the label confirm it.
+  public var name: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_RenameSpeakerResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var transcript: Aria_Daemon_V1_Transcript {
+    get {_transcript ?? Aria_Daemon_V1_Transcript()}
+    set {_transcript = newValue}
+  }
+  /// Returns true if `transcript` has been explicitly set.
+  public var hasTranscript: Bool {self._transcript != nil}
+  /// Clears the value of `transcript`. Subsequent reads from it will return its default value.
+  public mutating func clearTranscript() {self._transcript = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _transcript: Aria_Daemon_V1_Transcript? = nil
+}
+
 public nonisolated struct Aria_Daemon_V1_StopSystemTranscriptionRequest: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -455,45 +1512,122 @@ public nonisolated struct Aria_Daemon_V1_GetSystemTranscriptionStatusRequest: Se
   public init() {}
 }
 
-public nonisolated struct Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Sendable {
+public nonisolated struct Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var running: Bool = false
+  public var running: Bool {
+    get {_storage._running}
+    set {_uniqueStorage()._running = newValue}
+  }
 
   /// The running session's file, or the file kept by one that ended on its
   /// own. Empty when there is none.
-  public var transcriptPath: String = String()
+  public var transcriptPath: String {
+    get {_storage._transcriptPath}
+    set {_uniqueStorage()._transcriptPath = newValue}
+  }
 
   /// The running session, or one that ended on its own, started without the
   /// speaker model, so its transcript labels no speakers. False otherwise.
-  public var speakerModelMissing: Bool = false
+  public var speakerModelMissing: Bool {
+    get {_storage._speakerModelMissing}
+    set {_uniqueStorage()._speakerModelMissing = newValue}
+  }
 
   /// How the last session ended, when it ended on its own after Start
   /// returned. Unset while one runs, after Stop, and before any session.
-  public var ending: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse.OneOf_Ending? = nil
+  public var ending: OneOf_Ending? {
+    get {return _storage._ending}
+    set {_uniqueStorage()._ending = newValue}
+  }
 
   /// It failed. A denied recording permission surfaces here.
   public var errorMessage: String {
     get {
-      if case .errorMessage(let v)? = ending {return v}
+      if case .errorMessage(let v)? = _storage._ending {return v}
       return String()
     }
-    set {ending = .errorMessage(newValue)}
+    set {_uniqueStorage()._ending = .errorMessage(newValue)}
   }
 
   public var stopReason: Aria_Daemon_V1_SystemTranscriptionStopReason {
     get {
-      if case .stopReason(let v)? = ending {return v}
+      if case .stopReason(let v)? = _storage._ending {return v}
       return .unspecified
     }
-    set {ending = .stopReason(newValue)}
+    set {_uniqueStorage()._ending = .stopReason(newValue)}
   }
 
   /// Why it failed. Set only with `error_message`, and UNSPECIFIED from a
   /// daemon that does not say.
-  public var errorCode: Aria_Daemon_V1_ErrorCode = .unspecified
+  public var errorCode: Aria_Daemon_V1_ErrorCode {
+    get {_storage._errorCode}
+    set {_uniqueStorage()._errorCode = newValue}
+  }
+
+  /// The version of the recording explanation to show before the first
+  /// session that keeps audio. Absent once the person saw it, or from a
+  /// daemon that keeps no audio.
+  public var explanationNeeded: UInt32 {
+    get {_storage._explanationNeeded ?? 0}
+    set {_uniqueStorage()._explanationNeeded = newValue}
+  }
+  /// Returns true if `explanationNeeded` has been explicitly set.
+  public var hasExplanationNeeded: Bool {_storage._explanationNeeded != nil}
+  /// Clears the value of `explanationNeeded`. Subsequent reads from it will return its default value.
+  public mutating func clearExplanationNeeded() {_uniqueStorage()._explanationNeeded = nil}
+
+  /// How saving the running session's audio goes. Unspecified while none
+  /// runs, or when it keeps no audio.
+  public var audioSaving: Aria_Daemon_V1_AudioSaving {
+    get {_storage._audioSaving}
+    set {_uniqueStorage()._audioSaving = newValue}
+  }
+
+  /// Why the running session keeps no audio. Unspecified while none runs, or
+  /// when it keeps audio.
+  public var textOnlyReason: Aria_Daemon_V1_TextOnlyReason {
+    get {_storage._textOnlyReason}
+    set {_uniqueStorage()._textOnlyReason = newValue}
+  }
+
+  /// A session runs, and less than 1 GB is free on a disk it writes to: the one
+  /// with its transcript, or the one with its saved audio.
+  public var lowDiskSpace: Bool {
+    get {_storage._lowDiskSpace}
+    set {_uniqueStorage()._lowDiskSpace = newValue}
+  }
+
+  /// The language the settings ask for, when the running session's model
+  /// doesn't support it. The session detects the language instead. Empty
+  /// otherwise.
+  public var unsupportedLanguage: String {
+    get {_storage._unsupportedLanguage}
+    set {_uniqueStorage()._unsupportedLanguage = newValue}
+  }
+
+  /// Absent while no session runs.
+  public var flow: Aria_Daemon_V1_SessionFlow {
+    get {_storage._flow ?? Aria_Daemon_V1_SessionFlow()}
+    set {_uniqueStorage()._flow = newValue}
+  }
+  /// Returns true if `flow` has been explicitly set.
+  public var hasFlow: Bool {_storage._flow != nil}
+  /// Clears the value of `flow`. Subsequent reads from it will return its default value.
+  public mutating func clearFlow() {_uniqueStorage()._flow = nil}
+
+  /// Absent while a session records, and while no app is in a call Aria may offer
+  /// to transcribe.
+  public var callAlert: Aria_Daemon_V1_CallAlert {
+    get {_storage._callAlert ?? Aria_Daemon_V1_CallAlert()}
+    set {_uniqueStorage()._callAlert = newValue}
+  }
+  /// Returns true if `callAlert` has been explicitly set.
+  public var hasCallAlert: Bool {_storage._callAlert != nil}
+  /// Clears the value of `callAlert`. Subsequent reads from it will return its default value.
+  public mutating func clearCallAlert() {_uniqueStorage()._callAlert = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -507,93 +1641,268 @@ public nonisolated struct Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: S
   }
 
   public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
-public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: Sendable {
+/// An app plays sound and uses the microphone, as in a call. Aria tells that
+/// without hearing any of it, so it can be wrong. Nothing is recorded.
+public nonisolated struct Aria_Daemon_V1_CallAlert: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var stage: Aria_Daemon_V1_SystemTranscriptionStage = .unspecified
+  /// The same for as long as the call lasts, as far as Aria can tell.
+  public var id: UInt32 = 0
 
-  /// The segment just transcribed; only for SEGMENT_TRANSCRIBED.
-  public var text: String = String()
+  public var appName: String = String()
 
-  /// The speaker the segment is shown under. Empty when unknown. With
-  /// `tentative_speaker`, the speaker tracker's guess, for a follower that
-  /// prints segments as they arrive. A follower that holds lines shows a
-  /// tentative segment with no speaker.
-  public var speakerLabel: String = String()
+  /// The app's bundle ID, for its ApplicationOverride. Empty when it has none
+  /// that can be stored.
+  public var applicationID: String = String()
 
-  /// Meaningful only when stage is SYSTEM_TRANSCRIPTION_STAGE_FAILED.
-  public var errorCode: Aria_Daemon_V1_ErrorCode = .unspecified
+  /// The name to show for the call, as in SessionFlow: the website the call is
+  /// on, or its app. It can change from the app to the website under the same
+  /// `id`. Empty from an older daemon; show `app_name` then. The choice in
+  /// TurnOffCallAlerts is for the app, so name that by `app_name`.
+  public var callName: String = String()
 
-  /// How far into the recording, in whole seconds, so a follower's clock
-  /// matches the transcript file's however late it attached. Only for
-  /// SEGMENT_TRANSCRIBED.
-  public var offset: SwiftProtobuf.Google_Protobuf_Duration {
-    get {_offset ?? SwiftProtobuf.Google_Protobuf_Duration()}
-    set {_offset = newValue}
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Sent whenever GetStatus would answer another `call_alert`.
+public nonisolated struct Aria_Daemon_V1_CallAlertChanged: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var alert: Aria_Daemon_V1_CallAlert {
+    get {_alert ?? Aria_Daemon_V1_CallAlert()}
+    set {_alert = newValue}
   }
-  /// Returns true if `offset` has been explicitly set.
-  public var hasOffset: Bool {self._offset != nil}
-  /// Clears the value of `offset`. Subsequent reads from it will return its default value.
-  public mutating func clearOffset() {self._offset = nil}
-
-  /// For SPEAKER_MERGED: later lines show the voice of `merged_from_label`
-  /// as `speaker_label`. Lines already shown keep the label they have.
-  public var mergedFromLabel: String = String()
-
-  /// For STARTED, the file the session writes. For STOPPED and FAILED, the
-  /// file it kept, or empty when it kept none.
-  public var transcriptPath: String = String()
-
-  /// Only for STARTED: the speaker model isn't installed, so the transcript
-  /// labels no speakers.
-  public var speakerModelMissing: Bool = false
-
-  /// Only for SEGMENT_TRANSCRIBED: how the segment joins the one before it as
-  /// heard, for a follower that prints segments as they arrive. One that holds lines goes by `line` and
-  /// `line_join` instead. Unspecified from a daemon that does not say. A
-  /// follower then splits on a speaker change or a 3 s wait.
-  public var paragraphJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
-
-  /// Only for SEGMENT_TRANSCRIBED: the number of the line the segment is
-  /// shown in now, counted from the session's first line. Absent from a
-  /// daemon that does not number lines.
-  public var line: UInt32 {
-    get {_line ?? 0}
-    set {_line = newValue}
-  }
-  /// Returns true if `line` has been explicitly set.
-  public var hasLine: Bool {self._line != nil}
-  /// Clears the value of `line`. Subsequent reads from it will return its default value.
-  public mutating func clearLine() {self._line = nil}
-
-  /// With `line`: how the segment joins the text before it in that line.
-  public var lineJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
-
-  /// Only for SEGMENT_TRANSCRIBED: the text waits for the voice track to name
-  /// its speaker. A later LINES_REVISED sets it.
-  public var tentativeSpeaker: Bool = false
-
-  /// Only for LINES_REVISED: the first line `revised_lines` replaces. They
-  /// replace every line a follower holds from there on.
-  public var revisedFrom: UInt32 = 0
-
-  /// Only for LINES_REVISED.
-  public var revisedLines: [Aria_Daemon_V1_TranscriptLine] = []
-
-  /// Only for STOPPED. Unspecified from a daemon that does not say, which a
-  /// client reads as ASKED.
-  public var stopReason: Aria_Daemon_V1_SystemTranscriptionStopReason = .unspecified
+  /// Returns true if `alert` has been explicitly set.
+  public var hasAlert: Bool {self._alert != nil}
+  /// Clears the value of `alert`. Subsequent reads from it will return its default value.
+  public mutating func clearAlert() {self._alert = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _offset: SwiftProtobuf.Google_Protobuf_Duration? = nil
-  fileprivate var _line: UInt32? = nil
+  fileprivate var _alert: Aria_Daemon_V1_CallAlert? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_TurnOffCallAlertsRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The CallAlert's ID.
+  public var callAlert: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_TurnOffCallAlertsResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The choice is in the app's ApplicationOverride. False when the settings
+  /// can't hold it, as for an app without a usable ID. The choice then lasts
+  /// until the daemon exits.
+  public var saved: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_SystemTranscriptionEvent: @unchecked Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var stage: Aria_Daemon_V1_SystemTranscriptionStage {
+    get {_storage._stage}
+    set {_uniqueStorage()._stage = newValue}
+  }
+
+  /// The segment just transcribed; only for SEGMENT_TRANSCRIBED.
+  public var text: String {
+    get {_storage._text}
+    set {_uniqueStorage()._text = newValue}
+  }
+
+  /// The speaker the segment is shown under. Empty when unknown. With
+  /// `tentative_speaker`, the speaker tracker's provisional name, for a follower
+  /// that prints segments as they arrive. A follower that holds lines shows a
+  /// tentative segment with no speaker.
+  public var speakerLabel: String {
+    get {_storage._speakerLabel}
+    set {_uniqueStorage()._speakerLabel = newValue}
+  }
+
+  /// Meaningful only when stage is SYSTEM_TRANSCRIPTION_STAGE_FAILED.
+  public var errorCode: Aria_Daemon_V1_ErrorCode {
+    get {_storage._errorCode}
+    set {_uniqueStorage()._errorCode = newValue}
+  }
+
+  /// How far into the recording, in whole seconds, so a follower's clock
+  /// matches the transcript file's however late it attached. Only for
+  /// SEGMENT_TRANSCRIBED.
+  public var offset: SwiftProtobuf.Google_Protobuf_Duration {
+    get {_storage._offset ?? SwiftProtobuf.Google_Protobuf_Duration()}
+    set {_uniqueStorage()._offset = newValue}
+  }
+  /// Returns true if `offset` has been explicitly set.
+  public var hasOffset: Bool {_storage._offset != nil}
+  /// Clears the value of `offset`. Subsequent reads from it will return its default value.
+  public mutating func clearOffset() {_uniqueStorage()._offset = nil}
+
+  /// For SPEAKER_MERGED: later lines show the voice of `merged_from_label`
+  /// as `speaker_label`. Lines already shown keep the label they have.
+  public var mergedFromLabel: String {
+    get {_storage._mergedFromLabel}
+    set {_uniqueStorage()._mergedFromLabel = newValue}
+  }
+
+  /// For STARTED, the file the session writes. For STOPPED and FAILED, the
+  /// file it kept, or empty when it kept none.
+  public var transcriptPath: String {
+    get {_storage._transcriptPath}
+    set {_uniqueStorage()._transcriptPath = newValue}
+  }
+
+  /// Only for STARTED: the speaker model isn't installed, so the transcript
+  /// labels no speakers.
+  public var speakerModelMissing: Bool {
+    get {_storage._speakerModelMissing}
+    set {_uniqueStorage()._speakerModelMissing = newValue}
+  }
+
+  /// Only for SEGMENT_TRANSCRIBED: how the segment joins the one before it as
+  /// heard, for a follower that prints segments as they arrive. One that holds lines goes by `line` and
+  /// `line_join` instead. Unspecified from a daemon that does not say. A
+  /// follower then splits on a speaker change or a 3 s wait.
+  public var paragraphJoin: Aria_Daemon_V1_ParagraphJoin {
+    get {_storage._paragraphJoin}
+    set {_uniqueStorage()._paragraphJoin = newValue}
+  }
+
+  /// Only for SEGMENT_TRANSCRIBED: the number of the line the segment is
+  /// shown in now, counted from the session's first line. Absent from a
+  /// daemon that does not number lines.
+  public var line: UInt32 {
+    get {_storage._line ?? 0}
+    set {_uniqueStorage()._line = newValue}
+  }
+  /// Returns true if `line` has been explicitly set.
+  public var hasLine: Bool {_storage._line != nil}
+  /// Clears the value of `line`. Subsequent reads from it will return its default value.
+  public mutating func clearLine() {_uniqueStorage()._line = nil}
+
+  /// With `line`: how the segment joins the text before it in that line.
+  public var lineJoin: Aria_Daemon_V1_ParagraphJoin {
+    get {_storage._lineJoin}
+    set {_uniqueStorage()._lineJoin = newValue}
+  }
+
+  /// Only for SEGMENT_TRANSCRIBED: the text waits for the voice track to name
+  /// its speaker. A later LINES_REVISED sets it.
+  public var tentativeSpeaker: Bool {
+    get {_storage._tentativeSpeaker}
+    set {_uniqueStorage()._tentativeSpeaker = newValue}
+  }
+
+  /// Only for LINES_REVISED: the first line `revised_lines` replaces. They
+  /// replace every line a follower holds from there on.
+  public var revisedFrom: UInt32 {
+    get {_storage._revisedFrom}
+    set {_uniqueStorage()._revisedFrom = newValue}
+  }
+
+  /// Only for LINES_REVISED.
+  public var revisedLines: [Aria_Daemon_V1_TranscriptLine] {
+    get {_storage._revisedLines}
+    set {_uniqueStorage()._revisedLines = newValue}
+  }
+
+  /// Only for STOPPED. Unspecified from a daemon that does not say, which a
+  /// client reads as ASKED.
+  public var stopReason: Aria_Daemon_V1_SystemTranscriptionStopReason {
+    get {_storage._stopReason}
+    set {_uniqueStorage()._stopReason = newValue}
+  }
+
+  /// Only for FLOW_CHANGED. Its session_id matches this event's.
+  public var flow: Aria_Daemon_V1_SessionFlow {
+    get {_storage._flow ?? Aria_Daemon_V1_SessionFlow()}
+    set {_uniqueStorage()._flow = newValue}
+  }
+  /// Returns true if `flow` has been explicitly set.
+  public var hasFlow: Bool {_storage._flow != nil}
+  /// Clears the value of `flow`. Subsequent reads from it will return its default value.
+  public mutating func clearFlow() {_uniqueStorage()._flow = nil}
+
+  /// Only for STOPPED. The client can request a note with ChatService.WriteNote
+  /// once the transcript is final.
+  public var notePending: Bool {
+    get {_storage._notePending}
+    set {_uniqueStorage()._notePending = newValue}
+  }
+
+  /// Only for STOPPED and FAILED: the history entry with the transcript. Absent
+  /// when history has none.
+  public var entryID: UInt64 {
+    get {_storage._entryID ?? 0}
+    set {_uniqueStorage()._entryID = newValue}
+  }
+  /// Returns true if `entryID` has been explicitly set.
+  public var hasEntryID: Bool {_storage._entryID != nil}
+  /// Clears the value of `entryID`. Subsequent reads from it will return its default value.
+  public mutating func clearEntryID() {_uniqueStorage()._entryID = nil}
+
+  /// Events from two sessions can overlap while one finishes writing.
+  /// Empty from an older daemon that runs only one session at a time.
+  public var sessionID: String {
+    get {_storage._sessionID}
+    set {_uniqueStorage()._sessionID = newValue}
+  }
+
+  /// Only for STOPPED. No words remain, including after deletion. False while
+  /// the final pass could still recover words, or from an older daemon.
+  public var transcriptEmpty: Bool {
+    get {_storage._transcriptEmpty}
+    set {_uniqueStorage()._transcriptEmpty = newValue}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// A session's saved transcript changed or went: its final pass ended, or
+/// someone named a speaker or deleted something. GetTranscript answers what it
+/// is now.
+public nonisolated struct Aria_Daemon_V1_SessionTranscriptChanged: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Empty when it can be any session's, as after clearing history.
+  public var sessionID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 /// One line of a live transcript: one paragraph.
@@ -640,16 +1949,61 @@ public nonisolated struct Aria_Daemon_V1_SystemAudioLevel: Sendable {
   public init() {}
 }
 
+/// How loud the person's microphone is in a session, as SystemAudioLevel.
+public nonisolated struct Aria_Daemon_V1_SessionMicrophoneLevel: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var level: Float = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "aria.daemon.v1"
+
+nonisolated extension Aria_Daemon_V1_TextOnlyReason: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TEXT_ONLY_REASON_UNSPECIFIED\0\u{1}TEXT_ONLY_REASON_NOT_EXPLAINED\0\u{1}TEXT_ONLY_REASON_STORAGE_UNAVAILABLE\0")
+}
 
 nonisolated extension Aria_Daemon_V1_TranscriptSaving: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TRANSCRIPT_SAVING_UNSPECIFIED\0\u{1}TRANSCRIPT_SAVING_HISTORY\0\u{1}TRANSCRIPT_SAVING_HISTORY_OFF\0\u{1}TRANSCRIPT_SAVING_HISTORY_FULL\0\u{1}TRANSCRIPT_SAVING_OUTPUT\0")
 }
 
+nonisolated extension Aria_Daemon_V1_SavedSessionState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SAVED_SESSION_STATE_UNSPECIFIED\0\u{1}SAVED_SESSION_STATE_INTERRUPTED\0\u{1}SAVED_SESSION_STATE_FINISHING\0\u{1}SAVED_SESSION_STATE_MISSING\0\u{1}SAVED_SESSION_STATE_PASS_FAILED\0")
+}
+
+nonisolated extension Aria_Daemon_V1_SessionMicrophone: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SESSION_MICROPHONE_UNSPECIFIED\0\u{1}SESSION_MICROPHONE_OFF\0\u{1}SESSION_MICROPHONE_ON\0\u{1}SESSION_MICROPHONE_FAILING\0\u{1}SESSION_MICROPHONE_WAITING\0")
+}
+
+nonisolated extension Aria_Daemon_V1_SessionQuestionKind: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SESSION_QUESTION_KIND_UNSPECIFIED\0\u{1}SESSION_QUESTION_KIND_CALL_OVER\0\u{1}SESSION_QUESTION_KIND_ANOTHER_CALL\0\u{1}SESSION_QUESTION_KIND_SLEPT\0")
+}
+
+nonisolated extension Aria_Daemon_V1_SessionAnswer: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SESSION_ANSWER_UNSPECIFIED\0\u{1}SESSION_ANSWER_CONTINUE\0\u{1}SESSION_ANSWER_START_NEW\0\u{1}SESSION_ANSWER_END\0")
+}
+
+nonisolated extension Aria_Daemon_V1_FinalPassState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0FINAL_PASS_STATE_UNSPECIFIED\0\u{1}FINAL_PASS_STATE_DONE\0\u{1}FINAL_PASS_STATE_WAITING\0\u{1}FINAL_PASS_STATE_RUNNING\0\u{1}FINAL_PASS_STATE_FAILED\0")
+}
+
+nonisolated extension Aria_Daemon_V1_SpeakerNameSource: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SPEAKER_NAME_SOURCE_UNSPECIFIED\0\u{1}SPEAKER_NAME_SOURCE_NUMBER\0\u{1}SPEAKER_NAME_SOURCE_PERSON\0\u{1}SPEAKER_NAME_SOURCE_VOICE_PROFILE\0")
+}
+
+nonisolated extension Aria_Daemon_V1_AudioSaving: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0AUDIO_SAVING_UNSPECIFIED\0\u{1}AUDIO_SAVING_ON_TIME\0\u{1}AUDIO_SAVING_LATE\0\u{1}AUDIO_SAVING_INCOMPLETE\0")
+}
+
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionStopReason: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SYSTEM_TRANSCRIPTION_STOP_REASON_UNSPECIFIED\0\u{1}SYSTEM_TRANSCRIPTION_STOP_REASON_ASKED\0\u{1}SYSTEM_TRANSCRIPTION_STOP_REASON_AUTO_STOP\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SYSTEM_TRANSCRIPTION_STOP_REASON_UNSPECIFIED\0\u{1}SYSTEM_TRANSCRIPTION_STOP_REASON_ASKED\0\u{1}SYSTEM_TRANSCRIPTION_STOP_REASON_AUTO_STOP\0\u{1}SYSTEM_TRANSCRIPTION_STOP_REASON_CALL_ENDED\0\u{1}SYSTEM_TRANSCRIPTION_STOP_REASON_UNANSWERED\0")
 }
 
 nonisolated extension Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf._ProtoNameProviding {
@@ -657,12 +2011,12 @@ nonisolated extension Aria_Daemon_V1_ParagraphJoin: SwiftProtobuf._ProtoNameProv
 }
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionStage: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SYSTEM_TRANSCRIPTION_STAGE_UNSPECIFIED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_SEGMENT_TRANSCRIBED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_STOPPED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_FAILED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_SPEAKER_MERGED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_STARTED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_LINES_REVISED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SYSTEM_TRANSCRIPTION_STAGE_UNSPECIFIED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_SEGMENT_TRANSCRIBED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_STOPPED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_FAILED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_SPEAKER_MERGED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_STARTED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_LINES_REVISED\0\u{1}SYSTEM_TRANSCRIPTION_STAGE_FLOW_CHANGED\0")
 }
 
 nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StartSystemTranscriptionRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}transcript_path\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}transcript_path\0\u{3}explained_version\0\u{3}follows_calls\0\u{3}call_alert\0\u{3}shows_recording\0\u{3}person_started\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -671,6 +2025,11 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionRequest: SwiftProto
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self._transcriptPath) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self._explainedVersion) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.followsCalls) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self._callAlert) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.showsRecording) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.personStarted) }()
       default: break
       }
     }
@@ -684,11 +2043,31 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionRequest: SwiftProto
     try { if let v = self._transcriptPath {
       try visitor.visitSingularStringField(value: v, fieldNumber: 1)
     } }()
+    try { if let v = self._explainedVersion {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 2)
+    } }()
+    if self.followsCalls != false {
+      try visitor.visitSingularBoolField(value: self.followsCalls, fieldNumber: 3)
+    }
+    try { if let v = self._callAlert {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 4)
+    } }()
+    if self.showsRecording != false {
+      try visitor.visitSingularBoolField(value: self.showsRecording, fieldNumber: 5)
+    }
+    if self.personStarted != false {
+      try visitor.visitSingularBoolField(value: self.personStarted, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Daemon_V1_StartSystemTranscriptionRequest, rhs: Aria_Daemon_V1_StartSystemTranscriptionRequest) -> Bool {
     if lhs._transcriptPath != rhs._transcriptPath {return false}
+    if lhs._explainedVersion != rhs._explainedVersion {return false}
+    if lhs.followsCalls != rhs.followsCalls {return false}
+    if lhs._callAlert != rhs._callAlert {return false}
+    if lhs.showsRecording != rhs.showsRecording {return false}
+    if lhs.personStarted != rhs.personStarted {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -696,7 +2075,7 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionRequest: SwiftProto
 
 nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StartSystemTranscriptionResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}already_running\0\u{3}transcript_path\0\u{1}saving\0\u{3}speaker_model_missing\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}already_running\0\u{3}transcript_path\0\u{1}saving\0\u{3}speaker_model_missing\0\u{3}text_only_reason\0\u{3}session_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -708,6 +2087,8 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionResponse: SwiftProt
       case 2: try { try decoder.decodeSingularStringField(value: &self.transcriptPath) }()
       case 3: try { try decoder.decodeSingularEnumField(value: &self.saving) }()
       case 4: try { try decoder.decodeSingularBoolField(value: &self.speakerModelMissing) }()
+      case 5: try { try decoder.decodeSingularEnumField(value: &self.textOnlyReason) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
       default: break
       }
     }
@@ -726,6 +2107,12 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionResponse: SwiftProt
     if self.speakerModelMissing != false {
       try visitor.visitSingularBoolField(value: self.speakerModelMissing, fieldNumber: 4)
     }
+    if self.textOnlyReason != .unspecified {
+      try visitor.visitSingularEnumField(value: self.textOnlyReason, fieldNumber: 5)
+    }
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -734,6 +2121,8 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionResponse: SwiftProt
     if lhs.transcriptPath != rhs.transcriptPath {return false}
     if lhs.saving != rhs.saving {return false}
     if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
+    if lhs.textOnlyReason != rhs.textOnlyReason {return false}
+    if lhs.sessionID != rhs.sessionID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -741,18 +2130,39 @@ nonisolated extension Aria_Daemon_V1_StartSystemTranscriptionResponse: SwiftProt
 
 nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListUnsavedTranscriptsRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}shows_sessions\0\u{3}seen_deadlines\0\u{1}query\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    // Load everything into unknown fields
-    while try decoder.nextFieldNumber() != nil {}
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.showsSessions) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.seenDeadlines) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.query) }()
+      default: break
+      }
+    }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.showsSessions != false {
+      try visitor.visitSingularBoolField(value: self.showsSessions, fieldNumber: 1)
+    }
+    if !self.seenDeadlines.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.seenDeadlines, fieldNumber: 2)
+    }
+    if !self.query.isEmpty {
+      try visitor.visitSingularStringField(value: self.query, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Daemon_V1_ListUnsavedTranscriptsRequest, rhs: Aria_Daemon_V1_ListUnsavedTranscriptsRequest) -> Bool {
+    if lhs.showsSessions != rhs.showsSessions {return false}
+    if lhs.seenDeadlines != rhs.seenDeadlines {return false}
+    if lhs.query != rhs.query {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -760,7 +2170,7 @@ nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsRequest: SwiftProtobu
 
 nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListUnsavedTranscriptsResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}transcripts\0\u{3}history_full\0\u{3}unsaved_dir\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}transcripts\0\u{3}history_full\0\u{3}unsaved_dir\0\u{1}sessions\0\u{3}sessions_unavailable\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -771,6 +2181,8 @@ nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsResponse: SwiftProtob
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.transcripts) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.historyFull) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.unsavedDir) }()
+      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.sessions) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.sessionsUnavailable) }()
       default: break
       }
     }
@@ -786,6 +2198,12 @@ nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsResponse: SwiftProtob
     if !self.unsavedDir.isEmpty {
       try visitor.visitSingularStringField(value: self.unsavedDir, fieldNumber: 3)
     }
+    if !self.sessions.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.sessions, fieldNumber: 4)
+    }
+    if self.sessionsUnavailable != false {
+      try visitor.visitSingularBoolField(value: self.sessionsUnavailable, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -793,6 +2211,72 @@ nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsResponse: SwiftProtob
     if lhs.transcripts != rhs.transcripts {return false}
     if lhs.historyFull != rhs.historyFull {return false}
     if lhs.unsavedDir != rhs.unsavedDir {return false}
+    if lhs.sessions != rhs.sessions {return false}
+    if lhs.sessionsUnavailable != rhs.sessionsUnavailable {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SavedSession: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SavedSession"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{3}started_at\0\u{1}duration\0\u{1}state\0\u{3}audio_deadline\0\u{3}finish_failed\0\u{3}entry_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._startedAt) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._duration) }()
+      case 4: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 5: try { try decoder.decodeSingularMessageField(value: &self._audioDeadline) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.finishFailed) }()
+      case 7: try { try decoder.decodeSingularUInt64Field(value: &self._entryID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    try { if let v = self._startedAt {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._duration {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 4)
+    }
+    try { if let v = self._audioDeadline {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    } }()
+    if self.finishFailed != false {
+      try visitor.visitSingularBoolField(value: self.finishFailed, fieldNumber: 6)
+    }
+    try { if let v = self._entryID {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 7)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SavedSession, rhs: Aria_Daemon_V1_SavedSession) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs._startedAt != rhs._startedAt {return false}
+    if lhs._duration != rhs._duration {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs._audioDeadline != rhs._audioDeadline {return false}
+    if lhs.finishFailed != rhs.finishFailed {return false}
+    if lhs._entryID != rhs._entryID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -800,7 +2284,7 @@ nonisolated extension Aria_Daemon_V1_ListUnsavedTranscriptsResponse: SwiftProtob
 
 nonisolated extension Aria_Daemon_V1_UnsavedTranscript: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UnsavedTranscript"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}started_at\0\u{1}duration\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}started_at\0\u{1}duration\0\u{3}session_id\0\u{3}has_query\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -811,6 +2295,8 @@ nonisolated extension Aria_Daemon_V1_UnsavedTranscript: SwiftProtobuf.Message, S
       case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
       case 2: try { try decoder.decodeSingularMessageField(value: &self._startedAt) }()
       case 3: try { try decoder.decodeSingularMessageField(value: &self._duration) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._sessionID) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.hasQuery_p) }()
       default: break
       }
     }
@@ -830,6 +2316,12 @@ nonisolated extension Aria_Daemon_V1_UnsavedTranscript: SwiftProtobuf.Message, S
     try { if let v = self._duration {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
     } }()
+    try { if let v = self._sessionID {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
+    if self.hasQuery_p != false {
+      try visitor.visitSingularBoolField(value: self.hasQuery_p, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -837,6 +2329,8 @@ nonisolated extension Aria_Daemon_V1_UnsavedTranscript: SwiftProtobuf.Message, S
     if lhs.name != rhs.name {return false}
     if lhs._startedAt != rhs._startedAt {return false}
     if lhs._duration != rhs._duration {return false}
+    if lhs._sessionID != rhs._sessionID {return false}
+    if lhs.hasQuery_p != rhs.hasQuery_p {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -909,7 +2403,7 @@ nonisolated extension Aria_Daemon_V1_ReadUnsavedTranscriptResponse: SwiftProtobu
 
 nonisolated extension Aria_Daemon_V1_DiscardUnsavedTranscriptRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DiscardUnsavedTranscriptRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}copied_sha256\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -918,20 +2412,29 @@ nonisolated extension Aria_Daemon_V1_DiscardUnsavedTranscriptRequest: SwiftProto
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularBytesField(value: &self._copiedSha256) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.name.isEmpty {
       try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
     }
+    try { if let v = self._copiedSha256 {
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 2)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Daemon_V1_DiscardUnsavedTranscriptRequest, rhs: Aria_Daemon_V1_DiscardUnsavedTranscriptRequest) -> Bool {
     if lhs.name != rhs.name {return false}
+    if lhs._copiedSha256 != rhs._copiedSha256 {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1021,6 +2524,877 @@ nonisolated extension Aria_Daemon_V1_ExportUnsavedTranscriptResponse: SwiftProto
   }
 }
 
+nonisolated extension Aria_Daemon_V1_FinishSessionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FinishSessionRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_FinishSessionRequest, rhs: Aria_Daemon_V1_FinishSessionRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_FinishSessionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FinishSessionResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_FinishSessionResponse, rhs: Aria_Daemon_V1_FinishSessionResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RestoreSessionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RestoreSessionRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RestoreSessionRequest, rhs: Aria_Daemon_V1_RestoreSessionRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RestoreSessionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RestoreSessionResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RestoreSessionResponse, rhs: Aria_Daemon_V1_RestoreSessionResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_DeleteSessionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeleteSessionRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_DeleteSessionRequest, rhs: Aria_Daemon_V1_DeleteSessionRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_DeleteSessionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeleteSessionResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_DeleteSessionResponse, rhs: Aria_Daemon_V1_DeleteSessionResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_PauseSessionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PauseSessionRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_PauseSessionRequest, rhs: Aria_Daemon_V1_PauseSessionRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_PauseSessionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PauseSessionResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_PauseSessionResponse, rhs: Aria_Daemon_V1_PauseSessionResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ContinueSessionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ContinueSessionRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ContinueSessionRequest, rhs: Aria_Daemon_V1_ContinueSessionRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ContinueSessionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ContinueSessionResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ContinueSessionResponse, rhs: Aria_Daemon_V1_ContinueSessionResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_AnswerSessionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AnswerSessionRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{3}question_id\0\u{1}answer\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.questionID) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.answer) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    if self.questionID != 0 {
+      try visitor.visitSingularUInt32Field(value: self.questionID, fieldNumber: 2)
+    }
+    if self.answer != .unspecified {
+      try visitor.visitSingularEnumField(value: self.answer, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_AnswerSessionRequest, rhs: Aria_Daemon_V1_AnswerSessionRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.questionID != rhs.questionID {return false}
+    if lhs.answer != rhs.answer {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_AnswerSessionResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AnswerSessionResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_AnswerSessionResponse, rhs: Aria_Daemon_V1_AnswerSessionResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SessionFlow: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SessionFlow"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{3}app_name\0\u{1}paused\0\u{1}question\0\u{1}ended\0\u{1}microphone\0\u{3}apps_unreadable\0\u{3}mac_audio_failing\0\u{3}microphone_recorded\0\u{4}\u{2}call_name\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.appName) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.paused) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._question) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.ended) }()
+      case 6: try { try decoder.decodeSingularEnumField(value: &self.microphone) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.appsUnreadable) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.macAudioFailing) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.microphoneRecorded) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self._callName) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    if !self.appName.isEmpty {
+      try visitor.visitSingularStringField(value: self.appName, fieldNumber: 2)
+    }
+    if self.paused != false {
+      try visitor.visitSingularBoolField(value: self.paused, fieldNumber: 3)
+    }
+    try { if let v = self._question {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    if self.ended != false {
+      try visitor.visitSingularBoolField(value: self.ended, fieldNumber: 5)
+    }
+    if self.microphone != .unspecified {
+      try visitor.visitSingularEnumField(value: self.microphone, fieldNumber: 6)
+    }
+    if self.appsUnreadable != false {
+      try visitor.visitSingularBoolField(value: self.appsUnreadable, fieldNumber: 7)
+    }
+    if self.macAudioFailing != false {
+      try visitor.visitSingularBoolField(value: self.macAudioFailing, fieldNumber: 8)
+    }
+    if self.microphoneRecorded != false {
+      try visitor.visitSingularBoolField(value: self.microphoneRecorded, fieldNumber: 9)
+    }
+    try { if let v = self._callName {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 11)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SessionFlow, rhs: Aria_Daemon_V1_SessionFlow) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.appName != rhs.appName {return false}
+    if lhs.paused != rhs.paused {return false}
+    if lhs._question != rhs._question {return false}
+    if lhs.ended != rhs.ended {return false}
+    if lhs.microphone != rhs.microphone {return false}
+    if lhs.appsUnreadable != rhs.appsUnreadable {return false}
+    if lhs.macAudioFailing != rhs.macAudioFailing {return false}
+    if lhs.microphoneRecorded != rhs.microphoneRecorded {return false}
+    if lhs._callName != rhs._callName {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SetSessionMicrophoneRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SetSessionMicrophoneRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{1}on\0\u{3}delete_recorded\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self._on) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.deleteRecorded) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try { if let v = self._on {
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 2)
+    } }()
+    if self.deleteRecorded != false {
+      try visitor.visitSingularBoolField(value: self.deleteRecorded, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SetSessionMicrophoneRequest, rhs: Aria_Daemon_V1_SetSessionMicrophoneRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs._on != rhs._on {return false}
+    if lhs.deleteRecorded != rhs.deleteRecorded {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SetSessionMicrophoneResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SetSessionMicrophoneResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SetSessionMicrophoneResponse, rhs: Aria_Daemon_V1_SetSessionMicrophoneResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SessionQuestion: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SessionQuestion"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}kind\0\u{3}call_name\0\u{3}can_continue\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.callName) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.canContinue) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.id != 0 {
+      try visitor.visitSingularUInt32Field(value: self.id, fieldNumber: 1)
+    }
+    if self.kind != .unspecified {
+      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 2)
+    }
+    if !self.callName.isEmpty {
+      try visitor.visitSingularStringField(value: self.callName, fieldNumber: 3)
+    }
+    if self.canContinue != false {
+      try visitor.visitSingularBoolField(value: self.canContinue, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SessionQuestion, rhs: Aria_Daemon_V1_SessionQuestion) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.kind != rhs.kind {return false}
+    if lhs.callName != rhs.callName {return false}
+    if lhs.canContinue != rhs.canContinue {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_GetTranscriptRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".GetTranscriptRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_GetTranscriptRequest, rhs: Aria_Daemon_V1_GetTranscriptRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_GetTranscriptResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".GetTranscriptResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}transcript\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._transcript) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._transcript {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_GetTranscriptResponse, rhs: Aria_Daemon_V1_GetTranscriptResponse) -> Bool {
+    if lhs._transcript != rhs._transcript {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_Transcript: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".Transcript"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{3}started_at\0\u{1}duration\0\u{1}lines\0\u{1}speakers\0\u{4}\u{3}file_changed\0\u{3}final_pass\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._startedAt) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._duration) }()
+      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.lines) }()
+      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.speakers) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.fileChanged) }()
+      case 9: try { try decoder.decodeSingularMessageField(value: &self._finalPass) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try { if let v = self._startedAt {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._duration {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    if !self.lines.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.lines, fieldNumber: 4)
+    }
+    if !self.speakers.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.speakers, fieldNumber: 5)
+    }
+    if self.fileChanged != false {
+      try visitor.visitSingularBoolField(value: self.fileChanged, fieldNumber: 8)
+    }
+    try { if let v = self._finalPass {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 9)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_Transcript, rhs: Aria_Daemon_V1_Transcript) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs._startedAt != rhs._startedAt {return false}
+    if lhs._duration != rhs._duration {return false}
+    if lhs.lines != rhs.lines {return false}
+    if lhs.speakers != rhs.speakers {return false}
+    if lhs.fileChanged != rhs.fileChanged {return false}
+    if lhs._finalPass != rhs._finalPass {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_FinalPass: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FinalPass"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}state\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_FinalPass, rhs: Aria_Daemon_V1_FinalPass) -> Bool {
+    if lhs.state != rhs.state {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RetryFinalPassRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RetryFinalPassRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RetryFinalPassRequest, rhs: Aria_Daemon_V1_RetryFinalPassRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RetryFinalPassResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RetryFinalPassResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RetryFinalPassResponse, rhs: Aria_Daemon_V1_RetryFinalPassResponse) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SessionLine: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SessionLine"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}start\0\u{2}\u{2}text\0\u{3}speaker_id\0\u{2}\u{6}repeat\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._start) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self._speakerID) }()
+      case 11: try { try decoder.decodeSingularBoolField(value: &self.`repeat`) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.id != 0 {
+      try visitor.visitSingularUInt32Field(value: self.id, fieldNumber: 1)
+    }
+    try { if let v = self._start {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    if !self.text.isEmpty {
+      try visitor.visitSingularStringField(value: self.text, fieldNumber: 4)
+    }
+    try { if let v = self._speakerID {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 5)
+    } }()
+    if self.`repeat` != false {
+      try visitor.visitSingularBoolField(value: self.`repeat`, fieldNumber: 11)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SessionLine, rhs: Aria_Daemon_V1_SessionLine) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs._start != rhs._start {return false}
+    if lhs.text != rhs.text {return false}
+    if lhs._speakerID != rhs._speakerID {return false}
+    if lhs.`repeat` != rhs.`repeat` {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SessionSpeaker: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SessionSpeaker"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{3}heard_label\0\u{3}name_source\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.heardLabel) }()
+      case 4: try { try decoder.decodeSingularEnumField(value: &self.nameSource) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.id != 0 {
+      try visitor.visitSingularUInt32Field(value: self.id, fieldNumber: 1)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
+    }
+    if !self.heardLabel.isEmpty {
+      try visitor.visitSingularStringField(value: self.heardLabel, fieldNumber: 3)
+    }
+    if self.nameSource != .unspecified {
+      try visitor.visitSingularEnumField(value: self.nameSource, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SessionSpeaker, rhs: Aria_Daemon_V1_SessionSpeaker) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.heardLabel != rhs.heardLabel {return false}
+    if lhs.nameSource != rhs.nameSource {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RenameSpeakerRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RenameSpeakerRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{3}speaker_id\0\u{1}name\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.speakerID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    if self.speakerID != 0 {
+      try visitor.visitSingularUInt32Field(value: self.speakerID, fieldNumber: 2)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RenameSpeakerRequest, rhs: Aria_Daemon_V1_RenameSpeakerRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.speakerID != rhs.speakerID {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_RenameSpeakerResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RenameSpeakerResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}transcript\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._transcript) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._transcript {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_RenameSpeakerResponse, rhs: Aria_Daemon_V1_RenameSpeakerResponse) -> Bool {
+    if lhs._transcript != rhs._transcript {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension Aria_Daemon_V1_StopSystemTranscriptionRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StopSystemTranscriptionRequest"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
@@ -1096,7 +3470,172 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusRequest: SwiftP
 
 nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetSystemTranscriptionStatusResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}transcript_path\0\u{3}error_message\0\u{3}speaker_model_missing\0\u{3}stop_reason\0\u{3}error_code\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}running\0\u{3}transcript_path\0\u{3}error_message\0\u{3}speaker_model_missing\0\u{3}stop_reason\0\u{3}error_code\0\u{3}explanation_needed\0\u{3}audio_saving\0\u{3}text_only_reason\0\u{3}low_disk_space\0\u{3}unsupported_language\0\u{1}flow\0\u{4}\u{2}call_alert\0")
+
+  fileprivate class _StorageClass {
+    var _running: Bool = false
+    var _transcriptPath: String = String()
+    var _speakerModelMissing: Bool = false
+    var _ending: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse.OneOf_Ending?
+    var _errorCode: Aria_Daemon_V1_ErrorCode = .unspecified
+    var _explanationNeeded: UInt32? = nil
+    var _audioSaving: Aria_Daemon_V1_AudioSaving = .unspecified
+    var _textOnlyReason: Aria_Daemon_V1_TextOnlyReason = .unspecified
+    var _lowDiskSpace: Bool = false
+    var _unsupportedLanguage: String = String()
+    var _flow: Aria_Daemon_V1_SessionFlow? = nil
+    var _callAlert: Aria_Daemon_V1_CallAlert? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _running = source._running
+      _transcriptPath = source._transcriptPath
+      _speakerModelMissing = source._speakerModelMissing
+      _ending = source._ending
+      _errorCode = source._errorCode
+      _explanationNeeded = source._explanationNeeded
+      _audioSaving = source._audioSaving
+      _textOnlyReason = source._textOnlyReason
+      _lowDiskSpace = source._lowDiskSpace
+      _unsupportedLanguage = source._unsupportedLanguage
+      _flow = source._flow
+      _callAlert = source._callAlert
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularBoolField(value: &_storage._running) }()
+        case 2: try { try decoder.decodeSingularStringField(value: &_storage._transcriptPath) }()
+        case 3: try {
+          var v: String?
+          try decoder.decodeSingularStringField(value: &v)
+          if let v = v {
+            if _storage._ending != nil {try decoder.handleConflictingOneOf()}
+            _storage._ending = .errorMessage(v)
+          }
+        }()
+        case 4: try { try decoder.decodeSingularBoolField(value: &_storage._speakerModelMissing) }()
+        case 5: try {
+          var v: Aria_Daemon_V1_SystemTranscriptionStopReason?
+          try decoder.decodeSingularEnumField(value: &v)
+          if let v = v {
+            if _storage._ending != nil {try decoder.handleConflictingOneOf()}
+            _storage._ending = .stopReason(v)
+          }
+        }()
+        case 6: try { try decoder.decodeSingularEnumField(value: &_storage._errorCode) }()
+        case 7: try { try decoder.decodeSingularUInt32Field(value: &_storage._explanationNeeded) }()
+        case 8: try { try decoder.decodeSingularEnumField(value: &_storage._audioSaving) }()
+        case 9: try { try decoder.decodeSingularEnumField(value: &_storage._textOnlyReason) }()
+        case 10: try { try decoder.decodeSingularBoolField(value: &_storage._lowDiskSpace) }()
+        case 11: try { try decoder.decodeSingularStringField(value: &_storage._unsupportedLanguage) }()
+        case 12: try { try decoder.decodeSingularMessageField(value: &_storage._flow) }()
+        case 14: try { try decoder.decodeSingularMessageField(value: &_storage._callAlert) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if _storage._running != false {
+        try visitor.visitSingularBoolField(value: _storage._running, fieldNumber: 1)
+      }
+      if !_storage._transcriptPath.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._transcriptPath, fieldNumber: 2)
+      }
+      try { if case .errorMessage(let v)? = _storage._ending {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+      } }()
+      if _storage._speakerModelMissing != false {
+        try visitor.visitSingularBoolField(value: _storage._speakerModelMissing, fieldNumber: 4)
+      }
+      try { if case .stopReason(let v)? = _storage._ending {
+        try visitor.visitSingularEnumField(value: v, fieldNumber: 5)
+      } }()
+      if _storage._errorCode != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._errorCode, fieldNumber: 6)
+      }
+      try { if let v = _storage._explanationNeeded {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 7)
+      } }()
+      if _storage._audioSaving != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._audioSaving, fieldNumber: 8)
+      }
+      if _storage._textOnlyReason != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._textOnlyReason, fieldNumber: 9)
+      }
+      if _storage._lowDiskSpace != false {
+        try visitor.visitSingularBoolField(value: _storage._lowDiskSpace, fieldNumber: 10)
+      }
+      if !_storage._unsupportedLanguage.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._unsupportedLanguage, fieldNumber: 11)
+      }
+      try { if let v = _storage._flow {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+      } }()
+      try { if let v = _storage._callAlert {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 14)
+      } }()
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse, rhs: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._running != rhs_storage._running {return false}
+        if _storage._transcriptPath != rhs_storage._transcriptPath {return false}
+        if _storage._speakerModelMissing != rhs_storage._speakerModelMissing {return false}
+        if _storage._ending != rhs_storage._ending {return false}
+        if _storage._errorCode != rhs_storage._errorCode {return false}
+        if _storage._explanationNeeded != rhs_storage._explanationNeeded {return false}
+        if _storage._audioSaving != rhs_storage._audioSaving {return false}
+        if _storage._textOnlyReason != rhs_storage._textOnlyReason {return false}
+        if _storage._lowDiskSpace != rhs_storage._lowDiskSpace {return false}
+        if _storage._unsupportedLanguage != rhs_storage._unsupportedLanguage {return false}
+        if _storage._flow != rhs_storage._flow {return false}
+        if _storage._callAlert != rhs_storage._callAlert {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_CallAlert: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CallAlert"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{3}app_name\0\u{3}application_id\0\u{3}call_name\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1104,26 +3643,52 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 1: try { try decoder.decodeSingularBoolField(value: &self.running) }()
-      case 2: try { try decoder.decodeSingularStringField(value: &self.transcriptPath) }()
-      case 3: try {
-        var v: String?
-        try decoder.decodeSingularStringField(value: &v)
-        if let v = v {
-          if self.ending != nil {try decoder.handleConflictingOneOf()}
-          self.ending = .errorMessage(v)
-        }
-      }()
-      case 4: try { try decoder.decodeSingularBoolField(value: &self.speakerModelMissing) }()
-      case 5: try {
-        var v: Aria_Daemon_V1_SystemTranscriptionStopReason?
-        try decoder.decodeSingularEnumField(value: &v)
-        if let v = v {
-          if self.ending != nil {try decoder.handleConflictingOneOf()}
-          self.ending = .stopReason(v)
-        }
-      }()
-      case 6: try { try decoder.decodeSingularEnumField(value: &self.errorCode) }()
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.appName) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.applicationID) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.callName) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.id != 0 {
+      try visitor.visitSingularUInt32Field(value: self.id, fieldNumber: 1)
+    }
+    if !self.appName.isEmpty {
+      try visitor.visitSingularStringField(value: self.appName, fieldNumber: 2)
+    }
+    if !self.applicationID.isEmpty {
+      try visitor.visitSingularStringField(value: self.applicationID, fieldNumber: 3)
+    }
+    if !self.callName.isEmpty {
+      try visitor.visitSingularStringField(value: self.callName, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_CallAlert, rhs: Aria_Daemon_V1_CallAlert) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.appName != rhs.appName {return false}
+    if lhs.applicationID != rhs.applicationID {return false}
+    if lhs.callName != rhs.callName {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_CallAlertChanged: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CallAlertChanged"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}alert\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._alert) }()
       default: break
       }
     }
@@ -1134,33 +3699,74 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
     // allocates stack space for every if/case branch local when no optimizations
     // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
     // https://github.com/apple/swift-protobuf/issues/1182
-    if self.running != false {
-      try visitor.visitSingularBoolField(value: self.running, fieldNumber: 1)
-    }
-    if !self.transcriptPath.isEmpty {
-      try visitor.visitSingularStringField(value: self.transcriptPath, fieldNumber: 2)
-    }
-    try { if case .errorMessage(let v)? = self.ending {
-      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    try { if let v = self._alert {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
     } }()
-    if self.speakerModelMissing != false {
-      try visitor.visitSingularBoolField(value: self.speakerModelMissing, fieldNumber: 4)
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_CallAlertChanged, rhs: Aria_Daemon_V1_CallAlertChanged) -> Bool {
+    if lhs._alert != rhs._alert {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_TurnOffCallAlertsRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TurnOffCallAlertsRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}call_alert\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.callAlert) }()
+      default: break
+      }
     }
-    try { if case .stopReason(let v)? = self.ending {
-      try visitor.visitSingularEnumField(value: v, fieldNumber: 5)
-    } }()
-    if self.errorCode != .unspecified {
-      try visitor.visitSingularEnumField(value: self.errorCode, fieldNumber: 6)
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.callAlert != 0 {
+      try visitor.visitSingularUInt32Field(value: self.callAlert, fieldNumber: 1)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse, rhs: Aria_Daemon_V1_GetSystemTranscriptionStatusResponse) -> Bool {
-    if lhs.running != rhs.running {return false}
-    if lhs.transcriptPath != rhs.transcriptPath {return false}
-    if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
-    if lhs.ending != rhs.ending {return false}
-    if lhs.errorCode != rhs.errorCode {return false}
+  public static func ==(lhs: Aria_Daemon_V1_TurnOffCallAlertsRequest, rhs: Aria_Daemon_V1_TurnOffCallAlertsRequest) -> Bool {
+    if lhs.callAlert != rhs.callAlert {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_TurnOffCallAlertsResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".TurnOffCallAlertsResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}saved\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.saved) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.saved != false {
+      try visitor.visitSingularBoolField(value: self.saved, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_TurnOffCallAlertsResponse, rhs: Aria_Daemon_V1_TurnOffCallAlertsResponse) -> Bool {
+    if lhs.saved != rhs.saved {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1168,7 +3774,210 @@ nonisolated extension Aria_Daemon_V1_GetSystemTranscriptionStatusResponse: Swift
 
 nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SystemTranscriptionEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0\u{3}paragraph_join\0\u{1}line\0\u{3}tentative_speaker\0\u{3}revised_from\0\u{3}revised_lines\0\u{3}line_join\0\u{3}stop_reason\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}stage\0\u{1}text\0\u{3}speaker_label\0\u{3}error_code\0\u{1}offset\0\u{3}merged_from_label\0\u{3}transcript_path\0\u{3}speaker_model_missing\0\u{3}paragraph_join\0\u{1}line\0\u{3}tentative_speaker\0\u{3}revised_from\0\u{3}revised_lines\0\u{3}line_join\0\u{3}stop_reason\0\u{1}flow\0\u{3}note_pending\0\u{3}entry_id\0\u{3}session_id\0\u{3}transcript_empty\0")
+
+  fileprivate class _StorageClass {
+    var _stage: Aria_Daemon_V1_SystemTranscriptionStage = .unspecified
+    var _text: String = String()
+    var _speakerLabel: String = String()
+    var _errorCode: Aria_Daemon_V1_ErrorCode = .unspecified
+    var _offset: SwiftProtobuf.Google_Protobuf_Duration? = nil
+    var _mergedFromLabel: String = String()
+    var _transcriptPath: String = String()
+    var _speakerModelMissing: Bool = false
+    var _paragraphJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
+    var _line: UInt32? = nil
+    var _lineJoin: Aria_Daemon_V1_ParagraphJoin = .unspecified
+    var _tentativeSpeaker: Bool = false
+    var _revisedFrom: UInt32 = 0
+    var _revisedLines: [Aria_Daemon_V1_TranscriptLine] = []
+    var _stopReason: Aria_Daemon_V1_SystemTranscriptionStopReason = .unspecified
+    var _flow: Aria_Daemon_V1_SessionFlow? = nil
+    var _notePending: Bool = false
+    var _entryID: UInt64? = nil
+    var _sessionID: String = String()
+    var _transcriptEmpty: Bool = false
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _stage = source._stage
+      _text = source._text
+      _speakerLabel = source._speakerLabel
+      _errorCode = source._errorCode
+      _offset = source._offset
+      _mergedFromLabel = source._mergedFromLabel
+      _transcriptPath = source._transcriptPath
+      _speakerModelMissing = source._speakerModelMissing
+      _paragraphJoin = source._paragraphJoin
+      _line = source._line
+      _lineJoin = source._lineJoin
+      _tentativeSpeaker = source._tentativeSpeaker
+      _revisedFrom = source._revisedFrom
+      _revisedLines = source._revisedLines
+      _stopReason = source._stopReason
+      _flow = source._flow
+      _notePending = source._notePending
+      _entryID = source._entryID
+      _sessionID = source._sessionID
+      _transcriptEmpty = source._transcriptEmpty
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularEnumField(value: &_storage._stage) }()
+        case 2: try { try decoder.decodeSingularStringField(value: &_storage._text) }()
+        case 3: try { try decoder.decodeSingularStringField(value: &_storage._speakerLabel) }()
+        case 4: try { try decoder.decodeSingularEnumField(value: &_storage._errorCode) }()
+        case 5: try { try decoder.decodeSingularMessageField(value: &_storage._offset) }()
+        case 6: try { try decoder.decodeSingularStringField(value: &_storage._mergedFromLabel) }()
+        case 7: try { try decoder.decodeSingularStringField(value: &_storage._transcriptPath) }()
+        case 8: try { try decoder.decodeSingularBoolField(value: &_storage._speakerModelMissing) }()
+        case 9: try { try decoder.decodeSingularEnumField(value: &_storage._paragraphJoin) }()
+        case 10: try { try decoder.decodeSingularUInt32Field(value: &_storage._line) }()
+        case 11: try { try decoder.decodeSingularBoolField(value: &_storage._tentativeSpeaker) }()
+        case 12: try { try decoder.decodeSingularUInt32Field(value: &_storage._revisedFrom) }()
+        case 13: try { try decoder.decodeRepeatedMessageField(value: &_storage._revisedLines) }()
+        case 14: try { try decoder.decodeSingularEnumField(value: &_storage._lineJoin) }()
+        case 15: try { try decoder.decodeSingularEnumField(value: &_storage._stopReason) }()
+        case 16: try { try decoder.decodeSingularMessageField(value: &_storage._flow) }()
+        case 17: try { try decoder.decodeSingularBoolField(value: &_storage._notePending) }()
+        case 18: try { try decoder.decodeSingularUInt64Field(value: &_storage._entryID) }()
+        case 19: try { try decoder.decodeSingularStringField(value: &_storage._sessionID) }()
+        case 20: try { try decoder.decodeSingularBoolField(value: &_storage._transcriptEmpty) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if _storage._stage != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._stage, fieldNumber: 1)
+      }
+      if !_storage._text.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._text, fieldNumber: 2)
+      }
+      if !_storage._speakerLabel.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._speakerLabel, fieldNumber: 3)
+      }
+      if _storage._errorCode != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._errorCode, fieldNumber: 4)
+      }
+      try { if let v = _storage._offset {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+      } }()
+      if !_storage._mergedFromLabel.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._mergedFromLabel, fieldNumber: 6)
+      }
+      if !_storage._transcriptPath.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._transcriptPath, fieldNumber: 7)
+      }
+      if _storage._speakerModelMissing != false {
+        try visitor.visitSingularBoolField(value: _storage._speakerModelMissing, fieldNumber: 8)
+      }
+      if _storage._paragraphJoin != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._paragraphJoin, fieldNumber: 9)
+      }
+      try { if let v = _storage._line {
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 10)
+      } }()
+      if _storage._tentativeSpeaker != false {
+        try visitor.visitSingularBoolField(value: _storage._tentativeSpeaker, fieldNumber: 11)
+      }
+      if _storage._revisedFrom != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._revisedFrom, fieldNumber: 12)
+      }
+      if !_storage._revisedLines.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._revisedLines, fieldNumber: 13)
+      }
+      if _storage._lineJoin != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._lineJoin, fieldNumber: 14)
+      }
+      if _storage._stopReason != .unspecified {
+        try visitor.visitSingularEnumField(value: _storage._stopReason, fieldNumber: 15)
+      }
+      try { if let v = _storage._flow {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
+      } }()
+      if _storage._notePending != false {
+        try visitor.visitSingularBoolField(value: _storage._notePending, fieldNumber: 17)
+      }
+      try { if let v = _storage._entryID {
+        try visitor.visitSingularUInt64Field(value: v, fieldNumber: 18)
+      } }()
+      if !_storage._sessionID.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._sessionID, fieldNumber: 19)
+      }
+      if _storage._transcriptEmpty != false {
+        try visitor.visitSingularBoolField(value: _storage._transcriptEmpty, fieldNumber: 20)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SystemTranscriptionEvent, rhs: Aria_Daemon_V1_SystemTranscriptionEvent) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._stage != rhs_storage._stage {return false}
+        if _storage._text != rhs_storage._text {return false}
+        if _storage._speakerLabel != rhs_storage._speakerLabel {return false}
+        if _storage._errorCode != rhs_storage._errorCode {return false}
+        if _storage._offset != rhs_storage._offset {return false}
+        if _storage._mergedFromLabel != rhs_storage._mergedFromLabel {return false}
+        if _storage._transcriptPath != rhs_storage._transcriptPath {return false}
+        if _storage._speakerModelMissing != rhs_storage._speakerModelMissing {return false}
+        if _storage._paragraphJoin != rhs_storage._paragraphJoin {return false}
+        if _storage._line != rhs_storage._line {return false}
+        if _storage._lineJoin != rhs_storage._lineJoin {return false}
+        if _storage._tentativeSpeaker != rhs_storage._tentativeSpeaker {return false}
+        if _storage._revisedFrom != rhs_storage._revisedFrom {return false}
+        if _storage._revisedLines != rhs_storage._revisedLines {return false}
+        if _storage._stopReason != rhs_storage._stopReason {return false}
+        if _storage._flow != rhs_storage._flow {return false}
+        if _storage._notePending != rhs_storage._notePending {return false}
+        if _storage._entryID != rhs_storage._entryID {return false}
+        if _storage._sessionID != rhs_storage._sessionID {return false}
+        if _storage._transcriptEmpty != rhs_storage._transcriptEmpty {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SessionTranscriptChanged: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SessionTranscriptChanged"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1176,95 +3985,21 @@ nonisolated extension Aria_Daemon_V1_SystemTranscriptionEvent: SwiftProtobuf.Mes
       // allocates stack space for every case branch when no optimizations are
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
-      case 1: try { try decoder.decodeSingularEnumField(value: &self.stage) }()
-      case 2: try { try decoder.decodeSingularStringField(value: &self.text) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.speakerLabel) }()
-      case 4: try { try decoder.decodeSingularEnumField(value: &self.errorCode) }()
-      case 5: try { try decoder.decodeSingularMessageField(value: &self._offset) }()
-      case 6: try { try decoder.decodeSingularStringField(value: &self.mergedFromLabel) }()
-      case 7: try { try decoder.decodeSingularStringField(value: &self.transcriptPath) }()
-      case 8: try { try decoder.decodeSingularBoolField(value: &self.speakerModelMissing) }()
-      case 9: try { try decoder.decodeSingularEnumField(value: &self.paragraphJoin) }()
-      case 10: try { try decoder.decodeSingularUInt32Field(value: &self._line) }()
-      case 11: try { try decoder.decodeSingularBoolField(value: &self.tentativeSpeaker) }()
-      case 12: try { try decoder.decodeSingularUInt32Field(value: &self.revisedFrom) }()
-      case 13: try { try decoder.decodeRepeatedMessageField(value: &self.revisedLines) }()
-      case 14: try { try decoder.decodeSingularEnumField(value: &self.lineJoin) }()
-      case 15: try { try decoder.decodeSingularEnumField(value: &self.stopReason) }()
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if self.stage != .unspecified {
-      try visitor.visitSingularEnumField(value: self.stage, fieldNumber: 1)
-    }
-    if !self.text.isEmpty {
-      try visitor.visitSingularStringField(value: self.text, fieldNumber: 2)
-    }
-    if !self.speakerLabel.isEmpty {
-      try visitor.visitSingularStringField(value: self.speakerLabel, fieldNumber: 3)
-    }
-    if self.errorCode != .unspecified {
-      try visitor.visitSingularEnumField(value: self.errorCode, fieldNumber: 4)
-    }
-    try { if let v = self._offset {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
-    } }()
-    if !self.mergedFromLabel.isEmpty {
-      try visitor.visitSingularStringField(value: self.mergedFromLabel, fieldNumber: 6)
-    }
-    if !self.transcriptPath.isEmpty {
-      try visitor.visitSingularStringField(value: self.transcriptPath, fieldNumber: 7)
-    }
-    if self.speakerModelMissing != false {
-      try visitor.visitSingularBoolField(value: self.speakerModelMissing, fieldNumber: 8)
-    }
-    if self.paragraphJoin != .unspecified {
-      try visitor.visitSingularEnumField(value: self.paragraphJoin, fieldNumber: 9)
-    }
-    try { if let v = self._line {
-      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 10)
-    } }()
-    if self.tentativeSpeaker != false {
-      try visitor.visitSingularBoolField(value: self.tentativeSpeaker, fieldNumber: 11)
-    }
-    if self.revisedFrom != 0 {
-      try visitor.visitSingularUInt32Field(value: self.revisedFrom, fieldNumber: 12)
-    }
-    if !self.revisedLines.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.revisedLines, fieldNumber: 13)
-    }
-    if self.lineJoin != .unspecified {
-      try visitor.visitSingularEnumField(value: self.lineJoin, fieldNumber: 14)
-    }
-    if self.stopReason != .unspecified {
-      try visitor.visitSingularEnumField(value: self.stopReason, fieldNumber: 15)
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
-  public static func ==(lhs: Aria_Daemon_V1_SystemTranscriptionEvent, rhs: Aria_Daemon_V1_SystemTranscriptionEvent) -> Bool {
-    if lhs.stage != rhs.stage {return false}
-    if lhs.text != rhs.text {return false}
-    if lhs.speakerLabel != rhs.speakerLabel {return false}
-    if lhs.errorCode != rhs.errorCode {return false}
-    if lhs._offset != rhs._offset {return false}
-    if lhs.mergedFromLabel != rhs.mergedFromLabel {return false}
-    if lhs.transcriptPath != rhs.transcriptPath {return false}
-    if lhs.speakerModelMissing != rhs.speakerModelMissing {return false}
-    if lhs.paragraphJoin != rhs.paragraphJoin {return false}
-    if lhs._line != rhs._line {return false}
-    if lhs.lineJoin != rhs.lineJoin {return false}
-    if lhs.tentativeSpeaker != rhs.tentativeSpeaker {return false}
-    if lhs.revisedFrom != rhs.revisedFrom {return false}
-    if lhs.revisedLines != rhs.revisedLines {return false}
-    if lhs.stopReason != rhs.stopReason {return false}
+  public static func ==(lhs: Aria_Daemon_V1_SessionTranscriptChanged, rhs: Aria_Daemon_V1_SessionTranscriptChanged) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1338,6 +4073,36 @@ nonisolated extension Aria_Daemon_V1_SystemAudioLevel: SwiftProtobuf.Message, Sw
   }
 
   public static func ==(lhs: Aria_Daemon_V1_SystemAudioLevel, rhs: Aria_Daemon_V1_SystemAudioLevel) -> Bool {
+    if lhs.level != rhs.level {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_SessionMicrophoneLevel: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SessionMicrophoneLevel"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}level\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularFloatField(value: &self.level) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.level.bitPattern != 0 {
+      try visitor.visitSingularFloatField(value: self.level, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_SessionMicrophoneLevel, rhs: Aria_Daemon_V1_SessionMicrophoneLevel) -> Bool {
     if lhs.level != rhs.level {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true

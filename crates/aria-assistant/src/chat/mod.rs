@@ -38,14 +38,15 @@ use aria_settings::{ChatKey, ChatName, PromptKind, Quote};
 
 pub(crate) use assistants::claude::extract_with_claude;
 pub use assistants::{CliAssistant, CliConfig, Skill};
-pub use folders::{ChatFolders, RenameError, StartError};
+pub use folders::{AboutTranscript, ChatFolders, RenameError, StartError};
 pub use local::{
     Ask, FoundModelServer, LocalAssistant, LocalSession, Recalled, SessionHistory,
     find_model_servers, local_model_group,
 };
 pub use projects::{Ambiguous, DiscoverError, Focus, Mention, Project, Projects, ProjectsError};
 pub use prompt_run::{
-    Instructions, InstructionsError, InstructionsTextError, PromptRun, read_instructions,
+    AnswerShape, Instructions, InstructionsError, InstructionsTextError, PromptAnswer, PromptRun,
+    read_instructions,
 };
 pub use sessions::{RecordError, SessionStore};
 pub use subscribers::ChatSubscribers;
@@ -115,7 +116,7 @@ pub enum ChatChoice {
     /// has one. Each ask in it reads `quote` until one gets a reply.
     Start {
         workdir: PathBuf,
-        quote: Option<Quote>,
+        quote: Option<Quoted>,
     },
     Guided {
         workdir: PathBuf,
@@ -148,6 +149,14 @@ pub struct ChatRequest {
     pub own_voice: bool,
     /// A tap of the Aria key cancels this run while it is in flight.
     pub tap_cancels: bool,
+}
+
+/// Text a chat starts from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quoted {
+    pub text: Quote,
+    /// The history entry it comes from.
+    pub entry: Option<u64>,
 }
 
 /// An ask's question as the assistant reads it: the quote first, framed, so
@@ -257,6 +266,8 @@ pub enum PromptChoice {
     Stored(aria_settings::PromptId),
     /// Instructions written for this run alone, run as compose.
     OneOff(Instructions),
+    /// The one Aria writes after a call.
+    BuiltInNote,
 }
 
 /// Where a resolved prompt's instructions come from.
@@ -265,6 +276,8 @@ pub enum PromptInstructions {
     /// A stored prompt's Markdown, read when the run starts.
     File(PathBuf),
     OneOff(Instructions),
+    /// Aria's own note, which also titles what it is about.
+    Note(Instructions),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,8 +314,6 @@ pub struct PromptRequest {
     pub text: String,
     /// The prompt's name, stored with the saved result.
     pub name: String,
-    /// The history entry the text came from, which keeps the reply.
-    pub entry: Option<u64>,
     pub kind: PromptKind,
     pub instructions: PromptInstructions,
     pub assistant_id: AssistantId,
@@ -433,13 +444,13 @@ pub trait Assistant: Send + Sync {
     fn open(&self, spec: SessionSpec<'_>) -> Self::Session;
 
     /// One run outside any chat or project, with no tools: the
-    /// text to type, or why there is none.
+    /// answer, or why there is none.
     fn run_prompt(
         &self,
         request: &PromptRun<'_>,
         cancel: &CancelToken,
         timeout: Duration,
-    ) -> Result<String, AssistantError>;
+    ) -> Result<PromptAnswer, AssistantError>;
 }
 
 #[derive(Debug, PartialEq, Eq)]

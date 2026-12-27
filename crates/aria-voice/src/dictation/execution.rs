@@ -1,5 +1,6 @@
+use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -485,7 +486,9 @@ pub struct ExecutionControl {
     #[cfg(target_os = "macos")]
     sound_muting: SoundMuting,
     #[cfg(target_os = "macos")]
-    acquire_mute: fn() -> Option<OutputMute>,
+    acquire_mute: fn(Option<&str>) -> Option<OutputMute>,
+    #[cfg(target_os = "macos")]
+    call_app: CallApp,
     #[cfg(target_os = "macos")]
     output: Arc<std::sync::Mutex<OutputSlot>>,
 }
@@ -518,6 +521,8 @@ impl ExecutionControl {
             sound_muting: _sound_muting,
             #[cfg(target_os = "macos")]
             acquire_mute: OutputMute::acquire,
+            #[cfg(target_os = "macos")]
+            call_app: CallApp::default(),
             #[cfg(target_os = "macos")]
             output: Arc::default(),
         }
@@ -748,7 +753,12 @@ impl ExecutionControl {
         if self.sound_muting == SoundMuting::Never {
             return;
         }
-        OutputSlot::mute(&self.output, self.acquire_mute, self.id);
+        let (acquire, call_app) = (self.acquire_mute, self.call_app.clone());
+        OutputSlot::mute(
+            &self.output,
+            move || acquire(call_app.id().as_deref()),
+            self.id,
+        );
     }
 
     fn restore_output(&self) {
@@ -1120,6 +1130,26 @@ impl Drop for ExecutionGuard<'_> {
     }
 }
 
+type NamesApp = Box<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// Which app's call a session follows now, if one does. Empty until the daemon
+/// has sessions, which it makes after its dictation.
+#[derive(Clone, Default)]
+struct CallApp(Arc<OnceLock<NamesApp>>);
+
+impl CallApp {
+    #[cfg(target_os = "macos")]
+    fn id(&self) -> Option<String> {
+        self.0.get().and_then(|name| name())
+    }
+}
+
+impl fmt::Debug for CallApp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("CallApp").finish_non_exhaustive()
+    }
+}
+
 /// Owns execution control for dictation operations. Admission is the
 /// microphone's, which every recording operation shares.
 pub struct DictationCoordinator<E> {
@@ -1128,6 +1158,7 @@ pub struct DictationCoordinator<E> {
     executor: E,
     microphone: Arc<Gate>,
     sound_muting: SoundMuting,
+    call_app: CallApp,
     /// Counts from one. The wire refuses zero.
     next_recording: Mutex<u64>,
 }
@@ -1143,6 +1174,7 @@ where
             executor,
             microphone,
             sound_muting: SoundMuting::Never,
+            call_app: CallApp::default(),
             next_recording: Mutex::new(1),
         }
     }
@@ -1151,6 +1183,13 @@ where
     pub fn with_sound_muting(mut self, sound_muting: SoundMuting) -> Self {
         self.sound_muting = sound_muting;
         self
+    }
+
+    /// Keeps a call audible while other apps are muted. `app` gives the
+    /// [`App::id`](aria_platform::app_audio::App::id) of the app it is in. Only
+    /// the first `app` counts.
+    pub fn spare_call(&self, app: impl Fn() -> Option<String> + Send + Sync + 'static) {
+        let _ = self.call_app.0.set(Box::new(app));
     }
 
     pub fn active_undo(&self) -> Option<Arc<Undo>> {
@@ -1310,7 +1349,11 @@ where
         cancellation: CancelToken,
         events: &DictationEventEmitter,
     ) -> Result<Admission, DictationError> {
-        let control = Arc::new(ExecutionControl::new(
+        #[cfg_attr(
+            not(target_os = "macos"),
+            allow(unused_mut, reason = "only macOS mutes")
+        )]
+        let mut control = ExecutionControl::new(
             take_recording_id(&mut self.counter()),
             RecordingOrigin::Local,
             escape,
@@ -1321,7 +1364,10 @@ where
             } else {
                 SoundMuting::Never
             },
-        ));
+        );
+        #[cfg(target_os = "macos")]
+        control.call_app.clone_from(&self.call_app);
+        let control = Arc::new(control);
         self.undo.cut_short();
         match self
             .microphone
@@ -2051,7 +2097,9 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn muting_control(acquire_mute: fn() -> Option<OutputMute>) -> Arc<ExecutionControl> {
+    fn muting_control(
+        acquire_mute: fn(Option<&str>) -> Option<OutputMute>,
+    ) -> Arc<ExecutionControl> {
         let mut control = ExecutionControl::new(
             RecordingId(0),
             RecordingOrigin::Local,
@@ -2068,7 +2116,7 @@ mod tests {
     #[test]
     fn other_apps_go_quiet_before_the_start_cue() {
         static MUTED: AtomicBool = AtomicBool::new(false);
-        fn mute() -> Option<OutputMute> {
+        fn mute(_: Option<&str>) -> Option<OutputMute> {
             MUTED.store(true, Ordering::SeqCst);
             Some(OutputMute::with_restore(|| {
                 MUTED.store(false, Ordering::SeqCst);
@@ -2098,11 +2146,34 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn a_press_knows_the_call_that_a_session_follows_now() {
+        let (executor, _edges) = RecordsUntilStopped::new();
+        let coordinator = DictationCoordinator::new(
+            DictationPolicy::new(Duration::from_secs(5)).unwrap(),
+            executor,
+            crate::microphone::Gate::new(),
+        );
+        coordinator.spare_call(|| Some("us.zoom.xos".to_owned()));
+
+        let Ok(Admission::Execute(control, _claim)) = coordinator.admit(
+            &settings(StopMode::Manual),
+            EscapeRule::Passes,
+            CancelToken::never(),
+            &DictationEventEmitter::unsubscribed(),
+        ) else {
+            panic!("the microphone is free");
+        };
+
+        assert_eq!(control.call_app.id().as_deref(), Some("us.zoom.xos"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn a_slow_mute_never_holds_the_start_or_outlives_the_recording() {
         static MUTE_BLOCKED: std::sync::Mutex<()> = std::sync::Mutex::new(());
         static MUTED: AtomicBool = AtomicBool::new(false);
         static RESTORED: AtomicBool = AtomicBool::new(false);
-        fn slow_mute() -> Option<OutputMute> {
+        fn slow_mute(_: Option<&str>) -> Option<OutputMute> {
             drop(MUTE_BLOCKED.lock().unwrap());
             MUTED.store(true, Ordering::SeqCst);
             Some(OutputMute::with_restore(|| {

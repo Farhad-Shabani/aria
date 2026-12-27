@@ -395,7 +395,10 @@ mod tests {
             ),
             Arc::new(crate::daemon::history::HistoryStore::new()),
             Arc::new(crate::daemon::storage::StorageKey::for_tests()),
-            None,
+            Arc::new(crate::daemon::chat::ChatRecords::open(
+                &context.settings_path,
+            )),
+            crate::daemon::system_transcription::SessionEventEmitter::unsubscribed(),
         );
         let (chat, chat_actor) = chat_channel(Arc::new(chat));
         let mut dictation = DictationRuntime::detached(settings);

@@ -87,6 +87,8 @@ enum ErrorCode {
   ERROR_CODE_CHAT_NAME_TAKEN = 308;
   // The prompt's file changed since the edit began, so nothing was saved.
   ERROR_CODE_PROMPT_CHANGED = 309;
+  // The settings name another assistant now, so nothing was sent.
+  ERROR_CODE_ASSISTANT_CHANGED = 310;
   // No voice-embedding model is installed.
   ERROR_CODE_SPEAKER_MODEL_MISSING = 500;
   ERROR_CODE_SPEAKER_ALREADY_ENROLLED = 501;
@@ -102,6 +104,9 @@ enum ErrorCode {
   ERROR_CODE_SYSTEM_TRANSCRIPTION_CAPTURE_FAILED = 802;
   // An unsaved transcript is gone.
   ERROR_CODE_UNSAVED_TRANSCRIPT_MISSING = 803;
+  // The session, question, or call alert a request names is no longer the
+  // current one. Read GetStatus again.
+  ERROR_CODE_SESSION_CHANGED = 804;
   ERROR_CODE_HISTORY_MISSING = 900;
   ERROR_CODE_HISTORY_AUDIO_UNAVAILABLE = 901;
   ERROR_CODE_HISTORY_UNAVAILABLE = 902;
@@ -110,7 +115,10 @@ enum ErrorCode {
   ERROR_CODE_HISTORY_ENTRY_EMPTY = 904;
   // A transcript is unreadable, or too long to read in full.
   ERROR_CODE_HISTORY_TRANSCRIPT_UNREADABLE = 905;
-  // Mac Audio holds its most entries. Aria evicts none. A new session runs
-  // unsaved instead.
+  // History holds the most transcriptions it can. Aria evicts none. A new
+  // session runs unsaved instead.
   ERROR_CODE_HISTORY_FULL = 906;
+  // The entry lost words while a prompt ran on it, so nothing was saved.
+  // Another try reads the text as it is now.
+  ERROR_CODE_HISTORY_CHANGED = 907;
 }

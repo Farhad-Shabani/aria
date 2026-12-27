@@ -157,12 +157,18 @@ impl LiveHarness {
             | Key::ShortcutsPromptList
             | Key::Prompts
             | Key::ProviderEndpoint
+            // A session reads them from the settings as it starts.
+            | Key::SystemTranscriptionLanguage
+            | Key::SystemTranscriptionAudioRetention
+            // Read as a call's note is about to be written.
+            | Key::SystemTranscriptionAfterCall
             // A relayed recording reads it from the settings at admission.
             | Key::PhoneSubmits => self.next_setting_read(),
             Key::ShortcutsAriaKey => format!("{:?}", *self.cache.aria_key().borrow()),
             // The capture takes it from the watch, between recordings.
             Key::DictationMicrophone => format!("{:?}", *self.cache.microphone().borrow()),
             Key::DictationHoldMicrophone => format!("{:?}", *self.cache.hold_microphone().borrow()),
+            Key::SystemTranscriptionCallAlerts => format!("{:?}", *self.cache.call_alerts().borrow()),
             Key::AssistantWorkdir | Key::AssistantProjectRoots | Key::AssistantTimeoutSecs => {
                 self.next_chat()
             }
@@ -266,6 +272,9 @@ fn change(key: Key) -> Patch {
         Key::SystemTranscriptionBackend | Key::SttBackend => set(key, "moonshine"),
         Key::SystemTranscriptionModel | Key::SttModel => set(key, "/model"),
         Key::SystemTranscriptionDevice => set(key, "gpu"),
+        Key::SystemTranscriptionLanguage => set(key, "fr"),
+        Key::SystemTranscriptionAudioRetention => set(key, "linked"),
+        Key::SystemTranscriptionAfterCall => set(key, "none"),
         Key::SttDevice => match auto_device(DaemonLifetime::Persistent) {
             SttDevice::Gpu => set(key, "cpu"),
             SttDevice::Cpu => set(key, "gpu"),
@@ -278,7 +287,8 @@ fn change(key: Key) -> Patch {
         }
         Key::SttRunsOn => set(key, "server"),
         Key::DictationOwnVoiceOnly | Key::HistoryKeepAudio | Key::MemoryEnabled => set(key, true),
-        Key::DictationReturnSends
+        Key::SystemTranscriptionCallAlerts
+        | Key::DictationReturnSends
         | Key::DictationHoldMicrophone
         | Key::PhoneSubmits
         | Key::DictationCleanupEnabled

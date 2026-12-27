@@ -16,7 +16,7 @@ use crate::ipc::wire;
 use aria_platform::delivery::Rect;
 use aria_settings::rpc::RpcErrorCode;
 use aria_voice::dictation::{DictationEvent, RecordingId};
-use aria_voice::system_transcription::{CatchUp, SystemTranscriptionStage};
+use aria_voice::system_transcription::{CatchUp, SessionStage};
 
 /// Each `aria ask` waiting on its reply holds one, beside the app and
 /// `aria events`.
@@ -166,10 +166,10 @@ impl Subscriptions {
     }
 
     /// Also keeps the lines a subscriber that attaches later starts from.
-    pub(super) fn broadcast_system_transcription(&self, stage: SystemTranscriptionStage) {
+    pub(super) fn broadcast_session(&self, stage: &SessionStage) {
         let event = stage.clone().into();
         let mut registry = self.lock_registry();
-        registry.transcript.apply(&stage);
+        registry.transcript.apply(stage);
         registry.send(event, Backlog::EndsTheSubscription);
     }
 
@@ -476,26 +476,39 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscriber_that_attaches_mid_session_gets_the_lines_so_far_first() {
-        use aria_voice::system_transcription::TranscriptLine;
+        use aria_voice::system_transcription::{
+            SpeakerModel, SystemTranscriptionStage, TranscriptLine,
+        };
         use std::sync::Arc;
 
         let subscriptions = Subscriptions::new();
-        let lines = SystemTranscriptionStage::LinesRevised {
+        let of_session = |stage| SessionStage {
+            session_id: Arc::from("s"),
+            stage,
+        };
+        subscriptions.broadcast_session(&of_session(SystemTranscriptionStage::Started {
+            transcript: Arc::from(std::path::Path::new("/tmp/transcript.txt")),
+            speaker_model: SpeakerModel::Installed,
+        }));
+        let lines = of_session(SystemTranscriptionStage::LinesRevised {
             from: 0,
             lines: Vec::from([TranscriptLine {
                 at_seconds: 0,
                 label: Some(Arc::from("Speaker 1")),
                 text: Arc::from("Hello."),
             }]),
-        };
-        subscriptions.broadcast_system_transcription(lines.clone());
+        });
+        subscriptions.broadcast_session(&lines);
 
         let mut stream = subscriptions.subscribe().expect("admitted");
-        let stopped = SystemTranscriptionStage::Stopped {
+        let stopped = of_session(SystemTranscriptionStage::Stopped {
             reason: StopReason::Asked,
             transcript: None,
-        };
-        subscriptions.broadcast_system_transcription(stopped.clone());
+            entry: None,
+            note_pending: false,
+            transcript_empty: true,
+        });
+        subscriptions.broadcast_session(&stopped);
 
         let mut next = async || {
             stream

@@ -197,11 +197,10 @@ extension Aria_Daemon_V1_HistoryService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > Missing entries succeed. Active regeneration, or a Mac Audio session
-        /// > still recording, refuses deletion with BUSY. Audio cleanup may remain
-        /// > pending. So may a transcript file on a drive that isn't connected, or in
-        /// > a folder Aria can't write. Aria removes it once it can. List reports
-        /// > cleanup warnings.
+        /// > Missing entries succeed. Active regeneration, or a transcription still
+        /// > recording, refuses deletion with BUSY. Audio cleanup may remain pending. So
+        /// > may a transcript file on a drive that isn't connected, or in a folder Aria
+        /// > can't write. Aria removes it once it can. List reports cleanup warnings.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_DeleteHistoryRequest` message.
@@ -226,9 +225,10 @@ extension Aria_Daemon_V1_HistoryService {
         /// >
         /// > Delete the section's rows, or all rows, then remove their audio and
         /// > orphaned recordings. Any active regeneration refuses the whole operation
-        /// > with BUSY. Later saves survive. Settings and active dictation are
-        /// > unchanged. Do not retry automatically after a timeout or disconnect,
-        /// > because the result is uncertain.
+        /// > with BUSY, and so does a chat that replies when chats would go. Later saves
+        /// > survive. Settings and active dictation are unchanged. Do not retry
+        /// > automatically after a timeout or disconnect, because the result is
+        /// > uncertain.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_ClearHistoryRequest` message.
@@ -424,11 +424,10 @@ extension Aria_Daemon_V1_HistoryService {
         ///
         /// > Source IDL Documentation:
         /// >
-        /// > Missing entries succeed. Active regeneration, or a Mac Audio session
-        /// > still recording, refuses deletion with BUSY. Audio cleanup may remain
-        /// > pending. So may a transcript file on a drive that isn't connected, or in
-        /// > a folder Aria can't write. Aria removes it once it can. List reports
-        /// > cleanup warnings.
+        /// > Missing entries succeed. Active regeneration, or a transcription still
+        /// > recording, refuses deletion with BUSY. Audio cleanup may remain pending. So
+        /// > may a transcript file on a drive that isn't connected, or in a folder Aria
+        /// > can't write. Aria removes it once it can. List reports cleanup warnings.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_DeleteHistoryRequest` message.
@@ -464,9 +463,10 @@ extension Aria_Daemon_V1_HistoryService {
         /// >
         /// > Delete the section's rows, or all rows, then remove their audio and
         /// > orphaned recordings. Any active regeneration refuses the whole operation
-        /// > with BUSY. Later saves survive. Settings and active dictation are
-        /// > unchanged. Do not retry automatically after a timeout or disconnect,
-        /// > because the result is uncertain.
+        /// > with BUSY, and so does a chat that replies when chats would go. Later saves
+        /// > survive. Settings and active dictation are unchanged. Do not retry
+        /// > automatically after a timeout or disconnect, because the result is
+        /// > uncertain.
         ///
         /// - Parameters:
         ///   - request: A request containing a single `Aria_Daemon_V1_ClearHistoryRequest` message.
@@ -695,11 +695,10 @@ extension Aria_Daemon_V1_HistoryService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > Missing entries succeed. Active regeneration, or a Mac Audio session
-    /// > still recording, refuses deletion with BUSY. Audio cleanup may remain
-    /// > pending. So may a transcript file on a drive that isn't connected, or in
-    /// > a folder Aria can't write. Aria removes it once it can. List reports
-    /// > cleanup warnings.
+    /// > Missing entries succeed. Active regeneration, or a transcription still
+    /// > recording, refuses deletion with BUSY. Audio cleanup may remain pending. So
+    /// > may a transcript file on a drive that isn't connected, or in a folder Aria
+    /// > can't write. Aria removes it once it can. List reports cleanup warnings.
     ///
     /// - Parameters:
     ///   - request: A request containing a single `Aria_Daemon_V1_DeleteHistoryRequest` message.
@@ -730,9 +729,10 @@ extension Aria_Daemon_V1_HistoryService.ClientProtocol {
     /// >
     /// > Delete the section's rows, or all rows, then remove their audio and
     /// > orphaned recordings. Any active regeneration refuses the whole operation
-    /// > with BUSY. Later saves survive. Settings and active dictation are
-    /// > unchanged. Do not retry automatically after a timeout or disconnect,
-    /// > because the result is uncertain.
+    /// > with BUSY, and so does a chat that replies when chats would go. Later saves
+    /// > survive. Settings and active dictation are unchanged. Do not retry
+    /// > automatically after a timeout or disconnect, because the result is
+    /// > uncertain.
     ///
     /// - Parameters:
     ///   - request: A request containing a single `Aria_Daemon_V1_ClearHistoryRequest` message.
@@ -943,11 +943,10 @@ extension Aria_Daemon_V1_HistoryService.ClientProtocol {
     ///
     /// > Source IDL Documentation:
     /// >
-    /// > Missing entries succeed. Active regeneration, or a Mac Audio session
-    /// > still recording, refuses deletion with BUSY. Audio cleanup may remain
-    /// > pending. So may a transcript file on a drive that isn't connected, or in
-    /// > a folder Aria can't write. Aria removes it once it can. List reports
-    /// > cleanup warnings.
+    /// > Missing entries succeed. Active regeneration, or a transcription still
+    /// > recording, refuses deletion with BUSY. Audio cleanup may remain pending. So
+    /// > may a transcript file on a drive that isn't connected, or in a folder Aria
+    /// > can't write. Aria removes it once it can. List reports cleanup warnings.
     ///
     /// - Parameters:
     ///   - message: request message to send.
@@ -982,9 +981,10 @@ extension Aria_Daemon_V1_HistoryService.ClientProtocol {
     /// >
     /// > Delete the section's rows, or all rows, then remove their audio and
     /// > orphaned recordings. Any active regeneration refuses the whole operation
-    /// > with BUSY. Later saves survive. Settings and active dictation are
-    /// > unchanged. Do not retry automatically after a timeout or disconnect,
-    /// > because the result is uncertain.
+    /// > with BUSY, and so does a chat that replies when chats would go. Later saves
+    /// > survive. Settings and active dictation are unchanged. Do not retry
+    /// > automatically after a timeout or disconnect, because the result is
+    /// > uncertain.
     ///
     /// - Parameters:
     ///   - message: request message to send.

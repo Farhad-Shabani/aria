@@ -7,7 +7,6 @@
 
 use std::io;
 use std::ops::Range;
-use std::sync::Arc;
 use std::time::Duration;
 
 use aria_kit::audio::canonical_samples;
@@ -16,9 +15,10 @@ use aria_kit::transcription::SentenceBoundary;
 use super::event::{LinePlacement, ParagraphJoin, SegmentSpeaker};
 use super::labels::Speakers;
 use super::paragraphs::{Paragraph, Paragraphs};
+use super::side::Side;
 use super::sink::TranscriptFile;
 use super::track::Answer;
-use super::transcript::{Revised, Transcript};
+use super::transcript::{Revised, Transcript, shown_name};
 use crate::dictation::Utterance;
 use crate::speaker::{Label, Merged};
 
@@ -26,14 +26,14 @@ use crate::speaker::{Label, Merged};
 /// its voice to be named. A voice that keeps speaking is named within it. A
 /// voice heard too briefly takes a neighbour's name. Text the track can't
 /// place in time takes the speaker tracker's.
-const NAMING_HOLD: Duration = Duration::from_secs(12);
+pub(super) const NAMING_HOLD: Duration = Duration::from_secs(12);
 
 pub(super) struct Live<'a> {
     naming: Naming,
     transcript: Transcript<'a>,
     speakers: Speakers,
     answers_to: u64,
-    /// The paragraphs as heard, under each waiting segment's guess. A
+    /// The paragraphs as heard, under each waiting segment's provisional label. A
     /// follower that prints segments as they arrive splits them this way.
     heard: Paragraphs,
 }
@@ -69,51 +69,59 @@ impl<'a> Live<'a> {
 
     pub(super) fn push(
         &mut self,
+        side: Side,
         utterance: Utterance<'_>,
+        until: u64,
         sentence_ended_before: Option<bool>,
         closing: SentenceBoundary,
         embedding: Option<&[f32]>,
     ) -> io::Result<Shown> {
         let heard = utterance.speaker.cloned();
-        self.transcript
-            .push(utterance, sentence_ended_before, closing, embedding);
+        self.transcript.push(
+            side,
+            utterance,
+            until,
+            sentence_ended_before,
+            closing,
+            embedding,
+        );
         let segments = self.transcript.segments();
         let index = segments.len() - 1;
         let follows = index
             .checked_sub(1)
             .is_some_and(|before| segments[index].follows(&segments[before]));
-        self.speakers.push(heard, follows);
+        self.speakers.push(side, heard, follows);
         if self.naming == Naming::AsHeard {
             let label = self.speakers.reader().label(index);
             let (line, label) = self.transcript.set_next(label.as_ref())?;
             self.transcript.mark_sent();
             return Ok(Shown {
-                speaker: SegmentSpeaker::Set(label_text(label)),
+                speaker: SegmentSpeaker::Set(shown_name(side, label.as_ref())),
                 join: line.join,
                 line,
             });
         }
-        let guess = self.guess();
+        let provisional = self.provisional_label();
         let join = self
             .heard
-            .add(&self.transcript.segments()[index], guess.as_ref());
+            .add(&self.transcript.segments()[index], provisional.as_ref());
         Ok(Shown {
-            speaker: SegmentSpeaker::Tentative(label_text(guess)),
+            speaker: SegmentSpeaker::Tentative(shown_name(side, provisional.as_ref())),
             join,
             line: self.transcript.waiting_tail(),
         })
     }
 
-    /// The newest segment's guess: the tracker's label, in the numbers
+    /// The newest segment's label from the tracker, in the numbers
     /// followers see. A voice no set line shows takes the next number.
-    fn guess(&self) -> Option<Label> {
+    fn provisional_label(&self) -> Option<Label> {
         let reader = self.speakers.reader();
         let mut numbers = self.transcript.numbers().clone();
-        let mut guess = None;
+        let mut provisional = None;
         for index in self.transcript.set_to()..self.transcript.segments().len() {
-            guess = reader.label(index).map(|label| numbers.keep(&label));
+            provisional = reader.label(index).map(|label| numbers.keep(&label));
         }
-        guess
+        provisional
     }
 
     /// Takes the track's answer after a chunk, and returns the lines that set.
@@ -154,10 +162,14 @@ impl<'a> Live<'a> {
         let set_to = self.transcript.set_to();
         let waiting = self.transcript.segments().iter().enumerate().skip(set_to);
         let set = waiting.take_while(|(index, segment)| {
-            let named = *index < self.speakers.answered() && !self.speakers.is_pending(*index);
-            named || segment.ended_at() + canonical_samples(NAMING_HOLD) <= self.answers_to
+            self.speakers.is_named(*index)
+                || segment.ended_at() + canonical_samples(NAMING_HOLD) <= self.answers_to
         });
         set_to + set.count()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.transcript.is_empty()
     }
 
     /// Where the track has not answered yet: the first segment, and the
@@ -169,6 +181,29 @@ impl<'a> Live<'a> {
             .map(|segment| segment.span.clone())
             .collect();
         (from, spans)
+    }
+
+    pub(super) fn erase_yours(&mut self, range: &Range<u64>) -> io::Result<Option<Revised>> {
+        self.transcript.erase_yours(range)?;
+        self.heard.erase_yours(range);
+        Ok(self.transcript.revised())
+    }
+
+    pub(super) fn is_filed(&self) -> bool {
+        self.transcript.is_filed()
+    }
+
+    /// For when no audio arrives, as during a pause, so nothing will name the
+    /// waiting segments soon. They set as the track has them, and every line
+    /// goes to the file, so a crash loses none.
+    pub(super) fn file_waiting(&mut self) -> io::Result<Option<Revised>> {
+        if self.is_filed() {
+            return Ok(None);
+        }
+        let revised = self.set_through(self.transcript.segments().len(), Naming::ByTrack)?;
+        self.transcript.close_line()?;
+        self.heard.close();
+        Ok(revised)
     }
 
     /// The track stopped answering while the session goes on. Every segment
@@ -200,24 +235,26 @@ impl<'a> Live<'a> {
             }
         };
         for label in labels {
-            self.transcript.set_next(label.as_ref())?;
+            if !self.transcript.skip_erased() {
+                self.transcript.set_next(label.as_ref())?;
+            }
         }
         Ok(self.transcript.revised())
     }
 }
 
-fn label_text(label: Option<Label>) -> Option<Arc<str>> {
-    label.map(|label| Arc::from(label.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::Arc;
 
     use aria_kit::audio::CANONICAL_SAMPLE_RATE;
+    use aria_platform::sqlite::AtRest;
 
     use super::super::transcript::testing::open_in_tempdir;
+    use super::super::{Kept, SaveHistory, TranscriptFolders};
     use super::*;
+    use crate::history::Store;
     use crate::speaker::{Attribution, Revision};
 
     fn tentative(number: u32) -> SegmentSpeaker {
@@ -236,12 +273,14 @@ mod tests {
         let rate = u64::from(CANONICAL_SAMPLE_RATE);
         let heard = Label::Anonymous(speaker);
         live.push(
+            Side::Theirs,
             Utterance::new(
                 text,
                 Some(&heard),
                 at * rate,
                 Some(at * rate..(at + 1) * rate),
             ),
+            (at + 1) * rate,
             None,
             SentenceBoundary::after(text),
             None,
@@ -277,12 +316,176 @@ mod tests {
     }
 
     #[test]
+    fn waiting_words_are_filed_when_no_audio_comes_and_the_session_goes_on() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let mut live = Live::new(&mut file, Naming::ByTrack);
+        push(&mut live, 0, "One.", 1);
+        assert_eq!(filed(&path), 0);
+
+        let revised = live.file_waiting().unwrap().expect("the line set");
+
+        assert_eq!(texts(&revised), [(Some("Speaker 1"), "One.")]);
+        assert_eq!(filed(&path), 1);
+        assert!(live.file_waiting().unwrap().is_none());
+        push(&mut live, 20, "Two.", 1);
+        live.name(answer(0, &[1, 1]), |_| {}).unwrap();
+        live.finish().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[00:00:00] Speaker 1: One.\n\n[00:00:20] Speaker 1: Two.\n"
+        );
+    }
+
+    fn push_yours(live: &mut Live<'_>, at: u64, text: &str) -> Shown {
+        let rate = u64::from(CANONICAL_SAMPLE_RATE);
+        let span = at * rate..(at + 1) * rate;
+        let end = span.end;
+        let said = Utterance::new(text, None, at * rate, Some(span));
+        live.push(
+            Side::Yours,
+            said,
+            end,
+            None,
+            SentenceBoundary::after(text),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn your_words_need_no_answer_from_the_track_and_take_no_number() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let mut live = Live::new(&mut file, Naming::ByTrack);
+        push(&mut live, 0, "Hello.", 1);
+        let shown = push_yours(&mut live, 1, "Hi.");
+        assert_eq!(
+            shown.speaker,
+            SegmentSpeaker::Tentative(Some(Arc::from("Your Microphone")))
+        );
+        push(&mut live, 2, "Bye.", 2);
+        let answers = attributed(vec![named(7), Attribution::Unnamed, named(9)]);
+
+        let revised = live.name(answers, |_| {}).unwrap().expect("lines set");
+
+        assert_eq!(
+            texts(&revised),
+            [
+                (Some("Speaker 1"), "Hello."),
+                (Some("Your Microphone"), "Hi."),
+                (Some("Speaker 2"), "Bye."),
+            ]
+        );
+        live.finish().unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("[00:00:01] Your Microphone: Hi.")
+        );
+    }
+
+    #[test]
+    fn words_after_erased_ones_start_a_paragraph() {
+        let rate = u64::from(CANONICAL_SAMPLE_RATE);
+        for naming in [Naming::AsHeard, Naming::ByTrack] {
+            let (_directory, mut file, _path) = open_in_tempdir();
+            let mut live = Live::new(&mut file, naming);
+            push_yours(&mut live, 0, "Secret");
+            assert_eq!(
+                push_yours(&mut live, 1, "one").join,
+                ParagraphJoin::Continues
+            );
+
+            live.erase_yours(&(0..2 * rate)).unwrap();
+
+            assert_eq!(push_yours(&mut live, 2, "more").join, ParagraphJoin::Starts);
+        }
+    }
+
+    #[test]
+    fn what_is_erased_leaves_the_file_and_the_lines_whether_it_had_set_or_not() {
+        let rate = u64::from(CANONICAL_SAMPLE_RATE);
+        let directory = tempfile::tempdir().unwrap();
+        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let mut live = Live::new(&mut file, Naming::ByTrack);
+        push(&mut live, 0, "Kept.", 1);
+        push_yours(&mut live, 1, "Secret one.");
+        push(&mut live, 2, "Kept too.", 1);
+        live.name(answer(0, &[1, 1, 1]), |_| {}).unwrap();
+        live.file_waiting().unwrap();
+        push(&mut live, 3, "Waits.", 1);
+        push_yours(&mut live, 4, "Secret two.");
+        assert!(fs::read_to_string(&path).unwrap().contains("Secret one."));
+
+        let revised = live.erase_yours(&(rate..5 * rate)).unwrap();
+
+        let revised = revised.expect("lines changed");
+        assert_eq!(revised.from, 1);
+        assert_eq!(
+            texts(&revised),
+            [(Some("Speaker 1"), "Kept too."), (None, "Waits.")]
+        );
+        assert!(!fs::read_to_string(&path).unwrap().contains("Secret"));
+        push_yours(&mut live, 6, "Said later.");
+        live.finish().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("Secret"), "{text}");
+        assert!(text.ends_with("Your Microphone: Said later.\n"), "{text}");
+    }
+
+    #[test]
+    fn what_was_made_goes_as_soon_as_the_file_lost_your_words() {
+        let rate = u64::from(CANONICAL_SAMPLE_RATE);
+        let home = tempfile::tempdir().unwrap();
+        let history = Store::open(&home.path().join("history"), &AtRest::for_tests()).unwrap();
+        let (mut file, kept) = TranscriptFolders::at(home.path())
+            .start(None, Some(Arc::clone(&history)), SaveHistory::On)
+            .unwrap();
+        let Kept::History { id, .. } = kept else {
+            panic!("history is on");
+        };
+        let mut live = Live::new(&mut file, Naming::AsHeard);
+        push(&mut live, 0, "Kept.", 1);
+        push_yours(&mut live, 1, "Secret.");
+        live.file_waiting().unwrap();
+        let before = history.mark(id);
+        history.save_result(before, "Polish", "Secret.", 1).unwrap();
+
+        push_yours(&mut live, 6, "Not in the file yet.");
+        live.erase_yours(&(6 * rate..7 * rate)).unwrap();
+        assert_eq!(history.results(id).unwrap().len(), 1);
+
+        live.erase_yours(&(rate..2 * rate)).unwrap();
+        assert!(history.results(id).unwrap().is_empty());
+        assert!(history.save_result(before, "Polish", "Secret.", 1).is_err());
+    }
+
+    #[test]
+    fn a_session_all_of_which_is_erased_has_no_words() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut file, path) = TranscriptFile::create(directory.path()).unwrap();
+        let wrote = file.wrote();
+        let mut live = Live::new(&mut file, Naming::AsHeard);
+        push_yours(&mut live, 0, "Secret.");
+        live.file_waiting().unwrap();
+        push_yours(&mut live, 9, "Secret too.");
+        assert!(wrote.words() && !live.is_empty());
+
+        live.erase_yours(&(0..u64::MAX)).unwrap();
+
+        assert!(!wrote.words() && live.is_empty());
+        live.finish().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
     fn turns_the_tracker_heard_as_one_voice_come_apart_once_the_track_names_them() {
         let (_directory, mut file, path) = open_in_tempdir();
         let mut live = Live::new(&mut file, Naming::ByTrack);
         for (at, text) in [(8, "I think so"), (9, "Do you?"), (10, "of course")] {
             let waiting = push(&mut live, at, text, 3);
-            assert_eq!(waiting.speaker, tentative(1), "the guess");
+            assert_eq!(waiting.speaker, tentative(1), "the provisional label");
         }
 
         let revised = live
@@ -315,7 +518,7 @@ mod tests {
         assert_eq!(
             (waiting.line.number, waiting.speaker),
             (1, tentative(2)),
-            "a follower printing as it hears gets the guess"
+            "a follower printing as it hears gets the provisional label"
         );
 
         let revised = live
@@ -518,11 +721,13 @@ mod tests {
         .unwrap();
         live.finish().unwrap();
 
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            "[00:00:00] Speaker 1: One.\n\n[00:00:05] Speaker 2: Two.\n\n\
-             [00:00:10] Speaker 3: Three.\n",
-            "what it was given stays, and the rest is added"
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.ends_with(
+                "\n\n[00:00:00] Speaker 1: One.\n\n[00:00:05] Speaker 2: Two.\n\n\
+                 [00:00:10] Speaker 3: Three.\n"
+            ),
+            "what it was given stays, and the rest is added: {text}"
         );
     }
 
@@ -563,7 +768,9 @@ mod tests {
         push(&mut live, 0, "Timed.", 1);
         let heard = Label::Anonymous(1);
         live.push(
+            Side::Theirs,
             Utterance::new("Untimed.", Some(&heard), 0, None),
+            0,
             None,
             SentenceBoundary::after("Untimed."),
             None,
@@ -763,7 +970,9 @@ mod tests {
         // An engine that times no words leaves the track nothing to place.
         let heard = Label::Anonymous(1);
         live.push(
+            Side::Theirs,
             Utterance::new("Untimed.", Some(&heard), 0, None),
+            0,
             None,
             SentenceBoundary::after("Untimed."),
             None,
@@ -794,7 +1003,9 @@ mod tests {
 
         let shown = live
             .push(
+                Side::Theirs,
                 Utterance::new("when it ended", Some(&heard), rate, Some(rate..2 * rate)),
+                2 * rate,
                 Some(false),
                 SentenceBoundary::GoesOn,
                 None,
@@ -804,7 +1015,7 @@ mod tests {
         assert_eq!(
             shown.join,
             ParagraphJoin::Starts,
-            "heard under another guess"
+            "heard under another provisional label"
         );
         assert_eq!(
             shown.line,

@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use super::*;
+use crate::chat::AnswerShape;
 use crate::chat::cli_child::testing::{
     PATIENCE, detach_a_pipe_holder, fake_executable, stop_the_pipe_holder,
 };
@@ -428,11 +429,11 @@ fn provider_messages_stay_out_of_chat_and_prompt_failures() {
 
     for failure in [
         claude::parse_claude(claude).unwrap_err(),
-        claude::parse_prompt(claude).unwrap_err(),
+        claude::parse_prompt(claude, AnswerShape::Text).unwrap_err(),
         codex::parse_chat(failed, None).unwrap_err(),
-        codex::parse_prompt(failed).unwrap_err(),
+        codex::parse_prompt(failed, AnswerShape::Text).unwrap_err(),
         codex::parse_chat(error, None).unwrap_err(),
-        codex::parse_prompt(error).unwrap_err(),
+        codex::parse_prompt(error, AnswerShape::Text).unwrap_err(),
     ] {
         assert!(matches!(
             failure,
@@ -450,7 +451,7 @@ fn a_reply_in_the_wrong_shape_stays_out_of_every_parse_error() {
             .map(|_| ())
             .unwrap_err()
             .to_string(),
-        claude::parse_prompt(&bare)
+        claude::parse_prompt(&bare, AnswerShape::Text)
             .map(|_| ())
             .unwrap_err()
             .to_string(),
@@ -492,7 +493,12 @@ fn preparation_shortens_the_deadline_but_not_the_reported_timeout() {
 fn prompt_commands_forward_only_explicit_models() {
     for model_id in [None, Some("provider/model:revision")] {
         let commands = [
-            claude::prompt_command(Path::new("claude"), Path::new("/run"), model_id),
+            claude::prompt_command(
+                Path::new("claude"),
+                Path::new("/run"),
+                model_id,
+                AnswerShape::Text,
+            ),
             codex::prompt_args(
                 Command::new("codex"),
                 Path::new("/run"),

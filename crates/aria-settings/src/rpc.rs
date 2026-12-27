@@ -58,6 +58,7 @@ pub enum RpcErrorCode {
     PromptWriteFailed,
     ChatNameTaken,
     PromptChanged,
+    AssistantChanged,
     SpeakerModelMissing,
     SpeakerAlreadyEnrolled,
     SpeakerNotEnrolled,
@@ -68,6 +69,7 @@ pub enum RpcErrorCode {
     SystemTranscriptionPermissionDenied,
     SystemTranscriptionCaptureFailed,
     UnsavedTranscriptMissing,
+    SessionChanged,
     HistoryMissing,
     HistoryAudioUnavailable,
     HistoryUnavailable,
@@ -75,6 +77,7 @@ pub enum RpcErrorCode {
     HistoryEntryEmpty,
     HistoryTranscriptUnreadable,
     HistoryFull,
+    HistoryChanged,
     /// A code this build does not name, kept as it arrived so a newer daemon's
     /// failure is still reportable.
     Unknown(i32),
@@ -135,6 +138,7 @@ impl RpcErrorCode {
             Self::PromptWriteFailed => "prompt_write_failed",
             Self::ChatNameTaken => "chat_name_taken",
             Self::PromptChanged => "prompt_changed",
+            Self::AssistantChanged => "assistant_changed",
             Self::SpeakerModelMissing => "speaker_model_missing",
             Self::SpeakerAlreadyEnrolled => "speaker_already_enrolled",
             Self::SpeakerNotEnrolled => "speaker_not_enrolled",
@@ -145,6 +149,7 @@ impl RpcErrorCode {
             Self::SystemTranscriptionPermissionDenied => "system_transcription_permission_denied",
             Self::SystemTranscriptionCaptureFailed => "system_transcription_capture_failed",
             Self::UnsavedTranscriptMissing => "unsaved_transcript_missing",
+            Self::SessionChanged => "session_changed",
             Self::HistoryMissing => "history_missing",
             Self::HistoryAudioUnavailable => "history_audio_unavailable",
             Self::HistoryUnavailable => "history_unavailable",
@@ -152,6 +157,7 @@ impl RpcErrorCode {
             Self::HistoryEntryEmpty => "history_entry_empty",
             Self::HistoryTranscriptUnreadable => "history_transcript_unreadable",
             Self::HistoryFull => "history_full",
+            Self::HistoryChanged => "history_changed",
             Self::Unknown(_) => "unknown",
         }
     }

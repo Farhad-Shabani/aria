@@ -64,7 +64,7 @@ enabled = true
 # dir = "~/src/writ"
 
 [history]
-# Saves history. Off, a Mac Audio transcript waits unsaved until you save or discard it.
+# Saves history. Off, a transcript of a call or video waits unsaved until you save or discard it.
 enabled = true
 # Keeps audio for saved dictations for up to 24 hours.
 keep_audio = false
@@ -77,6 +77,18 @@ keep_audio = false
 # model = "~/.aria/models/moonshine/base"
 # cpu or gpu. parakeet only.
 # device = "cpu"
+# The language to transcribe: a code such as "en" or "en-us", or "auto" to detect.
+language = "auto"
+# When Aria deletes the recording: "temporary" when the transcript is ready,
+# "24h" 24 hours later, or "linked" when you delete the transcript.
+audio_retention = "temporary"
+# Offers to transcribe when another app is in a call. Nothing is recorded
+# until you accept.
+call_alerts = true
+# Use "note" for Aria's call note or "prompt:<id>" for your own prompt.
+# For example, "prompt:reply" runs [prompts.reply] below.
+# Use "none" to skip sending the transcript to your assistant.
+after_call = "note"
 
 [assistant]
 # Who answers `aria ask`: claude-code, codex, local-model, or antigravity. `--assistant` overrides it for one request.
@@ -116,13 +128,15 @@ dir = "~/.aria/memory"
 # enabled = true
 # chord = { key_code = 15, control = true, option = true, shift = false, command = false }
 
-# Settings for one app while it's in front. At most 64. The table key is the
+# Settings for one app: how dictation works while it's in front, and whether
+# Aria offers to transcribe its calls. At most 64. The table key is the
 # app's bundle ID, in quotes because it holds dots.
 # A missing field uses the settings above.
 # [application_overrides."com.tinyspeck.slackmacgap"]
 # output_mode = "insert_and_submit"
 # delivery_mode = "complete"
 # excluded = false               # true: no recording and no typing while this app is in front. Mac only.
+# call_alerts = false            # whether Aria offers to transcribe this app's calls, in front or not. Mac only.
 
 # ---- How Aria starts, and where text goes
 

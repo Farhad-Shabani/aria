@@ -1,7 +1,7 @@
 //! A Mac Audio transcript on disk: how it is named, read, copied and
 //! removed.
 
-use std::fs::{DirBuilder, File, Metadata, OpenOptions};
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -193,6 +193,18 @@ pub(crate) fn read_file(file: &mut File) -> Result<Text, ReadError> {
     .ok_or(ReadError::NotText)
 }
 
+/// All of the text at `path`, never through a link.
+pub(crate) fn read_whole(path: &Path) -> io::Result<String> {
+    let mut file = open(path).map_err(|error| match error {
+        OpenError::Missing => io::Error::from(io::ErrorKind::NotFound),
+        OpenError::Foreign => io::Error::from(io::ErrorKind::PermissionDenied),
+        OpenError::Io(error) => error,
+    })?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// The bytes as text, dropping a character the cut split at the end.
 fn leading_text(mut bytes: Vec<u8>) -> Option<String> {
     if let Err(error) = std::str::from_utf8(&bytes) {
@@ -211,7 +223,7 @@ pub(crate) fn same_file(a: &Metadata, b: &Metadata) -> bool {
 
 /// Whether `a` and `b` are one path: by spelling, or by name in one folder
 /// however a link or letter case spells that folder. Neither needs to exist.
-pub(crate) fn is_same_path(a: &Path, b: &Path) -> bool {
+pub fn is_same_path(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -378,13 +390,24 @@ pub(crate) fn unlink(transcript: &Path) -> io::Result<Removal> {
 }
 
 /// Replaces the file at `path` with one holding `contents`, in `own`'s
-/// mode. The new file is whole before it takes the name, so a crash leaves
-/// the old file or the new one there, and at most a staging file beside it.
-/// Returns the new file, open to append.
+/// mode. Returns the new file, open to append.
 pub(crate) fn rewrite(path: &Path, own: &File, contents: &[u8]) -> io::Result<File> {
+    replace_in_mode(path, Some(own.metadata()?.permissions()), contents)
+}
+
+/// Puts a private file holding `contents` at `path`, replacing any file there.
+pub(crate) fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
+    replace_in_mode(path, None, contents).map(drop)
+}
+
+/// The new file is whole before it takes the name, so a crash leaves the old
+/// file or the new one there, and at most a staging file beside it.
+fn replace_in_mode(path: &Path, mode: Option<Permissions>, contents: &[u8]) -> io::Result<File> {
     let (mut file, staging) = create_staging(path)?;
     let written = (|| {
-        file.set_permissions(own.metadata()?.permissions())?;
+        if let Some(mode) = mode {
+            file.set_permissions(mode)?;
+        }
         io::Write::write_all(&mut file, contents)?;
         file.sync_all()?;
         std::fs::rename(&staging, path)

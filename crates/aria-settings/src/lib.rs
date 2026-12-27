@@ -36,20 +36,20 @@ use aria_kit::transcription::LanguageCodeError;
 use aria_kit::audio::{AutoStopError, SilenceDurationError};
 
 pub use checked::{
-    CaptureChoice, CheckedSettings, Choices, DictationTimeouts, LocalStt, SttChoice,
+    CallNote, CaptureChoice, CheckedSettings, Choices, DictationTimeouts, LocalStt, SttChoice,
     TRANSCRIPTS_DIRECTORY, TtsEngine, Voices, WakeEngine,
 };
 pub use choices::{
-    DeliveryMode, Microphone, MicrophoneId, MicrophoneIdError, Settings, Shortcut, StoreError,
-    StreamingSupport, StreamingUnavailable, StreamingUnavailableOutput,
+    AudioRetention, DeliveryMode, Microphone, MicrophoneId, MicrophoneIdError, Settings, Shortcut,
+    StoreError, StreamingSupport, StreamingUnavailable, StreamingUnavailableOutput,
 };
 pub use chord::{Chord, ChordError, Modifiers};
 pub use directory::{Directory, DirectoryError};
 pub use document::{
-    ApplicationOverrideEntry, AriaKeyName, Capture, CaptureBackendName, Delivery, DeliveryModeName,
-    DeviceName, Dictation, Keyed, Loaded, Memory, OutputModeName, PaceName, Phone, PromptEntry,
-    Revision, RunsOn, SettingsFile, ShortcutEntry, Speaker, Stt, SttDeviceName, Tts,
-    TtsFallbackName, Wake, invalid,
+    ApplicationOverrideEntry, AriaKeyName, AudioRetentionName, Capture, CaptureBackendName,
+    Delivery, DeliveryModeName, DeviceName, Dictation, Keyed, Loaded, Memory, OutputModeName,
+    PaceName, Phone, PromptEntry, Revision, RunsOn, SettingsFile, ShortcutEntry, Speaker, Stt,
+    SttDeviceName, Tts, TtsFallbackName, Wake, invalid,
 };
 pub use keys::Scope;
 pub use keys::{Apply, Key};
@@ -58,16 +58,17 @@ pub use limits::{
     is_valid_model_id,
 };
 pub use overrides::{
-    ApplicationId, ApplicationOverride, ApplicationOverrides, DictationOverrides, OverrideError,
+    ApplicationId, ApplicationOverride, ApplicationOverrides, ApplicationOverridesPatch,
+    CallAlertSettings, DictationOverrides, OverrideError,
 };
 pub use prompts::{
-    CLEANUP_PROMPT_FILE, EXTRACT_PROMPT_FILE, MAX_NAME_BYTES as MAX_PROMPT_NAME_BYTES, PROMPTS_DIR,
-    Prompt, PromptError, PromptId, PromptKind, Prompts, RESERVED_PROMPT_FILES,
+    AfterCall, CLEANUP_PROMPT_FILE, EXTRACT_PROMPT_FILE, MAX_NAME_BYTES as MAX_PROMPT_NAME_BYTES,
+    PROMPTS_DIR, Prompt, PromptError, PromptId, PromptKind, Prompts, RESERVED_PROMPT_FILES,
 };
 pub use session::{ChatKey, ChatName, ChatNameError, Quote, QuoteError};
 pub use store::SettingsStore;
 pub use store::{SettingsPatch, SettingsSnapshot, UpdateResult};
-pub use watch::{SettingsCache, SettingsPoll};
+pub use watch::{CallNoteSettings, SettingsCache, SettingsPoll};
 pub use write::{Patch, Refusal, Written, check_patch, modify, write_schema_beside};
 
 /// What a client sees of the file beyond its values: whether it is valid,
@@ -358,6 +359,9 @@ pub enum InvalidValue {
 
     #[error("sets one shortcut for two things")]
     SharedBinding,
+
+    #[error("must be note, none, or prompt:<id> (for example, prompt:reply)")]
+    AfterCall(#[source] PromptError),
 
     #[error("is not usable: {0}")]
     Provider(#[source] LocalProviderError),

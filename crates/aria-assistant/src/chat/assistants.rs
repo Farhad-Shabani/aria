@@ -28,7 +28,7 @@ use aria_settings::config::AssistantId;
 
 use super::cli_child::{self, Capture, CliError, Exited, Input};
 use super::process::{LineListener, Output, run_cli};
-use super::prompt_run::PromptRun;
+use super::prompt_run::{PromptAnswer, PromptRun};
 use super::sign_in::{self, SIGN_IN_TIMEOUT};
 use super::{
     Assistant, AssistantError, AssistantKind, AssistantModel, AssistantStatus, BrowserOpener,
@@ -296,23 +296,25 @@ impl Assistant for CliAssistant {
         request: &PromptRun<'_>,
         cancel: &CancelToken,
         timeout: Duration,
-    ) -> Result<String, AssistantError> {
+    ) -> Result<PromptAnswer, AssistantError> {
         let directory = run_directory("aria-prompt-")?;
         let run = Run::new(request.prompt(), cancel, timeout);
         let path = directory.path();
-        let model = request.model_id;
+        let (model, shape) = (request.model_id, request.shape);
         match &self.cli {
             Cli::Claude { .. } => run.execute(
-                claude::prompt_command(&self.binary, path, model),
+                claude::prompt_command(&self.binary, path, model, shape),
                 None,
-                |output| claude::parse_prompt(&output.stdout),
+                |output| claude::parse_prompt(&output.stdout, shape),
             ),
             Cli::Codex { codex_home, .. } => run.execute(
-                codex::prompt_command(&self.binary, path, codex_home, model, cancel)?,
+                codex::prompt_command(&self.binary, path, codex_home, (model, shape), cancel)?,
                 None,
-                |output| codex::parse_prompt(&output.stdout),
+                |output| codex::parse_prompt(&output.stdout, shape),
             ),
-            Cli::Antigravity(home) => antigravity::run_prompt(run, &self.binary, home, path, model),
+            Cli::Antigravity(home) => {
+                antigravity::run_prompt(run, &self.binary, home, path, (model, shape))
+            }
         }
     }
 }
