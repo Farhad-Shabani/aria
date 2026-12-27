@@ -660,4 +660,75 @@ mod tests {
         assert_eq!(downmix(&[1_000_i16, 3_000], 2), 2_000);
         assert_eq!(downmix(&[-400_i16, 0, 400, -800], 4), -200);
     }
+
+    fn record_with(
+        input: &mut StreamInput,
+        pre_press: &mut VecDeque<i16>,
+        maximum_duration: Duration,
+        stop: StopSignal,
+    ) -> RecordingReader {
+        let (reader, writer) = ends();
+        let request = RecordCommand {
+            mode: UntilStopped,
+            writer,
+            stop,
+        };
+        let result = capture(input, &request, Loudness, pre_press, maximum_duration);
+        request.writer.close(result);
+        reader
+    }
+
+    #[test]
+    fn a_press_at_its_limit_finishes_cleanly_with_or_without_pre_press() {
+        let limit = Duration::from_secs(1);
+        for held in [0, CANONICAL_SAMPLE_RATE as usize] {
+            let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
+            let mut pre_press: VecDeque<i16> = vec![8_192_i16; held].into();
+            producer.push(&vec![16_384_i16; CANONICAL_SAMPLE_RATE as usize + 512]);
+
+            let mut reader = record_with(&mut input, &mut pre_press, limit, StopSignal::never());
+            reader.fill().expect("reaching the limit finishes cleanly");
+
+            assert_eq!(
+                reader.samples().len(),
+                held + CANONICAL_SAMPLE_RATE as usize
+            );
+            assert_eq!(reader.issue(), None);
+        }
+    }
+
+    #[test]
+    fn a_stop_right_at_the_limit_caps_drain_tail_without_failing() {
+        use std::cell::RefCell;
+
+        let limit = Duration::from_millis(50);
+        let limit_samples = crate::audio::canonical_samples(limit) as usize;
+        let (mut producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
+        producer.push(&vec![16_384_i16; limit_samples - 64]);
+        let producer = RefCell::new(producer);
+        let stop = StopSignal::from_fn(move || {
+            // Arrives right as manual stop lands so `drain_tail` sees more than fits.
+            producer.borrow_mut().push(&vec![16_384_i16; 256]);
+            true
+        });
+
+        let mut reader = record_with(&mut input, &mut VecDeque::new(), limit, stop);
+        reader.fill().expect("drain_tail caps at the limit");
+
+        assert_eq!(reader.samples().len(), limit_samples);
+        assert_eq!(reader.issue(), None);
+    }
+
+    #[test]
+    fn a_silent_stream_that_never_delivers_before_deadline_times_out() {
+        let (_producer, _errors, mut input) = mono_stream(CANONICAL_SAMPLE_RATE);
+        let limit = Duration::from_millis(40);
+
+        let mut reader = record_with(&mut input, &mut VecDeque::new(), limit, StopSignal::never());
+
+        assert!(matches!(
+            reader.fill(),
+            Err(CaptureError::DeadlineExceeded(d)) if d == limit
+        ));
+    }
 }

@@ -7,7 +7,9 @@ use aria_kit::cancel::{CancelToken, Deadline};
 
 use crate::microphone::{Admitted, Claim, Gate, PushedAdmitted};
 use crate::stt::{Language, Transcript, TranscriptionError};
-use aria_kit::audio::{CaptureError, Inputs, PushedFeed, RecordingReader, Source};
+use aria_kit::audio::{
+    CaptureError, Inputs, LengthError, PushedFeed, RecordingReader, Source, canonical_duration,
+};
 use aria_platform::delivery::TargetFocus;
 use aria_primitives::error_chain;
 use aria_settings::rpc::RpcErrorCode;
@@ -299,6 +301,9 @@ impl From<CaptureError> for DictationError {
     fn from(error: CaptureError) -> Self {
         match error {
             CaptureError::DeadlineExceeded(timeout) => Self::RecordingTimeout(timeout),
+            CaptureError::Length(LengthError::LimitExceeded {
+                maximum_samples, ..
+            }) => Self::RecordingTimeout(canonical_duration(maximum_samples)),
             CaptureError::NoSpeech(_timeout) => Self::NoSpeech,
             error => Self::Capture(error),
         }
@@ -2688,5 +2693,28 @@ mod tests {
 
         assert!(matches!(no_speech, Err(DictationError::NoSpeech)));
         assert_eq!(spy.runs(), [(Some(auto_stop), EscapeRule::Cancels)]);
+    }
+
+    #[test]
+    fn both_ways_a_recording_reaches_its_limit_report_a_timeout() {
+        let limit = Duration::from_secs(60);
+        let from_deadline = DictationError::from(CaptureError::DeadlineExceeded(limit));
+        let from_length = DictationError::from(CaptureError::Length(LengthError::LimitExceeded {
+            attempted_samples: aria_kit::audio::canonical_samples(limit) + 1,
+            maximum_samples: aria_kit::audio::canonical_samples(limit),
+        }));
+
+        assert!(matches!(
+            from_deadline,
+            DictationError::RecordingTimeout(d) if d == limit
+        ));
+        assert!(matches!(
+            from_length,
+            DictationError::RecordingTimeout(d) if d == limit
+        ));
+        assert_eq!(
+            RpcErrorCode::from(&from_length),
+            RpcErrorCode::RecordingTimeout
+        );
     }
 }

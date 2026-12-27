@@ -21,6 +21,44 @@ pub(super) enum CaptureProgress {
     Complete,
 }
 
+/// Samples a recording has left before its length limit. Audio past the limit
+/// ends the recording with what fits instead of failing it.
+pub(super) struct Room(u64);
+
+impl Room {
+    pub(super) fn new(samples: u64) -> Self {
+        Self(samples)
+    }
+
+    pub(super) fn is_full(&self) -> bool {
+        self.0 == 0
+    }
+
+    /// How many of `wanted` samples fit, now spent.
+    pub(super) fn take(&mut self, wanted: usize) -> usize {
+        let fits = wanted.min(usize::try_from(self.0).unwrap_or(usize::MAX));
+        self.0 -= fits as u64;
+        fits
+    }
+
+    pub(super) fn push<V: VoiceActivityDetector>(
+        &mut self,
+        recording: &mut CaptureRecording<V>,
+        samples: &[i16],
+    ) -> Result<CaptureProgress> {
+        let fits = self.take(samples.len());
+        let progress = recording.push(&samples[..fits])?;
+        if self.0 == 0 {
+            tracing::info!(
+                stage = "recording",
+                "the recording reached its limit; keeping what fits"
+            );
+            return Ok(CaptureProgress::Complete);
+        }
+        Ok(progress)
+    }
+}
+
 pub(super) enum CaptureRecording<V> {
     OnSilence(Box<SilenceRecording<V>>),
     UntilStopped(LimitedWriter),

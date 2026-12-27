@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::audio::capture::modes::{CaptureProgress, CaptureRecording};
+use crate::audio::capture::modes::{CaptureProgress, CaptureRecording, Room};
 use crate::audio::limit::LimitedWriter;
 use crate::audio::recording::{self, RecordingWriter};
 use crate::audio::{CaptureError, RecordingReader, RecordingSource, StopSignal, canonical_samples};
@@ -118,7 +118,7 @@ impl Session {
         first: &[i16],
         stop: &StopSignal,
     ) -> Result<FeedEnd, CaptureError> {
-        let mut room = Room(canonical_samples(self.maximum_duration));
+        let mut room = Room::new(canonical_samples(self.maximum_duration));
         if room.push(recording, first)? == CaptureProgress::Complete {
             return Ok(FeedEnd::Ended);
         }
@@ -175,45 +175,13 @@ impl Session {
         let Some(limited) = recording.tail() else {
             return Ok(());
         };
-        while let Ok(samples) = self.feed.try_recv() {
+        while !room.is_full()
+            && let Ok(samples) = self.feed.try_recv()
+        {
             let fits = room.take(samples.len());
             limited.push(&samples[..fits])?;
-            if fits < samples.len() {
-                break;
-            }
         }
         Ok(())
-    }
-}
-
-/// The samples a pushed recording has left before its limit. The sender
-/// can't hear the Mac's limit in time, so audio past it ends the recording
-/// with what fits instead of failing it.
-struct Room(u64);
-
-impl Room {
-    /// How many of `wanted` samples fit, now spent.
-    fn take(&mut self, wanted: usize) -> usize {
-        let fits = wanted.min(usize::try_from(self.0).unwrap_or(usize::MAX));
-        self.0 -= fits as u64;
-        fits
-    }
-
-    fn push<V: VoiceActivityDetector>(
-        &mut self,
-        recording: &mut CaptureRecording<V>,
-        samples: &[i16],
-    ) -> Result<CaptureProgress, CaptureError> {
-        let fits = self.take(samples.len());
-        let progress = recording.push(&samples[..fits])?;
-        if self.0 == 0 {
-            tracing::info!(
-                stage = "recording",
-                "the pushed audio reached the recording limit; keeping what fits"
-            );
-            return Ok(CaptureProgress::Complete);
-        }
-        Ok(progress)
     }
 }
 

@@ -5,7 +5,8 @@ use aria_voice::stt::{Language, TranscriptUpdate};
 
 /// Uploads are mono PCM16 at this rate, so sample positions are wire units.
 const SAMPLE_RATE: u64 = 16_000;
-pub(crate) const MAX_AUDIO_SECONDS: u64 = 600;
+/// 600 s default recording limit plus up to 1 s of pre-press audio.
+pub(crate) const MAX_AUDIO_SECONDS: u64 = 601;
 pub(crate) const MAX_AUDIO_SAMPLES: u64 = MAX_AUDIO_SECONDS * SAMPLE_RATE;
 pub(crate) const MAX_AUDIO_BYTES: usize = MAX_AUDIO_SAMPLES as usize * 2;
 pub(crate) const MAX_AUDIO_MESSAGE_BYTES: usize = 256 * 1024;
