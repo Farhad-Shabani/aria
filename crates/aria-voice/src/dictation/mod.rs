@@ -48,7 +48,7 @@ pub use execution::{
 pub use level::MicLevel;
 use level::meter;
 pub use llm::{LlmCleanup, LlmCleanupError};
-pub use names::{FixedNames, PressNames};
+pub use names::{FixedNames, PressNames, VocabularyLookup, VocabularyOutcome};
 pub use pipeline::DictationPipeline;
 pub use rewrites::{Cleanup, Rewrites};
 pub use transcripts::{

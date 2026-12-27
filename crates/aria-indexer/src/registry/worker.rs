@@ -16,13 +16,16 @@ use super::memory::Memory;
 use super::personal::{Pairs, PersonalError, PersonalSources, SourcesStamp};
 use super::{
     Command, DictionaryState, Entry, Error, LIVE_BYTES, MAX_PERSONAL_RETRY, MAX_PROJECTS,
-    PERSONAL_RETRY, REFRESH_BUDGET, REFRESH_INTERVAL, Removed, Requester, Runtime, SCAN_BUDGET,
-    SOURCES_POLL, SlotUse, TABLE_BUDGET, fits,
+    PERSONAL_RETRY, PublishStats, Published, REFRESH_BUDGET, REFRESH_INTERVAL, Removed, Requester,
+    Runtime, SCAN_BUDGET, SOURCES_POLL, SlotUse, TABLE_BUDGET, fits,
 };
 use crate::collection::Collector;
 use crate::names::ProjectNames;
 use crate::project::ProjectRoot;
+use crate::scan::Coverage;
 use crate::status::Failure;
+
+const SLOW_SCAN: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy)]
 enum Room {
@@ -519,6 +522,7 @@ impl<C: Collector> Worker<C> {
         if !self.runtime.persistent {
             return Ok(());
         }
+        let scan_started = Instant::now();
         let (names, coverage) =
             match ProjectNames::scan(root, &mounts, &mut self.collector, scan, token) {
                 Ok(scanned) => scanned,
@@ -532,6 +536,7 @@ impl<C: Collector> Worker<C> {
                     return Err(error.into());
                 }
             };
+        let scan_elapsed = scan_started.elapsed();
         tracing::debug!(
             entries = coverage.entries,
             hidden = coverage.hidden,
@@ -548,17 +553,35 @@ impl<C: Collector> Worker<C> {
         // Names go in only under the rules the table was built with.
         self.rebuild_stale_table();
         let plan = self.runtime.registry().plan(root, &names)?;
-        let built = match &plan.base {
-            None => None,
+        let (built, build_elapsed) = match &plan.base {
+            None => (None, Duration::ZERO),
             Some(base) => {
+                let build_started = Instant::now();
                 let mut table = base.clone();
                 for &slot in &plan.clear {
                     table = table.cleared(slot, plan.room, token)?;
                 }
-                Some(names.added_to(&table, plan.slot, plan.room, token)?)
+                let built = names.added_to(&table, plan.slot, plan.room, token)?;
+                (Some(built), build_started.elapsed())
             }
         };
-        let evicted = self.runtime.publish(root, names, built, &plan, cancel)?;
+        let found = names.found();
+        let terms = names.terms();
+        let boost_phrases = names.boost_phrases().len();
+        let rebuilt = built.is_some();
+        let Published { evicted, stats } =
+            self.runtime.publish(root, names, built, plan, cancel)?;
+        ScanSummary {
+            scan_elapsed,
+            build_elapsed,
+            coverage: &coverage,
+            found,
+            terms,
+            boost_phrases,
+            rebuilt,
+            stats,
+        }
+        .log();
         self.clear_evicted(&evicted);
         Ok(())
     }
@@ -653,5 +676,52 @@ impl<C: Collector> Worker<C> {
         }
         drop(evicted);
         true
+    }
+}
+
+struct ScanSummary<'a> {
+    scan_elapsed: Duration,
+    build_elapsed: Duration,
+    coverage: &'a Coverage,
+    found: usize,
+    terms: usize,
+    boost_phrases: usize,
+    rebuilt: bool,
+    stats: PublishStats,
+}
+
+impl ScanSummary<'_> {
+    fn log(&self) {
+        macro_rules! emit {
+            ($level:expr) => {
+                tracing::event!(
+                    $level,
+                    scan_ms = self.scan_elapsed.as_millis(),
+                    build_ms = self.build_elapsed.as_millis(),
+                    entries = self.coverage.entries,
+                    content_files = self.coverage.content_files,
+                    content_bytes = self.coverage.content_bytes,
+                    found = self.found,
+                    terms = self.terms,
+                    boost_phrases = self.boost_phrases,
+                    completeness = self.coverage.completeness.as_str(),
+                    rebuilt = self.rebuilt,
+                    table_bytes = self.stats.table_bytes,
+                    live_bytes = self.stats.live_bytes,
+                    projects = self.stats.projects,
+                    evictions = self.stats.evictions,
+                    "vocabulary scan completed"
+                );
+            };
+        }
+        let notable = self.rebuilt
+            || self.stats.evictions > 0
+            || self.coverage.completeness.is_partial()
+            || self.scan_elapsed >= SLOW_SCAN;
+        if notable {
+            emit!(tracing::Level::INFO);
+        } else {
+            emit!(tracing::Level::DEBUG);
+        }
     }
 }

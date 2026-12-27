@@ -149,6 +149,10 @@ impl ProjectNames {
         &self.lists
     }
 
+    pub(crate) fn terms(&self) -> usize {
+        self.lists.terms.len()
+    }
+
     pub(crate) fn boost_phrases(&self) -> &[String] {
         &self.lists.boost_phrases
     }

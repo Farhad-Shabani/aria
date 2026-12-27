@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::layer::{
@@ -80,58 +80,29 @@ impl<L: Layer> Rewrites<L> {
         if !reaches_model(cleanup) {
             return;
         }
-        // `finish` builds the model again and reports why it can't.
+        // `apply_model` tries again and reports why it can't.
         if let Ok(model) = self.model.get(cleanup.target.as_ref()) {
             Layered::new(&self.llm, model.as_deref()).prepare();
         }
     }
 
-    /// Corrects the whole transcript once the press ends.
-    pub(crate) fn finish(
+    fn apply_model(
         &self,
-        kept: impl Into<KeptText>,
-        correction: CorrectionSettings<'_>,
+        corrected: CorrectedTranscript,
+        cleanup: &Cleanup,
+        language: &Language,
         cancel: &CancelToken,
     ) -> Result<CorrectedTranscript, TranscriptionError> {
-        let CorrectionSettings {
-            cleanup,
-            vocabulary,
-            writing,
-            language,
-        } = correction;
-        let kept = kept.into();
-        let mut text = if cleanup.drops_fillers() && RemoveHesitations.understands(language) {
-            kept.into_text_without_fillers()
-        } else {
-            kept.into_text()
-        };
-        if cleanup.enabled && cleanup.backtrack {
-            Backtrack.apply_in(&mut text, language, cancel)?;
-        }
-        let mut attachment = Attachment::default();
-        if let Some(corrected) = spoken(vocabulary).correct_spoken_in(&text, writing, language) {
-            text = corrected.text;
-            attachment = corrected.attachment;
-        }
-        check_cancelled(cancel)?;
-        // Cleanup can leave nothing, and then this fails as `NoSpeech`.
-        let transcript = Transcript::new(text)?;
         if !reaches_model(cleanup) {
-            return Ok(CorrectedTranscript {
-                transcript,
-                attachment,
-            });
+            return Ok(corrected);
         }
         let started = Instant::now();
-        let mut text = transcript.as_str().to_owned();
+        let mut text = corrected.transcript.as_str().to_owned();
         let result = match self.model.get(cleanup.target.as_ref()) {
             Ok(model) => {
                 let layers = Layered::new(&self.llm, model.as_deref());
                 if !layers.enabled() {
-                    return Ok(CorrectedTranscript {
-                        transcript,
-                        attachment,
-                    });
+                    return Ok(corrected);
                 }
                 layers.apply_in(&mut text, language, cancel)
             }
@@ -145,19 +116,18 @@ impl<L: Layer> Rewrites<L> {
                 elapsed_ms = started.elapsed().as_millis(),
                 "dictation cleanup failed; delivering deterministic text"
             );
-            return Ok(CorrectedTranscript {
-                transcript,
-                attachment,
-            });
+            return Ok(corrected);
         }
         result?;
         tracing::info!(
-            changed = text != transcript.as_str(),
+            changed = text != corrected.transcript.as_str(),
             elapsed_ms = started.elapsed().as_millis(),
             "dictation cleanup model applied"
         );
         // `.env` stays apart only while the model's text still opens on `.`.
-        let symbol: String = transcript
+        let mut attachment = corrected.attachment;
+        let symbol: String = corrected
+            .transcript
             .as_str()
             .trim_start()
             .chars()
@@ -170,6 +140,56 @@ impl<L: Layer> Rewrites<L> {
             transcript: Transcript::new(text)?,
             attachment,
         })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Corrections {
+    pub(super) passes: u32,
+    pub(super) elapsed: Duration,
+}
+
+impl Corrections {
+    pub(super) fn record(&mut self, elapsed: Duration) {
+        self.passes = self.passes.saturating_add(1);
+        self.elapsed = self.elapsed.saturating_add(elapsed);
+    }
+
+    pub(super) fn finish<L: Layer>(
+        &mut self,
+        kept: impl Into<KeptText>,
+        settings: CorrectionSettings<'_>,
+        rewrites: &Rewrites<L>,
+        cancel: &CancelToken,
+    ) -> Result<CorrectedTranscript, TranscriptionError> {
+        let CorrectionSettings {
+            cleanup,
+            vocabulary,
+            writing,
+            language,
+        } = settings;
+        let kept = kept.into();
+        let mut text = if cleanup.drops_fillers() && RemoveHesitations.understands(language) {
+            kept.into_text_without_fillers()
+        } else {
+            kept.into_text()
+        };
+        if cleanup.enabled && cleanup.backtrack {
+            Backtrack.apply_in(&mut text, language, cancel)?;
+        }
+        let mut attachment = Attachment::default();
+        let started = Instant::now();
+        if let Some(corrected) = spoken(vocabulary).correct_spoken_in(&text, writing, language) {
+            text = corrected.text;
+            attachment = corrected.attachment;
+        }
+        self.record(started.elapsed());
+        check_cancelled(cancel)?;
+        let corrected = CorrectedTranscript {
+            transcript: Transcript::new(text)?,
+            attachment,
+        };
+        rewrites.apply_model(corrected, cleanup, language, cancel)
     }
 }
 
@@ -344,7 +364,7 @@ mod tests {
     };
 
     fn finished(heard: &str, vocabulary: Option<&VocabularyMatcher>) -> String {
-        Rewrites::new()
+        Corrections::default()
             .finish(
                 Transcript::new(heard).unwrap(),
                 CorrectionSettings {
@@ -353,6 +373,7 @@ mod tests {
                     writing: Writing::Commands,
                     language: &Language::ENGLISH,
                 },
+                &Rewrites::new(),
                 &CancelToken::never(),
             )
             .unwrap()
@@ -372,7 +393,7 @@ mod tests {
     }
 
     fn cleaned(rewrites: &Rewrites, heard: &str, cleanup: &Cleanup) -> String {
-        rewrites
+        Corrections::default()
             .finish(
                 Transcript::new(heard).unwrap(),
                 CorrectionSettings {
@@ -381,6 +402,7 @@ mod tests {
                     writing: Writing::Commands,
                     language: &Language::ENGLISH,
                 },
+                rewrites,
                 &CancelToken::never(),
             )
             .unwrap()
@@ -509,7 +531,7 @@ mod tests {
             backtrack: bool,
             llm: bool,
         ) -> String {
-            rewrites
+            Corrections::default()
                 .finish(
                     Transcript::new("um meet at 2 actually 3").unwrap(),
                     CorrectionSettings {
@@ -524,6 +546,7 @@ mod tests {
                         writing: Writing::Commands,
                         language: &Language::ENGLISH,
                     },
+                    rewrites,
                     &CancelToken::never(),
                 )
                 .unwrap()
@@ -560,11 +583,12 @@ mod tests {
     #[test]
     fn the_model_keeps_an_apart_opening_only_while_it_keeps_the_symbol() {
         let finish = |model: fn(&mut String)| {
-            Rewrites::new()
-                .with(FinalLayer(move |text: &mut String, _: &CancelToken| {
+            let rewrites =
+                Rewrites::new().with(FinalLayer(move |text: &mut String, _: &CancelToken| {
                     model(text);
                     Ok(())
-                }))
+                }));
+            Corrections::default()
                 .finish(
                     Transcript::new("dot env file").unwrap(),
                     CorrectionSettings {
@@ -579,6 +603,7 @@ mod tests {
                         writing: Writing::Commands,
                         language: &Language::ENGLISH,
                     },
+                    &rewrites,
                     &CancelToken::never(),
                 )
                 .unwrap()
@@ -601,7 +626,7 @@ mod tests {
         let rewrites = Rewrites::new();
         for text in ["meet at 2", "actually 3", "scratch", "that to Sara"] {
             assert_eq!(
-                rewrites
+                Corrections::default()
                     .finish(
                         Transcript::new(text).unwrap(),
                         CorrectionSettings {
@@ -610,6 +635,7 @@ mod tests {
                             writing: Writing::Commands,
                             language: &Language::ENGLISH,
                         },
+                        &rewrites,
                         &CancelToken::never()
                     )
                     .unwrap()
@@ -621,7 +647,7 @@ mod tests {
         let cancel = CancelToken::new();
         cancel.cancel();
         assert!(matches!(
-            rewrites.finish(
+            Corrections::default().finish(
                 Transcript::new("meet at 2 actually 3").unwrap(),
                 CorrectionSettings {
                     cleanup: &BACKTRACK,
@@ -629,6 +655,7 @@ mod tests {
                     writing: Writing::Commands,
                     language: &Language::ENGLISH,
                 },
+                &rewrites,
                 &cancel
             ),
             Err(TranscriptionError::Cancelled)
@@ -652,7 +679,7 @@ mod tests {
         for bytes in [4097, 65537] {
             let prefix = "a".repeat(bytes);
             let text = format!("{prefix} meet at 2 actually 3");
-            let transcript = rewrites
+            let transcript = Corrections::default()
                 .finish(
                     Transcript::new(&text).unwrap(),
                     CorrectionSettings {
@@ -661,6 +688,7 @@ mod tests {
                         writing: Writing::Commands,
                         language: &Language::ENGLISH,
                     },
+                    &rewrites,
                     &CancelToken::never(),
                 )
                 .unwrap();
@@ -674,7 +702,8 @@ mod tests {
     #[test]
     fn cleaning_drops_hesitations_and_repeats_only_when_on() {
         for (enabled, expected) in [(false, "send the the um report"), (true, "send the report")] {
-            let transcript = Rewrites::new()
+            let mut corrections = Corrections::default();
+            let transcript = corrections
                 .finish(
                     Transcript::new("send the the um report").unwrap(),
                     CorrectionSettings {
@@ -689,11 +718,13 @@ mod tests {
                         writing: Writing::Commands,
                         language: &Language::ENGLISH,
                     },
+                    &Rewrites::new(),
                     &CancelToken::never(),
                 )
                 .unwrap();
 
             assert_eq!(transcript.transcript.as_str(), expected);
+            assert_eq!(corrections.passes, 1);
         }
     }
 
@@ -702,7 +733,7 @@ mod tests {
         let heard = "Er sagt, die die kommen um 3, actually 4";
         for (language, expected) in [("de", heard), ("auto", heard), ("en", "Sagt, die kommen 4")] {
             let language: Language = language.parse().unwrap();
-            let transcript = Rewrites::new()
+            let transcript = Corrections::default()
                 .finish(
                     Transcript::new(heard).unwrap(),
                     CorrectionSettings {
@@ -711,6 +742,7 @@ mod tests {
                         writing: Writing::Commands,
                         language: &language,
                     },
+                    &Rewrites::new(),
                     &CancelToken::never(),
                 )
                 .unwrap();
@@ -720,7 +752,8 @@ mod tests {
 
     #[test]
     fn a_whole_transcript_of_only_fillers_is_no_speech() {
-        let result = Rewrites::new().finish(
+        let mut corrections = Corrections::default();
+        let result = corrections.finish(
             Transcript::new("um").unwrap(),
             CorrectionSettings {
                 cleanup: &Cleanup {
@@ -734,9 +767,11 @@ mod tests {
                 writing: Writing::Commands,
                 language: &Language::ENGLISH,
             },
+            &Rewrites::new(),
             &CancelToken::never(),
         );
 
         assert!(matches!(result, Err(TranscriptionError::NoSpeech)));
+        assert_eq!(corrections.passes, 1);
     }
 }

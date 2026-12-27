@@ -128,6 +128,16 @@ pub enum VocabularyReadiness {
     Empty,
 }
 
+impl VocabularyReadiness {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Ready => "ready",
+            Self::Empty => "empty",
+        }
+    }
+}
+
 /// Whether a recording's microphone is loud enough to hear speech.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Loudness {
