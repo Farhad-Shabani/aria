@@ -326,10 +326,35 @@ pub struct Hypothesis {
     provisional_from: Option<usize>,
 }
 
+fn clean_hypothesis(raw: String) -> String {
+    let trimmed = raw.trim();
+    if !trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return if trimmed.len() == raw.len() {
+            raw
+        } else {
+            trimmed.to_owned()
+        };
+    }
+    let mut cleaned = String::with_capacity(trimmed.len());
+    for c in trimmed.chars() {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            if c.is_whitespace() {
+                cleaned.push(' ');
+            }
+        } else {
+            cleaned.push(c);
+        }
+    }
+    cleaned.trim().to_owned()
+}
+
 impl Hypothesis {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
-            text: text.into().trim().to_owned(),
+            text: clean_hypothesis(text.into()),
             words: Vec::new(),
             provisional_from: None,
         }
@@ -3275,6 +3300,28 @@ mod coordinator_tests {
         let outcome = transcription.transcribe(&mut recording, &Language::Automatic);
 
         assert!(matches!(outcome, Err(TranscriptionError::NoSpeech)));
+    }
+
+    #[test]
+    fn a_hypothesis_strips_control_and_line_break_characters_keeping_timings() {
+        let words = vec![
+            TimedWord {
+                start: 0.0,
+                end: 0.4,
+            },
+            TimedWord {
+                start: 0.4,
+                end: 0.8,
+            },
+            TimedWord {
+                start: 0.8,
+                end: 1.2,
+            },
+        ];
+        let cleaned = Hypothesis::with_words("hello\nworld\u{2028}ok\u{1b}", words.clone());
+        assert_eq!(cleaned.as_str(), "hello world ok");
+        assert_eq!(cleaned.words(), words.as_slice());
+        assert_eq!(Hypothesis::new("\u{1b}\r\n\t\u{2029}").as_str(), "");
     }
 
     #[test]
