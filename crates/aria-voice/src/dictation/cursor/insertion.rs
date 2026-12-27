@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use super::pacer::{Due, POST_INTERVAL, Pacer};
 use super::watch::{Layout, NO_LAYOUT, Watching};
-use super::{DeliveryError, DeliveryOutcome, Held, Paced, Target, TextDelivery, Utterance};
+use super::{DeliveryError, Held, Paced, Target, TextDelivery, TypingOutcome, Utterance};
 use aria_kit::transcription::{Attachment, Caret, Ending, Lead, Spacing, without_owed_mark};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -207,7 +207,7 @@ impl Insertion {
         target: &Target<D>,
         delivery: &D,
         should_cancel: impl Fn() -> bool,
-    ) -> Result<Option<(DeliveryOutcome, Paced)>, DeliveryError> {
+    ) -> Result<Option<(TypingOutcome, Paced)>, DeliveryError> {
         let Some(pace) = &self.pace else {
             return Ok(None);
         };
@@ -324,7 +324,7 @@ impl Insertion {
         delivery: &D,
         post: Post,
         should_cancel: impl Fn() -> bool,
-    ) -> Result<(DeliveryOutcome, Paced), DeliveryError> {
+    ) -> Result<(TypingOutcome, Paced), DeliveryError> {
         let outcome = self.following(target, delivery, |insertion| {
             let moved = insertion.is_following();
             let mut words = insertion.words(next, moved).peekable();

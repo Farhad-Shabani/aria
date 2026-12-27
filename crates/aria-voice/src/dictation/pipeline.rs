@@ -1,5 +1,4 @@
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,7 +31,7 @@ use aria_kit::audio::{
     canonical_duration,
 };
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
-use aria_platform::delivery::{Application, Caret, Destination, Placement};
+use aria_platform::delivery::{Caret, Destination};
 use aria_primitives::error_chain;
 use aria_segmentation::pyannote::Pyannote;
 use aria_settings::StreamingSupport;
@@ -46,25 +45,33 @@ use super::primary_speaker::QuieterSpans;
 use super::rewrites::{self, CorrectedTranscript, CorrectionSettings, Corrections, KeptText};
 use super::unvoiced::has_unvoiced_speech;
 use super::{
-    Backlog, CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
-    DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, HeardSpeaker,
-    Held, HistoryRecord, Paced, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer,
-    StopMode, Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
+    CaptionSnapshot, DeliveryMode, DictationDelivery, DictationError, DictationEventEmitter,
+    DictationHistory, DictationResult, DictationSettings, DictationStage, Executed,
+    ExecutionControl, FinishedPress, HeardSpeaker, Held, Paced, PressAudio, PressNames,
+    PressOutcome, RecordingId, RecordingOrigin, StopMode, Transcribed, TypingOutcome, Utterance,
+    VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
 
-/// Records a press, hears it, and publishes each segment to its sinks.
-/// Where the text goes — history, the cursor — is the sinks' business.
+/// Records a press, hears it, and publishes each segment to history, then to
+/// delivery.
 /// The parameters follow a press through: capture, VAD, diarization,
-/// segmentation, transcription, rewrites, sinks.
-pub struct DictationPipeline<C, V, E, G, T, M: Mode, L, S> {
+/// segmentation, transcription, rewrites, delivery, history.
+pub struct DictationPipeline<C, V, E, G, T, M: Mode, L, D, H = ()> {
     capture: C,
     /// Hears where anyone spoke and whose voice it was.
     listening: Mutex<Listening<V, E, G>>,
     transcription: Transcription<T, M>,
     rewrites: Rewrites<L>,
-    sinks: Mutex<S>,
+    outputs: Mutex<Outputs<D, H>>,
     caret: super::caret::Feedback,
+}
+
+/// Where a press's text goes. History hears each piece first, so text an app
+/// refuses is still on record.
+struct Outputs<D, H> {
+    delivery: D,
+    history: H,
 }
 
 struct Listening<V, E, G> {
@@ -261,9 +268,10 @@ enum LiveDecode {
     Complete(Result<Transcript, TranscriptionError>),
 }
 
-impl<C, T, M: Mode, S> DictationPipeline<C, SileroVad, WeSpeaker, Pyannote, T, M, (), S> {
-    /// Hears no speech or voices and changes no text until told to.
-    pub fn new(capture: C, transcription: Transcription<T, M>, sinks: S) -> Self {
+impl<C, T, M: Mode, D> DictationPipeline<C, SileroVad, WeSpeaker, Pyannote, T, M, (), D> {
+    /// Hears no speech or voices, changes no text, and saves no history until
+    /// told to.
+    pub fn new(capture: C, transcription: Transcription<T, M>, delivery: D) -> Self {
         Self {
             capture,
             listening: Mutex::new(Listening {
@@ -272,20 +280,23 @@ impl<C, T, M: Mode, S> DictationPipeline<C, SileroVad, WeSpeaker, Pyannote, T, M
             }),
             transcription,
             rewrites: Rewrites::new(),
-            sinks: Mutex::new(sinks),
+            outputs: Mutex::new(Outputs {
+                delivery,
+                history: (),
+            }),
             caret: Default::default(),
         }
     }
 }
 
-impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
+impl<C, V, E, G, T, M: Mode, L, D, H> DictationPipeline<C, V, E, G, T, M, L, D, H> {
     /// Types no words from a recording until `vad` hears speech in it, and
     /// gives the tracker where anyone spoke. With `None`, every recording
     /// counts as speech and no voice is tracked.
     pub fn hearing_speech<W: VoiceActivityDetector>(
         self,
         vad: Option<W>,
-    ) -> DictationPipeline<C, W, E, G, T, M, L, S> {
+    ) -> DictationPipeline<C, W, E, G, T, M, L, D, H> {
         let listening = self
             .listening
             .into_inner()
@@ -298,29 +309,29 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
             }),
             transcription: self.transcription,
             rewrites: self.rewrites,
-            sinks: self.sinks,
+            outputs: self.outputs,
             caret: self.caret,
         }
     }
 
     /// Tracks voices with `diarizer` and `segmenter`, so an owner-only
     /// press keeps out the words of other voices.
-    pub fn tracking_voices<F, H>(
+    pub fn tracking_voices<F, S>(
         self,
         diarizer: Option<Diarizer<F>>,
-        segmenter: Option<H>,
-    ) -> DictationPipeline<C, V, F, H, T, M, L, S> {
+        segmenter: Option<S>,
+    ) -> DictationPipeline<C, V, F, S, T, M, L, D, H> {
         self.with_voices(Voices::given(diarizer, segmenter))
     }
 
     /// Like `tracking_voices`, but each model loads on the first owner-only
     /// press that needs it. Owner-only is a live setting, so the build can't
     /// know whether any press will need the models.
-    pub fn tracking_voices_on_first_use<F, H>(
+    pub fn tracking_voices_on_first_use<F, S>(
         self,
         diarizer: impl FnMut() -> Option<Diarizer<F>> + Send + 'static,
-        segmenter: impl FnMut() -> Option<H> + Send + 'static,
-    ) -> DictationPipeline<C, V, F, H, T, M, L, S> {
+        segmenter: impl FnMut() -> Option<S> + Send + 'static,
+    ) -> DictationPipeline<C, V, F, S, T, M, L, D, H> {
         self.with_voices(Voices {
             diarizer: OnUse::lazy(diarizer),
             segmenter: OnUse::lazy(segmenter),
@@ -328,7 +339,10 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
         })
     }
 
-    fn with_voices<F, H>(self, voices: Voices<F, H>) -> DictationPipeline<C, V, F, H, T, M, L, S> {
+    fn with_voices<F, S>(
+        self,
+        voices: Voices<F, S>,
+    ) -> DictationPipeline<C, V, F, S, T, M, L, D, H> {
         let listening = self
             .listening
             .into_inner()
@@ -341,7 +355,7 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
             }),
             transcription: self.transcription,
             rewrites: self.rewrites,
-            sinks: self.sinks,
+            outputs: self.outputs,
             caret: self.caret,
         }
     }
@@ -350,13 +364,35 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
     pub fn rewriting<N: Layer>(
         self,
         rewrites: Rewrites<N>,
-    ) -> DictationPipeline<C, V, E, G, T, M, N, S> {
+    ) -> DictationPipeline<C, V, E, G, T, M, N, D, H> {
         DictationPipeline {
             capture: self.capture,
             listening: self.listening,
             transcription: self.transcription,
             rewrites,
-            sinks: self.sinks,
+            outputs: self.outputs,
+            caret: self.caret,
+        }
+    }
+
+    /// Records each press in `history`.
+    pub fn saving_history<R: DictationHistory>(
+        self,
+        history: R,
+    ) -> DictationPipeline<C, V, E, G, T, M, L, D, R> {
+        let outputs = self
+            .outputs
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        DictationPipeline {
+            capture: self.capture,
+            listening: self.listening,
+            transcription: self.transcription,
+            rewrites: self.rewrites,
+            outputs: Mutex::new(Outputs {
+                delivery: outputs.delivery,
+                history,
+            }),
             caret: self.caret,
         }
     }
@@ -367,14 +403,14 @@ impl<C, V, E, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn sinks(&self) -> MutexGuard<'_, S> {
-        self.sinks
+    fn outputs(&self) -> MutexGuard<'_, Outputs<D, H>> {
+        self.outputs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
-impl<C, V, E: Embedder, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M, L, S> {
+impl<C, V, E: Embedder, G, T, M: Mode, L, D, H> DictationPipeline<C, V, E, G, T, M, L, D, H> {
     /// Replaces the enrolled profiles the next press is judged against. A
     /// voice enrolled while the daemon ran is invisible until this is called.
     pub fn refresh_enrolled(&self, enrolled: Vec<Profile>) {
@@ -395,7 +431,7 @@ impl<C, V, E: Embedder, G, T, M: Mode, L, S> DictationPipeline<C, V, E, G, T, M,
     }
 }
 
-impl<C, V, E, G, T, M: Mode, L: Layer, S> DictationPipeline<C, V, E, G, T, M, L, S>
+impl<C, V, E, G, T, M: Mode, L: Layer, D, H> DictationPipeline<C, V, E, G, T, M, L, D, H>
 where
     V: VoiceActivityDetector,
     E: Embedder,
@@ -403,7 +439,7 @@ where
     T: Recognizer,
 {
     /// Transcribes caller-provided audio with the shared engine and speaker
-    /// filter, without publishing it to sinks. The result names `engine`, or
+    /// filter, without publishing it. The result names `engine`, or
     /// the remote engine when the operation was delegated.
     #[expect(
         clippy::too_many_arguments,
@@ -635,7 +671,7 @@ where
     }
 }
 
-impl<C, V, E, G, T, M, L: Layer, S> DictationPipeline<C, V, E, G, T, M, L, S>
+impl<C, V, E, G, T, M, L: Layer, D, H> DictationPipeline<C, V, E, G, T, M, L, D, H>
 where
     C: AudioCapture,
     V: VoiceActivityDetector + Send,
@@ -643,8 +679,8 @@ where
     G: Segmenter + Send,
     T: Recognizer,
     M: Mode,
-    S: TranscriptSink,
-    S::Error: Into<DictationError>,
+    D: DictationDelivery,
+    H: DictationHistory,
 {
     pub fn execute<N: PressNames>(
         &self,
@@ -659,12 +695,8 @@ where
         if captions {
             events.emit(CaptionSnapshot::empty(control.recording_id(), false));
         }
-        let mut sinks = self.sinks();
-        let result = self.execute_stages(settings, audio, control, events, &mut *sinks, names);
-        let flushed = sinks.dictation_finished(result.as_ref().map(|_| ()));
-        report_posted(events, flushed);
-        // The person at the keyboard has their own Return key.
-        let return_offer = sinks.take_return_offer().filter(|_| remote);
+        let mut outputs = self.outputs();
+        let result = self.execute_stages(settings, audio, control, events, &mut outputs, names);
         if captions {
             events.emit(CaptionSnapshot::empty(control.recording_id(), true));
         }
@@ -676,10 +708,10 @@ where
         if control.return_dropped() && !control.is_cancelled() {
             events.emit(DictationStage::ReturnDropped);
         }
-        result.map(|(result, delivered)| Executed {
-            result,
-            return_offer,
-            delivered,
+        result.map(|executed| Executed {
+            // The person at the keyboard has their own Return key.
+            return_offer: executed.return_offer.filter(|_| remote),
+            ..executed
         })
     }
 
@@ -693,14 +725,14 @@ where
         audio: PressAudio,
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
-        sinks: &mut S,
+        outputs: &mut Outputs<D, H>,
         names: &mut N,
-    ) -> Result<(DictationResult, Option<Delivered>), DictationError> {
+    ) -> Result<Executed, DictationError> {
         check_execution(control)?;
 
         // Only here are the engine and the delivery known, so only here can
         // streaming fall back to Complete, even for a request to stream.
-        if StreamingSupport::new(M::INCREMENTAL, S::STREAMS)
+        if StreamingSupport::new(M::INCREMENTAL, D::STREAMS)
             .unavailable(settings.output_mode)
             .is_some()
         {
@@ -714,7 +746,7 @@ where
         let stage_started = Instant::now();
         let mut recording =
             self.start_recording(&settings, audio, control, events, stage_started)?;
-        // Decoding may release audio as it goes. The sinks get every sample.
+        // Decoding may release audio as it goes. History gets every sample.
         let mut whole = recording.fork_window();
         // Only a transcript delivered whole reaches the model.
         if settings.delivery_mode == DeliveryMode::Complete {
@@ -723,7 +755,7 @@ where
 
         let mut names = Names::new(names, control.recording_id(), events);
         // A crash ends as a failure, so what follows a failed press follows
-        // it too: history keeps the recording, and the sinks hear the end.
+        // it too: history keeps the recording, and delivery hears the end.
         let result = control.catching_crash(|| {
             let heard = {
                 // Held while the press is heard: the meter ends with capture,
@@ -734,15 +766,7 @@ where
                 // would keep running until its own timeout, and the meter
                 // above would wait on it. Dropped first, this stops it.
                 let _stop = StopsRecording(control);
-                sinks
-                    .dictation_started(&settings, control)
-                    .map_err(|error| map_sink_error(error, control))
-                    .map_err(|error| log_delivery_error(stage_started.elapsed(), error))?;
-                tracing::info!(
-                    stage = "transcription",
-                    audio_ms = recording.duration().as_millis(),
-                    "dictation stage started"
-                );
+                outputs.history.start(&settings);
                 self.hear(
                     &settings,
                     Readers {
@@ -751,7 +775,7 @@ where
                     },
                     control,
                     events,
-                    sinks,
+                    outputs,
                     &mut names,
                 )
             };
@@ -781,7 +805,7 @@ where
             if settings.delivery_mode == DeliveryMode::Complete {
                 check_execution(control)?;
                 events.emit(DictationStage::Delivering);
-                deliver_transcript(&finished, &recording, control, sinks)?;
+                deliver_transcript(&finished, &recording, control, outputs)?;
             }
             Ok(DictationResult {
                 text: finished.transcript.into_text(),
@@ -797,37 +821,54 @@ where
         } else {
             result
         };
+        let result = result
+            .and_then(|result| control.catching_crash(|| Ok((result, outputs.delivery.finish()))));
         let outcome = names.press.finish();
-        sinks.set_project(outcome.project.as_deref());
-        let target = sinks.target_application().cloned();
-        let typed = result
-            .is_ok()
-            .then(|| sinks.typed_application())
-            .flatten()
-            .map(|app| match &target {
-                Some(target) if target == app => std::borrow::Cow::Borrowed(target),
-                _ => std::borrow::Cow::Owned(app.clone()),
-            });
-        if let Some(target) = &target {
-            sinks.set_application(target);
-        }
-        if let Some(typed) = typed {
-            sinks.typed_into(&typed);
-        }
-        let history_record = sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
-        let delivered = sinks
-            .delivered()
-            .map(|delivered| delivered.with_history(history_record));
-        if let Ok(transcript) = &result {
-            control.announce_terminal_stage(
-                DictationStage::delivered(delivered, &transcript.text),
-                events,
-            );
-        }
+        let project = outcome.project.as_deref();
+        let ended = match result {
+            Ok((result, completed)) => {
+                let record = outputs.history.finish(
+                    &mut whole,
+                    FinishedPress {
+                        project,
+                        outcome: PressOutcome::Succeeded {
+                            target: completed.target.as_ref(),
+                        },
+                    },
+                );
+                let delivered = completed.typed.map(|typed| typed.into_delivered(record));
+                control.announce_terminal_stage(
+                    DictationStage::delivered(delivered, &result.text),
+                    events,
+                );
+                Ok(Executed {
+                    result,
+                    return_offer: completed.return_offer,
+                    delivered,
+                })
+            }
+            Err(error) => {
+                // Typing what is left can crash too, and history must still
+                // keep the press.
+                let interrupted = control
+                    .catching_crash(|| Ok(outputs.delivery.interrupt(&error)))
+                    .unwrap_or_default();
+                report_posted(events, interrupted.flushed);
+                outputs.history.finish(
+                    &mut whole,
+                    FinishedPress {
+                        project,
+                        outcome: PressOutcome::Failed {
+                            target: interrupted.target.as_ref(),
+                            error: &error,
+                        },
+                    },
+                );
+                Err(without_review(error))
+            }
+        };
         names.log_summary(&outcome, settings.delivery_mode);
-        result
-            .map(|result| (result, delivered))
-            .map_err(without_review)
+        ended
     }
 
     fn start_recording(
@@ -880,10 +921,20 @@ where
         }: Readers<'_>,
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
-        sinks: &mut S,
+        outputs: &mut Outputs<D, H>,
         names: &mut Names<'_, N>,
     ) -> Result<Dictated, DictationError> {
-        let destination = sinks.destination();
+        let starting = Instant::now();
+        let destination = outputs
+            .delivery
+            .start(settings, control)
+            .map_err(|error| map_delivery_error(error, control))
+            .map_err(|error| log_delivery_error(starting.elapsed(), error))?;
+        tracing::info!(
+            stage = "transcription",
+            audio_ms = recording.duration().as_millis(),
+            "dictation stage started"
+        );
         let sample = destination.as_ref().and_then(Destination::recording_caret);
         names.find(destination);
         let caret = self.caret.start(sample, control, events);
@@ -915,7 +966,7 @@ where
         if (!settings.own_voice_only || streaming)
             && let Some(engine) = operation.served_by()
         {
-            sinks.served_by(engine);
+            outputs.history.served_by(engine);
         }
         let from = recording.held_from();
         let mut listening = self.listening();
@@ -944,7 +995,7 @@ where
                 feed,
                 operation,
                 published,
-                sinks,
+                outputs,
                 &cancel,
                 |timeline| announced.update(timeline, events),
             );
@@ -952,38 +1003,41 @@ where
         let previews = (published.delivery.caption.is_some() || published.delivery.streaming)
             && M::INCREMENTAL;
         let mut phrases = crate::hearing::PhraseReader::new(&board);
-        let mut deliver =
-            |published: &mut Published<'_, '_, N>, sinks: &mut S, released: Released| {
-                let Released { heard, speaker, .. } = released;
-                phrases.for_each(heard, |heard, after_pause| {
-                    if after_pause {
-                        check_cancelled(&cancel).map_err(started)?;
-                        published.publish_after_pause(Pause::Heard, Instant::now(), sinks)?;
-                    }
-                    let typed = published.rewritten(&heard, &cancel).map_err(started)?;
-                    let speaker = speaker.as_ref().and_then(Label::enrolled).cloned();
-                    published.publish(heard, typed, speaker, sinks)
-                })
-            };
+        let mut deliver = |published: &mut Published<'_, '_, N>,
+                           outputs: &mut Outputs<D, H>,
+                           released: Released| {
+            let Released { heard, speaker, .. } = released;
+            phrases.for_each(heard, |heard, after_pause| {
+                if after_pause {
+                    check_cancelled(&cancel).map_err(started)?;
+                    published.publish_after_pause(Pause::Heard, Instant::now(), outputs)?;
+                }
+                let typed = published.rewritten(&heard, &cancel).map_err(started)?;
+                let speaker = speaker.as_ref().and_then(Label::enrolled).cloned();
+                published.publish(heard, typed, speaker, outputs)
+            })
+        };
         let failed = |error| hearing_failed(error, control, started_at);
         let mut released_segments: Vec<TranscriptSegment> = Vec::new();
         let mut act = |event: Event,
                        published: &mut Published<'_, '_, N>,
-                       sinks: &mut S|
+                       outputs: &mut Outputs<D, H>|
          -> Result<(), DictationError> {
             match event {
                 Event::Timeline(timeline) => announced.update(&timeline, events),
-                Event::Preview(shown) => published.delivery.provisional(&shown, sinks),
+                Event::Preview(shown) => published.delivery.provisional(&shown, &outputs.delivery),
                 Event::Idle => {}
                 Event::Released(released) => {
                     if !streaming {
                         released_segments.push(released.heard.segment.clone());
                     }
-                    deliver(published, sinks, released)?;
+                    deliver(published, outputs, released)?;
                 }
             }
             published.ends.names.announce();
-            published.delivery.advance(Instant::now(), sinks);
+            published
+                .delivery
+                .advance(Instant::now(), &mut outputs.delivery);
             Ok(())
         };
         let ended = std::thread::scope(|scope| {
@@ -1001,7 +1055,11 @@ where
             let mut hearing = Hearing::start(scope, decoding, feed, admission, &board, &cancel)
                 .map_err(failed)?;
             while let Some(event) = hearing
-                .next_until(published.delivery.next_due(Instant::now(), sinks))
+                .next_until(
+                    published
+                        .delivery
+                        .next_due(Instant::now(), &outputs.delivery),
+                )
                 .map_err(failed)?
             {
                 if M::INCREMENTAL {
@@ -1012,8 +1070,8 @@ where
                         .apply(&self.transcription, &cancel)
                         .map_err(started)?;
                 }
-                act(event, &mut published, sinks)?;
-                published.publish_after_pause(hearing.pause(), Instant::now(), sinks)?;
+                act(event, &mut published, outputs)?;
+                published.publish_after_pause(hearing.pause(), Instant::now(), outputs)?;
             }
             let ended = match hearing.finish() {
                 Ok(ended) => ended,
@@ -1029,7 +1087,7 @@ where
                 Err(error) => return Err(failed(error)),
             };
             for event in ended.events {
-                act(event, &mut published, sinks)?;
+                act(event, &mut published, outputs)?;
             }
             let transcript = ended.transcript.map_err(started)?;
             if streaming {
@@ -1113,8 +1171,8 @@ where
             Ok((finished, false))
         });
         match completion {
-            Ok((finished, own_voice)) => published.finish(finished, own_voice, sinks),
-            Err(error) => Err(published.interrupted(error, sinks)),
+            Ok((finished, own_voice)) => published.finish(finished, own_voice, outputs),
+            Err(error) => Err(published.interrupted(error, outputs)),
         }
     }
 
@@ -1169,7 +1227,7 @@ where
         feed: TurnFeed<&mut V, VoiceprintTracker<'_, E, &mut G>>,
         operation: Operation<'_, T>,
         mut published: Published<'_, '_, N>,
-        sinks: &mut S,
+        outputs: &mut Outputs<D, H>,
         cancel: &CancelToken,
         mut heard: impl FnMut(&Timeline),
     ) -> Result<Dictated, DictationError> {
@@ -1211,7 +1269,7 @@ where
             .whole(decoded.text, settings, &self.rewrites, cancel)
             .map_err(started)?;
         if let Some(engine) = decoded.served_by {
-            sinks.served_by(engine);
+            outputs.history.served_by(engine);
         }
         for heard in decoded.segments {
             // Untimed text came from the admitted audio alone, so it
@@ -1222,9 +1280,9 @@ where
             }
             .cloned();
             let typed = published.rewritten(&heard, cancel).map_err(started)?;
-            published.publish(heard, typed, speaker, sinks)?;
+            published.publish(heard, typed, speaker, outputs)?;
         }
-        published.finish(finished, timeline.admitted_is_owner(), sinks)
+        published.finish(finished, timeline.admitted_is_owner(), outputs)
     }
 }
 
@@ -1555,17 +1613,13 @@ impl<'a, 'b, N: PressNames> Published<'a, 'b, N> {
     /// from an earlier segment and leave out its own last ones. `speaker` is
     /// the enrolled voice of the press so far, which clients show; the
     /// segment's own label is what history keeps.
-    fn publish<S>(
+    fn publish<D: DictationDelivery, H: DictationHistory>(
         &mut self,
         heard: Heard,
         typed: Option<Sourced>,
         speaker: Option<SpeakerName>,
-        sinks: &mut S,
-    ) -> Result<(), DictationError>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+        outputs: &mut Outputs<D, H>,
+    ) -> Result<(), DictationError> {
         // The gate dropped its provisional text when it held this segment.
         self.delivery.preview.gate.clear();
         self.delivery.preview.deferred = self.ends.deferred_words();
@@ -1588,27 +1642,23 @@ impl<'a, 'b, N: PressNames> Published<'a, 'b, N> {
                         heard.span,
                         spoken_to,
                         speaker,
-                        sinks,
+                        outputs,
                     )
                     .or_else(|error| self.delivery.undelivered(error))
             }
         };
-        self.delivery.show_preview(sinks);
+        self.delivery.show_preview(&outputs.delivery);
         typed
     }
 
     /// With no audio to judge, deferred words wait [`DEFERRED_WAIT`] by `now`.
     /// Complete delivery holds them to the end of the press.
-    fn publish_after_pause<S>(
+    fn publish_after_pause<D: DictationDelivery, H: DictationHistory>(
         &mut self,
         pause: Pause,
         now: Instant,
-        sinks: &mut S,
-    ) -> Result<(), DictationError>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+        outputs: &mut Outputs<D, H>,
+    ) -> Result<(), DictationError> {
         let paused = match pause {
             Pause::Heard => true,
             Pause::NotYet => false,
@@ -1622,18 +1672,18 @@ impl<'a, 'b, N: PressNames> Published<'a, 'b, N> {
             return Ok(());
         }
         self.delivery.preview.deferred = self.ends.deferred_words();
-        let published = self.delivery.publish_deferred(deferred, sinks);
-        self.delivery.show_preview(sinks);
+        let published = self.delivery.publish_deferred(deferred, outputs);
+        self.delivery.show_preview(&outputs.delivery);
         published
     }
 
-    fn interrupted<S>(mut self, error: DictationError, sinks: &mut S) -> DictationError
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+    fn interrupted<D: DictationDelivery, H: DictationHistory>(
+        mut self,
+        error: DictationError,
+        outputs: &mut Outputs<D, H>,
+    ) -> DictationError {
         // After a failed delivery the drain can skip entire segments. Its
-        // ending no longer belongs next to the prefix the sinks received.
+        // ending no longer belongs next to the prefix history received.
         if let Some(failure) = self.delivery.failure {
             return match error {
                 DictationError::Speaker(_) => error,
@@ -1649,11 +1699,11 @@ impl<'a, 'b, N: PressNames> Published<'a, 'b, N> {
             self.delivery.preview = Preview::default();
             let held = self
                 .delivery
-                .publish_deferred(self.ends.finish().words, sinks);
-            self.delivery.show_preview(sinks);
+                .publish_deferred(self.ends.finish().words, outputs);
+            self.delivery.show_preview(&outputs.delivery);
             held
         } else {
-            self.publish_ends(sinks).map(drop)
+            self.publish_ends(outputs).map(drop)
         };
         if let Err(failure) = published {
             tracing::warn!(%failure, "failed to publish deferred words after a failed press");
@@ -1661,28 +1711,23 @@ impl<'a, 'b, N: PressNames> Published<'a, 'b, N> {
         error
     }
 
-    fn publish_ends<S>(self, sinks: &mut S) -> Result<String, DictationError>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+    fn publish_ends<D: DictationDelivery, H: DictationHistory>(
+        self,
+        outputs: &mut Outputs<D, H>,
+    ) -> Result<String, DictationError> {
         let Self { ends, mut delivery } = self;
-        delivery.publish_ends(ends, sinks)
+        delivery.publish_ends(ends, outputs)
     }
 
-    fn finish<S>(
+    fn finish<D: DictationDelivery, H: DictationHistory>(
         self,
         finished: CorrectedTranscript,
         own_voice: bool,
-        sinks: &mut S,
-    ) -> Result<Dictated, DictationError>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+        outputs: &mut Outputs<D, H>,
+    ) -> Result<Dictated, DictationError> {
         let Self { ends, mut delivery } = self;
-        let typed = delivery.publish_ends(ends, sinks)?;
-        delivery.finish(typed, finished, own_voice, sinks)
+        let typed = delivery.publish_ends(ends, outputs)?;
+        delivery.finish(typed, finished, own_voice, outputs)
     }
 }
 
@@ -1705,61 +1750,56 @@ impl Delivery<'_> {
 
     /// Publishes the deferred words `held`, corrected as a last segment. A
     /// failure fails the press, as it does for any segment.
-    fn publish_deferred<S>(
+    fn publish_deferred<D: DictationDelivery, H: DictationHistory>(
         &mut self,
         held: Option<Sourced>,
-        sinks: &mut S,
-    ) -> Result<(), DictationError>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+        outputs: &mut Outputs<D, H>,
+    ) -> Result<(), DictationError> {
         let Some(held) = held else {
             return Ok(());
         };
         // Deferred words close the last segment, so they end where it was heard to.
-        self.type_text(&held, self.heard_to, None, Some(self.heard_to), None, sinks)
-            .or_else(|error| self.undelivered(error))
+        self.type_text(
+            &held,
+            self.heard_to,
+            None,
+            Some(self.heard_to),
+            None,
+            outputs,
+        )
+        .or_else(|error| self.undelivered(error))
     }
 
     /// Publishes what the last segment still owes once nothing follows: its
     /// deferred words, then its closing mark. Returns everything the press
     /// typed. A cancelled press owes nothing.
-    fn publish_ends<N: PressNames, S>(
+    fn publish_ends<N: PressNames, D: DictationDelivery, H: DictationHistory>(
         &mut self,
         ends: SegmentEnds<'_, '_, N>,
-        sinks: &mut S,
-    ) -> Result<String, DictationError>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+        outputs: &mut Outputs<D, H>,
+    ) -> Result<String, DictationError> {
         if self.control.is_cancelled() {
             return Ok(ends.text().to_owned());
         }
         let end = ends.finish();
         self.preview = Preview::default();
-        let held = self.publish_deferred(end.words, sinks);
-        self.close_last_sentence(end.mark, sinks);
-        self.show_preview(sinks);
+        let held = self.publish_deferred(end.words, outputs);
+        self.close_last_sentence(end.mark, outputs);
+        self.show_preview(&outputs.delivery);
         held.map(|()| end.text)
     }
 
     /// Types `typed` at `at`. The error is a delivery that failed, already
     /// logged.
-    fn type_text<S>(
+    fn type_text<D: DictationDelivery, H: DictationHistory>(
         &mut self,
         typed: &Sourced,
         at: u64,
         span: Option<std::ops::Range<u64>>,
         spoken_to: Option<u64>,
         speaker: Option<SpeakerName>,
-        sinks: &mut S,
-    ) -> Result<(), DictationError>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+        outputs: &mut Outputs<D, H>,
+    ) -> Result<(), DictationError> {
         if self.failure.is_some() {
             return Ok(());
         }
@@ -1773,12 +1813,13 @@ impl Delivery<'_> {
         #[cfg(feature = "latency-bench")]
         let utterance = utterance.with_piece(self.next_piece(typed));
         let typing = Instant::now();
-        if let Err(error) = sinks.segment(utterance) {
-            let error = stopped_partway(map_sink_error(error, self.control), sinks);
+        outputs.history.segment(utterance.clone());
+        if let Err(error) = outputs.delivery.segment(utterance) {
+            let error = stopped_partway(map_delivery_error(error, self.control), &outputs.delivery);
             return Err(log_delivery_error(self.started_at.elapsed(), error));
         }
         let typed_at = Instant::now();
-        let held = sinks.held();
+        let held = outputs.delivery.held();
         self.announce(text, spacing, speaker, held);
         // Queued text lands later, on a retry, so it was not typed here.
         if self.streaming && held == Held::Nothing {
@@ -1813,15 +1854,15 @@ impl Delivery<'_> {
         }
     }
 
-    fn next_due<S: TranscriptSink>(&self, now: Instant, sinks: &S) -> Option<Instant> {
-        if let Some(due) = sinks.next_due(now) {
+    fn next_due<D: DictationDelivery>(&self, now: Instant, delivery: &D) -> Option<Instant> {
+        if let Some(due) = delivery.next_due(now) {
             return Some(due);
         }
         if self.streaming
             && self.failure.is_none()
             && !self.waiting
             && self.ghost.needs_placement()
-            && sinks
+            && delivery
                 .backlog()
                 .is_some_and(|backlog| backlog.keep_placement)
         {
@@ -1830,43 +1871,39 @@ impl Delivery<'_> {
         None
     }
 
-    fn place_ghost_if_ready<S: TranscriptSink>(&mut self, sinks: &S) {
+    fn place_ghost_if_ready<D: DictationDelivery>(&mut self, delivery: &D) {
         if self.ghost.needs_placement()
             && !self.waiting
-            && !sinks
+            && !delivery
                 .backlog()
                 .is_some_and(|backlog| backlog.keep_placement)
         {
-            self.show_preview(sinks);
+            self.show_preview(delivery);
         }
     }
 
-    fn advance<S>(&mut self, now: Instant, sinks: &mut S)
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+    fn advance<D: DictationDelivery>(&mut self, now: Instant, delivery: &mut D) {
         if !self.streaming || self.failure.is_some() {
             return;
         }
-        self.place_ghost_if_ready(sinks);
-        let paced = match sinks.advance(now) {
+        self.place_ghost_if_ready(delivery);
+        let paced = match delivery.advance(now) {
             Ok(paced) => paced,
             Err(error) => {
-                let error = stopped_partway(map_sink_error(error, self.control), sinks);
+                let error = stopped_partway(map_delivery_error(error, self.control), delivery);
                 self.give_up(log_delivery_error(self.started_at.elapsed(), error));
                 return;
             }
         };
         if paced.text.is_empty()
             && self.ghost.is_placed()
-            && sinks.placement_revoked()
+            && delivery.placement_revoked()
             && let Some(cleared) = self.ghost.clear()
         {
             self.events.emit(cleared);
         }
-        self.progress(paced, sinks.held());
-        self.place_ghost_if_ready(sinks);
+        self.progress(paced, delivery.held());
+        self.place_ghost_if_ready(delivery);
     }
 
     fn progress(&mut self, paced: Paced, held: Held) {
@@ -1891,11 +1928,11 @@ impl Delivery<'_> {
     /// Types the mark the last segment owes. A failure is only logged,
     /// unless queued words were still waiting: they can't land then, so the
     /// press fails.
-    fn close_last_sentence<S>(&mut self, mark: Option<Sourced>, sinks: &mut S)
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+    fn close_last_sentence<D: DictationDelivery, H: DictationHistory>(
+        &mut self,
+        mark: Option<Sourced>,
+        outputs: &mut Outputs<D, H>,
+    ) {
         let Some(mark) = mark else {
             return;
         };
@@ -1908,10 +1945,12 @@ impl Delivery<'_> {
         };
         #[cfg(feature = "latency-bench")]
         let utterance = utterance.with_piece(self.next_piece(&mark));
-        let words_waited = sinks.held() != Held::Nothing;
-        if let Err(error) = sinks.close_sentence(utterance) {
+        let words_waited = outputs.delivery.held() != Held::Nothing;
+        outputs.history.segment(utterance.clone());
+        if let Err(error) = outputs.delivery.close_sentence(utterance) {
             if words_waited {
-                let error = stopped_partway(map_sink_error(error, self.control), sinks);
+                let error =
+                    stopped_partway(map_delivery_error(error, self.control), &outputs.delivery);
                 self.failure = Some(log_delivery_error(self.started_at.elapsed(), error));
                 return;
             }
@@ -1926,7 +1965,7 @@ impl Delivery<'_> {
             &mark.punctuated.text,
             mark.punctuated.spacing,
             None,
-            sinks.held(),
+            outputs.delivery.held(),
         );
     }
 
@@ -1979,17 +2018,13 @@ impl Delivery<'_> {
 
     /// `typed` is every segment's text, spaced as the cursor typed it. Text
     /// that failed to type counts too, so no word is lost.
-    fn finish<S>(
+    fn finish<D: DictationDelivery, H: DictationHistory>(
         mut self,
         typed: String,
         finished: CorrectedTranscript,
         own_voice: bool,
-        sinks: &mut S,
-    ) -> Result<Dictated, DictationError>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+        outputs: &mut Outputs<D, H>,
+    ) -> Result<Dictated, DictationError> {
         if !self.streaming {
             return Ok(Dictated {
                 finished,
@@ -1999,36 +2034,31 @@ impl Delivery<'_> {
         }
         let transcript = Transcript::new(typed)
             .map_err(|error| log_transcription_error(error, self.control, self.started_at))?;
-        if sinks.held() == Held::OnPacer && self.failure.is_none() {
+        if outputs.delivery.held() == Held::OnPacer && self.failure.is_none() {
             self.preview = Preview::default();
-            self.show_preview(sinks);
+            self.show_preview(&outputs.delivery);
         }
-        let completed = sinks.completed_with(
-            Utterance::anonymous(transcript.as_str()),
-            &mut |paced, held| self.progress(paced, held),
-        );
+        let utterance = Utterance::anonymous(transcript.as_str());
+        outputs.history.completed(utterance.clone());
         if let Some(error) = self.failure {
-            if let Err(error) = completed {
-                let error: DictationError = error.into();
-                tracing::warn!(
-                    error = %error_chain(&error),
-                    "completion not published after a failed segment"
-                );
-            }
             return Err(error);
         }
-        completed.map_err(|error| {
-            log_delivery_error(
-                self.started_at.elapsed(),
-                stopped_partway(map_sink_error(error, self.control), sinks),
-            )
-        })?;
+        outputs
+            .delivery
+            .completed(utterance, &mut |paced, held| self.progress(paced, held))
+            .map_err(|error| {
+                log_delivery_error(
+                    self.started_at.elapsed(),
+                    stopped_partway(map_delivery_error(error, self.control), &outputs.delivery),
+                )
+            })?;
         if self.pending_segments != 0
-            && sinks
-                .delivered()
-                .is_some_and(|delivery| delivery.outcome == super::DeliveryOutcome::Inserted)
+            && outputs
+                .delivery
+                .typed()
+                .is_some_and(|typed| typed.outcome == TypingOutcome::Inserted)
         {
-            self.report_delivery(sinks.held(), 0);
+            self.report_delivery(outputs.delivery.held(), 0);
         }
         tracing::info!(
             stage = "delivery",
@@ -2046,12 +2076,12 @@ impl Delivery<'_> {
         })
     }
 
-    fn provisional<S: TranscriptSink>(&mut self, text: &str, sinks: &S) {
+    fn provisional<D: DictationDelivery>(&mut self, text: &str, delivery: &D) {
         text.clone_into(&mut self.preview.gate);
-        self.show_preview(sinks);
+        self.show_preview(delivery);
     }
 
-    fn show_preview<S: TranscriptSink>(&mut self, sinks: &S) {
+    fn show_preview<D: DictationDelivery>(&mut self, delivery: &D) {
         let preview = self.preview.text();
         let shown = caption_suffix(&preview);
         if let Some(caption) = &mut self.caption
@@ -2063,11 +2093,11 @@ impl Delivery<'_> {
         if self.streaming
             && self.failure.is_none()
             && !self.waiting
-            && sinks.held() != Held::OnPerson
+            && delivery.held() != Held::OnPerson
             && let Some(ghost) = self.ghost.show(
-                sinks.backlog(),
-                sinks.caret().unwrap_or_default(),
-                || sinks.placement(),
+                delivery.backlog(),
+                delivery.caret().unwrap_or_default(),
+                || delivery.placement(),
                 &preview,
             )
         {
@@ -2193,25 +2223,23 @@ fn log_budgeted_decode_error(
     }
 }
 
-/// Complete delivery: the whole transcript reaches the sinks at once, history
-/// first, so a cursor that then refuses it cannot lose the utterance.
-fn deliver_transcript<S>(
+/// Complete delivery: the whole transcript goes out at once, to history first,
+/// so a delivery that then refuses it cannot lose the utterance.
+fn deliver_transcript<D: DictationDelivery, H: DictationHistory>(
     finished: &CorrectedTranscript,
     recording: &RecordingReader,
     control: &ExecutionControl,
-    sinks: &mut S,
-) -> Result<(), DictationError>
-where
-    S: TranscriptSink,
-    S::Error: Into<DictationError>,
-{
+    outputs: &mut Outputs<D, H>,
+) -> Result<(), DictationError> {
     tracing::info!(stage = "delivery", "dictation stage started");
     let stage_started = Instant::now();
     let mut utterance = Utterance::anonymous(finished.transcript.as_str());
     utterance.spacing.attachment = finished.attachment;
-    sinks
-        .completed(utterance)
-        .map_err(|error| map_sink_error(error, control))
+    outputs.history.completed(utterance.clone());
+    outputs
+        .delivery
+        .completed(utterance, &mut |_, _| {})
+        .map_err(|error| map_delivery_error(error, control))
         .map_err(|error| log_delivery_error(stage_started.elapsed(), error))?;
     tracing::info!(
         stage = "delivery",
@@ -2325,157 +2353,6 @@ struct Dictated {
     _caret: Option<super::caret::Tracking>,
 }
 
-/// Two sinks in order. A failure in the first hides that call from the
-/// second, so history is written before the cursor moves.
-#[deny(clippy::missing_trait_methods)]
-impl<A, B> TranscriptSink for (A, B)
-where
-    A: TranscriptSink,
-    B: TranscriptSink,
-    A::Error: Into<DictationError>,
-    B::Error: Into<DictationError>,
-{
-    type Error = DictationError;
-    const STREAMS: bool = A::STREAMS && B::STREAMS;
-
-    fn dictation_started(
-        &mut self,
-        settings: &DictationSettings,
-        control: &Arc<ExecutionControl>,
-    ) -> Result<(), DictationError> {
-        self.0
-            .dictation_started(settings, control)
-            .map_err(Into::into)?;
-        self.1
-            .dictation_started(settings, control)
-            .map_err(Into::into)
-    }
-
-    fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
-        self.0.segment(utterance.clone()).map_err(Into::into)?;
-        self.1.segment(utterance).map_err(Into::into)
-    }
-
-    fn close_sentence(&mut self, mark: Utterance<'_>) -> Result<(), DictationError> {
-        self.0.close_sentence(mark.clone()).map_err(Into::into)?;
-        self.1.close_sentence(mark).map_err(Into::into)
-    }
-
-    fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
-        self.completed_with(utterance, &mut |_, _| {})
-    }
-
-    fn completed_with(
-        &mut self,
-        utterance: Utterance<'_>,
-        posted: &mut impl FnMut(Paced, Held),
-    ) -> Result<(), DictationError> {
-        self.0
-            .completed_with(utterance.clone(), posted)
-            .map_err(Into::into)?;
-        self.1.completed_with(utterance, posted).map_err(Into::into)
-    }
-
-    fn served_by(&mut self, engine: &'static str) {
-        self.0.served_by(engine);
-        self.1.served_by(engine);
-    }
-
-    fn delivered(&self) -> Option<Delivered> {
-        self.0.delivered().or(self.1.delivered())
-    }
-
-    fn held(&self) -> Held {
-        self.0.held().max(self.1.held())
-    }
-
-    fn advance(&mut self, now: Instant) -> Result<Paced, DictationError> {
-        let first = self.0.advance(now).map_err(Into::into)?;
-        let second = self.1.advance(now).map_err(Into::into)?;
-        // Only a cursor types, so at most one of them paced anything.
-        Ok(if first == Paced::default() {
-            second
-        } else {
-            first
-        })
-    }
-
-    fn next_due(&self, now: Instant) -> Option<Instant> {
-        match (self.0.next_due(now), self.1.next_due(now)) {
-            (Some(first), Some(second)) => Some(first.min(second)),
-            (first, second) => first.or(second),
-        }
-    }
-
-    fn backlog(&self) -> Option<Backlog> {
-        self.0.backlog().or_else(|| self.1.backlog())
-    }
-
-    fn placement_revoked(&self) -> bool {
-        self.0.placement_revoked() || self.1.placement_revoked()
-    }
-
-    fn caret(&self) -> Option<Caret> {
-        self.0.caret().or_else(|| self.1.caret())
-    }
-
-    fn placement(&self) -> Option<Placement> {
-        self.0.placement().or_else(|| self.1.placement())
-    }
-
-    fn destination(&self) -> Option<Destination> {
-        self.0.destination().or_else(|| self.1.destination())
-    }
-
-    fn set_project(&mut self, project: Option<&Path>) {
-        self.0.set_project(project);
-        self.1.set_project(project);
-    }
-
-    fn target_application(&self) -> Option<&Application> {
-        self.0
-            .target_application()
-            .or_else(|| self.1.target_application())
-    }
-
-    fn set_application(&mut self, application: &Application) {
-        self.0.set_application(application);
-        self.1.set_application(application);
-    }
-
-    fn typed_application(&self) -> Option<&Application> {
-        self.0
-            .typed_application()
-            .or_else(|| self.1.typed_application())
-    }
-
-    fn typed_into(&mut self, application: &Application) {
-        self.0.typed_into(application);
-        self.1.typed_into(application);
-    }
-
-    fn dictation_finished(&mut self, result: Result<(), &DictationError>) -> usize {
-        let first = self.0.dictation_finished(result);
-        first.max(self.1.dictation_finished(result))
-    }
-
-    fn take_return_offer(&mut self) -> Option<ReturnOffer> {
-        let first = self.0.take_return_offer();
-        let second = self.1.take_return_offer();
-        first.or(second)
-    }
-
-    fn recording_finished(
-        &mut self,
-        recording: &mut RecordingReader,
-        result: Result<(), &DictationError>,
-    ) -> HistoryRecord {
-        let first = self.0.recording_finished(recording, result);
-        let second = self.1.recording_finished(recording, result);
-        first.or(second)
-    }
-}
-
 struct StopsRecording<'a>(&'a ExecutionControl);
 
 impl Drop for StopsRecording<'_> {
@@ -2586,10 +2463,10 @@ fn map_capture_error(error: CaptureError, control: &ExecutionControl) -> Dictati
 }
 
 /// A focus change after text already landed stopped typing partway.
-fn stopped_partway<S: TranscriptSink>(error: DictationError, sinks: &S) -> DictationError {
+fn stopped_partway<D: DictationDelivery>(error: DictationError, delivery: &D) -> DictationError {
     match error {
         DictationError::DeliveryTargetChanged | DictationError::NoTextField
-            if sinks.delivered().is_some() =>
+            if delivery.typed().is_some() =>
         {
             DictationError::DeliveryInterrupted
         }
@@ -2597,9 +2474,12 @@ fn stopped_partway<S: TranscriptSink>(error: DictationError, sinks: &S) -> Dicta
     }
 }
 
-/// A cancelled press reports the cancel, whatever a sink said; a sink that
+/// A cancelled press reports the cancel, whatever delivery said; one that
 /// gave up on the deadline reports the timeout.
-fn map_sink_error(error: impl Into<DictationError>, control: &ExecutionControl) -> DictationError {
+fn map_delivery_error(
+    error: impl Into<DictationError>,
+    control: &ExecutionControl,
+) -> DictationError {
     if control.is_cancelled() {
         return DictationError::Cancelled;
     }
@@ -2621,9 +2501,12 @@ mod tests {
     use crate::dictation::testing::FinalLayer;
     use crate::dictation::testing::{
         CallLog, FieldWithText, Hypotheses, Loud, Operations, PLACED, PacedDelivery,
-        PlacedDelivery, RecordingDelivery, RecordingSink, settings, timed,
+        PlacedDelivery, RecordingDelivery, RecordingHistory, SilentDelivery, settings, timed,
     };
-    use crate::dictation::{Cursor, GhostSnapshot, RecordingId};
+    use crate::dictation::{
+        CompletedDelivery, Cursor, Delivered, GhostSnapshot, HistoryRecord, InterruptedDelivery,
+        RecordingId, TargetApplication,
+    };
     use crate::speaker::testing::{OWN, Voice, diarizer, tracker};
     use crate::stt::{
         Cadence, ChunkStream, Emitted, Hypothesis, Language, Stream, Streaming, Transcription,
@@ -2638,7 +2521,9 @@ mod tests {
     use aria_kit::speaker::Embedder;
     use aria_kit::speaker::LevelSegmenter;
     use aria_kit::speaker::{Diarizer, SpeakerError};
-    use aria_platform::delivery::{DeliveryError, DeliveryOutcome, OutputMode, TextDelivery};
+    use aria_platform::delivery::{
+        Application, DeliveryError, DeliveryOutcome, OutputMode, TextDelivery,
+    };
     use aria_settings::rpc::RpcErrorCode;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -2752,17 +2637,23 @@ mod tests {
         }
     }
 
-    struct UnreachableSink;
+    struct UnreachableHistory;
 
-    impl TranscriptSink for UnreachableSink {
-        type Error = DictationError;
+    impl DictationHistory for UnreachableHistory {
+        fn start(&mut self, _: &DictationSettings) {}
 
-        fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+        fn served_by(&mut self, _: &'static str) {}
+
+        fn segment(&mut self, _: Utterance<'_>) {
             panic!("whole transcription cannot publish after rejection");
         }
 
-        fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+        fn completed(&mut self, _: Utterance<'_>) {
             panic!("whole transcription cannot publish after rejection");
+        }
+
+        fn finish(&mut self, _: &mut RecordingReader, _: FinishedPress<'_>) -> HistoryRecord {
+            HistoryRecord::NotSaved
         }
     }
 
@@ -2790,25 +2681,25 @@ mod tests {
 
     /// A pipeline whose speech gate hears any sound, tracking voices with
     /// `diarizer` and a level segmenter.
-    fn filtered_pipeline<C, E, T, M: Mode, S>(
+    fn filtered_pipeline<C, E, T, M: Mode, D>(
         capture: C,
         diarizer: Diarizer<E>,
         transcription: Transcription<T, M>,
-        sinks: S,
-    ) -> DictationPipeline<C, Loud, E, LevelSegmenter, T, M, (), S> {
-        DictationPipeline::new(capture, transcription, sinks)
+        delivery: D,
+    ) -> DictationPipeline<C, Loud, E, LevelSegmenter, T, M, (), D> {
+        DictationPipeline::new(capture, transcription, delivery)
             .hearing_speech(Some(Loud))
             .tracking_voices(Some(diarizer), Some(LevelSegmenter))
     }
 
-    fn lazily_filtered_pipeline<C, F: Embedder, H, T, M: Mode, S>(
+    fn lazily_filtered_pipeline<C, F: Embedder, H, T, M: Mode, D>(
         capture: C,
         diarizer: impl FnMut() -> Option<Diarizer<F>> + Send + 'static,
         segmenter: impl FnMut() -> Option<H> + Send + 'static,
         transcription: Transcription<T, M>,
-        sinks: S,
-    ) -> DictationPipeline<C, Loud, F, H, T, M, (), S> {
-        DictationPipeline::new(capture, transcription, sinks)
+        delivery: D,
+    ) -> DictationPipeline<C, Loud, F, H, T, M, (), D> {
+        DictationPipeline::new(capture, transcription, delivery)
             .hearing_speech(Some(Loud))
             .tracking_voices_on_first_use(diarizer, segmenter)
     }
@@ -2895,7 +2786,7 @@ mod tests {
         (events, receive)
     }
 
-    impl<C, V, E, G, T, M: Mode, L: Layer, S> DictationPipeline<C, V, E, G, T, M, L, S>
+    impl<C, V, E, G, T, M: Mode, L: Layer, D, H> DictationPipeline<C, V, E, G, T, M, L, D, H>
     where
         V: VoiceActivityDetector,
         E: Embedder,
@@ -2923,7 +2814,7 @@ mod tests {
         }
     }
 
-    impl<C, V, E, G, T, M, L, S> DictationPipeline<C, V, E, G, T, M, L, S>
+    impl<C, V, E, G, T, M, L, D, H> DictationPipeline<C, V, E, G, T, M, L, D, H>
     where
         C: AudioCapture,
         V: VoiceActivityDetector + Send,
@@ -2931,8 +2822,8 @@ mod tests {
         G: Segmenter + Send,
         T: Recognizer,
         M: Mode,
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
+        D: DictationDelivery,
+        H: DictationHistory,
         L: Layer,
     {
         /// One manual-stop press that nothing observes or corrects.
@@ -3132,8 +3023,8 @@ mod tests {
 
     /// Hears "turn lift", then revises it to "turn left", so the first
     /// decode is only a preview.
-    fn revising<S>(
-        sinks: S,
+    fn revising<D>(
+        delivery: D,
     ) -> DictationPipeline<
         Live,
         SileroVad,
@@ -3142,7 +3033,7 @@ mod tests {
         Scripted,
         Streaming,
         (),
-        S,
+        D,
     > {
         let (capture, engine) = scripted(
             SPEECH,
@@ -3152,14 +3043,14 @@ mod tests {
         DictationPipeline::new(
             capture,
             Transcription::agreement(Cadence::from_millis(500, 20_000), engine),
-            sinks,
+            delivery,
         )
     }
 
     #[test]
     fn incremental_caption_mode_consumes_previews_during_capture() {
         let log = CallLog::default();
-        let pipeline = revising((log.history(), log.cursor()));
+        let pipeline = revising(log.cursor()).saving_history(log.history());
         let (events, snapshots) = caption_events();
         let result = pipeline
             .run_observed(
@@ -3216,7 +3107,8 @@ mod tests {
         let log = CallLog::default();
         let capture = late_speech();
         let engine = hearing_better_whole("turn left", Arc::clone(&windows));
-        let pipeline = DictationPipeline::new(capture, engine, (log.history(), log.cursor()))
+        let pipeline = DictationPipeline::new(capture, engine, log.cursor())
+            .saving_history(log.history())
             .hearing_speech(Some(Loud));
 
         let result = pipeline
@@ -3246,8 +3138,9 @@ mod tests {
                 (),
                 diarizer(VoiceByLevel),
                 hearing_better_whole("turn left", Arc::clone(&windows)),
-                UnreachableSink,
-            );
+                SilentDelivery,
+            )
+            .saving_history(UnreachableHistory);
             let heard = pipeline
                 .transcribed(
                     &mut RecordingReader::from_samples(&source),
@@ -3268,8 +3161,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             (),
             Transcription::stream(Stream::Native, Parts(&["first", "second"])),
-            UnreachableSink,
+            SilentDelivery,
         )
+        .saving_history(UnreachableHistory)
         .hearing_speech(Some(Loud));
         let heard = pipeline
             .transcribed(
@@ -3288,8 +3182,9 @@ mod tests {
             (),
             diarizer(VoiceByLevel),
             Transcription::complete(Answering("the")),
-            UnreachableSink,
-        );
+            SilentDelivery,
+        )
+        .saving_history(UnreachableHistory);
         for own_voice_only in [false, true] {
             let heard = pipeline
                 .transcribe(
@@ -3356,8 +3251,9 @@ mod tests {
                     },
                     engine,
                 ),
-                (log.history(), log.cursor()),
+                log.cursor(),
             )
+            .saving_history(log.history())
             .hearing_speech(Some(Loud));
             let settings = settings(DeliveryMode::Complete, OutputMode::InsertAndSubmit);
             let result = pipeline.run(settings);
@@ -3397,8 +3293,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(Cadence::from_millis(500, 20_000), engine),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
         let result = pipeline.run(settings);
         assert!(matches!(
@@ -3418,7 +3315,8 @@ mod tests {
         let log = CallLog::default();
         let capture = late_speech();
         let engine = hearing_better_whole("turn left", Arc::clone(&windows));
-        let pipeline = DictationPipeline::new(capture, engine, (log.history(), log.cursor()))
+        let pipeline = DictationPipeline::new(capture, engine, log.cursor())
+            .saving_history(log.history())
             .hearing_speech(Some(Loud));
 
         pipeline.run(streaming()).unwrap();
@@ -3459,7 +3357,8 @@ mod tests {
         control: &Arc<ExecutionControl>,
     ) -> Result<Executed, DictationError> {
         let engine = Transcription::agreement(Cadence::from_millis(500, 1_000), WholeDecode(whole));
-        DictationPipeline::new(late_speech(), engine, CallLog::default().history())
+        DictationPipeline::new(late_speech(), engine, SilentDelivery)
+            .saving_history(CallLog::default().history())
             .hearing_speech(Some(Loud))
             .execute(
                 settings(DeliveryMode::Complete, OutputMode::Insert),
@@ -3642,8 +3541,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::agreement(Cadence::from_millis(500, 20_000), engine),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let result = pipeline.execute(
                 settings(DeliveryMode::Complete, OutputMode::InsertAndSubmit),
                 PressAudio::Captured,
@@ -3675,13 +3575,18 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        outputs.delivery.start(&settings, &control).unwrap();
         published
             .delivery
-            .provisional("turn lift at the light", &sinks);
-        published.delivery.provisional("turn left", &sinks);
-        published.delivery.provisional("", &sinks);
+            .provisional("turn lift at the light", &outputs.delivery);
+        published
+            .delivery
+            .provisional("turn left", &outputs.delivery);
+        published.delivery.provisional("", &outputs.delivery);
         assert_eq!(log.entries(), ["prepare:Insert"]);
 
         drop(published);
@@ -3700,12 +3605,17 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        outputs.delivery.start(&settings, &control).unwrap();
         let heard = heard("turn left");
 
-        published.delivery.provisional("uncommitted guess", &sinks);
-        publish_corrected(&mut published, heard, &mut sinks).unwrap();
+        published
+            .delivery
+            .provisional("uncommitted guess", &outputs.delivery);
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
 
         assert_eq!(log.entries(), ["prepare:Insert", "segment:turn left"]);
         drop(published);
@@ -3724,8 +3634,8 @@ mod tests {
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let sink = CallLog::default().history();
-        published.delivery.provisional(&text, &sink);
+        let delivery = SilentDelivery;
+        published.delivery.provisional(&text, &delivery);
         drop(published);
         drop(events);
         assert_eq!(
@@ -3795,11 +3705,9 @@ mod tests {
             }
         }
         let (_directory, capture) = capture();
-        let pipeline = DictationPipeline::new(
-            capture,
-            Transcription::complete(Cancelled),
-            CallLog::default().history(),
-        );
+        let pipeline =
+            DictationPipeline::new(capture, Transcription::complete(Cancelled), SilentDelivery)
+                .saving_history(CallLog::default().history());
         let (events, snapshots) = caption_events();
         let result = pipeline.run_observed(
             settings(DeliveryMode::Complete, OutputMode::Insert),
@@ -3826,8 +3734,9 @@ mod tests {
                 capture,
                 diarizer(Voice(voice)),
                 Transcription::agreement(Cadence::from_millis(500, 20_000), Answering("hello")),
-                CallLog::default().history(),
-            );
+                SilentDelivery,
+            )
+            .saving_history(CallLog::default().history());
             let (events, snapshots) = caption_events();
             let result = pipeline.run_observed(
                 own_voice_only(settings(DeliveryMode::Complete, OutputMode::Insert)),
@@ -3861,8 +3770,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::agreement(Cadence::from_millis(500, 20_000), Answering("hello")),
-                CallLog::default().history(),
-            );
+                SilentDelivery,
+            )
+            .saving_history(CallLog::default().history());
             let (events, snapshots) = caption_events();
             let mut settings = settings(mode, OutputMode::Insert);
             settings.route = if transcript_only {
@@ -3890,8 +3800,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             Arc::new(ModeSpy::default()),
             Transcription::complete(Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
 
         let result = pipeline
             .run_observed(
@@ -3912,9 +3823,9 @@ mod tests {
     }
 
     /// Takes text only once recording stops, as a delivery that pastes does.
-    struct PastingSink;
+    struct PastingDelivery;
 
-    impl TranscriptSink for PastingSink {
+    impl DictationDelivery for PastingDelivery {
         type Error = DictationError;
         const STREAMS: bool = false;
 
@@ -3922,7 +3833,11 @@ mod tests {
             Ok(())
         }
 
-        fn completed(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+        fn completed(
+            &mut self,
+            _: Utterance<'_>,
+            _: &mut impl FnMut(Paced, Held),
+        ) -> Result<(), DictationError> {
             Ok(())
         }
     }
@@ -3933,7 +3848,7 @@ mod tests {
         let pipeline = DictationPipeline::new(
             Arc::new(ModeSpy::default()),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            PastingSink,
+            PastingDelivery,
         );
 
         let result = pipeline
@@ -3988,8 +3903,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 Arc::clone(&capture),
                 Transcription::complete(Answering("hello")),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
             settings.auto_stop = auto_stop;
 
@@ -4020,8 +3936,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             replay,
             Transcription::complete(Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let (events, stages) = stage_events();
 
         pipeline
@@ -4065,8 +3982,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 Interrupted,
                 Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let (events, stages) = stage_events();
             pipeline
                 .run_observed(settings(mode, OutputMode::InsertAndSubmit), &events)
@@ -4091,23 +4009,29 @@ mod tests {
             text: Option<String>,
         }
 
-        impl TranscriptSink for Review {
-            type Error = DictationError;
+        impl DictationHistory for Review {
+            fn start(&mut self, _: &DictationSettings) {}
 
-            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+            fn served_by(&mut self, _: &'static str) {}
+
+            fn segment(&mut self, _: Utterance<'_>) {
                 panic!("the disputed words were released")
             }
 
-            fn completed(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+            fn completed(&mut self, _: Utterance<'_>) {
                 panic!("an incomplete press cannot complete")
             }
 
-            fn recording_finished(
+            fn finish(
                 &mut self,
                 _: &mut RecordingReader,
-                result: Result<(), &DictationError>,
+                press: FinishedPress<'_>,
             ) -> HistoryRecord {
-                let Err(DictationError::TranscriptionIncomplete(error)) = result else {
+                let PressOutcome::Failed {
+                    error: DictationError::TranscriptionIncomplete(error),
+                    ..
+                } = press.outcome
+                else {
                     panic!("expected an incomplete transcription")
                 };
                 assert!(!error_chain(error).contains(RAW));
@@ -4132,8 +4056,9 @@ mod tests {
                     )))
                 }),
             ),
-            (Review::default(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(Review::default());
         let mut disabled = streaming();
         disabled.history_enabled = false;
         let complete = || settings(DeliveryMode::Complete, OutputMode::Insert);
@@ -4159,7 +4084,7 @@ mod tests {
                 panic!("expected an incomplete transcription")
             };
             assert!(error.review().is_none());
-            assert_eq!(pipeline.sinks().0.text.take().as_deref(), expected);
+            assert_eq!(pipeline.outputs().history.text.take().as_deref(), expected);
             assert_eq!(
                 stages.try_iter().last(),
                 Some(DictationStage::Failed(
@@ -4198,26 +4123,34 @@ mod tests {
         }
 
         struct HistoryAtFailure(Arc<ExecutionControl>);
-        impl TranscriptSink for HistoryAtFailure {
-            type Error = DictationError;
-            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+        impl DictationHistory for HistoryAtFailure {
+            fn start(&mut self, _: &DictationSettings) {}
+
+            fn served_by(&mut self, _: &'static str) {}
+
+            fn segment(&mut self, _: Utterance<'_>) {
                 panic!("silence has no segments")
             }
-            fn completed(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+
+            fn completed(&mut self, _: Utterance<'_>) {
                 panic!("capture failed")
             }
-            fn recording_finished(
+
+            fn finish(
                 &mut self,
                 recording: &mut RecordingReader,
-                result: Result<(), &DictationError>,
+                press: FinishedPress<'_>,
             ) -> HistoryRecord {
                 assert!(
                     !self.0.cancel(),
                     "Escape must not succeed once history can save"
                 );
                 assert!(matches!(
-                    result,
-                    Err(DictationError::Capture(CaptureError::SourceGone))
+                    press.outcome,
+                    PressOutcome::Failed {
+                        error: DictationError::Capture(CaptureError::SourceGone),
+                        ..
+                    }
                 ));
                 assert_eq!(recording.issue(), Some(RecordingIssue::Truncated));
                 HistoryRecord::NotSaved
@@ -4229,8 +4162,9 @@ mod tests {
             Disconnected,
             diarizer(Voice(OWN)),
             Transcription::complete(Echoing),
-            HistoryAtFailure(Arc::clone(&control)),
-        );
+            SilentDelivery,
+        )
+        .saving_history(HistoryAtFailure(Arc::clone(&control)));
         let (events, stages) = stage_events();
         let result = pipeline.execute(
             own_voice_only(settings(DeliveryMode::Complete, OutputMode::Insert)),
@@ -4256,8 +4190,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             Unopened,
             Transcription::complete(Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let (events, stages) = stage_events();
 
         let _failed = pipeline.run_observed(
@@ -4279,8 +4214,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Answering("dot dot forward slash src")),
-            (typed.history(), CallLog::default().cursor()),
-        );
+            CallLog::default().cursor(),
+        )
+        .saving_history(typed.history());
         let result = pipeline
             .run(settings(DeliveryMode::Complete, OutputMode::Insert))
             .expect("the press completes");
@@ -4301,8 +4237,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let executed = pipeline
             .execute(
                 settings(DeliveryMode::Complete, OutputMode::Insert),
@@ -4316,7 +4253,6 @@ mod tests {
             executed.return_offer.is_none(),
             "a press leaves Return to the keyboard"
         );
-        assert!(pipeline.sinks().take_return_offer().is_none());
     }
 
     /// A capture that takes only pushed audio, and records a replay for it.
@@ -4343,8 +4279,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             PushedOnly(replay),
             Transcription::complete(Answering("read and forward slash or write")),
-            (CallLog::default().history(), CallLog::default().cursor()),
-        );
+            CallLog::default().cursor(),
+        )
+        .saving_history(CallLog::default().history());
         let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         settings.application = Some(aria_platform::delivery::Application {
             name: "Notes".into(),
@@ -4380,8 +4317,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             PushedOnly(replay),
             Transcription::complete(Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let audio = PushedFeed::new(
             Vec::new(),
             std::sync::mpsc::channel().1,
@@ -4443,8 +4381,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Answering("hello")),
-            (history.history(), typed.failing_cursor()),
-        );
+            typed.failing_cursor(),
+        )
+        .saving_history(history.history());
         let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         settings.route = crate::dictation::TranscriptRoute::TranscriptOnly;
 
@@ -4475,8 +4414,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::complete(Answering("hello")),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
             settings.route = route;
 
@@ -4500,8 +4440,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (UnreachableSink, log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(UnreachableHistory);
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         settings.route = crate::dictation::TranscriptRoute::TranscriptOnly;
         let result = pipeline.run(settings);
@@ -4520,8 +4461,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let result = pipeline.run(settings(DeliveryMode::Streaming, OutputMode::Insert));
 
         assert_eq!(result.unwrap().text, "hello");
@@ -4571,8 +4513,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::stream(stream, Answering("run d b two")),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let matcher = Arc::new(
                 aria_kit::transcription::layer::vocabulary::VocabularyMatcher::compile(
                     &[],
@@ -4604,20 +4547,26 @@ mod tests {
     fn vocabulary_streaming_delivery_benchmark() {
         use serde_json::json;
 
-        struct TimedSink {
+        struct TimedDelivery {
             started: Instant,
             delivered: Arc<Mutex<Vec<(u64, String)>>>,
         }
-        impl TranscriptSink for TimedSink {
+        impl DictationDelivery for TimedDelivery {
             type Error = DictationError;
-            fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), Self::Error> {
+
+            fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
                 self.delivered.lock().unwrap().push((
                     self.started.elapsed().as_micros() as u64,
                     utterance.text.to_owned(),
                 ));
                 Ok(())
             }
-            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), Self::Error> {
+
+            fn completed(
+                &mut self,
+                _: Utterance<'_>,
+                _: &mut impl FnMut(Paced, Held),
+            ) -> Result<(), DictationError> {
                 Ok(())
             }
         }
@@ -4651,7 +4600,7 @@ mod tests {
                             },
                             Answering("please open aria dash stt now"),
                         ),
-                        TimedSink {
+                        TimedDelivery {
                             started,
                             delivered: Arc::clone(&delivered),
                         },
@@ -4693,22 +4642,18 @@ mod tests {
         aria_testkit::artifact::write_json(std::path::Path::new(&output), &json!({
             "schema": 1,
             "provenance": aria_testkit::artifact::Provenance::capture().unwrap(),
-            "measurement": "production streaming pipeline and owned sink; immediate WAV replay, deterministic recognizer; not real-ASR or platform insertion latency",
+            "measurement": "production streaming pipeline and owned delivery; immediate WAV replay, deterministic recognizer; not real-ASR or platform insertion latency",
             "rows": rows,
         })).unwrap();
     }
 
-    fn publish_corrected<N: PressNames, S>(
+    fn publish_corrected<N: PressNames, D: DictationDelivery, H: DictationHistory>(
         published: &mut Published<'_, '_, N>,
         heard: Heard,
-        sinks: &mut S,
-    ) -> Result<(), DictationError>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+        outputs: &mut Outputs<D, H>,
+    ) -> Result<(), DictationError> {
         let typed = published.ends.push(&heard.segment);
-        published.publish(heard, typed, None, sinks)
+        published.publish(heard, typed, None, outputs)
     }
 
     fn finished(transcript: Transcript) -> super::CorrectedTranscript {
@@ -4735,8 +4680,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::stream(Stream::Native, Parts(parts)),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let result = pipeline
             .execute(
                 settings,
@@ -4815,39 +4761,21 @@ mod tests {
 
     struct Bracketed(Arc<Mutex<Vec<String>>>);
 
-    impl TranscriptSink for Bracketed {
-        type Error = DictationError;
-
-        fn dictation_started(
-            &mut self,
-            _settings: &DictationSettings,
-            _control: &Arc<ExecutionControl>,
-        ) -> Result<(), DictationError> {
+    impl DictationHistory for Bracketed {
+        fn start(&mut self, _: &DictationSettings) {
             self.0.lock().unwrap().push("started".into());
-            Ok(())
         }
 
-        fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-            Ok(())
-        }
+        fn served_by(&mut self, _: &'static str) {}
 
-        fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-            Ok(())
-        }
+        fn segment(&mut self, _: Utterance<'_>) {}
 
-        fn set_project(&mut self, project: Option<&Path>) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("project:{}", project.unwrap().display()));
-        }
+        fn completed(&mut self, _: Utterance<'_>) {}
 
-        fn recording_finished(
-            &mut self,
-            _recording: &mut RecordingReader,
-            _result: Result<(), &DictationError>,
-        ) -> HistoryRecord {
-            self.0.lock().unwrap().push("finished".into());
+        fn finish(&mut self, _: &mut RecordingReader, press: FinishedPress<'_>) -> HistoryRecord {
+            let mut seen = self.0.lock().unwrap();
+            seen.push(format!("project:{}", press.project.unwrap().display()));
+            seen.push("finished".into());
             HistoryRecord::NotSaved
         }
     }
@@ -4980,12 +4908,13 @@ mod tests {
     fn a_press_favors_its_personal_words_before_its_first_decode() {
         let (_directory, capture) = judged_capture();
         let log = Arc::new(Mutex::new(Vec::new()));
-        let sinks = CallLog::default();
+        let calls = CallLog::default();
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Told(Arc::clone(&log))),
-            (sinks.history(), sinks.cursor()),
-        );
+            calls.cursor(),
+        )
+        .saving_history(calls.history());
 
         pipeline
             .execute(
@@ -5007,8 +4936,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Told(Arc::clone(&log))),
-            UnreachableSink,
-        );
+            SilentDelivery,
+        )
+        .saving_history(UnreachableHistory);
         let listed = personal(&["Qwen"]);
 
         for (vocabulary, favored) in [
@@ -5140,7 +5070,7 @@ mod tests {
      {
         let (_directory, capture) = judged_capture();
         let log = Arc::new(Mutex::new(Vec::new()));
-        let sinks = CallLog::default();
+        let calls = CallLog::default();
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(
@@ -5150,8 +5080,9 @@ mod tests {
                     fail_on_project: false,
                 },
             ),
-            (sinks.history(), sinks.cursor()),
-        );
+            calls.cursor(),
+        )
+        .saving_history(calls.history());
         let mut names = ProjectFavoredNames::ready_after_start();
         let captured = CapturedLogs::start(tracing::Level::INFO);
 
@@ -5178,15 +5109,16 @@ mod tests {
 
         let (_directory, capture) = judged_capture();
         let complete_log = Arc::new(Mutex::new(Vec::new()));
-        let sinks = CallLog::default();
+        let calls = CallLog::default();
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(RecordingFavorRecognizer {
                 log: Arc::clone(&complete_log),
                 fail_on_project: false,
             }),
-            (sinks.history(), sinks.cursor()),
-        );
+            calls.cursor(),
+        )
+        .saving_history(calls.history());
         let mut names = ProjectFavoredNames::ready_after_start();
         let captured = CapturedLogs::start(tracing::Level::INFO);
         pipeline
@@ -5215,8 +5147,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             late_speech(),
             Transcription::agreement(Cadence::from_millis(500, 20_000), engine),
-            CallLog::default().history(),
-        );
+            SilentDelivery,
+        )
+        .saving_history(CallLog::default().history());
 
         let mut press = ProjectFavoredNames::ready_after_start();
         let events = DictationEventEmitter::unsubscribed();
@@ -5245,7 +5178,7 @@ mod tests {
     fn a_mid_press_favor_cancellation_stops_the_press() {
         let (_directory, capture) = judged_capture();
         let log = Arc::new(Mutex::new(Vec::new()));
-        let sinks = CallLog::default();
+        let calls = CallLog::default();
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(
@@ -5255,8 +5188,9 @@ mod tests {
                     fail_on_project: true,
                 },
             ),
-            (sinks.history(), sinks.cursor()),
-        );
+            calls.cursor(),
+        )
+        .saving_history(calls.history());
         let mut names = ProjectFavoredNames::ready_after_start();
         let captured = CapturedLogs::start(tracing::Level::INFO);
 
@@ -5282,8 +5216,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
-            Bracketed(Arc::clone(&names.log)),
-        );
+            SilentDelivery,
+        )
+        .saving_history(Bracketed(Arc::clone(&names.log)));
 
         pipeline
             .execute(
@@ -5312,8 +5247,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::stream(Stream::Native, Parts(parts)),
-            Bracketed(Arc::default()),
-        );
+            SilentDelivery,
+        )
+        .saving_history(Bracketed(Arc::default()));
         let mut names = ScriptedNames::new(2, "Aria-STT", "aria-stt");
         let (events, stages) = stage_events();
         let captured = CapturedLogs::start(tracing::Level::INFO);
@@ -5369,8 +5305,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
-                Bracketed(Arc::default()),
-            );
+                SilentDelivery,
+            )
+            .saving_history(Bracketed(Arc::default()));
             let mut names = ScriptedNames::new(switch_at, "Kubernetes", "aria-stt");
             let (events, stages) = stage_events();
 
@@ -5401,8 +5338,9 @@ mod tests {
             capture,
             diarizer(Voice(OWN)),
             Transcription::agreement(Cadence::from_millis(500, 20_000), Answering("hello")),
-            CallLog::default().history(),
-        );
+            SilentDelivery,
+        )
+        .saving_history(CallLog::default().history());
         let mut names = ScriptedNames::new(1, "Kubernetes", "aria-stt");
         let (events, stages) = stage_events();
         let captured = CapturedLogs::start(tracing::Level::INFO);
@@ -5444,8 +5382,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::stream(Stream::Native, Parts(parts)),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let personal = Arc::default();
         let project = listed("Aria-STT");
         let later = listed("aria-stt");
@@ -5483,8 +5422,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
-            Bracketed(Arc::default()),
-        );
+            SilentDelivery,
+        )
+        .saving_history(Bracketed(Arc::default()));
         let mut names = ScriptedNames::new(1, "Kubernetes", "aria-stt");
 
         let result = pipeline
@@ -5629,8 +5569,9 @@ mod tests {
                     Cadence::from_millis(100, 20_000),
                     Answering("aria dash s t t"),
                 ),
-                log.history(),
-            );
+                SilentDelivery,
+            )
+            .saving_history(log.history());
             let cases: [(Option<&Arc<VocabularyMatcher>>, &str); 4] = [
                 (Some(&hyphen), "aria-stt"),
                 (Some(&capitals), "Aria-STT"),
@@ -5677,8 +5618,9 @@ mod tests {
                     let pipeline = DictationPipeline::new(
                         capture,
                         Transcription::stream(Stream::Native, Parts(parts)),
-                        (log.history(), log.cursor()),
-                    );
+                        log.cursor(),
+                    )
+                    .saving_history(log.history());
                     let result = pipeline
                         .run(with_cleanup(
                             settings(mode, OutputMode::InsertAndSubmit),
@@ -5725,8 +5667,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::agreement(Cadence::from_millis(100, 20_000), engine),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let result = pipeline
                 .run(with_cleanup(settings(mode, OutputMode::Insert), true, true))
                 .unwrap();
@@ -5759,8 +5702,9 @@ mod tests {
                     Stream::Native,
                     Parts(&["um meet at twenty", "one for P", "0"]),
                 ),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let mut settings = with_cleanup(streaming(), true, false);
             settings.stt_language = language.parse().unwrap();
             let result = pipeline.run(settings).unwrap();
@@ -5777,8 +5721,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::stream(Stream::Native, Parts(&["um it is 5 mm", "wide mm"])),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let settings = with_cleanup(settings(mode, OutputMode::Insert), true, false);
             let result = pipeline.run(settings).unwrap();
             assert_eq!(result.text, "it is 5 mm wide", "{mode:?}");
@@ -5805,8 +5750,9 @@ mod tests {
                 let pipeline = DictationPipeline::new(
                     capture,
                     Transcription::stream(Stream::Native, Parts(&["um meet at 2", "actually 3"])),
-                    (log.history(), log.cursor()),
+                    log.cursor(),
                 )
+                .saving_history(log.history())
                 .rewriting(
                     Rewrites::new()
                         .with(enabled.then_some(layer))
@@ -5847,8 +5793,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Answering("um meet at 2 actually 3")),
-            UnreachableSink,
+            SilentDelivery,
         )
+        .saving_history(UnreachableHistory)
         .rewriting(Rewrites::new().with(layer));
         let every_pass = Cleanup {
             enabled: true,
@@ -5894,8 +5841,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::complete(Answering("meet at 2 actually 3")),
-                (log.history(), log.cursor()),
+                log.cursor(),
             )
+            .saving_history(log.history())
             .rewriting(Rewrites::new().with(layer));
             let result = pipeline.run(with_cleanup(
                 settings(DeliveryMode::Complete, OutputMode::InsertAndSubmit),
@@ -5940,8 +5888,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::stream(Stream::Native, Parts(&["please meet me", "at the office"])),
-                (log.history(), log.cursor()),
+                log.cursor(),
             )
+            .saving_history(log.history())
             .rewriting(Rewrites::new().with(Some(&model)));
             pipeline
                 .run(with_cleanup(
@@ -5971,8 +5920,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Answering("um meet Alice at 2 actually 3")),
-            (log.history(), log.cursor()),
+            log.cursor(),
         )
+        .saving_history(log.history())
         .rewriting(Rewrites::new().with(layer));
         let result = pipeline
             .run(with_cleanup(
@@ -6011,8 +5961,9 @@ mod tests {
                     },
                     Answering(heard),
                 ),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let matcher = Arc::new(
                 aria_kit::transcription::layer::vocabulary::VocabularyMatcher::compile(
                     &[aria_kit::transcription::layer::vocabulary::Term {
@@ -6054,23 +6005,23 @@ mod tests {
             let mut published =
                 Published::new(&settings, no_terms(), &control, &events, Instant::now());
             let log = CallLog::default();
-            let mut sinks = (
-                log.history(),
-                Cursor::new(RecordingDelivery {
+            let mut outputs = Outputs {
+                delivery: Cursor::new(RecordingDelivery {
                     log: log.clone(),
                     fail,
                 }),
-            );
-            sinks.dictation_started(&settings, &control).unwrap();
+                history: log.history(),
+            };
+            outputs.delivery.start(&settings, &control).unwrap();
             let capture = control
                 .start_recording(settings.delivery_mode, settings.route, &events)
                 .unwrap();
             let whole = Transcript::new("db2 run db2").unwrap();
             for text in ["d b", "two", "run db2"] {
-                publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
+                publish_corrected(&mut published, heard(text), &mut outputs).unwrap();
             }
             assert_eq!(capture.should_stop(), fail);
-            let result = published.finish(finished(whole), false, &mut sinks);
+            let result = published.finish(finished(whole), false, &mut outputs);
             if fail {
                 assert!(matches!(result, Err(DictationError::Delivery(_))));
             } else {
@@ -6116,13 +6067,18 @@ mod tests {
     fn streaming_ghosts_preview_at_the_caret_and_clear_once_typed() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test();
-        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
-        published.delivery.provisional("turn lift", &sinks);
+        let mut outputs = Outputs {
+            delivery: Cursor::new(PlacedDelivery),
+            history: CallLog::default().history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
+        published
+            .delivery
+            .provisional("turn lift", &outputs.delivery);
 
         let heard = heard("turn left");
-        publish_corrected(&mut published, heard, &mut sinks).unwrap();
-        published.delivery.provisional("", &sinks);
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
+        published.delivery.provisional("", &outputs.delivery);
         drop(published);
         drop(events);
 
@@ -6142,16 +6098,17 @@ mod tests {
         for output in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
             let (events, ghosts) = ghost_events();
             let control = ExecutionControl::for_test();
-            let mut sinks =
-                paced_sinks(|log| PacedDelivery::new(log).with_caret(Caret::between("hello", "")));
-            let mut published = start_stream(output, &mut sinks, &control, &events);
+            let mut outputs = paced_outputs(|log| {
+                PacedDelivery::new(log).with_caret(Caret::between("hello", ""))
+            });
+            let mut published = start_stream(output, &mut outputs, &control, &events);
 
-            published.delivery.provisional("world", &sinks);
-            publish_corrected(&mut published, heard("world"), &mut sinks).unwrap();
-            published.delivery.provisional("", &sinks);
-            run_paced(&mut published, &mut sinks);
+            published.delivery.provisional("world", &outputs.delivery);
+            publish_corrected(&mut published, heard("world"), &mut outputs).unwrap();
+            published.delivery.provisional("", &outputs.delivery);
+            run_paced(&mut published, &mut outputs);
 
-            published.delivery.provisional("again", &sinks);
+            published.delivery.provisional("again", &outputs.delivery);
             drop(published);
             drop(events);
 
@@ -6170,16 +6127,19 @@ mod tests {
     fn deferred_words_stay_in_the_ghost_until_they_are_typed() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test();
-        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let mut outputs = Outputs {
+            delivery: Cursor::new(PlacedDelivery),
+            history: CallLog::default().history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
         let first = heard("open user underscore");
-        publish_corrected(&mut published, first, &mut sinks).unwrap();
+        publish_corrected(&mut published, first, &mut outputs).unwrap();
         // A gate that hides its part leaves the deferred words showing.
-        published.delivery.provisional("", &sinks);
-        published.delivery.provisional("id", &sinks);
+        published.delivery.provisional("", &outputs.delivery);
+        published.delivery.provisional("id", &outputs.delivery);
         let next = heard("id");
-        publish_corrected(&mut published, next, &mut sinks).unwrap();
+        publish_corrected(&mut published, next, &mut outputs).unwrap();
         drop(published);
         drop(events);
 
@@ -6196,13 +6156,16 @@ mod tests {
             true,
             false,
         );
-        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut outputs = Outputs {
+            delivery: Cursor::new(PlacedDelivery),
+            history: CallLog::default().history(),
+        };
+        outputs.delivery.start(&settings, &control).unwrap();
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
 
-        published.delivery.provisional("um", &sinks);
-        publish_corrected(&mut published, heard("um"), &mut sinks).unwrap();
+        published.delivery.provisional("um", &outputs.delivery);
+        publish_corrected(&mut published, heard("um"), &mut outputs).unwrap();
         drop(published);
         drop(events);
 
@@ -6219,15 +6182,18 @@ mod tests {
             let _ = events.send(event);
         });
         let control = ExecutionControl::for_test();
-        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &emitter);
+        let mut outputs = Outputs {
+            delivery: Cursor::new(PlacedDelivery),
+            history: CallLog::default().history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &emitter);
 
         published
             .delivery
-            .provisional("open user underscore", &sinks);
-        publish_corrected(&mut published, heard("open user underscore"), &mut sinks).unwrap();
+            .provisional("open user underscore", &outputs.delivery);
+        publish_corrected(&mut published, heard("open user underscore"), &mut outputs).unwrap();
         published
-            .publish_after_pause(Pause::Heard, Instant::now(), &mut sinks)
+            .publish_after_pause(Pause::Heard, Instant::now(), &mut outputs)
             .unwrap();
         drop(published);
         drop(emitter);
@@ -6259,13 +6225,16 @@ mod tests {
     fn deferred_words_leave_the_ghost_when_a_pause_types_them() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test();
-        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let mut outputs = Outputs {
+            delivery: Cursor::new(PlacedDelivery),
+            history: CallLog::default().history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
         let heard = heard("twenty");
-        publish_corrected(&mut published, heard, &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
         published
-            .publish_after_pause(Pause::Heard, Instant::now(), &mut sinks)
+            .publish_after_pause(Pause::Heard, Instant::now(), &mut outputs)
             .unwrap();
         drop(published);
         drop(events);
@@ -6278,11 +6247,14 @@ mod tests {
     fn the_caption_shows_deferred_words_as_provisional() {
         let (events, snapshots) = caption_events();
         let control = ExecutionControl::for_test();
-        let mut sinks = (CallLog::default().history(), Cursor::new(PlacedDelivery));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let mut outputs = Outputs {
+            delivery: Cursor::new(PlacedDelivery),
+            history: CallLog::default().history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
         let heard = heard("open user underscore");
-        publish_corrected(&mut published, heard, &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
         drop(published);
         drop(events);
 
@@ -6291,25 +6263,27 @@ mod tests {
         assert_eq!(last.provisional.as_ref(), "underscore");
     }
 
-    fn paced_sinks(
+    fn paced_outputs(
         delivery: impl FnOnce(CallLog) -> PacedDelivery,
-    ) -> (RecordingSink, Cursor<PacedDelivery>) {
+    ) -> Outputs<Cursor<PacedDelivery>, RecordingHistory> {
         let log = CallLog::default();
-        (log.history(), Cursor::new(delivery(log)))
+        Outputs {
+            history: log.history(),
+            delivery: Cursor::new(delivery(log)),
+        }
     }
 
-    fn run_paced<N: PressNames, S>(published: &mut Published<'_, '_, N>, sinks: &mut S)
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+    fn run_paced<N: PressNames, D: DictationDelivery, H: DictationHistory>(
+        published: &mut Published<'_, '_, N>,
+        outputs: &mut Outputs<D, H>,
+    ) {
         let mut now = Instant::now();
         for _ in 0..1_000 {
-            let Some(due) = sinks.next_due(now) else {
+            let Some(due) = outputs.delivery.next_due(now) else {
                 return;
             };
             now = due.max(now);
-            published.delivery.advance(now, sinks);
+            published.delivery.advance(now, &mut outputs.delivery);
         }
         panic!("the pacer never settled");
     }
@@ -6327,12 +6301,12 @@ mod tests {
         };
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let mut sinks = paced_sinks(PacedDelivery::new);
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut outputs = paced_outputs(PacedDelivery::new);
+        outputs.delivery.start(&settings, &control).unwrap();
 
         let heard = heard("hello world");
-        publish_corrected(&mut published, heard, &mut sinks).unwrap();
-        run_paced(&mut published, &mut sinks);
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
+        run_paced(&mut published, &mut outputs);
         drop(published);
         drop(events);
 
@@ -6362,15 +6336,22 @@ mod tests {
             }
         });
         let control = ExecutionControl::for_test();
-        let mut sinks = (log.history(), Cursor::new(PacedDelivery::new(log.clone())));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let mut outputs = Outputs {
+            delivery: Cursor::new(PacedDelivery::new(log.clone())),
+            history: log.history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
         let start = Instant::now();
-        sinks.1.set_post_time(start);
+        outputs.delivery.set_post_time(start);
         let text = "red green blue yellow";
-        publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
-        sinks.1.set_post_time(start + elapsed);
+        publish_corrected(&mut published, heard(text), &mut outputs).unwrap();
+        outputs.delivery.set_post_time(start + elapsed);
         published
-            .finish(finished(Transcript::new(text).unwrap()), false, &mut sinks)
+            .finish(
+                finished(Transcript::new(text).unwrap()),
+                false,
+                &mut outputs,
+            )
             .unwrap();
         log.entries()
             .into_iter()
@@ -6422,19 +6403,19 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let mut sinks = paced_sinks(|log| PacedDelivery::lagging(log, Arc::clone(&pending)));
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut outputs = paced_outputs(|log| PacedDelivery::lagging(log, Arc::clone(&pending)));
+        outputs.delivery.start(&settings, &control).unwrap();
 
-        publish_corrected(&mut published, heard("red"), &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("red"), &mut outputs).unwrap();
         let mut now = Instant::now() + Duration::from_secs(1);
-        published.delivery.advance(now, &mut sinks);
-        assert!(sinks.1.backlog().unwrap().keep_placement);
+        published.delivery.advance(now, &mut outputs.delivery);
+        assert!(outputs.delivery.backlog().unwrap().keep_placement);
 
         // Segment 2 arrives while segment 1's final keystroke still lags.
-        publish_corrected(&mut published, heard("blue green"), &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("blue green"), &mut outputs).unwrap();
         pending.store(false, std::sync::atomic::Ordering::Relaxed);
         now += Duration::from_millis(60);
-        published.delivery.advance(now, &mut sinks);
+        published.delivery.advance(now, &mut outputs.delivery);
         drop(published);
         drop(events);
 
@@ -6452,29 +6433,38 @@ mod tests {
         let control = ExecutionControl::for_test();
         let pending = Arc::new(AtomicBool::new(false));
         let focused = Arc::new(AtomicBool::new(true));
-        let mut sinks = paced_sinks(|log| {
+        let mut outputs = paced_outputs(|log| {
             PacedDelivery::lagging(log, Arc::clone(&pending)).with_focus(Arc::clone(&focused))
         });
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
         let start = Instant::now();
-        publish_corrected(&mut published, heard("red green"), &mut sinks).unwrap();
-        published.delivery.provisional("blue", &sinks);
-        let first = published.delivery.next_due(start, &sinks).unwrap();
-        published.delivery.advance(first, &mut sinks);
+        publish_corrected(&mut published, heard("red green"), &mut outputs).unwrap();
+        published.delivery.provisional("blue", &outputs.delivery);
+        let first = published
+            .delivery
+            .next_due(start, &outputs.delivery)
+            .unwrap();
+        published.delivery.advance(first, &mut outputs.delivery);
         let visible = ghosts.try_iter().last().unwrap();
         assert_eq!(visible.text.as_ref(), "red green blue");
         assert!(visible.typed_scalars > 0);
         assert!(visible.placement.is_some());
         assert!(pending.load(Ordering::Relaxed));
 
-        let next = published.delivery.next_due(first, &sinks).unwrap();
-        published.delivery.advance(next, &mut sinks);
+        let next = published
+            .delivery
+            .next_due(first, &outputs.delivery)
+            .unwrap();
+        published.delivery.advance(next, &mut outputs.delivery);
         assert!(ghosts.try_recv().is_err(), "the same app still has focus");
 
-        let due = published.delivery.next_due(next, &sinks).unwrap();
+        let due = published
+            .delivery
+            .next_due(next, &outputs.delivery)
+            .unwrap();
         focused.store(false, Ordering::Relaxed);
-        published.delivery.advance(due, &mut sinks);
+        published.delivery.advance(due, &mut outputs.delivery);
 
         let cleared = ghosts.try_iter().last().expect("ghost stayed visible");
         assert_eq!(cleared.recording, visible.recording);
@@ -6485,19 +6475,19 @@ mod tests {
     fn segments_while_waiting_on_the_person_emit_no_ghost() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test();
-        let mut sinks = (
-            CallLog::default().history(),
-            Cursor::new(FailsAfter {
+        let mut outputs = Outputs {
+            delivery: Cursor::new(FailsAfter {
                 typed: 0,
                 refusal: || DeliveryError::TextSelected,
                 delivered: std::sync::atomic::AtomicUsize::new(0),
             }),
-        );
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+            history: CallLog::default().history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
-        publish_corrected(&mut published, heard("hello"), &mut sinks).unwrap();
-        publish_corrected(&mut published, heard("world"), &mut sinks).unwrap();
-        published.delivery.provisional("again", &sinks);
+        publish_corrected(&mut published, heard("hello"), &mut outputs).unwrap();
+        publish_corrected(&mut published, heard("world"), &mut outputs).unwrap();
+        published.delivery.provisional("again", &outputs.delivery);
         drop(published);
         drop(events);
 
@@ -6508,14 +6498,14 @@ mod tests {
     fn a_paced_segment_counts_as_delivered_once_its_last_letter_types() {
         let (events, stages) = stage_events();
         let control = ExecutionControl::for_test();
-        let mut sinks = paced_sinks(PacedDelivery::new);
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let mut outputs = paced_outputs(PacedDelivery::new);
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
-        publish_corrected(&mut published, heard("red"), &mut sinks).unwrap();
-        publish_corrected(&mut published, heard("green"), &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("red"), &mut outputs).unwrap();
+        publish_corrected(&mut published, heard("green"), &mut outputs).unwrap();
         assert!(delivery_stages(stages.try_iter()).is_empty());
 
-        run_paced(&mut published, &mut sinks);
+        run_paced(&mut published, &mut outputs);
 
         assert_eq!(
             delivery_stages(stages.try_iter()),
@@ -6527,21 +6517,23 @@ mod tests {
     fn a_segment_that_fails_to_type_clears_its_ghost_for_good() {
         let (events, ghosts) = ghost_events();
         let control = ExecutionControl::for_test();
-        let mut sinks = (
-            CallLog::default().history(),
-            Cursor::new(FailsAfter {
+        let mut outputs = Outputs {
+            delivery: Cursor::new(FailsAfter {
                 typed: 0,
                 refusal: || DeliveryError::TargetUnavailable,
                 delivered: std::sync::atomic::AtomicUsize::new(0),
             }),
-        );
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
-        published.delivery.provisional("red", &sinks);
+            history: CallLog::default().history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
+        published.delivery.provisional("red", &outputs.delivery);
 
         let heard = heard("red");
-        publish_corrected(&mut published, heard, &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
         // The recording drains after the failure, so previews keep arriving.
-        published.delivery.provisional("red green", &sinks);
+        published
+            .delivery
+            .provisional("red green", &outputs.delivery);
         drop(published);
         drop(events);
 
@@ -6561,8 +6553,9 @@ mod tests {
                 capture,
                 diarizer(Voice(voice)),
                 Transcription::agreement(Cadence::from_millis(500, 20_000), engine),
-                CallLog::default().history(),
-            );
+                SilentDelivery,
+            )
+            .saving_history(CallLog::default().history());
             let (events, ghosts) = ghost_events();
             let settings = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
 
@@ -6622,8 +6615,9 @@ mod tests {
             capture,
             diarizer(VoiceByLevel),
             Transcription::agreement(Cadence::from_millis(100, 20_000), engine),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let (events, ghosts) = ghost_events();
         let settings = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
         let result = pipeline.run_observed(settings, &events);
@@ -6681,8 +6675,9 @@ mod tests {
                 Finished(audio),
                 diarizer(VoiceByLevel),
                 Transcription::<_, Streaming>::delegated(model),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let result = pipeline.run(own_voice_only(settings(
                 DeliveryMode::Streaming,
                 OutputMode::InsertAndSubmit,
@@ -6765,8 +6760,9 @@ mod tests {
             Finished(source),
             diarizer(VoiceByLevel),
             Transcription::complete(context_sensitive),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
 
         let result = pipeline
             .run(own_voice_only(settings(
@@ -6793,8 +6789,9 @@ mod tests {
                     &[(0.2, 1.2), (3.2, 3.6), (3.7, 3.9), (4.2, 5.0)],
                 ))
             })),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
 
         let result = pipeline
             .run(own_voice_only(settings(
@@ -6820,8 +6817,9 @@ mod tests {
                     &[(0.2, 1.2), (3.2, 3.6), (3.7, 3.9), (4.2, 5.0)],
                 ))
             })),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
 
         let result = pipeline
             .run(with_cleanup(
@@ -6844,8 +6842,9 @@ mod tests {
             Finished(source.clone()),
             diarizer(VoiceByLevel),
             Transcription::complete(levels(Arc::clone(&inputs))),
-            CallLog::default().history(),
-        );
+            SilentDelivery,
+        )
+        .saving_history(CallLog::default().history());
         assert_eq!(
             pipeline
                 .run(own_voice_only(settings(
@@ -6935,8 +6934,9 @@ mod tests {
                 Finished(source.clone()),
                 diarizer(VoiceByLevel),
                 Transcription::<_, crate::stt::Whole>::delegated(model),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
 
             let text = if live {
                 pipeline
@@ -7057,8 +7057,9 @@ mod tests {
             Finished(source.clone()),
             diarizer(VoiceByLevel),
             Transcription::<_, crate::stt::Whole>::delegated(model),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let saved = pipeline
             .transcribed(
                 &mut RecordingReader::from_samples(&source),
@@ -7102,8 +7103,9 @@ mod tests {
             Finished([OWN_SPEECH, PAUSE, OWN_SPEECH].concat()),
             diarizer(VoiceByLevel),
             Transcription::<_, crate::stt::Whole>::delegated(model),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
 
         let result = pipeline
             .run(own_voice_only(settings(
@@ -7194,8 +7196,9 @@ mod tests {
                 Finished([OTHER_SPEECH, PAUSE, OWN_SPEECH].concat()),
                 diarizer(VoiceByLevel),
                 Transcription::<_, crate::stt::Whole>::delegated(model),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
 
             let result = pipeline.run(own_voice_only(settings(
                 DeliveryMode::Complete,
@@ -7301,7 +7304,8 @@ mod tests {
         fn check<M: Mode>(name: &str, transcription: Transcription<impl Recognizer, M>) {
             let audio = runs_of(&[(0.0, QUIET), (0.5, WORD), (0.0, QUIET), (0.6, WORD)]);
             let pipeline =
-                filtered_pipeline((), diarizer(VoiceByLevel), transcription, UnreachableSink);
+                filtered_pipeline((), diarizer(VoiceByLevel), transcription, SilentDelivery)
+                    .saving_history(UnreachableHistory);
             for own_voice_only in [false, true] {
                 let mut recording = RecordingReader::from_samples(&audio);
 
@@ -7350,8 +7354,9 @@ mod tests {
             (),
             diarizer(VoiceByLevel),
             Transcription::<_, crate::stt::Whole>::delegated(model),
-            UnreachableSink,
-        );
+            SilentDelivery,
+        )
+        .saving_history(UnreachableHistory);
         let result = pipeline
             .transcribed(
                 &mut RecordingReader::from_samples(&source),
@@ -7395,8 +7400,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             (),
             Transcription::<_, Streaming>::delegated(model),
-            UnreachableSink,
+            SilentDelivery,
         )
+        .saving_history(UnreachableHistory)
         .hearing_speech(Some(Loud));
         let result = pipeline.transcribed(
             &mut RecordingReader::from_samples(&source),
@@ -7538,8 +7544,9 @@ mod tests {
                 Finished(audio.clone()),
                 diarizer(VoiceByLevel),
                 Transcription::complete(Hypotheses(move |_| Ok(heard()))),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let mut settings = own_voice_only(settings(DeliveryMode::Complete, OutputMode::Insert));
             settings.cleanup.enabled = true;
             settings.cleanup.fillers = true;
@@ -7578,8 +7585,13 @@ mod tests {
             ))
         }));
         let log = CallLog::default();
-        let sinks = (log.history(), log.cursor());
-        let pipeline = filtered_pipeline(Finished(audio), diarizer(VoiceByLevel), engine, sinks);
+        let pipeline = filtered_pipeline(
+            Finished(audio),
+            diarizer(VoiceByLevel),
+            engine,
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         settings.cleanup.enabled = true;
         settings.cleanup.fillers = true;
@@ -7651,8 +7663,9 @@ mod tests {
                     Finished(source.clone()),
                     diarizer(VoiceByLevel),
                     Transcription::<_, crate::stt::Whole>::delegated(model),
-                    (log.history(), log.cursor()),
-                );
+                    log.cursor(),
+                )
+                .saving_history(log.history());
                 let cancel = CancelToken::new();
                 let result = if live {
                     pipeline
@@ -7707,8 +7720,9 @@ mod tests {
                         Ok(timed("other", &[(0.2, 1.2)]))
                     }
                 })),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let result = if live {
                 pipeline
                     .run(own_voice_only(settings(
@@ -7754,8 +7768,9 @@ mod tests {
                 Finished([OTHER_SPEECH, PAUSE, OWN_SPEECH].concat()),
                 diarizer(VoiceByLevel),
                 Transcription::complete(levels(Arc::default())),
-                (log.history(), log.cursor()),
+                log.cursor(),
             )
+            .saving_history(log.history())
             .rewriting(Rewrites::new().with(layer));
             let (events, captions) = caption_events();
             let result = pipeline.run_observed(
@@ -7818,8 +7833,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-                (log.history(), log.cursor()),
+                log.cursor(),
             )
+            .saving_history(log.history())
             .hearing_speech(Some(Deaf))
             .tracking_voices(Some(diarizer(Voice(OWN))), Some(LevelSegmenter));
 
@@ -7841,8 +7857,9 @@ mod tests {
                 let pipeline = DictationPipeline::new(
                     Finished(OWN_SPEECH.to_vec()),
                     Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-                    (log.history(), log.cursor()),
+                    log.cursor(),
                 )
+                .saving_history(log.history())
                 .hearing_speech(speech)
                 .tracking_voices(diarizer, segmenter);
 
@@ -7866,8 +7883,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 Finished(OWN_SPEECH.to_vec()),
                 Transcription::complete(Answering("hello")),
-                UnreachableSink,
+                SilentDelivery,
             )
+            .saving_history(UnreachableHistory)
             .hearing_speech(speech)
             .tracking_voices(diarizer, segmenter);
             let mut recording = RecordingReader::from_samples(OWN_SPEECH);
@@ -7952,17 +7970,17 @@ mod tests {
         }
     }
 
-    fn start_stream<'a, S: TranscriptSink>(
+    fn start_stream<'a, D: TextDelivery, H>(
         output: OutputMode,
-        sinks: &mut S,
+        outputs: &mut Outputs<Cursor<D>, H>,
         control: &'a Arc<ExecutionControl>,
         events: &'a DictationEventEmitter,
     ) -> Published<'a, 'static, FixedNames>
     where
-        S::Error: std::fmt::Debug,
+        D::Prepared: 'static,
     {
         let settings = settings(DeliveryMode::Streaming, output);
-        sinks.dictation_started(&settings, control).unwrap();
+        outputs.delivery.start(&settings, control).unwrap();
         Published::new(&settings, no_terms(), control, events, Instant::now())
     }
 
@@ -7971,18 +7989,18 @@ mod tests {
         let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
         let log = CallLog::default();
-        let mut sinks = (
-            log.history(),
-            Cursor::new(FailsAfter {
+        let mut outputs = Outputs {
+            delivery: Cursor::new(FailsAfter {
                 typed: 1,
                 refusal: || DeliveryError::TargetChanged,
                 delivered: std::sync::atomic::AtomicUsize::new(0),
             }),
-        );
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+            history: log.history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
         for text in ["red", "green"] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
 
         assert!(published.delivery.failure.is_none());
@@ -8090,7 +8108,7 @@ mod tests {
         away: &'static [usize],
     ) -> (
         Published<'a, 'static, FixedNames>,
-        (RecordingSink, Cursor<AwayFor>),
+        Outputs<Cursor<AwayFor>, RecordingHistory>,
         Arc<std::sync::atomic::AtomicBool>,
     ) {
         let settings = streaming();
@@ -8100,31 +8118,37 @@ mod tests {
             ..AwayFor::default()
         };
         let pending = Arc::clone(&field.pending);
-        let mut sinks = (CallLog::default().history(), Cursor::new(field));
-        sinks.dictation_started(&settings, control).unwrap();
-        (published, sinks, pending)
+        let mut outputs = Outputs {
+            delivery: Cursor::new(field),
+            history: CallLog::default().history(),
+        };
+        outputs.delivery.start(&settings, control).unwrap();
+        (published, outputs, pending)
     }
 
     #[test]
     fn queued_text_types_on_a_silent_return_at_most_once_per_interval() {
         let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
-        let (mut published, mut sinks, _) = retry_stream(&control, &events, &[1, 2]);
+        let (mut published, mut outputs, _) = retry_stream(&control, &events, &[1, 2]);
         for text in ["red", "green"] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
 
         // The first retry is still refused. A second one within the interval
         // would type, so a queue still waiting proves it never asked.
         let start = Instant::now();
-        published.delivery.advance(start, &mut sinks);
+        published.delivery.advance(start, &mut outputs.delivery);
+        published.delivery.advance(
+            start + QUEUE_RETRY - Duration::from_millis(1),
+            &mut outputs.delivery,
+        );
+        assert_eq!(outputs.delivery.held(), Held::OnPerson);
         published
             .delivery
-            .advance(start + QUEUE_RETRY - Duration::from_millis(1), &mut sinks);
-        assert_eq!(sinks.held(), Held::OnPerson);
-        published.delivery.advance(start + QUEUE_RETRY, &mut sinks);
-        assert_eq!(sinks.held(), Held::Nothing);
+            .advance(start + QUEUE_RETRY, &mut outputs.delivery);
+        assert_eq!(outputs.delivery.held(), Held::Nothing);
         drop(published);
         drop(events);
 
@@ -8143,21 +8167,21 @@ mod tests {
     fn a_segment_held_for_confirmation_is_not_reported_waiting() {
         let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
-        let (mut published, mut sinks, pending) = retry_stream(&control, &events, &[]);
-        publish_corrected(&mut published, heard("red"), &mut sinks).unwrap();
+        let (mut published, mut outputs, pending) = retry_stream(&control, &events, &[]);
+        publish_corrected(&mut published, heard("red"), &mut outputs).unwrap();
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
-        publish_corrected(&mut published, heard("green"), &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("green"), &mut outputs).unwrap();
         let now = Instant::now();
-        published.delivery.advance(now, &mut sinks);
-        assert_eq!(sinks.held(), Held::OnField);
+        published.delivery.advance(now, &mut outputs.delivery);
+        assert_eq!(outputs.delivery.held(), Held::OnField);
         assert_eq!(
             delivery_stages(stages.try_iter()),
             [DictationStage::SegmentDelivered]
         );
         pending.store(false, std::sync::atomic::Ordering::Relaxed);
-        published.delivery.advance(now, &mut sinks);
-        assert_eq!(sinks.held(), Held::Nothing);
-        published.delivery.advance(now, &mut sinks);
+        published.delivery.advance(now, &mut outputs.delivery);
+        assert_eq!(outputs.delivery.held(), Held::Nothing);
+        published.delivery.advance(now, &mut outputs.delivery);
         drop(published);
         drop(events);
         assert_eq!(delivery_stages(stages), [DictationStage::SegmentDelivered]);
@@ -8167,12 +8191,14 @@ mod tests {
     fn a_single_wait_ends_with_one_delivery_per_queued_segment() {
         let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
-        let (mut published, mut sinks, _) = retry_stream(&control, &events, &[0, 1]);
+        let (mut published, mut outputs, _) = retry_stream(&control, &events, &[0, 1]);
         for text in ["red", "green"] {
-            publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
+            publish_corrected(&mut published, heard(text), &mut outputs).unwrap();
         }
-        published.delivery.advance(Instant::now(), &mut sinks);
-        assert_eq!(sinks.held(), Held::Nothing);
+        published
+            .delivery
+            .advance(Instant::now(), &mut outputs.delivery);
+        assert_eq!(outputs.delivery.held(), Held::Nothing);
         drop(published);
         drop(events);
         assert_eq!(
@@ -8209,8 +8235,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             Finished(OWN_SPEECH.to_vec()),
             failing_stream(&["green", "blue it is twenty."]),
-            (log.history(), log.failing_cursor()),
-        );
+            log.failing_cursor(),
+        )
+        .saving_history(log.history());
 
         let result = pipeline.run(settings(
             DeliveryMode::Streaming,
@@ -8247,8 +8274,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 failing_stream(&["green", "blue"]),
-                (CallLog::default().history(), Cursor::new(field)),
-            );
+                Cursor::new(field),
+            )
+            .saving_history(CallLog::default().history());
             let (events, stages) = stage_events();
             let result = pipeline.run_observed(streaming(), &events);
             assert!(matches!(
@@ -8275,18 +8303,18 @@ mod tests {
         for (away, expected) in [(&[][..], 3), (&[1][..], 1)] {
             let control = ExecutionControl::for_test();
             let (events, stages) = stage_events();
-            let (mut published, mut sinks, pending) = retry_stream(&control, &events, away);
-            publish_corrected(&mut published, heard("red"), &mut sinks).unwrap();
+            let (mut published, mut outputs, pending) = retry_stream(&control, &events, away);
+            publish_corrected(&mut published, heard("red"), &mut outputs).unwrap();
             pending.store(true, std::sync::atomic::Ordering::Relaxed);
             for text in ["green", "blue"] {
-                publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
+                publish_corrected(&mut published, heard(text), &mut outputs).unwrap();
             }
-            assert_eq!(sinks.held(), Held::OnField);
+            assert_eq!(outputs.delivery.held(), Held::OnField);
             published
                 .finish(
                     finished(Transcript::new("red green blue").unwrap()),
                     false,
-                    &mut sinks,
+                    &mut outputs,
                 )
                 .unwrap();
             drop(events);
@@ -8306,30 +8334,30 @@ mod tests {
             let mut published =
                 Published::new(&settings, no_terms(), &control, &events, Instant::now());
             let log = CallLog::default();
-            let mut sinks = (
-                log.history(),
-                Cursor::new(FailsAfter {
+            let mut outputs = Outputs {
+                delivery: Cursor::new(FailsAfter {
                     typed,
                     refusal: || DeliveryError::TargetChanged,
                     delivered: std::sync::atomic::AtomicUsize::new(0),
                 }),
-            );
-            sinks.dictation_started(&settings, &control).unwrap();
+                history: log.history(),
+            };
+            outputs.delivery.start(&settings, &control).unwrap();
             for text in ["red", "green"] {
                 let heard = heard(text);
-                publish_corrected(&mut published, heard, &mut sinks).unwrap();
+                publish_corrected(&mut published, heard, &mut outputs).unwrap();
             }
 
             let result = published.finish(
                 finished(Transcript::new("red green").unwrap()),
                 false,
-                &mut sinks,
+                &mut outputs,
             );
 
             assert!(result.is_ok());
             assert_eq!(
-                sinks.delivered().map(|delivered| delivered.outcome),
-                Some(super::super::DeliveryOutcome::NotTyped)
+                outputs.delivery.typed().map(|typed| typed.outcome),
+                Some(TypingOutcome::NotTyped)
             );
         }
     }
@@ -8430,19 +8458,22 @@ mod tests {
                 ..AwayFor::default()
             };
             let pending = Arc::clone(&field.pending);
-            let mut sinks = Cursor::new(field);
+            let mut outputs = Outputs {
+                delivery: Cursor::new(field),
+                history: (),
+            };
             let mut published =
-                start_stream(OutputMode::InsertAndSubmit, &mut sinks, &control, &events);
+                start_stream(OutputMode::InsertAndSubmit, &mut outputs, &control, &events);
             let first = if unsent { "hello" } else { "hello." };
-            publish_corrected(&mut published, heard(first), &mut sinks).unwrap();
+            publish_corrected(&mut published, heard(first), &mut outputs).unwrap();
             pending.store(true, std::sync::atomic::Ordering::Relaxed);
             if unsent {
-                publish_corrected(&mut published, heard("world."), &mut sinks).unwrap();
+                publish_corrected(&mut published, heard("world."), &mut outputs).unwrap();
             }
             let result = published.finish(
                 finished(Transcript::new("unused").unwrap()),
                 false,
-                &mut sinks,
+                &mut outputs,
             );
             if unsent {
                 assert!(matches!(result, Err(DictationError::DeliveryInterrupted)));
@@ -8460,13 +8491,16 @@ mod tests {
         let field = AwayFor::default();
         let calls = Arc::clone(&field.calls);
         let pending = Arc::clone(&field.pending);
-        let mut sinks = (log.history(), Cursor::new(field));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let mut outputs = Outputs {
+            delivery: Cursor::new(field),
+            history: log.history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
         let heard = heard("we should.");
-        publish_corrected(&mut published, heard, &mut sinks).unwrap();
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
 
-        published.publish_ends(&mut sinks).unwrap();
+        published.publish_ends(&mut outputs).unwrap();
 
         assert_eq!(segments(&log), ["segment:we should", "segment:."]);
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
@@ -8485,16 +8519,19 @@ mod tests {
                 Some(|| DeliveryError::TargetChanged),
             ]);
             field.paced = true;
-            let mut sinks = (CallLog::default().history(), Cursor::new(field));
+            let mut outputs = Outputs {
+                delivery: Cursor::new(field),
+                history: CallLog::default().history(),
+            };
             let mut published =
-                start_stream(OutputMode::InsertAndSubmit, &mut sinks, &control, &events);
-            publish_corrected(&mut published, heard("hello."), &mut sinks).unwrap();
-            run_paced(&mut published, &mut sinks);
+                start_stream(OutputMode::InsertAndSubmit, &mut outputs, &control, &events);
+            publish_corrected(&mut published, heard("hello."), &mut outputs).unwrap();
+            run_paced(&mut published, &mut outputs);
             published
                 .finish(
                     finished(Transcript::new("hello.").unwrap()),
                     false,
-                    &mut sinks,
+                    &mut outputs,
                 )
                 .unwrap();
             assert_eq!(
@@ -8510,15 +8547,18 @@ mod tests {
         let (events, stages) = stage_events();
         let log = CallLog::default();
         let field = AnswersInTurn::new(vec![None, Some(|| DeliveryError::CaretMoved)]);
-        let mut sinks = (log.history(), Cursor::new(field));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
-        publish_corrected(&mut published, heard("hello."), &mut sinks).unwrap();
+        let mut outputs = Outputs {
+            delivery: Cursor::new(field),
+            history: log.history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
+        publish_corrected(&mut published, heard("hello."), &mut outputs).unwrap();
 
         let result = published
             .finish(
                 finished(Transcript::new("unused").unwrap()),
                 false,
-                &mut sinks,
+                &mut outputs,
             )
             .unwrap();
 
@@ -8534,20 +8574,23 @@ mod tests {
     fn a_refused_period_is_not_retried_as_words_at_completion() {
         let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
-        let mut sinks = Cursor::new(AnswersInTurn::new(vec![
-            None,
-            Some(|| DeliveryError::TextSelected),
-            Some(|| DeliveryError::TargetChanged),
-        ]));
+        let mut outputs = Outputs {
+            delivery: Cursor::new(AnswersInTurn::new(vec![
+                None,
+                Some(|| DeliveryError::TextSelected),
+                Some(|| DeliveryError::TargetChanged),
+            ])),
+            history: (),
+        };
         let mut published =
-            start_stream(OutputMode::InsertAndSubmit, &mut sinks, &control, &events);
-        publish_corrected(&mut published, heard("hello."), &mut sinks).unwrap();
+            start_stream(OutputMode::InsertAndSubmit, &mut outputs, &control, &events);
+        publish_corrected(&mut published, heard("hello."), &mut outputs).unwrap();
 
         let result = published
             .finish(
                 finished(Transcript::new("unused").unwrap()),
                 false,
-                &mut sinks,
+                &mut outputs,
             )
             .unwrap();
         assert_eq!(result.finished.transcript.as_str(), "hello.");
@@ -8562,18 +8605,21 @@ mod tests {
             Some(|| DeliveryError::TargetChanged),
             Some(|| DeliveryError::TargetUnverified),
         ]);
-        let mut sinks = (CallLog::default().history(), Cursor::new(field));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let mut outputs = Outputs {
+            delivery: Cursor::new(field),
+            history: CallLog::default().history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
         for text in ["red", "green."] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
-        assert_eq!(sinks.held(), Held::OnPerson);
+        assert_eq!(outputs.delivery.held(), Held::OnPerson);
 
         let result = published.finish(
             finished(Transcript::new("red green.").unwrap()),
             false,
-            &mut sinks,
+            &mut outputs,
         );
 
         assert!(matches!(result, Err(DictationError::DeliveryInterrupted)));
@@ -8586,24 +8632,24 @@ mod tests {
         let settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let mut sinks = (
-            CallLog::default().history(),
-            Cursor::new(FailsAfter {
+        let mut outputs = Outputs {
+            delivery: Cursor::new(FailsAfter {
                 typed: 1,
                 refusal: || DeliveryError::NoTextField,
                 delivered: std::sync::atomic::AtomicUsize::new(0),
             }),
-        );
-        sinks.dictation_started(&settings, &control).unwrap();
+            history: CallLog::default().history(),
+        };
+        outputs.delivery.start(&settings, &control).unwrap();
         for text in ["red", "green"] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
 
         let result = published.finish(
             finished(Transcript::new("red green").unwrap()),
             false,
-            &mut sinks,
+            &mut outputs,
         );
 
         assert!(matches!(result, Err(DictationError::DeliveryInterrupted)));
@@ -8614,17 +8660,20 @@ mod tests {
         let control = ExecutionControl::for_test();
         let events = DictationEventEmitter::unsubscribed();
         let field = AnswersInTurn::new(vec![None, Some(|| DeliveryError::CaretMoved)]);
-        let mut sinks = (CallLog::default().history(), Cursor::new(field));
-        let mut published = start_stream(OutputMode::Insert, &mut sinks, &control, &events);
+        let mut outputs = Outputs {
+            delivery: Cursor::new(field),
+            history: CallLog::default().history(),
+        };
+        let mut published = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
         for text in ["red.", "green."] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
 
         let result = published.finish(
             finished(Transcript::new("red. green.").unwrap()),
             false,
-            &mut sinks,
+            &mut outputs,
         );
         assert!(result.is_ok());
     }
@@ -8633,18 +8682,20 @@ mod tests {
     fn words_needing_the_person_again_are_reported_waiting_again() {
         let control = ExecutionControl::for_test();
         let (events, stages) = stage_events();
-        let (mut published, mut sinks, pending) = retry_stream(&control, &events, &[1, 3]);
+        let (mut published, mut outputs, pending) = retry_stream(&control, &events, &[1, 3]);
         for text in ["red", "green", "blue"] {
-            publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
+            publish_corrected(&mut published, heard(text), &mut outputs).unwrap();
         }
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
-        publish_corrected(&mut published, heard("gold"), &mut sinks).unwrap();
+        publish_corrected(&mut published, heard("gold"), &mut outputs).unwrap();
         pending.store(false, std::sync::atomic::Ordering::Relaxed);
         let start = Instant::now();
-        published.delivery.advance(start, &mut sinks);
-        assert_eq!(sinks.held(), Held::OnPerson);
-        published.delivery.advance(start + QUEUE_RETRY, &mut sinks);
-        assert_eq!(sinks.held(), Held::Nothing);
+        published.delivery.advance(start, &mut outputs.delivery);
+        assert_eq!(outputs.delivery.held(), Held::OnPerson);
+        published
+            .delivery
+            .advance(start + QUEUE_RETRY, &mut outputs.delivery);
+        assert_eq!(outputs.delivery.held(), Held::Nothing);
         drop(published);
         drop(events);
         let typed = delivery_stages(stages);
@@ -8673,15 +8724,18 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        outputs.delivery.start(&settings, &control).unwrap();
         for text in ["um", "run"] {
-            publish_corrected(&mut published, heard(text), &mut sinks).unwrap();
+            publish_corrected(&mut published, heard(text), &mut outputs).unwrap();
         }
         let whole = Transcript::new("um run").unwrap();
 
         let result = published
-            .finish(finished(whole), false, &mut sinks)
+            .finish(finished(whole), false, &mut outputs)
             .unwrap();
 
         assert_eq!(result.finished.transcript.as_str(), "run");
@@ -8700,8 +8754,11 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        outputs.delivery.start(&settings, &control).unwrap();
         let late = |word| HeardBoundary::Marked(MarkedWord::new(word, ClosingMark::Question));
         // Each "?" was decoded on a filler that cleanup took out: a whole
         // segment while "twenty" was held, a segment's last word, and an
@@ -8717,12 +8774,12 @@ mod tests {
         ] {
             let mut heard = heard(text);
             heard.segment = heard.segment.with_boundary_before(before);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
         let whole = Transcript::new("we need twenty copies of the file for H&M stores").unwrap();
 
         published
-            .finish(finished(whole), false, &mut sinks)
+            .finish(finished(whole), false, &mut outputs)
             .unwrap();
 
         assert_eq!(
@@ -8755,8 +8812,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("yeah")),
-                CallLog::default().history(),
+                SilentDelivery,
             )
+            .saving_history(CallLog::default().history())
             .hearing_speech(Some(OneFrame(true)));
             assert_eq!(
                 pipeline
@@ -8777,13 +8835,16 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        outputs.delivery.start(&settings, &control).unwrap();
 
         for (text, end) in [("first part", 1_600), ("second part", 16_000)] {
             let mut heard = heard(text);
             heard.span = Some(0..end);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
 
         let log = captured.text();
@@ -8810,8 +8871,11 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        sinks.dictation_started(&settings, &control).unwrap();
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        outputs.delivery.start(&settings, &control).unwrap();
         // Each segment after the first was decoded with the audio before
         // its cut, so the model heard the sentence so far.
         for (text, ended_before) in [
@@ -8821,12 +8885,12 @@ mod tests {
         ] {
             let mut heard = heard(text);
             heard.segment = heard.segment.with_boundary_before(ended_before);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
         let whole = Transcript::new("unused").unwrap();
 
         let result = published
-            .finish(finished(whole), false, &mut sinks)
+            .finish(finished(whole), false, &mut outputs)
             .unwrap();
 
         let said = "with the capital character while it shouldn't. Ship it.";
@@ -8856,14 +8920,17 @@ mod tests {
         let events = DictationEventEmitter::unsubscribed();
         let settings = streaming();
         let log = CallLog::default();
-        let mut history = log.history();
+        let mut outputs = Outputs {
+            delivery: SilentDelivery,
+            history: log.history(),
+        };
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let heard = heard("we should.");
-        publish_corrected(&mut published, heard, &mut history).unwrap();
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
         assert!(control.cancel());
 
-        published.publish_ends(&mut history).unwrap();
+        published.publish_ends(&mut outputs).unwrap();
 
         assert_eq!(segments(&log), ["segment:we should"]);
     }
@@ -8877,7 +8944,7 @@ mod tests {
             refused: usize,
         }
 
-        impl TranscriptSink for FailingPeriod {
+        impl DictationDelivery for FailingPeriod {
             type Error = DictationError;
 
             fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
@@ -8888,7 +8955,11 @@ mod tests {
                 Ok(())
             }
 
-            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+            fn completed(
+                &mut self,
+                _: Utterance<'_>,
+                _: &mut impl FnMut(Paced, Held),
+            ) -> Result<(), DictationError> {
                 Ok(())
             }
         }
@@ -8898,31 +8969,32 @@ mod tests {
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
-        let mut sink = FailingPeriod::default();
+        let mut outputs = Outputs {
+            delivery: FailingPeriod::default(),
+            history: (),
+        };
         let heard = heard("we should.");
-        publish_corrected(&mut published, heard, &mut sink).unwrap();
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
         let whole = Transcript::new("unused").unwrap();
 
-        let result = published.finish(finished(whole), false, &mut sink).unwrap();
+        let result = published
+            .finish(finished(whole), false, &mut outputs)
+            .unwrap();
 
-        assert_eq!(sink.refused, 1);
+        assert_eq!(outputs.delivery.refused, 1);
         assert_eq!(result.finished.transcript.as_str(), "we should.");
     }
 
     /// A streaming press that heard "it is twenty" and holds "twenty".
-    fn holding_twenty<'a, S>(
+    fn holding_twenty<'a, D: DictationDelivery, H: DictationHistory>(
         settings: &DictationSettings,
         control: &'a ExecutionControl,
         events: &'a DictationEventEmitter,
-        sinks: &mut S,
-    ) -> Published<'a, 'static, FixedNames>
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+        outputs: &mut Outputs<D, H>,
+    ) -> Published<'a, 'static, FixedNames> {
         let mut published = Published::new(settings, no_terms(), control, events, Instant::now());
         let heard = heard("it is twenty");
-        publish_corrected(&mut published, heard, sinks).unwrap();
+        publish_corrected(&mut published, heard, outputs).unwrap();
         published
     }
 
@@ -8939,16 +9011,19 @@ mod tests {
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        let mut published = holding_twenty(&settings, &control, &events, &mut sinks);
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        let mut published = holding_twenty(&settings, &control, &events, &mut outputs);
 
         published
-            .publish_after_pause(Pause::NotYet, Instant::now() + DEFERRED_WAIT, &mut sinks)
+            .publish_after_pause(Pause::NotYet, Instant::now() + DEFERRED_WAIT, &mut outputs)
             .unwrap();
         assert_eq!(segments(&log), ["segment:it is"]);
 
         published
-            .publish_after_pause(Pause::Heard, Instant::now(), &mut sinks)
+            .publish_after_pause(Pause::Heard, Instant::now(), &mut outputs)
             .unwrap();
         assert_eq!(segments(&log), ["segment:it is", "segment:20"]);
     }
@@ -8965,17 +9040,20 @@ mod tests {
             let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
             let log = CallLog::default();
             let field = FieldWithText::new(log.clone(), Caret::between("", "notes"));
-            let mut sinks = (log.history(), Cursor::new(field));
-            sinks.1.dictation_started(&settings, &control).unwrap();
+            let mut outputs = Outputs {
+                delivery: Cursor::new(field),
+                history: log.history(),
+            };
+            outputs.delivery.start(&settings, &control).unwrap();
             let mut published =
                 Published::new(&settings, no_terms(), &control, &events, Instant::now());
             for text in segments {
                 let heard = heard(text);
-                publish_corrected(&mut published, heard, &mut sinks).unwrap();
+                publish_corrected(&mut published, heard, &mut outputs).unwrap();
             }
-            sinks
-                .1
-                .completed(Utterance::anonymous("open src/main"))
+            outputs
+                .delivery
+                .completed(Utterance::anonymous("open src/main"), &mut |_, _| {})
                 .unwrap();
             let delivered: Vec<String> = log
                 .entries()
@@ -8997,14 +9075,20 @@ mod tests {
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let log = CallLog::default();
         let field = FieldWithText::new(log.clone(), Caret::between("", "notes"));
-        let mut sinks = (log.history(), Cursor::new(field));
-        sinks.1.dictation_started(&settings, &control).unwrap();
+        let mut outputs = Outputs {
+            delivery: Cursor::new(field),
+            history: log.history(),
+        };
+        outputs.delivery.start(&settings, &control).unwrap();
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
 
-        publish_corrected(&mut published, heard("we ship."), &mut sinks).unwrap();
-        published.publish_ends(&mut sinks).unwrap();
-        sinks.1.completed(Utterance::anonymous("we ship.")).unwrap();
+        publish_corrected(&mut published, heard("we ship."), &mut outputs).unwrap();
+        published.publish_ends(&mut outputs).unwrap();
+        outputs
+            .delivery
+            .completed(Utterance::anonymous("we ship."), &mut |_, _| {})
+            .unwrap();
 
         let delivered: Vec<String> = log
             .entries()
@@ -9020,14 +9104,17 @@ mod tests {
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         for text in ["open src forward slash", "main"] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
             published
-                .publish_after_pause(Pause::Heard, Instant::now(), &mut sinks)
+                .publish_after_pause(Pause::Heard, Instant::now(), &mut outputs)
                 .unwrap();
         }
         assert_eq!(log.entries(), ["segment:open src", "joined:/main"]);
@@ -9039,16 +9126,23 @@ mod tests {
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        let mut published = holding_twenty(&settings, &control, &events, &mut sinks);
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        let mut published = holding_twenty(&settings, &control, &events, &mut outputs);
 
         published
-            .publish_after_pause(Pause::Unjudged, Instant::now(), &mut sinks)
+            .publish_after_pause(Pause::Unjudged, Instant::now(), &mut outputs)
             .unwrap();
         assert_eq!(segments(&log), ["segment:it is"]);
 
         published
-            .publish_after_pause(Pause::Unjudged, Instant::now() + DEFERRED_WAIT, &mut sinks)
+            .publish_after_pause(
+                Pause::Unjudged,
+                Instant::now() + DEFERRED_WAIT,
+                &mut outputs,
+            )
             .unwrap();
         assert_eq!(segments(&log), ["segment:it is", "segment:20"]);
     }
@@ -9059,8 +9153,11 @@ mod tests {
         let events = DictationEventEmitter::unsubscribed();
         let settings = streaming();
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        let mut published = holding_twenty(&settings, &control, &events, &mut sinks);
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        let mut published = holding_twenty(&settings, &control, &events, &mut outputs);
         let cancel = CancelToken::from_fn(|| true);
 
         let rewritten = published.rewritten(&heard("one"), &cancel);
@@ -9146,8 +9243,9 @@ mod tests {
                     typed: log.clone(),
                 },
             ),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
 
         let result = pipeline.execute(
             streaming(),
@@ -9165,25 +9263,29 @@ mod tests {
     fn a_cancelled_press_says_nothing_of_its_return() {
         struct CancelledAfterReturn;
 
-        impl TranscriptSink for CancelledAfterReturn {
+        impl DictationDelivery for CancelledAfterReturn {
             type Error = DictationError;
 
-            fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
-
-            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
-
-            fn dictation_started(
+            fn start(
                 &mut self,
-                _settings: &DictationSettings,
+                _: &DictationSettings,
                 control: &Arc<ExecutionControl>,
-            ) -> Result<(), DictationError> {
+            ) -> Result<Option<Destination>, DictationError> {
                 let _armed = control.arm_return(1, aria_platform::delivery::TargetFocus::Ready);
                 assert!(control.take_return());
                 assert!(control.cancel());
+                Ok(None)
+            }
+
+            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+                Ok(())
+            }
+
+            fn completed(
+                &mut self,
+                _: Utterance<'_>,
+                _: &mut impl FnMut(Paced, Held),
+            ) -> Result<(), DictationError> {
                 Ok(())
             }
         }
@@ -9194,8 +9296,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Answering("hello")),
-            (log.history(), CancelledAfterReturn),
-        );
+            CancelledAfterReturn,
+        )
+        .saving_history(log.history());
 
         let result = pipeline.run_observed(streaming(), &events);
         drop(events);
@@ -9206,50 +9309,70 @@ mod tests {
 
     #[test]
     fn an_escape_once_the_text_is_typed_still_cancels_what_is_left() {
-        #[derive(Default)]
-        struct CancelledOnceTyped {
-            control: Option<Arc<ExecutionControl>>,
-            finished: Arc<Mutex<Vec<bool>>>,
-        }
+        struct FinishedOnly(Arc<Mutex<Vec<bool>>>);
 
-        impl TranscriptSink for CancelledOnceTyped {
-            type Error = DictationError;
+        impl DictationHistory for FinishedOnly {
+            fn start(&mut self, _: &DictationSettings) {}
 
-            fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
+            fn served_by(&mut self, _: &'static str) {}
 
-            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                let control = Arc::clone(self.control.as_ref().unwrap());
-                assert!(control.cancel());
-                Ok(())
-            }
+            fn segment(&mut self, _: Utterance<'_>) {}
 
-            fn dictation_started(
+            fn completed(&mut self, _: Utterance<'_>) {}
+
+            fn finish(
                 &mut self,
-                _settings: &DictationSettings,
-                control: &Arc<ExecutionControl>,
-            ) -> Result<(), DictationError> {
-                self.control = Some(Arc::clone(control));
-                Ok(())
-            }
-
-            fn recording_finished(
-                &mut self,
-                _recording: &mut RecordingReader,
-                result: Result<(), &DictationError>,
+                _: &mut RecordingReader,
+                press: FinishedPress<'_>,
             ) -> HistoryRecord {
-                self.finished.lock().unwrap().push(result.is_ok());
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(matches!(press.outcome, PressOutcome::Succeeded { .. }));
                 HistoryRecord::NotSaved
             }
         }
 
-        let sink = CancelledOnceTyped::default();
-        let finished = Arc::clone(&sink.finished);
+        #[derive(Default)]
+        struct CancelledOnceTyped {
+            control: Option<Arc<ExecutionControl>>,
+        }
+
+        impl DictationDelivery for CancelledOnceTyped {
+            type Error = DictationError;
+
+            fn start(
+                &mut self,
+                _: &DictationSettings,
+                control: &Arc<ExecutionControl>,
+            ) -> Result<Option<Destination>, DictationError> {
+                self.control = Some(Arc::clone(control));
+                Ok(None)
+            }
+
+            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+                Ok(())
+            }
+
+            fn completed(
+                &mut self,
+                _: Utterance<'_>,
+                _: &mut impl FnMut(Paced, Held),
+            ) -> Result<(), DictationError> {
+                assert!(self.control.as_ref().unwrap().cancel());
+                Ok(())
+            }
+        }
+
+        let finished = Arc::new(Mutex::new(Vec::new()));
         let (events, stages) = stage_events();
         let (_directory, capture) = capture();
-        let pipeline =
-            DictationPipeline::new(capture, Transcription::complete(Answering("hello")), sink);
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::complete(Answering("hello")),
+            CancelledOnceTyped::default(),
+        )
+        .saving_history(FinishedOnly(Arc::clone(&finished)));
 
         let result = pipeline.run_observed(
             settings(DeliveryMode::Complete, OutputMode::Insert),
@@ -9266,31 +9389,29 @@ mod tests {
     fn history_learns_the_target_app_and_that_it_took_the_text_only_on_success() {
         struct Listener(Vec<String>);
 
-        impl TranscriptSink for Listener {
-            type Error = DictationError;
+        impl DictationHistory for Listener {
+            fn start(&mut self, _: &DictationSettings) {}
 
-            fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
+            fn served_by(&mut self, _: &'static str) {}
 
-            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
+            fn segment(&mut self, _: Utterance<'_>) {}
 
-            fn set_application(&mut self, application: &Application) {
-                self.0.push(format!("for {}", application.name));
-            }
+            fn completed(&mut self, _: Utterance<'_>) {}
 
-            fn typed_into(&mut self, application: &Application) {
-                self.0.push(format!("typed into {}", application.name));
-            }
-
-            fn recording_finished(
+            fn finish(
                 &mut self,
-                _recording: &mut RecordingReader,
-                _result: Result<(), &DictationError>,
+                _: &mut RecordingReader,
+                press: FinishedPress<'_>,
             ) -> HistoryRecord {
-                self.0.push("finished".into());
+                self.0.push(match press.outcome {
+                    PressOutcome::Succeeded {
+                        target: Some(TargetApplication::TypedWhole(app)),
+                    } => format!("typed into {}", app.name),
+                    PressOutcome::Failed {
+                        target: Some(app), ..
+                    } => format!("failed for {}", app.name),
+                    outcome => panic!("the target is lost: {outcome:?}"),
+                });
                 HistoryRecord::NotSaved
             }
         }
@@ -9300,33 +9421,40 @@ mod tests {
             fails: bool,
         }
 
-        impl TranscriptSink for Typist {
+        impl DictationDelivery for Typist {
             type Error = DictationError;
 
-            fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
                 Ok(())
             }
 
-            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
+            fn completed(
+                &mut self,
+                _: Utterance<'_>,
+                _: &mut impl FnMut(Paced, Held),
+            ) -> Result<(), DictationError> {
                 if self.fails {
                     return Err(DictationError::DeliveryTargetChanged);
                 }
                 Ok(())
             }
 
-            fn target_application(&self) -> Option<&Application> {
-                Some(&self.application)
+            fn finish(&mut self) -> CompletedDelivery {
+                CompletedDelivery {
+                    target: Some(TargetApplication::TypedWhole(self.application.clone())),
+                    ..CompletedDelivery::default()
+                }
             }
 
-            fn typed_application(&self) -> Option<&Application> {
-                Some(&self.application)
+            fn interrupt(&mut self, _: &DictationError) -> InterruptedDelivery {
+                InterruptedDelivery {
+                    target: Some(self.application.clone()),
+                    flushed: 0,
+                }
             }
         }
 
-        for (fails, expected) in [
-            (false, &["for Notes", "typed into Notes", "finished"][..]),
-            (true, &["for Notes", "finished"]),
-        ] {
+        for (fails, expected) in [(false, "typed into Notes"), (true, "failed for Notes")] {
             let typist = Typist {
                 application: Application {
                     name: "Notes".into(),
@@ -9339,8 +9467,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::complete(Answering("hello")),
-                (Listener(Vec::new()), typist),
-            );
+                typist,
+            )
+            .saving_history(Listener(Vec::new()));
 
             let result = pipeline.run_observed(
                 settings(DeliveryMode::Complete, OutputMode::Insert),
@@ -9348,38 +9477,27 @@ mod tests {
             );
 
             assert_eq!(result.is_err(), fails);
-            let (listener, _) = &*pipeline.sinks();
-            assert_eq!(listener.0, expected);
+            assert_eq!(pipeline.outputs().history.0, [expected]);
         }
     }
 
     #[test]
-    fn the_sinks_get_the_whole_recording_that_streaming_released() {
+    fn history_gets_the_whole_recording_that_streaming_released() {
         struct WholeRecording(Arc<Mutex<Option<(u64, usize)>>>);
 
-        impl TranscriptSink for WholeRecording {
-            type Error = DictationError;
+        impl DictationHistory for WholeRecording {
+            fn start(&mut self, _: &DictationSettings) {}
 
-            fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
+            fn served_by(&mut self, _: &'static str) {}
 
-            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
+            fn segment(&mut self, _: Utterance<'_>) {}
 
-            fn dictation_started(
-                &mut self,
-                _settings: &DictationSettings,
-                _control: &Arc<ExecutionControl>,
-            ) -> Result<(), DictationError> {
-                Ok(())
-            }
+            fn completed(&mut self, _: Utterance<'_>) {}
 
-            fn recording_finished(
+            fn finish(
                 &mut self,
                 recording: &mut RecordingReader,
-                _result: Result<(), &DictationError>,
+                _: FinishedPress<'_>,
             ) -> HistoryRecord {
                 recording.fill().unwrap();
                 *self.0.lock().unwrap() = Some((recording.held_from(), recording.samples().len()));
@@ -9392,8 +9510,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::stream(Stream::Native, Parts(&["please meet me", "at the office"])),
-            WholeRecording(Arc::clone(&seen)),
-        );
+            SilentDelivery,
+        )
+        .saving_history(WholeRecording(Arc::clone(&seen)));
 
         pipeline
             .execute(
@@ -9410,7 +9529,8 @@ mod tests {
         // The decode of the whole press leaves them every sample too.
         let capture = late_speech();
         let engine = hearing_better_whole("turn left", Arc::default());
-        let pipeline = DictationPipeline::new(capture, engine, WholeRecording(Arc::clone(&seen)))
+        let pipeline = DictationPipeline::new(capture, engine, SilentDelivery)
+            .saving_history(WholeRecording(Arc::clone(&seen)))
             .hearing_speech(Some(Loud));
         pipeline
             .run(settings(DeliveryMode::Complete, OutputMode::Insert))
@@ -9420,27 +9540,21 @@ mod tests {
     }
 
     #[test]
-    fn not_typed_words_report_in_history_only_when_a_sink_persisted_them() {
+    fn not_typed_words_report_in_history_only_when_history_saved_them() {
         struct SavingHistory {
             record: HistoryRecord,
         }
 
-        impl TranscriptSink for SavingHistory {
-            type Error = DictationError;
+        impl DictationHistory for SavingHistory {
+            fn start(&mut self, _: &DictationSettings) {}
 
-            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
+            fn served_by(&mut self, _: &'static str) {}
 
-            fn completed(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
+            fn segment(&mut self, _: Utterance<'_>) {}
 
-            fn recording_finished(
-                &mut self,
-                _: &mut RecordingReader,
-                _: Result<(), &DictationError>,
-            ) -> HistoryRecord {
+            fn completed(&mut self, _: Utterance<'_>) {}
+
+            fn finish(&mut self, _: &mut RecordingReader, _: FinishedPress<'_>) -> HistoryRecord {
                 self.record
             }
         }
@@ -9464,8 +9578,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::stream(Stream::Native, Parts(&["hello", "over there"])),
-                (SavingHistory { record }, cursor),
-            );
+                cursor,
+            )
+            .saving_history(SavingHistory { record });
             let (events, stages) = stage_events();
             let executed = pipeline
                 .execute(
@@ -9500,11 +9615,14 @@ mod tests {
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
-        let mut published = holding_twenty(&settings, &control, &events, &mut sinks);
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
+        let mut published = holding_twenty(&settings, &control, &events, &mut outputs);
 
         published
-            .publish_after_pause(Pause::Heard, Instant::now() + DEFERRED_WAIT, &mut sinks)
+            .publish_after_pause(Pause::Heard, Instant::now() + DEFERRED_WAIT, &mut outputs)
             .unwrap();
 
         assert_eq!(segments(&log), ["segment:it is"]);
@@ -9516,7 +9634,10 @@ mod tests {
         let events = DictationEventEmitter::unsubscribed();
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         for (text, sentence_ended_before) in [
@@ -9525,7 +9646,7 @@ mod tests {
         ] {
             let mut heard = heard(text);
             heard.segment = heard.segment.with_boundary_before(sentence_ended_before);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
 
         // The whole transcript, "I have twenty. one apple.", types the same.
@@ -9582,8 +9703,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::<_, Streaming>::delegated(model),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         pipeline.run(streaming()).unwrap();
         segments(&log)
     }
@@ -9778,8 +9900,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::<_, Streaming>::delegated(model),
-                (log.history(), log.cursor().with_watch(watch.clone())),
-            );
+                log.cursor().with_watch(watch.clone()),
+            )
+            .saving_history(log.history());
 
             let seen = marks_of(|| {
                 pipeline.run(streaming()).unwrap();
@@ -9864,11 +9987,14 @@ mod tests {
                 let mut published =
                     Published::new(&settings, no_terms(), &control, &events, Instant::now());
                 let log = CallLog::default();
-                let mut sinks = (log.history(), log.cursor());
+                let mut outputs = Outputs {
+                    delivery: log.cursor(),
+                    history: log.history(),
+                };
                 let heard = heard(text);
 
                 let seen = marks_of(|| {
-                    publish_corrected(&mut published, heard, &mut sinks).unwrap();
+                    publish_corrected(&mut published, heard, &mut outputs).unwrap();
                 });
 
                 let pieces: Vec<&Mark> = seen
@@ -9891,7 +10017,7 @@ mod tests {
         /// focus moved.
         struct FailingNumber;
 
-        impl TranscriptSink for FailingNumber {
+        impl DictationDelivery for FailingNumber {
             type Error = DictationError;
 
             fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
@@ -9901,8 +10027,12 @@ mod tests {
                 Ok(())
             }
 
-            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
+            fn completed(
+                &mut self,
+                _: Utterance<'_>,
+                _: &mut impl FnMut(Paced, Held),
+            ) -> Result<(), DictationError> {
+                panic!("a failed delivery hears no completion")
             }
         }
 
@@ -9911,11 +10041,15 @@ mod tests {
         let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
+        let mut outputs = Outputs {
+            delivery: FailingNumber,
+            history: (),
+        };
         let heard = heard("it is twenty one");
-        publish_corrected(&mut published, heard, &mut FailingNumber).unwrap();
+        publish_corrected(&mut published, heard, &mut outputs).unwrap();
         let whole = Transcript::new("unused").unwrap();
 
-        let result = published.finish(finished(whole), false, &mut FailingNumber);
+        let result = published.finish(finished(whole), false, &mut outputs);
 
         assert!(matches!(result, Err(DictationError::DeliveryTargetChanged)));
     }
@@ -9928,10 +10062,13 @@ mod tests {
         let mut published =
             Published::new(&settings, no_terms(), &control, &events, Instant::now());
         let log = CallLog::default();
-        let mut sinks = (log.history(), log.cursor());
+        let mut outputs = Outputs {
+            delivery: log.cursor(),
+            history: log.history(),
+        };
         for text in ["we should.", "And ship it."] {
             let heard = heard(text);
-            publish_corrected(&mut published, heard, &mut sinks).unwrap();
+            publish_corrected(&mut published, heard, &mut outputs).unwrap();
         }
 
         assert_eq!(
@@ -9949,8 +10086,9 @@ mod tests {
                 capture,
                 diarizer(VoiceByLevel),
                 Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("yeah")),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let (send, receive) = std::sync::mpsc::channel();
             let events = DictationEventEmitter::forwarded_by(move |event| {
                 if let super::super::DictationEvent::Stage(DictationStage::SpeakerChanged(voice)) =
@@ -9983,8 +10121,9 @@ mod tests {
             capture,
             diarizer(VoiceByLevel),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("yeah")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let (send, receive) = std::sync::mpsc::channel();
         let events = DictationEventEmitter::forwarded_by(move |event| {
             if let super::super::DictationEvent::Stage(DictationStage::SpeakerChanged(voice)) =
@@ -10010,7 +10149,7 @@ mod tests {
         );
     }
 
-    /// Runs one press and returns its result and the sink log.
+    /// Runs one press and returns its result and the call log.
     fn press<C: AudioCapture, T: Recognizer, M: Mode, V: VoiceActivityDetector + Send>(
         capture: C,
         transcription: Transcription<T, M>,
@@ -10018,9 +10157,9 @@ mod tests {
         delivery: DeliveryMode,
     ) -> (Result<DictationResult, DictationError>, Vec<String>) {
         let log = CallLog::default();
-        let pipeline =
-            DictationPipeline::new(capture, transcription, (log.history(), log.cursor()))
-                .hearing_speech(detector);
+        let pipeline = DictationPipeline::new(capture, transcription, log.cursor())
+            .saving_history(log.history())
+            .hearing_speech(detector);
         let result = pipeline.run(settings(delivery, OutputMode::Insert));
         (result, log.entries())
     }
@@ -10151,7 +10290,7 @@ mod tests {
     }
 
     /// What a lockstep press did: the width of every window decoded, every
-    /// call it made to its sinks, and the text typed.
+    /// call it made to history and delivery, and the text typed.
     type Pressed = (Vec<usize>, Vec<String>, String);
 
     fn runs_of(runs: &[(f32, usize)]) -> Vec<f32> {
@@ -10194,8 +10333,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::agreement(Cadence::from_millis(500, 20_000), engine),
-                (log.history(), log.cursor()),
+                log.cursor(),
             )
+            .saving_history(log.history())
             .hearing_speech(Some(SlowLoud::<FRAME>(walk, 0)));
             // The caller's thread runs every observer, so a slow one slows
             // that thread.
@@ -10367,8 +10507,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
 
         pipeline
@@ -10398,8 +10539,9 @@ mod tests {
             capture,
             diarizer(Voice(OTHER)),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let settings = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
 
         let result = pipeline.run_observed(settings, &events);
@@ -10437,24 +10579,28 @@ mod tests {
     fn a_dropped_return_follows_the_terminal_stage() {
         struct DropsReturn;
 
-        impl TranscriptSink for DropsReturn {
+        impl DictationDelivery for DropsReturn {
             type Error = DictationError;
 
-            fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
-
-            fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
-
-            fn dictation_started(
+            fn start(
                 &mut self,
-                _settings: &DictationSettings,
+                _: &DictationSettings,
                 control: &Arc<ExecutionControl>,
-            ) -> Result<(), DictationError> {
+            ) -> Result<Option<Destination>, DictationError> {
                 let _armed = control.arm_return(1, aria_platform::delivery::TargetFocus::Ready);
                 assert!(control.take_return());
+                Ok(None)
+            }
+
+            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+                Ok(())
+            }
+
+            fn completed(
+                &mut self,
+                _: Utterance<'_>,
+                _: &mut impl FnMut(Paced, Held),
+            ) -> Result<(), DictationError> {
                 Ok(())
             }
         }
@@ -10466,8 +10612,9 @@ mod tests {
             capture,
             diarizer(Voice(OTHER)),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), DropsReturn),
-        );
+            DropsReturn,
+        )
+        .saving_history(log.history());
         let settings = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
 
         let result = pipeline.run_observed(settings, &events);
@@ -10525,18 +10672,21 @@ mod tests {
     }
 
     /// Where each published segment sat in its recording.
-    struct PositionSink(Arc<Mutex<Vec<u64>>>);
+    struct PositionHistory(Arc<Mutex<Vec<u64>>>);
 
-    impl TranscriptSink for PositionSink {
-        type Error = DictationError;
+    impl DictationHistory for PositionHistory {
+        fn start(&mut self, _: &DictationSettings) {}
 
-        fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
+        fn served_by(&mut self, _: &'static str) {}
+
+        fn segment(&mut self, utterance: Utterance<'_>) {
             self.0.lock().unwrap().push(utterance.at);
-            Ok(())
         }
 
-        fn completed(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
-            Ok(())
+        fn completed(&mut self, _: Utterance<'_>) {}
+
+        fn finish(&mut self, _: &mut RecordingReader, _: FinishedPress<'_>) -> HistoryRecord {
+            HistoryRecord::NotSaved
         }
     }
 
@@ -10548,11 +10698,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(Cadence::from_millis(100, 20_000), Echoing),
-            (
-                PositionSink(Arc::clone(&positions)),
-                CallLog::default().cursor(),
-            ),
-        );
+            CallLog::default().cursor(),
+        )
+        .saving_history(PositionHistory(Arc::clone(&positions)));
 
         for _ in 0..2 {
             pipeline
@@ -10571,8 +10719,9 @@ mod tests {
                 capture,
                 diarizer(Voice(OWN)),
                 Transcription::agreement(Cadence::from_millis(1_000, 20_000), Answering("hello")),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let (events, stages) = stage_events();
 
             pipeline
@@ -10607,8 +10756,9 @@ mod tests {
             capture,
             diarizer(Voice(OWN)),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let press = || {
             let (events, stages) = stage_events();
             let settings = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
@@ -10641,8 +10791,9 @@ mod tests {
             capture,
             diarizer(Voice(OWN)),
             Transcription::complete(Answering("hello")),
-            CallLog::default().history(),
-        );
+            SilentDelivery,
+        )
+        .saving_history(CallLog::default().history());
         let (send, receive) = std::sync::mpsc::channel();
         let events = DictationEventEmitter::forwarded_by(move |event| {
             if let super::super::DictationEvent::Stage(DictationStage::SpeakerChanged(voice)) =
@@ -10690,8 +10841,9 @@ mod tests {
                 Some(LevelSegmenter)
             },
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let every_voice = settings(DeliveryMode::Streaming, OutputMode::Insert);
 
         pipeline.run(every_voice.clone()).unwrap();
@@ -10727,8 +10879,9 @@ mod tests {
             },
             || Some(LevelSegmenter),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
 
         pipeline.preload_voices();
         assert_eq!(loads.load(Ordering::SeqCst), 1);
@@ -10763,8 +10916,9 @@ mod tests {
                 Some(LevelSegmenter)
             },
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let owner =
             aria_kit::speaker::enrolled_voice("alex", crate::speaker::Role::Owner, OWN.to_vec());
         let press = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
@@ -10794,8 +10948,9 @@ mod tests {
             capture,
             diarizer(Voice(OWN)),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let press = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
 
         pipeline.unload_voices();
@@ -10818,8 +10973,9 @@ mod tests {
             },
             || Some(LevelSegmenter),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let press = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
 
         assert!(matches!(
@@ -10845,8 +11001,9 @@ mod tests {
             },
             || Some(LevelSegmenter),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let press = own_voice_only(settings(DeliveryMode::Streaming, OutputMode::Insert));
 
         for attempt in ["first", "second"] {
@@ -10870,8 +11027,9 @@ mod tests {
             || Some(Diarizer::new(Voice(OWN), Vec::new())),
             || Some(LevelSegmenter),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let owner =
             aria_kit::speaker::enrolled_voice("alex", crate::speaker::Role::Owner, OWN.to_vec());
 
@@ -10895,8 +11053,9 @@ mod tests {
             capture,
             diarizer(Voice(OWN)),
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.cursor()),
-        );
+            log.cursor(),
+        )
+        .saving_history(log.history());
         let result = pipeline.run(own_voice_only(settings(
             DeliveryMode::Streaming,
             OutputMode::Insert,
@@ -10933,8 +11092,9 @@ mod tests {
                 capture,
                 diarizer(Voice(OWN)),
                 Transcription::complete(Echoing),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let result = pipeline.run(own_voice_only(settings(
                 DeliveryMode::Complete,
                 OutputMode::Insert,
@@ -10961,8 +11121,9 @@ mod tests {
                     log: Arc::clone(&calls),
                     fail_on_project: expected.is_none(),
                 }),
-                (log.history(), log.cursor()),
-            );
+                log.cursor(),
+            )
+            .saving_history(log.history());
             let (send, stages) = std::sync::mpsc::channel();
             let events = DictationEventEmitter::forwarded_by(move |event| {
                 if let super::super::DictationEvent::Stage(DictationStage::SegmentTranscribed {
@@ -11015,8 +11176,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            (log.history(), log.failing_cursor()),
-        );
+            log.failing_cursor(),
+        )
+        .saving_history(log.history());
         let result = pipeline.run(settings(DeliveryMode::Streaming, OutputMode::Insert));
 
         assert!(matches!(result, Err(DictationError::Delivery(_))));
@@ -11039,41 +11201,41 @@ mod tests {
         CrashingAfterEscape,
     }
 
-    impl TranscriptSink for EndsEarly {
+    impl DictationDelivery for EndsEarly {
         type Error = DictationError;
 
-        fn dictation_started(
+        fn start(
             &mut self,
-            _settings: &DictationSettings,
+            _: &DictationSettings,
             control: &Arc<ExecutionControl>,
-        ) -> Result<(), DictationError> {
+        ) -> Result<Option<Destination>, DictationError> {
             match self {
                 Self::Refusing => Err(DictationError::Busy),
-                Self::Crashing => Ok(()),
+                Self::Crashing => Ok(None),
                 Self::CrashingAfterEscape => {
                     assert!(control.cancel());
-                    panic!("the sink crashed")
+                    panic!("the delivery crashed")
                 }
             }
         }
 
         fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
-            panic!("the sink crashed")
+            panic!("the delivery crashed")
         }
 
-        fn completed(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
-            panic!("the sink crashed")
+        fn completed(
+            &mut self,
+            _: Utterance<'_>,
+            _: &mut impl FnMut(Paced, Held),
+        ) -> Result<(), DictationError> {
+            panic!("the delivery crashed")
         }
     }
 
-    /// How a streaming press into `sinks` ends, and whether that came soon.
+    /// How a streaming press into `delivery` ends, and whether that came soon.
     /// Its recording is realtime and longer than the press's 5 s budget, so
     /// only a stop ends capture before the bound.
-    fn early_end<S>(sinks: S) -> (Result<Executed, DictationError>, bool)
-    where
-        S: TranscriptSink,
-        S::Error: Into<DictationError>,
-    {
+    fn early_end<D: DictationDelivery>(delivery: D) -> (Result<Executed, DictationError>, bool) {
         let directory = tempfile::tempdir().expect("test directory is created");
         let capture = WavReplayCapture::new(
             Duration::from_secs(20),
@@ -11084,7 +11246,7 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::agreement(Cadence::from_millis(100, 20_000), Answering("hello")),
-            sinks,
+            delivery,
         );
         let control = ExecutionControl::for_test();
         let started = std::time::Instant::now();
@@ -11117,6 +11279,92 @@ mod tests {
         let (cancelled, soon) = early_end(EndsEarly::CrashingAfterEscape);
         assert!(matches!(cancelled, Err(DictationError::Cancelled)));
         assert!(soon, "a crash after Escape");
+    }
+
+    #[test]
+    fn a_crash_as_delivery_ends_still_leaves_the_press_to_history() {
+        /// Fails its words, or accepts them, then crashes as the press ends.
+        struct CrashesAtTheEnd {
+            fails: bool,
+        }
+
+        impl DictationDelivery for CrashesAtTheEnd {
+            type Error = DictationError;
+
+            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+                Ok(())
+            }
+
+            fn completed(
+                &mut self,
+                _: Utterance<'_>,
+                _: &mut impl FnMut(Paced, Held),
+            ) -> Result<(), DictationError> {
+                if self.fails {
+                    return Err(DictationError::DeliveryTargetChanged);
+                }
+                Ok(())
+            }
+
+            fn finish(&mut self) -> CompletedDelivery {
+                panic!("the delivery crashed")
+            }
+
+            fn interrupt(&mut self, _: &DictationError) -> InterruptedDelivery {
+                panic!("the delivery crashed")
+            }
+        }
+
+        #[derive(Default)]
+        struct Ending {
+            text: String,
+            error: Option<RpcErrorCode>,
+        }
+
+        impl DictationHistory for Ending {
+            fn start(&mut self, _: &DictationSettings) {}
+
+            fn served_by(&mut self, _: &'static str) {}
+
+            fn segment(&mut self, _: Utterance<'_>) {}
+
+            fn completed(&mut self, utterance: Utterance<'_>) {
+                self.text = utterance.text.to_owned();
+            }
+
+            fn finish(
+                &mut self,
+                _: &mut RecordingReader,
+                press: FinishedPress<'_>,
+            ) -> HistoryRecord {
+                if let PressOutcome::Failed { error, .. } = press.outcome {
+                    self.error = Some(error.into());
+                }
+                HistoryRecord::Saved
+            }
+        }
+
+        for (fails, expected) in [
+            (true, RpcErrorCode::DeliveryTargetChanged),
+            (false, RpcErrorCode::from(&DictationError::Crashed)),
+        ] {
+            let (_directory, capture) = capture();
+            let pipeline = DictationPipeline::new(
+                capture,
+                Transcription::complete(Answering("hello")),
+                CrashesAtTheEnd { fails },
+            )
+            .saving_history(Ending::default());
+
+            let error = pipeline
+                .run(settings(DeliveryMode::Complete, OutputMode::Insert))
+                .unwrap_err();
+
+            assert_eq!(RpcErrorCode::from(&error), expected);
+            let outputs = pipeline.outputs();
+            assert_eq!(outputs.history.text, "hello");
+            assert_eq!(outputs.history.error, Some(expected));
+        }
     }
 
     #[test]
@@ -11162,8 +11410,9 @@ mod tests {
         let pipeline = DictationPipeline::new(
             capture,
             Transcription::complete(Answering("hello")),
-            (log.history(), log.failing_cursor()),
-        );
+            log.failing_cursor(),
+        )
+        .saving_history(log.history());
         let result = pipeline.run(settings(DeliveryMode::Complete, OutputMode::Insert));
 
         assert!(matches!(result, Err(DictationError::Delivery(_))));
