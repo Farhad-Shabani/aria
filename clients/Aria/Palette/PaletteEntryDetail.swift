@@ -13,7 +13,7 @@ struct PaletteEntryDetail: View {
     /// The result the keys rest on. `nil` rests on the entry. Nothing is marked while there is no
     /// thread to move through.
     let focus: PromptResult.ID?
-    let copy: (PromptResult) -> Void
+    let copy: (String) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var focusedBlock: Block? {
@@ -35,7 +35,7 @@ struct PaletteEntryDetail: View {
                         .modifier(PaletteBlockHighlight(isFocused: focusedBlock == .entry))
                         .id(Block.entry)
                     ForEach(thread) { result in
-                        PromptResultView(result: result) { copy(result) }
+                        PromptResultView(result: result, copy: copy)
                             .modifier(PaletteBlockHighlight(isFocused: focusedBlock == .result(result.id)))
                             .id(Block.result(result.id))
                     }
@@ -65,7 +65,7 @@ struct PaletteEntryDetail: View {
         case .ask(let reply):
             VStack(alignment: .leading, spacing: 12) {
                 Text(entry.text).font(.headline)
-                if let reply { Text(reply) }
+                if let reply { MarkdownText(source: reply, copyCode: copy) }
             }
         }
     }

@@ -130,6 +130,8 @@ final class PaletteController: ObservableObject {
         events.onChat { [weak self] event in self?.promptRun.apply(event) }
         events.onDictation { [weak self] event in
             guard let self else { return }
+            // Restore focus before checking where dictation will type.
+            if event?.stage == .recording { panel.returnKeysToField() }
             dictation.apply(event, typesHere: panel.isEditingField)
         }
         settingsStatusChange = settingsHealth.$status
@@ -714,7 +716,7 @@ final class PaletteController: ObservableObject {
         case .copyEntry(let entry): history.copy(entry.id)
         case .copyDetail:
             if let result = focusedResult { history.copy(text: result.text) } else { history.copy() }
-        case .copyText(let text): history.copy(text: text)
+        case .copyText(let text), .copyCode(let text): history.copy(text: text)
         case .copyTranscript: history.copy(text: systemTranscription.transcript.text)
         case .runPrompt(let entry): model.attach(entry)
         case .useInChat(let guide): model.use(guide)

@@ -9,11 +9,15 @@ final class PaneInkTests: XCTestCase {
         let glass = GlassPane(.dark)
         let ground = Double(glass.ground.scale + glass.ground.lift)
         let row = Double(glass.row.scale + glass.row.lift)
-        let pills = PaletteBarMetrics.listInset + PaletteBarMetrics.pillHeight / 2
-        let fade = Double(pills / (PaneSheen.depth * Glow.reach))
-        let sheen = PaneSheen.strength(in: .dark) * (1 - fade)
-        checkInk(.dark, on: ground + (1 - ground) * sheen)
-        checkInk(.dark, on: ground + (1 - ground) * LitSelection.Surface.pane.light(in: .dark).top, selected: true)
+        func lit(at depth: CGFloat) -> Double {
+            let fade = Double(depth / (PaneSheen.depth * Glow.reach))
+            return ground + (1 - ground) * PaneSheen.strength(in: .dark) * (1 - fade)
+        }
+        let selection = LitSelection.Surface.pane.light(in: .dark).top
+        checkInk(.dark, on: lit(at: PaletteBarMetrics.listInset + PaletteBarMetrics.pillHeight / 2))
+        // Code can scroll up to here before the page fades out.
+        checkInk(.dark, on: lit(at: PaletteBarMetrics.barHeight + PaletteBarMetrics.listInset), holdsCode: true)
+        checkInk(.dark, on: ground + (1 - ground) * selection, selected: true, holdsCode: true)
         let light = LitSelection.Surface.glassRow.light(in: .dark)
         checkInk(.dark, on: row + (1 - row) * (light.top + light.bottom) / 2, selected: true)
     }
@@ -21,8 +25,8 @@ final class PaneInkTests: XCTestCase {
     func testDarkTextReadsOverPearlGlassOnBlack() {
         let glass = GlassPane(.light)
         let ground = Double(glass.ground.lift)
-        checkInk(.light, on: ground)
-        checkInk(.light, on: ground, selected: true)
+        checkInk(.light, on: ground, holdsCode: true)
+        checkInk(.light, on: ground, selected: true, holdsCode: true)
         checkInk(.light, on: Double(glass.row.lift), selected: true)
     }
 
@@ -43,15 +47,15 @@ final class PaneInkTests: XCTestCase {
     }
 
     private func checkInk(
-        _ scheme: ColorScheme, on gray: Double, selected: Bool = false, file: StaticString = #filePath,
-        line: UInt = #line
+        _ scheme: ColorScheme, on gray: Double, selected: Bool = false, holdsCode: Bool = false,
+        file: StaticString = #filePath, line: UInt = #line
     ) {
-        checkInk(scheme, on: [gray, gray, gray], selected: selected, file: file, line: line)
+        checkInk(scheme, on: [gray, gray, gray], selected: selected, holdsCode: holdsCode, file: file, line: line)
     }
 
     private func checkInk(
-        _ scheme: ColorScheme, on ground: [Double], selected: Bool = false, file: StaticString = #filePath,
-        line: UInt = #line
+        _ scheme: ColorScheme, on ground: [Double], selected: Bool = false, holdsCode: Bool = false,
+        file: StaticString = #filePath, line: UInt = #line
     ) {
         var environment = EnvironmentValues()
         environment.colorScheme = scheme
@@ -72,6 +76,11 @@ final class PaneInkTests: XCTestCase {
             check(ink, on: ground)
         }
         check(PaneInk.onChip.resolve, on: blend(PaneInk.chip.resolve, over: ground))
+        if holdsCode {
+            for color in [\MarkdownStyle.keyword, \.string, \.literal] {
+                check({ Color(nsColor: MarkdownStyle(in: $0)[keyPath: color]) }, on: ground)
+            }
+        }
         // WCAG asks 3:1 of icons, not the 4.5:1 it asks of text.
         check(PaneInk.text.resolve, on: blend(PaneInk.action.resolve, over: ground), atLeast: 3)
     }

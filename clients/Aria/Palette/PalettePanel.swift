@@ -48,6 +48,8 @@ final class PalettePanel {
         panel.isKeyWindow && (panel.firstResponder as? NSText)?.delegate is FocusingTextField
     }
 
+    func returnKeysToField() { panel.returnKeysToField() }
+
     func show(_ content: some View) {
         self.content = AnyView(content)
         render()
@@ -173,9 +175,30 @@ private final class KeyPanel: NSPanel {
         }
         if event.type == .keyDown, !isComposing {
             if pressed(event) { return }
+            if Self.edits(event) { returnKeysToField() }
             if let action = Self.editAction(for: event), NSApp.sendAction(action, to: nil, from: self) { return }
         }
         super.sendEvent(event)
+        if [.leftMouseDown, .keyDown].contains(event.type), pageText?.selectedRange().length == 0 {
+            returnKeysToField()
+        }
+    }
+
+    func returnKeysToField() {
+        guard pageText != nil, let field = contentView?.focusingField, field.isEnabled else { return }
+        field.takeFocus()
+    }
+
+    private static func edits(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(PaletteKey.chordModifiers)
+        if modifiers == .command {
+            return ["v", "\u{7F}"].contains(event.charactersIgnoringModifiers?.lowercased())
+        }
+        guard modifiers.isDisjoint(with: [.command, .control]) else { return false }
+        // A dead key such as ⌥E starts an accent without producing text.
+        guard let first = event.characters?.unicodeScalars.first else { return true }
+        // AppKit gives arrows and other function keys private-use characters.
+        return !(0xF700...0xF8FF).contains(first.value)
     }
 
     // A menu bar app may have no Edit menu to handle these shortcuts.
@@ -208,5 +231,11 @@ private final class KeyPanel: NSPanel {
         super.resignKey()
         guard attachedSheet == nil else { return }
         resignedKey()
+    }
+}
+
+extension NSView {
+    fileprivate var focusingField: FocusingTextField? {
+        (self as? FocusingTextField) ?? subviews.lazy.compactMap(\.focusingField).first
     }
 }

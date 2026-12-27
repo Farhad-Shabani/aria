@@ -3,6 +3,8 @@ import SwiftUI
 extension EnvironmentValues {
     @Entry var isOnPaneHighlight = false
     @Entry var usesStrongInk = false
+
+    var needsStrongInk: Bool { usesStrongInk || colorSchemeContrast == .increased }
 }
 
 struct PaneInk: ShapeStyle {
@@ -22,8 +24,8 @@ struct PaneInk: ShapeStyle {
 
     func resolve(in environment: EnvironmentValues) -> Color {
         let share = environment.isOnPaneHighlight ? onHighlight : share
-        let isStrong = environment.usesStrongInk || environment.colorSchemeContrast == .increased
-        return BrandColor.text(in: environment.colorScheme).color.opacity(isStrong ? max(share, strong) : share)
+        return BrandColor.text(in: environment.colorScheme).color.opacity(
+            environment.needsStrongInk ? max(share, strong) : share)
     }
 }
 

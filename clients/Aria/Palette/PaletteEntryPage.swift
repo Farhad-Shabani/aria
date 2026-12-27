@@ -37,8 +37,7 @@ struct PaletteEntryPage: View {
         if let entry = history.detail {
             PaletteEntryDetail(
                 entry: entry, thread: controller.model.threadResults(of: entry.id),
-                focus: controller.model.focusedResult(on: entry.id)?.id
-            ) { history.copy(text: $0.text) }
+                focus: controller.model.focusedResult(on: entry.id)?.id, copy: history.copy(text:))
         } else if history.isLoadingDetail {
             PalettePageProgress("Loading…")
         }

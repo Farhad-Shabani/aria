@@ -82,9 +82,9 @@ struct PaletteActions {
         case .result:
             switch result?.state {
             case .replied(let text)?:
-                let copy = PaletteAction(kind: .copyText(text), isInFooter: true)
-                guard case .oneOff(let instructions)? = result?.source else { return [copy] }
-                return [copy, PaletteAction(kind: .saveAsPrompt(instructions: instructions), isInFooter: true)]
+                let copy = [PaletteAction(kind: .copyText(text), isInFooter: true)] + copyCode(in: [text])
+                guard case .oneOff(let instructions)? = result?.source else { return copy }
+                return copy + [PaletteAction(kind: .saveAsPrompt(instructions: instructions), isInFooter: true)]
             case .failed(let failure)? where failure.canRetry:
                 return [PaletteAction(kind: .retry, isInFooter: true)]
             case .failed?, .running?, nil:
@@ -133,6 +133,7 @@ struct PaletteActions {
         let selection = model.messageSelection
         if let text = selection.text(in: chat.asks) {
             actions.append(PaletteAction(kind: .copyText(text), isInFooter: true))
+            actions += copyCode(in: selection.replies(in: chat.asks))
             // Kept out of the footer. With no follow-up typed, the footer shows Return typing the text.
             if hasFrontApp { actions.append(PaletteAction(kind: .typeText(text))) }
         }
@@ -346,6 +347,12 @@ struct PaletteActions {
         PaletteAction(kind: .stop, isInFooter: true, isEnabled: !isStopping)
     }
 
+    private func copyCode(in replies: [String]) -> [PaletteAction] {
+        MarkdownFormatter.code(in: replies).map {
+            [PaletteAction(kind: .copyCode($0), isEnabled: !history.isClearing)]
+        } ?? []
+    }
+
     /// `isOpen` when the entry's own page shows, where it can be transcribed again.
     private func actions(for entry: HistoryItem, isOpen: Bool) -> [PaletteAction] {
         var actions: [PaletteAction] = []
@@ -353,6 +360,9 @@ struct PaletteActions {
             actions.append(
                 PaletteAction(
                     kind: isOpen ? .copyDetail : .copyEntry(entry), isInFooter: isOpen, isEnabled: !history.isClearing))
+        }
+        if isOpen, let written = model.focusedResult(on: entry.id)?.text ?? entry.reply {
+            actions += copyCode(in: [written])
         }
         actions.append(PaletteAction(kind: .runPrompt(on: entry), isInFooter: true, isEnabled: model.canAttach))
         if isOpen, entry.canRegenerate || entry.isRegenerating || history.regeneratingID == entry.id {

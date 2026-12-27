@@ -85,7 +85,13 @@ final class FocusingTextField: NSTextField {
         moveCaretToEnd()
     }
 
+    // Taking focus would make ⌘C miss the selection on the page.
     func restoreFocus() {
+        if let text = window?.pageText, text.selectedRange().length > 0 { return }
+        takeFocus()
+    }
+
+    func takeFocus() {
         guard currentEditor() == nil, let window else { return }
         window.makeFirstResponder(self)
         moveCaretToEnd()
@@ -98,5 +104,12 @@ final class FocusingTextField: NSTextField {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
+    }
+}
+
+extension NSWindow {
+    var pageText: NSTextView? {
+        guard let text = firstResponder as? NSTextView, !text.isEditable else { return nil }
+        return text
     }
 }

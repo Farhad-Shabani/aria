@@ -41,6 +41,11 @@ extension RangeSelection where Item == ChatMessage {
         return asks.first { $0.id == message.ask }
     }
 
+    func replies(in asks: [ChatAsk]) -> [String] {
+        let chosen = Set(selected(in: asks).lazy.filter { $0.side == .reply }.map(\.ask))
+        return asks.compactMap { chosen.contains($0.id) ? $0.reply : nil }
+    }
+
     func text(in asks: [ChatAsk]) -> String? {
         let parts = selected(in: asks).compactMap { message -> String? in
             guard let ask = asks.first(where: { $0.id == message.ask }) else { return nil }
