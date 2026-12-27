@@ -198,12 +198,19 @@ swift-project:
     cd clients && xcodegen generate
 
 # Run the macOS app tests. Packages go to clients/build/SourcePackages, which
-# CI caches.
+# CI caches. xcodebuild names a failing test but not the check that failed.
 swift-test: swift-project
+    rm -rf clients/build/swift-test.xcresult
     cd clients && xcodebuild test -project Aria.xcodeproj -scheme Aria \
         -destination "platform=macOS,arch=$(uname -m)" -onlyUsePackageVersionsFromResolvedFile \
-        -clonedSourcePackagesDirPath build/SourcePackages \
-        CODE_SIGNING_ALLOWED=NO {{ swift_settings }} -quiet
+        -clonedSourcePackagesDirPath build/SourcePackages -resultBundlePath build/swift-test.xcresult \
+        CODE_SIGNING_ALLOWED=NO {{ swift_settings }} -quiet || { \
+            xcrun xcresulttool get test-results tests --path build/swift-test.xcresult \
+                | jq -r '.. | objects | select(.nodeType == "Test Case" and .result == "Failed") \
+                    | .name as $test | .. | objects | select(.nodeType == "Failure Message") | .name as $message \
+                    | (.sourceLocation // empty | "\(.filePath | split("/") | last):\(.lineNumber): ") // "" \
+                    | "\($test): \(.)\($message)"'; \
+            exit 1; }
 
 version := `sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1`
 

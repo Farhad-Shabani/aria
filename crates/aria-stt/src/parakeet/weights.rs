@@ -131,20 +131,26 @@ mod tests {
     fn held_weights_make_each_later_map_cheap() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join(ENCODER_WEIGHTS_FILE);
-        // Warm the file cache before timing the mappings.
         std::fs::write(&path, vec![1_u8; 128 << 20]).unwrap();
         let file = File::open(&path).unwrap();
 
-        let (alone, held) = (0..5)
-            .map(|_| {
+        // macOS scans only pages in memory. If it drops the file, mapping it
+        // alone is cheap too, and the round compares nothing.
+        let (alone, held) = (0..20)
+            .filter_map(|_| {
+                io::copy(&mut File::open(&path).unwrap(), &mut io::sink()).unwrap();
                 let alone = time_to_map_each_tensor(&file);
+                if share_in_memory(&map_privately(&file).unwrap(), 0) < 0.9 {
+                    return None;
+                }
                 let weights = HeldWeights::map(directory.path());
                 let held = time_to_map_each_tensor(&file);
                 drop(weights);
-                (alone, held)
+                Some((alone, held))
             })
+            .take(5)
             .reduce(|best, round| (best.0.min(round.0), best.1.min(round.1)))
-            .unwrap();
+            .expect("the weights never stayed in memory");
 
         assert!(held * 4 < alone, "held {held:?}, alone {alone:?}");
     }
