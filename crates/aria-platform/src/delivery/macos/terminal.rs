@@ -13,6 +13,8 @@ use aria_primitives::cancel::CancelToken;
 use aria_primitives::file_inspection::InspectedFile;
 use aria_primitives::process::{self, Bounds, Capture, RunError};
 
+use crate::process::{executable, of_user};
+
 /// The most a tmux command may print to stdout before it counts as broken,
 /// and the most of its stderr that is kept.
 const MAX_OUTPUT: usize = 64 * 1024;
@@ -38,7 +40,7 @@ impl Client {
         let (pid, tmux) = proc_info::on_terminal(device)
             .into_iter()
             .filter(|&pid| proc_info::is_foreground(pid, device))
-            .filter_map(|pid| Some((pid, proc_info::executable(pid)?)))
+            .filter_map(|pid| Some((pid, executable(pid)?)))
             .find(|(_, path)| is_tmux(path))?;
         Self::trusted(pid, tmux)
     }
@@ -73,9 +75,9 @@ impl Client {
         cancel: &CancelToken,
     ) -> Result<(PathBuf, i32, Shown, String), &'static str> {
         let uid = rustix::process::getuid().as_raw();
-        let mut listening: Vec<(PathBuf, i32)> = proc_info::of_user(uid)
+        let mut listening: Vec<(PathBuf, i32)> = of_user(uid)
             .into_iter()
-            .filter(|&pid| proc_info::executable(pid).is_some_and(|path| is_tmux(&path)))
+            .filter(|&pid| executable(pid).is_some_and(|path| is_tmux(&path)))
             .flat_map(|pid| {
                 proc_info::bound_sockets(pid)
                     .into_iter()
@@ -259,7 +261,7 @@ fn tty_folder(tty: &str) -> Result<PathBuf, &'static str> {
 fn front_program(tty: &str) -> Result<(i32, PathBuf), &'static str> {
     let device = terminal_device(tty).ok_or("the tty is gone")?;
     let leader = proc_info::foreground_leader(device).ok_or("nothing runs in front on the tty")?;
-    let executable = proc_info::executable(leader).ok_or("the program in front is unreadable")?;
+    let executable = executable(leader).ok_or("the program in front is unreadable")?;
     Ok((leader, executable))
 }
 

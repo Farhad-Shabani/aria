@@ -18,6 +18,7 @@ use super::focus::{self, LOOKUP_TIMEOUT, Lookup};
 use super::scripting::{self, CORE_SUITE, GET_DATA, code};
 use super::{BackspaceError, PaneFocus, PinnedTab, key_window};
 use crate::delivery::DeliveryError;
+use crate::process::children;
 
 /// A terminal that can name its focused tab's tty but can't paste from a
 /// script.
@@ -129,7 +130,7 @@ impl Pane {
         let (socket, server, shown, listing) = client
             .server(|| time_left(deadline), &CancelToken::never())
             .map_err(Unpinned::PaneUnknown)?;
-        let child_terminals = std::iter::once_with(|| proc_info::children(server))
+        let child_terminals = std::iter::once_with(|| children(server))
             .flatten()
             .filter_map(proc_info::terminal);
         Ok(Self {
@@ -420,7 +421,7 @@ pub(super) fn input_pane(
     let listing = client
         .look(socket, timeout, cancel)
         .ok_or(Lookup::Unanswered("tmux did not answer"))?;
-    let child_terminals = std::iter::once_with(|| proc_info::children(server))
+    let child_terminals = std::iter::once_with(|| children(server))
         .flatten()
         .filter_map(proc_info::terminal);
     eligible_pane(&listing, client.pid, child_terminals)

@@ -8,7 +8,7 @@ use cidre::{arc, ax, cf, os};
 /// Far deeper than any app nests its focus, so a loop in the tree ends.
 const MAX_DEPTH: usize = 64;
 
-pub(super) fn focused_element(
+pub(crate) fn focused_element(
     application: &ax::UiElement,
     deadline: Instant,
 ) -> Result<arc::R<ax::UiElement>, &'static str> {
@@ -16,7 +16,7 @@ pub(super) fn focused_element(
 }
 
 /// `None` when the app reports nothing in focus, as against no answer.
-pub(super) fn focus_of(
+pub(crate) fn focus_of(
     application: &ax::UiElement,
     deadline: Instant,
 ) -> Result<Option<arc::R<ax::UiElement>>, &'static str> {
@@ -28,7 +28,7 @@ pub(super) fn focus_of(
     }
 }
 
-pub(super) fn role(element: &ax::UiElement, deadline: Instant) -> Result<String, &'static str> {
+pub(crate) fn role(element: &ax::UiElement, deadline: Instant) -> Result<String, &'static str> {
     limit(element, deadline)?;
     element
         .attr_value(ax::attr::role())
@@ -38,7 +38,7 @@ pub(super) fn role(element: &ax::UiElement, deadline: Instant) -> Result<String,
 }
 
 /// `None` when the element has no subrole, as most don't.
-pub(super) fn subrole(
+pub(crate) fn subrole(
     element: &ax::UiElement,
     deadline: Instant,
 ) -> Result<Option<String>, &'static str> {
@@ -54,7 +54,7 @@ pub(super) fn subrole(
 }
 
 /// Empty outside a web view.
-pub(super) fn dom_classes(
+pub(crate) fn dom_classes(
     element: &ax::UiElement,
     deadline: Instant,
 ) -> Result<Vec<String>, &'static str> {
@@ -71,7 +71,7 @@ pub(super) fn dom_classes(
         .collect())
 }
 
-pub(super) fn has_ancestor(
+pub(crate) fn has_ancestor(
     element: &ax::UiElement,
     application: &ax::UiElement,
     matches: impl Fn(&str) -> bool,
@@ -85,7 +85,7 @@ pub(super) fn has_ancestor(
     )
 }
 
-pub(super) fn is_address_bar(
+pub(crate) fn is_address_bar(
     field: &ax::UiElement,
     application: &ax::UiElement,
     deadline: Instant,
@@ -201,11 +201,11 @@ fn parent_of(
 
 /// The element lacks the attribute. Any other error means the app gave no
 /// answer.
-pub(super) fn is_absent(error: os::Error) -> bool {
+pub(crate) fn is_absent(error: os::Error) -> bool {
     error == ax::err::ATTR_UNSUPPORTED || error == ax::err::NO_VALUE
 }
 
-pub(super) fn selection(
+pub(crate) fn selection(
     field: &ax::UiElement,
     deadline: Instant,
 ) -> Result<cf::Range, &'static str> {
@@ -217,13 +217,13 @@ pub(super) fn selection(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Selection {
+pub(crate) enum Selection {
     Absent,
     Single(cf::Range),
     Multiple,
 }
 
-pub(super) fn shown_selection(
+pub(crate) fn shown_selection(
     field: &ax::UiElement,
     deadline: Instant,
 ) -> Result<Selection, &'static str> {
@@ -310,7 +310,7 @@ impl Ranges {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Confirmation {
+pub(crate) enum Confirmation {
     Same,
     Moved,
     Blocked,
@@ -329,7 +329,7 @@ impl Confirmation {
     }
 }
 
-pub(super) fn confirm_selection(
+pub(crate) fn confirm_selection(
     field: &ax::UiElement,
     expected: cf::Range,
     deadline: Instant,
@@ -338,7 +338,7 @@ pub(super) fn confirm_selection(
     Ranges::read(field, deadline)?.confirms(expected, || primary_selection(field, deadline))
 }
 
-pub(super) fn single_selection(
+pub(crate) fn single_selection(
     field: &ax::UiElement,
     expected: cf::Range,
     deadline: Instant,
@@ -346,7 +346,7 @@ pub(super) fn single_selection(
     confirm_selection(field, expected, deadline).ok()?.is_same()
 }
 
-pub(super) fn is_selection_settable(
+pub(crate) fn is_selection_settable(
     field: &ax::UiElement,
     deadline: Instant,
 ) -> Result<bool, &'static str> {
@@ -358,7 +358,7 @@ pub(super) fn is_selection_settable(
         .map_err(|_| "selection settability unreadable")
 }
 
-pub(super) fn is_selected_text_settable(
+pub(crate) fn is_selected_text_settable(
     field: &ax::UiElement,
     deadline: Instant,
 ) -> Result<bool, &'static str> {
@@ -374,7 +374,7 @@ fn writable(result: Result<bool, os::Error>) -> Result<bool, &'static str> {
     }
 }
 
-pub(super) fn can_replace_selection(
+pub(crate) fn can_replace_selection(
     field: &ax::UiElement,
     application: &ax::UiElement,
     deadline: Instant,
@@ -403,7 +403,7 @@ fn can_replace_with(
     Ok(range_writable()? && (text_writable()? || web_writable()?))
 }
 
-pub(super) fn text(element: &ax::UiElement, deadline: Instant) -> Result<String, &'static str> {
+pub(crate) fn text(element: &ax::UiElement, deadline: Instant) -> Result<String, &'static str> {
     limit(element, deadline)?;
     element
         .attr_value(ax::attr::value())
@@ -413,7 +413,7 @@ pub(super) fn text(element: &ax::UiElement, deadline: Instant) -> Result<String,
 }
 
 /// The field's length in UTF-16 units.
-pub(super) fn field_length(field: &ax::UiElement, deadline: Instant) -> Result<i64, &'static str> {
+pub(crate) fn field_length(field: &ax::UiElement, deadline: Instant) -> Result<i64, &'static str> {
     limit(field, deadline)?;
     field
         .attr_value(ax::attr::num_chars())
@@ -434,7 +434,7 @@ fn selection_range(value: &cf::Type) -> Option<cf::Range> {
     unsafe_code,
     reason = "AXValue is a transparent CF type; the runtime type is checked before casting"
 )]
-pub(super) fn ax_value(value: &cf::Type) -> Option<&ax::Value> {
+pub(crate) fn ax_value(value: &cf::Type) -> Option<&ax::Value> {
     if value.get_type_id() != ax::Value::type_id() {
         return None;
     }
@@ -446,7 +446,7 @@ pub(super) fn ax_value(value: &cf::Type) -> Option<&ax::Value> {
     unsafe_code,
     reason = "AXUIElement is a transparent CF type; the runtime type is checked before casting"
 )]
-pub(super) fn ui_element(value: &cf::Type) -> Option<&ax::UiElement> {
+pub(crate) fn ui_element(value: &cf::Type) -> Option<&ax::UiElement> {
     if value.get_type_id() != ax::UiElement::type_id() {
         return None;
     }
@@ -458,7 +458,7 @@ pub(super) fn ui_element(value: &cf::Type) -> Option<&ax::UiElement> {
     unsafe_code,
     reason = "no public API gives an AX window's WindowServer number"
 )]
-pub(super) fn window_number(window: &ax::UiElement) -> Option<cidre::cg::WindowId> {
+pub(crate) fn window_number(window: &ax::UiElement) -> Option<cidre::cg::WindowId> {
     #[link(name = "ApplicationServices", kind = "framework")]
     unsafe extern "C" {
         fn _AXUIElementGetWindow(
@@ -474,7 +474,7 @@ pub(super) fn window_number(window: &ax::UiElement) -> Option<cidre::cg::WindowI
 }
 
 /// Accessibility lists windows front to back.
-pub(super) fn is_first_window(
+pub(crate) fn is_first_window(
     application: &ax::UiElement,
     window: &cf::Type,
     deadline: Instant,
@@ -495,21 +495,21 @@ pub(super) fn is_first_window(
     reason = "cidre 0.28 has no checked cast to CFArray; the runtime type is \
               checked before casting, and the invariants live on the SAFETY comments"
 )]
-pub(super) fn items(value: &cf::Type) -> Option<impl Iterator<Item = &cf::Type>> {
+pub(crate) fn items(value: &cf::Type) -> Option<impl Iterator<Item = &cf::Type>> {
     if value.get_type_id() != cf::Array::type_id() {
         return None;
     }
     // SAFETY: the type ID identifies a CFArray, and the borrow retains its owner.
     let list = unsafe { &*std::ptr::from_ref::<cf::Type>(value).cast::<cf::Array>() };
-    Some((0..list.len()).map(move |index| {
+    Some((0..list.len()).filter_map(move |index| {
         // SAFETY: `index` is in bounds, and Accessibility lists only CF
         // objects, which `list` keeps alive for this borrow.
-        unsafe { &*list.get(index).cast::<cf::Type>() }
+        unsafe { list.get(index).cast::<cf::Type>().as_ref() }
     }))
 }
 
 /// Bounds the next Accessibility call by what is left of the budget.
-pub(super) fn limit(element: &ax::UiElement, deadline: Instant) -> Result<(), &'static str> {
+pub(crate) fn limit(element: &ax::UiElement, deadline: Instant) -> Result<(), &'static str> {
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .filter(|remaining| !remaining.is_zero())
@@ -519,7 +519,7 @@ pub(super) fn limit(element: &ax::UiElement, deadline: Instant) -> Result<(), &'
         .map_err(|_| "timeout refused")
 }
 
-pub(super) fn string_for_range(
+pub(crate) fn string_for_range(
     field: &ax::UiElement,
     loc: cf::Index,
     len: cf::Index,
@@ -537,7 +537,7 @@ pub(super) fn string_for_range(
     reason = "cidre 0.28 wraps no parameterized attribute read; the \
               invariants live on the SAFETY comment below"
 )]
-pub(super) fn parameterized(
+pub(crate) fn parameterized(
     element: &ax::UiElement,
     attribute: &ax::ParamAttr,
     parameter: &cf::Type,
@@ -556,7 +556,7 @@ pub(super) fn parameterized(
 
 /// Decodes UTF-16 and drops unpaired halves, which a read starting or ending
 /// inside a surrogate pair returns.
-pub(super) fn decode(units: impl IntoIterator<Item = u16>) -> String {
+pub(crate) fn decode(units: impl IntoIterator<Item = u16>) -> String {
     char::decode_utf16(units).filter_map(Result::ok).collect()
 }
 
@@ -576,6 +576,17 @@ unsafe extern "C-unwind" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(unsafe_code, reason = "only a raw list can hold what isn't an object")]
+    fn an_empty_slot_in_a_list_is_no_item() {
+        let slots = [std::ptr::null::<std::ffi::c_void>(); 2];
+        // SAFETY: `slots` has two values, and without callbacks the list never
+        // follows them.
+        let list = unsafe { cf::Array::create_in(slots.as_ptr().cast(), 2, None, None) }.unwrap();
+
+        assert_eq!(items(&list).unwrap().count(), 0);
+    }
 
     #[test]
     fn only_native_address_bars_block_automatic_submission() {

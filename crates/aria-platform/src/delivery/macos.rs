@@ -18,11 +18,10 @@ use super::{
     Finished, Input, OutputMode, Placement, ReturnIntent, ReturnSupport, TargetFocus, TextDelivery,
     validate_text, validate_timeout,
 };
-use crate::accessibility::Trust;
+use crate::accessibility::{Trust, element};
 
 mod anchor;
 mod caret;
-mod element;
 mod input_method;
 mod paste;
 mod placement;

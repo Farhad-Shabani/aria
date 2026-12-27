@@ -9,42 +9,16 @@ use std::ffi::{OsStr, c_int};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
+use crate::process::list;
+
 // <sys/proc_info.h> values libc doesn't carry.
 const PROC_TTY_ONLY: u32 = 3;
-const PROC_UID_ONLY: u32 = 4;
-const PROC_PPID_ONLY: u32 = 6;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 const SOCKINFO_UN: i32 = 3;
 
 /// Processes whose controlling terminal is `device`.
 pub(super) fn on_terminal(device: u32) -> Vec<i32> {
     list(PROC_TTY_ONLY, device)
-}
-
-pub(super) fn of_user(uid: u32) -> Vec<i32> {
-    list(PROC_UID_ONLY, uid)
-}
-
-pub(in crate::delivery::macos) fn children(pid: i32) -> Vec<i32> {
-    u32::try_from(pid).map_or_else(|_| Vec::new(), |pid| list(PROC_PPID_ONLY, pid))
-}
-
-fn list(kind: u32, info: u32) -> Vec<i32> {
-    // SAFETY: a null buffer asks only for the size the list needs.
-    let needed = unsafe { libc::proc_listpids(kind, info, std::ptr::null_mut(), 0) };
-    let Ok(needed) = usize::try_from(needed) else {
-        return Vec::new();
-    };
-    // Room for processes started between the two calls.
-    let mut pids = vec![0i32; needed / size_of::<i32>() + 32];
-    let size = c_int::try_from(size_of_val(pids.as_slice())).unwrap_or(c_int::MAX);
-    // SAFETY: `pids` is a live buffer of `size` bytes, which the call fills
-    // and reports the filled length of.
-    let filled = unsafe { libc::proc_listpids(kind, info, pids.as_mut_ptr().cast(), size) };
-    let count = usize::try_from(filled).unwrap_or(0) / size_of::<i32>();
-    pids.truncate(count.min(pids.len()));
-    pids.retain(|&pid| pid > 0);
-    pids
 }
 
 /// Whether `pid` is in the foreground process group of terminal `device`, so
@@ -134,17 +108,6 @@ fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
     let written =
         unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
     (written == size).then_some(info)
-}
-
-pub(super) fn executable(pid: i32) -> Option<PathBuf> {
-    const MAX_PATH: usize = libc::PROC_PIDPATHINFO_MAXSIZE as usize;
-    let mut path = vec![0u8; MAX_PATH];
-    // SAFETY: `path` is a live buffer of `MAX_PATH` bytes; the call writes at
-    // most that many and returns the length written.
-    let written = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), MAX_PATH as u32) };
-    let length = usize::try_from(written).ok().filter(|&length| length > 0)?;
-    path.truncate(length);
-    Some(PathBuf::from(OsStr::from_bytes(&path)))
 }
 
 /// The paths of the unix sockets `pid` has bound, such as a server's

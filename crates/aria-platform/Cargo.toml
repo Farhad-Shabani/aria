@@ -50,14 +50,15 @@ rusqlite               = { workspace = true, optional = true, features = [ "bund
 core-foundation        = { workspace = true, optional = true }
 security-framework     = { workspace = true, optional = true }
 security-framework-sys = { workspace = true, optional = true }
-cidre                  = { workspace = true, features = [ "ax", "dispatch", "macos_14_2" ] }
+cidre                  = { workspace = true, features = [ "ax", "blocks", "core_audio", "dispatch", "macos_14_2" ] }
 libc                   = { workspace = true }
 objc2                  = { workspace = true }
 objc2-app-kit          = { version = "0.3.2", default-features = false, features = [ "NSPasteboard", "NSRunningApplication", "libc", "std" ] }
-objc2-core-foundation  = { version = "0.3.2", default-features = false, features = [ "CFMachPort", "CFRunLoop", "std" ] }
+objc2-core-foundation  = { version = "0.3.2", default-features = false, features = [ "CFBundle", "CFDictionary", "CFMachPort", "CFRunLoop", "CFString", "CFURL", "std" ] }
 objc2-core-graphics    = { version = "0.3.2", default-features = false, features = [ "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation" ] }
 objc2-core-services    = { version = "0.3.2", default-features = false, features = [ "AEDataModel", "AppleEvents", "std" ] }
-objc2-foundation       = { workspace = true, features = [ "NSAppleEventDescriptor", "NSArray", "NSDate", "NSDictionary", "NSError", "NSString", "NSUserDefaults", "NSValue", "libc", "objc2-core-services", "std" ] }
+objc2-foundation       = { workspace = true, features = [ "NSAppleEventDescriptor", "NSArray", "NSBundle", "NSDate", "NSDictionary", "NSError", "NSString", "NSUserDefaults", "NSValue", "libc", "objc2-core-services", "std" ] }
+rtrb                   = "0.4"
 rustix                 = { workspace = true, features = [ "event" ] }
 unicode-normalization  = "0.1"
 unicode-segmentation   = "1.13"

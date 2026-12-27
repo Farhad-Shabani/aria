@@ -9,6 +9,7 @@ use rustix::fs::{Mode, OFlags};
 use super::super::time_left;
 use super::cursor::RED;
 use super::{Tty, proc_info, session_of, terminal_device};
+use crate::process::children;
 
 const WRITE_BUDGET: Duration = Duration::from_millis(250);
 const RESTORE: &str = "\x1b]112\x07";
@@ -79,11 +80,11 @@ fn only_terminal(app: u32) -> Result<Tty, &'static str> {
     // Helpers can inherit the launching shell's tty.
     let own = proc_info::terminal(app);
     let mut found = None;
-    let mut pending = proc_info::children(app);
+    let mut pending = children(app);
     while let Some(pid) = pending.pop() {
         let device = proc_info::terminal(pid).filter(|&device| Some(device) != own);
         match (device, found) {
-            (None, _) => pending.extend(proc_info::children(pid)),
+            (None, _) => pending.extend(children(pid)),
             (Some(device), Some(other)) if device != other => {
                 return Err("the app runs several terminals");
             }

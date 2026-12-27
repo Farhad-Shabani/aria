@@ -15,6 +15,8 @@ use cidre::{ax, ns};
 use aria_primitives::error_chain;
 use aria_primitives::process::{ChildProcess, ChildProcessError, WaitOutcome};
 
+pub(crate) mod element;
+
 /// A hidden subcommand that exits with [`Trust::exit_code`].
 pub const CHECK_SUBCOMMAND: &str = "accessibility-check";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -71,11 +73,14 @@ impl Trust {
     }
 
     pub fn reuse_or_check() -> Self {
+        Self::reuse_within(REUSE_ANSWER_FOR)
+    }
+
+    /// Checks only when the last answer is older than `age`.
+    pub(crate) fn reuse_within(age: Duration) -> Self {
         let last = *LAST_ANSWER.lock().expect("lock");
-        match last {
-            Some(answer) if answer.checked_at.elapsed() < REUSE_ANSWER_FOR => answer.trust,
-            _ => Self::check_now().trust(),
-        }
+        last.and_then(|answer| answer.within(age))
+            .unwrap_or_else(|| Self::check_now().trust())
     }
 
     /// Shows macOS's Accessibility dialog, which also lists this executable
@@ -203,6 +208,12 @@ struct Answer {
     checked_at: Instant,
 }
 
+impl Answer {
+    fn within(self, age: Duration) -> Option<Trust> {
+        (self.checked_at.elapsed() < age).then_some(self.trust)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 enum CheckError {
     #[error("could not start the check")]
@@ -265,6 +276,19 @@ mod tests {
         request_once(&requested, || asked += 1);
 
         assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn an_answer_is_reused_for_as_long_as_its_asker_allows() {
+        let answer = Answer {
+            trust: Trust::Untrusted,
+            checked_at: Instant::now() - Duration::from_secs(30),
+        };
+        assert_eq!(
+            answer.within(Duration::from_secs(60)),
+            Some(Trust::Untrusted)
+        );
+        assert_eq!(answer.within(REUSE_ANSWER_FOR), None);
     }
 
     #[test]
