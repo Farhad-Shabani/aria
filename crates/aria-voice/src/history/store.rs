@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aria_kit::cancel::CancelToken;
-use aria_platform::sqlite::{AtRest, Database, DriftedMode, Ownership, Policy};
+use aria_platform::sqlite::{AtRest, Database, DatabasePresence, DriftedMode, Ownership, Policy};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{OptionalExtension, params};
 
@@ -257,7 +257,37 @@ pub struct NewAsk<'a> {
     pub failure: Option<RpcFailure>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryFiles {
+    NotCreated,
+    Ready,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaintenanceOutcome {
+    Idle,
+    Mutated,
+}
+
 impl Store {
+    /// Checks history storage files against the store's security and size
+    /// policy without opening SQLite, taking `history.lock`, touching the
+    /// Keychain, or creating missing files.
+    pub fn check(directory: &Path) -> Result<HistoryFiles, HistoryError> {
+        let Some(parent) = directory.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return Err(HistoryError::Unavailable);
+        };
+        if !aria_primitives::private_fs::verify_directory_owner(parent)
+            .map_err(HistoryError::storage)?
+        {
+            return Ok(HistoryFiles::NotCreated);
+        }
+        match Database::check_read_only(&directory.join(DB_FILE), &DATABASE_POLICY)? {
+            DatabasePresence::Missing => Ok(HistoryFiles::NotCreated),
+            DatabasePresence::Present => Ok(HistoryFiles::Ready),
+        }
+    }
+
     pub fn open(directory: &Path, at_rest: &AtRest) -> Result<Arc<Self>, HistoryError> {
         let database = directory.join(DB_FILE);
         let connection =
@@ -1032,19 +1062,27 @@ impl Store {
 
     /// The full sweep, Mac Audio rows included. Runs when the store opens and
     /// when the daemon is idle.
-    pub fn maintenance(&self) -> Result<(), HistoryError> {
+    pub fn maintenance(&self) -> Result<MaintenanceOutcome, HistoryError> {
         let _files = self.lease();
+        let before = self.lock().connection.total_changes();
         // Never stops history opening: what it can't finish waits for the next sweep.
         let unfinished = self.finish_pending().err();
         let gone = self.gone_transcripts()?;
         self.finish_interrupted()?;
         let mut state = self.lock();
         self.sweep(&mut state, Rows::All, &gone)?;
+        let after = state.connection.total_changes();
+        let mut clean = state.warning.is_none();
         if let Some(error) = unfinished {
+            clean = false;
             tracing::warn!(error = %error_chain(&error), "transcript removals could not be finished");
             state.warning = Some(CLEANUP_WARNING.to_owned());
         }
-        Ok(())
+        Ok(if clean && after > before {
+            MaintenanceOutcome::Mutated
+        } else {
+            MaintenanceOutcome::Idle
+        })
     }
 
     /// The sweep every call runs first. It skips Mac Audio rows, which never
@@ -2724,7 +2762,8 @@ mod tests {
             params![sql_integer(newer.id).unwrap()],
         );
 
-        store.maintenance().unwrap();
+        assert_eq!(store.maintenance().unwrap(), MaintenanceOutcome::Mutated);
+        assert_eq!(store.maintenance().unwrap(), MaintenanceOutcome::Idle);
 
         let page = store.list(&collapsed("", None, 10)).unwrap();
         assert_eq!(page.warning, None);

@@ -4,6 +4,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "microphone")]
+use super::MAX_RECORDING_SAMPLES;
 use super::recording::{Halt, Recording, RecordingWriter};
 use super::{CANONICAL_SAMPLE_RATE, MAX_RECORDING_DURATION, canonical_samples};
 
@@ -27,6 +29,28 @@ impl LimitedWriter {
             samples_written: 0,
             maximum_samples: maximum_samples(maximum_duration)?,
         })
+    }
+
+    #[cfg(feature = "microphone")]
+    pub(super) fn with_extra_samples(
+        maximum_duration: Duration,
+        extra_samples: usize,
+        writer: &RecordingWriter,
+    ) -> Result<Self> {
+        let limit = maximum_samples(maximum_duration)?;
+        let maximum_samples = limit
+            .saturating_add(extra_samples as u64)
+            .min(MAX_RECORDING_SAMPLES);
+        Ok(Self {
+            recording: writer.recording(),
+            samples_written: 0,
+            maximum_samples,
+        })
+    }
+
+    #[cfg(feature = "microphone")]
+    pub(super) fn maximum_samples(&self) -> u64 {
+        self.maximum_samples
     }
 
     pub(super) fn push(&mut self, samples: &[i16]) -> Result<()> {

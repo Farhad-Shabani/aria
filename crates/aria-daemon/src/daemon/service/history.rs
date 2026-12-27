@@ -2,19 +2,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aria_kit::cancel::CancelToken;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status};
+use tonic_health::ServingStatus;
+use tonic_health::server::HealthReporter;
 
-use crate::ipc::{protocol, wire};
+use crate::ipc::{HISTORY_HEALTH_SERVICE, protocol, wire};
 use aria_voice::history::{
     ChatPage, ChatQuery, ClearHistoryResult, HistoryEntry, HistoryError, HistoryPage, HistoryQuery,
     HistorySection, PromptResult, RetryOptions, Title,
 };
 
 use super::super::dictation::DictationRuntime;
-use super::super::history::HistoryStore;
+use super::super::history::{HistoryHealth, HistoryStore};
 use super::super::operation::{Pending, Reply, call, cancellable_call, operation_cancellation};
 use super::super::server::ActivityGuard;
 use super::super::tasks::Supervised;
@@ -29,6 +31,8 @@ pub(in crate::daemon) struct HistoryWorker {
     commands: mpsc::Receiver<Command>,
     store: Arc<HistoryStore>,
     runtime: Arc<DictationRuntime>,
+    health: HealthReporter,
+    health_rx: watch::Receiver<HistoryHealth>,
 }
 
 enum Command {
@@ -77,14 +81,18 @@ impl HistoryRpc {
     pub(in crate::daemon) fn new(
         store: Arc<HistoryStore>,
         runtime: Arc<DictationRuntime>,
+        health: HealthReporter,
     ) -> (Self, HistoryWorker) {
         let (commands, receiver) = mpsc::channel(MAX_JOBS);
+        let health_rx = store.subscribe_health();
         (
             Self { commands },
             HistoryWorker {
                 commands: receiver,
                 store,
                 runtime,
+                health,
+                health_rx,
             },
         )
     }
@@ -112,6 +120,23 @@ impl HistoryRpc {
     }
 }
 
+impl HistoryWorker {
+    pub(in crate::daemon) async fn announce(&self) {
+        let health = *self.health_rx.borrow();
+        self.publish_health(health).await;
+    }
+
+    async fn publish_health(&self, health: HistoryHealth) {
+        let status = match health {
+            HistoryHealth::Healthy => ServingStatus::Serving,
+            HistoryHealth::Unavailable => ServingStatus::NotServing,
+        };
+        self.health
+            .set_service_status(HISTORY_HEALTH_SERVICE, status)
+            .await;
+    }
+}
+
 impl Supervised for HistoryWorker {
     async fn run(mut self, shutdown: CancellationToken) {
         let mut jobs = JoinSet::new();
@@ -121,6 +146,10 @@ impl Supervised for HistoryWorker {
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => break,
+                Ok(()) = self.health_rx.changed() => {
+                    let health = *self.health_rx.borrow_and_update();
+                    self.publish_health(health).await;
+                }
                 Some(result) = jobs.join_next(), if !jobs.is_empty() => {
                     if result.is_err() {
                         tracing::error!("history maintenance task failed");
@@ -352,6 +381,35 @@ mod tests {
 
         drop(client);
         daemon.stop();
+    }
+
+    #[test]
+    fn history_health_reports_serving_when_open_and_not_serving_when_blocked() {
+        use crate::ipc::{ClientError, HISTORY_HEALTH_SERVICE, Liveness, probe_daemon};
+
+        let healthy = HostedDaemon::configured(|_| String::new());
+        let Liveness::Ready(mut client) = probe_daemon(healthy.socket()).unwrap() else {
+            panic!("healthy daemon should be ready");
+        };
+        client.check_service_ready(HISTORY_HEALTH_SERVICE).unwrap();
+        drop(client);
+        healthy.stop();
+
+        let blocked = HostedDaemon::configured(|home| {
+            let history = home.join(aria_voice::history::DIRECTORY);
+            std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+            std::fs::write(&history, "not a directory").unwrap();
+            String::new()
+        });
+        let Liveness::Ready(mut client) = probe_daemon(blocked.socket()).unwrap() else {
+            panic!("daemon with blocked history still serves local RPCs");
+        };
+        assert!(matches!(
+            client.check_service_ready(HISTORY_HEALTH_SERVICE),
+            Err(ClientError::NotServing)
+        ));
+        drop(client);
+        blocked.stop();
     }
 
     #[test]

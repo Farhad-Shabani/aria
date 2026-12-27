@@ -7,7 +7,9 @@ use aria_kit::cancel::{CancelToken, Deadline};
 
 use crate::microphone::{Admitted, Claim, Gate, PushedAdmitted};
 use crate::stt::{Language, Transcript, TranscriptionError};
-use aria_kit::audio::{CaptureError, Inputs, PushedFeed, RecordingReader, Source};
+use aria_kit::audio::{
+    CaptureError, Inputs, LengthError, PushedFeed, RecordingReader, Source, canonical_duration,
+};
 use aria_platform::delivery::TargetFocus;
 use aria_primitives::error_chain;
 use aria_settings::rpc::RpcErrorCode;
@@ -299,6 +301,9 @@ impl From<CaptureError> for DictationError {
     fn from(error: CaptureError) -> Self {
         match error {
             CaptureError::DeadlineExceeded(timeout) => Self::RecordingTimeout(timeout),
+            CaptureError::Length(LengthError::LimitExceeded {
+                maximum_samples, ..
+            }) => Self::RecordingTimeout(canonical_duration(maximum_samples)),
             CaptureError::NoSpeech(_timeout) => Self::NoSpeech,
             error => Self::Capture(error),
         }

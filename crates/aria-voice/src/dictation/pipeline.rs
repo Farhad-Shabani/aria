@@ -45,8 +45,8 @@ use super::unvoiced::has_unvoiced_speech;
 use super::{
     Backlog, CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
     DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, HeardSpeaker,
-    Held, Paced, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer, StopMode,
-    Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
+    Held, HistoryRecord, Paced, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer,
+    StopMode, Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
 
@@ -647,8 +647,6 @@ where
         }
         let mut sinks = self.sinks();
         let result = self.execute_stages(settings, audio, control, events, &mut *sinks, names);
-        // Before the sinks finish, which lets go of where the text went.
-        let delivered = sinks.delivered();
         let flushed = sinks.dictation_finished(result.as_ref().map(|_| ()));
         report_posted(events, flushed);
         // The person at the keyboard has their own Return key.
@@ -664,7 +662,7 @@ where
         if control.return_dropped() && !control.is_cancelled() {
             events.emit(DictationStage::ReturnDropped);
         }
-        result.map(|result| Executed {
+        result.map(|(result, delivered)| Executed {
             result,
             return_offer,
             delivered,
@@ -683,7 +681,7 @@ where
         events: &DictationEventEmitter,
         sinks: &mut S,
         names: &mut N,
-    ) -> Result<DictationResult, DictationError> {
+    ) -> Result<(DictationResult, Option<Delivered>), DictationError> {
         check_execution(control)?;
 
         // Only here are the engine and the delivery known, so only here can
@@ -800,14 +798,19 @@ where
         if let Some(typed) = typed {
             sinks.typed_into(&typed);
         }
-        sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
+        let history_record = sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
+        let delivered = sinks
+            .delivered()
+            .map(|delivered| delivered.with_history(history_record));
         if let Ok(transcript) = &result {
             control.announce_terminal_stage(
-                DictationStage::delivered(sinks.delivered(), &transcript.text),
+                DictationStage::delivered(delivered, &transcript.text),
                 events,
             );
         }
-        result.map_err(without_review)
+        result
+            .map(|result| (result, delivered))
+            .map_err(without_review)
     }
 
     fn start_recording(
@@ -2361,9 +2364,10 @@ where
         &mut self,
         recording: &mut RecordingReader,
         result: Result<(), &DictationError>,
-    ) {
-        self.0.recording_finished(recording, result);
-        self.1.recording_finished(recording, result);
+    ) -> HistoryRecord {
+        let first = self.0.recording_finished(recording, result);
+        let second = self.1.recording_finished(recording, result);
+        first.or(second)
     }
 }
 
@@ -2467,12 +2471,12 @@ fn map_capture_error(error: CaptureError, control: &ExecutionControl) -> Dictati
     if control.is_cancelled() {
         return DictationError::Cancelled;
     }
-    match error {
-        CaptureError::DeadlineExceeded(timeout) => DictationError::RecordingTimeout(timeout),
-        _error if control.deadline_expired() => {
+    match DictationError::from(error) {
+        error @ DictationError::RecordingTimeout(_) => error,
+        _ if control.deadline_expired() => {
             DictationError::OverallTimeout(control.overall_timeout())
         }
-        error => error.into(),
+        error => error,
     }
 }
 
@@ -3973,7 +3977,7 @@ mod tests {
                 &mut self,
                 _: &mut RecordingReader,
                 result: Result<(), &DictationError>,
-            ) {
+            ) -> HistoryRecord {
                 let Err(DictationError::TranscriptionIncomplete(error)) = result else {
                     panic!("expected an incomplete transcription")
                 };
@@ -3983,6 +3987,7 @@ mod tests {
                     "the transcription contains unresolved speech"
                 );
                 self.text = error.review().map(|segment| segment.as_str().to_owned());
+                HistoryRecord::NotSaved
             }
         }
 
@@ -4076,7 +4081,7 @@ mod tests {
                 &mut self,
                 recording: &mut RecordingReader,
                 result: Result<(), &DictationError>,
-            ) {
+            ) -> HistoryRecord {
                 assert!(
                     !self.0.cancel(),
                     "Escape must not succeed once history can save"
@@ -4086,6 +4091,7 @@ mod tests {
                     Err(DictationError::Capture(CaptureError::SourceGone))
                 ));
                 assert_eq!(recording.issue(), Some(RecordingIssue::Truncated));
+                HistoryRecord::NotSaved
             }
         }
 
@@ -4707,8 +4713,9 @@ mod tests {
             &mut self,
             _recording: &mut RecordingReader,
             _result: Result<(), &DictationError>,
-        ) {
+        ) -> HistoryRecord {
             self.0.lock().unwrap().push("finished".into());
+            HistoryRecord::NotSaved
         }
     }
 
@@ -8119,7 +8126,7 @@ mod tests {
     }
 
     #[test]
-    fn a_press_ending_away_from_its_field_reports_its_words_kept() {
+    fn a_press_ending_away_from_its_field_reports_not_typed_before_history() {
         for typed in [0, 1] {
             let control = ExecutionControl::for_test();
             let events = DictationEventEmitter::unsubscribed();
@@ -8150,7 +8157,7 @@ mod tests {
             assert!(result.is_ok());
             assert_eq!(
                 sinks.delivered().map(|delivered| delivered.outcome),
-                Some(super::super::DeliveryOutcome::InHistory)
+                Some(super::super::DeliveryOutcome::NotTyped)
             );
         }
     }
@@ -9059,8 +9066,9 @@ mod tests {
                 &mut self,
                 _recording: &mut RecordingReader,
                 result: Result<(), &DictationError>,
-            ) {
+            ) -> HistoryRecord {
                 self.finished.lock().unwrap().push(result.is_ok());
+                HistoryRecord::NotSaved
             }
         }
 
@@ -9109,8 +9117,9 @@ mod tests {
                 &mut self,
                 _recording: &mut RecordingReader,
                 _result: Result<(), &DictationError>,
-            ) {
+            ) -> HistoryRecord {
                 self.0.push("finished".into());
+                HistoryRecord::NotSaved
             }
         }
 
@@ -9199,9 +9208,10 @@ mod tests {
                 &mut self,
                 recording: &mut RecordingReader,
                 _result: Result<(), &DictationError>,
-            ) {
+            ) -> HistoryRecord {
                 recording.fill().unwrap();
                 *self.0.lock().unwrap() = Some((recording.held_from(), recording.samples().len()));
+                HistoryRecord::NotSaved
             }
         }
 
@@ -9235,6 +9245,81 @@ mod tests {
             .unwrap();
 
         assert_eq!(*seen.lock().unwrap(), Some((0, 80_000)));
+    }
+
+    #[test]
+    fn not_typed_words_report_in_history_only_when_a_sink_persisted_them() {
+        struct SavingHistory {
+            record: HistoryRecord,
+        }
+
+        impl TranscriptSink for SavingHistory {
+            type Error = DictationError;
+
+            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+                Ok(())
+            }
+
+            fn completed(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
+                Ok(())
+            }
+
+            fn recording_finished(
+                &mut self,
+                _: &mut RecordingReader,
+                _: Result<(), &DictationError>,
+            ) -> HistoryRecord {
+                self.record
+            }
+        }
+
+        for (record, expected) in [
+            (
+                HistoryRecord::Saved,
+                super::super::DeliveryOutcome::InHistory,
+            ),
+            (
+                HistoryRecord::NotSaved,
+                super::super::DeliveryOutcome::NotTyped,
+            ),
+        ] {
+            let (_directory, capture) = judged_capture();
+            let cursor = Cursor::new(FailsAfter {
+                typed: 1,
+                refusal: || DeliveryError::TargetChanged,
+                delivered: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let pipeline = DictationPipeline::new(
+                capture,
+                Transcription::stream(Stream::Native, Parts(&["hello", "over there"])),
+                (SavingHistory { record }, cursor),
+            );
+            let (events, stages) = stage_events();
+            let executed = pipeline
+                .execute(
+                    streaming(),
+                    PressAudio::Captured,
+                    &ExecutionControl::for_test(),
+                    &events,
+                    &mut FixedNames(Arc::default()),
+                )
+                .unwrap();
+
+            assert_eq!(
+                executed.delivered,
+                Some(Delivered {
+                    outcome: expected,
+                    words: Some(2),
+                })
+            );
+            assert_eq!(
+                stages.try_iter().last(),
+                Some(DictationStage::Delivered {
+                    outcome: Some(expected),
+                    words: 2,
+                })
+            );
+        }
     }
 
     #[test]

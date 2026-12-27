@@ -2,15 +2,17 @@
 //! using this shell's environment. Models are checked without loading weights;
 //! a passing check does not guarantee that inference will succeed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::audio::{WavReplayCapture, check_fallback_input_device};
 use crate::primitives::error_chain;
 use aria_daemon::RELAY_SERVICE_TYPE;
 use aria_daemon::config::{DaemonConfig, RelayConfig, WakeConfig, WakeWordOverride};
-use aria_daemon::ipc::{DaemonClient, Liveness, SpeechModelStatus, probe_daemon};
-use aria_daemon::ipc::{HOTKEY_HEALTH_SERVICE, WAKE_WORD_HEALTH_SERVICE};
+use aria_daemon::ipc::{
+    ClientError, DaemonClient, HISTORY_HEALTH_SERVICE, HOTKEY_HEALTH_SERVICE, Liveness, ProbeError,
+    SpeechModelStatus, WAKE_WORD_HEALTH_SERVICE, probe_daemon,
+};
 use aria_kit::segmentation::Engine as SegmentationEngine;
 use aria_kit::speaker::Engine as SpeakerEngine;
 use aria_platform::hotkey::{HotkeyState, PlatformHotkeyListener};
@@ -25,6 +27,7 @@ use aria_voice::config::{
     CaptureConfig, DictationConfig, SpeakerConfig, SttBackend, SystemTranscriptionConfig,
 };
 use aria_voice::dictation::{LlmCleanup, LlmCleanupError};
+use aria_voice::history::{HistoryFiles, Store as HistoryStore};
 use aria_voice::stt::check_model;
 use aria_wake::livekit::{Config as LiveKitConfig, LiveKitWakeWord};
 use aria_wake::openwakeword::{Config as OpenWakeWordConfig, OpenWakeWord};
@@ -39,6 +42,7 @@ const SEGMENTATION_MODEL: &str = "segmentation model";
 const SYSTEM_TRANSCRIPTION: &str = "system audio transcription";
 const PHONE: &str = "phone";
 const DAEMON: &str = "daemon";
+const HISTORY: &str = "history";
 const ARIA_KEY: &str = "aria key";
 const CLEANUP_MODEL: &str = "cleanup model";
 
@@ -78,29 +82,51 @@ impl Report {
 pub fn diagnose() -> Report {
     // The report describes what is configured, never what a command would
     // force on top of it.
-    let config =
-        loaded(|settings, home| DaemonConfig::load(settings, home, WakeWordOverride::Inherit));
+    let loaded_settings = load_settings();
+    let loaded_config = loaded_settings
+        .as_ref()
+        .map(|(settings, home)| DaemonConfig::load(settings, home, WakeWordOverride::Inherit));
+    let config_ref = match &loaded_config {
+        Ok(config) => config.as_ref(),
+        Err(error) => Err(*error),
+    };
+    let settings_view = loaded_settings.as_ref().ok().and_then(|(settings, home)| {
+        Settings::from_file(settings)
+            .ok()
+            .map(|s| (s, home.as_path()))
+    });
     let prepared = PreparedRuntimePaths::for_current_user();
+    let mut daemon_probe = prepared.as_ref().ok().map(|paths| ProbedDaemon {
+        socket: paths.socket_path(),
+        result: probe_daemon(paths.socket_path()),
+    });
 
     Report {
         checks: vec![
-            settings_check(config.as_ref()),
+            settings_check(config_ref),
             runtime_directory(prepared.as_ref()),
-            audio_capture(config.as_ref().ok().map(|config| &config.dictation)),
-            stt_model(config.as_ref().ok().map(|config| &config.dictation)),
-            wake_word_model(config.as_ref().ok().map(|config| &config.wake)),
-            speaker_model(),
-            segmentation_model(),
-            system_transcription(),
-            relay(config.as_ref().ok().map(|config| config.relay)),
-            daemon(
-                prepared.as_ref().ok(),
-                config.as_ref().ok().map(|config| &config.wake),
+            audio_capture(config_ref.ok().map(|config| &config.dictation)),
+            stt_model(config_ref.ok().map(|config| &config.dictation)),
+            wake_word_model(config_ref.ok().map(|config| &config.wake)),
+            speaker_model(loaded_settings.as_ref()),
+            segmentation_model(loaded_settings.as_ref()),
+            system_transcription(loaded_settings.as_ref()),
+            relay(config_ref.ok().map(|config| config.relay)),
+            daemon_from_probe(
+                daemon_probe.as_mut(),
+                config_ref.ok().map(|config| &config.wake),
             ),
-            aria_key(),
-            cleanup_model(),
+            history(settings_view.as_ref(), daemon_probe.as_mut()),
+            aria_key(loaded_settings.as_ref()),
+            cleanup_model(settings_view.as_ref()),
         ],
     }
+}
+
+fn load_settings() -> Result<(CheckedSettings, PathBuf), ConfigError> {
+    let home = aria_settings::config::home_directory()?;
+    let settings = aria_settings::load(&home)?;
+    Ok((settings, home))
 }
 
 fn settings_check(config: Result<&DaemonConfig, &ConfigError>) -> Check {
@@ -116,15 +142,6 @@ fn settings_check(config: Result<&DaemonConfig, &ConfigError>) -> Check {
         ),
         Err(error) => Check::failed(SETTINGS, error_chain(error)),
     }
-}
-
-/// Resolves one part of the config from the settings file.
-fn loaded<T>(
-    load: impl FnOnce(&CheckedSettings, &Path) -> Result<T, ConfigError>,
-) -> Result<T, ConfigError> {
-    let home = aria_settings::config::home_directory()?;
-    let settings = aria_settings::load(&home)?;
-    load(&settings, &home)
 }
 
 fn settings_file() -> String {
@@ -253,9 +270,10 @@ fn wake_word_model(wake: Option<&WakeConfig>) -> Check {
 }
 
 /// A missing speaker model warns because transcription still works without labels.
-fn speaker_model() -> Check {
-    let resolved = loaded(|settings, home| Ok(SpeakerConfig::load(&settings.speaker, home)))
-        .map_err(|error| error_chain(&error))
+fn speaker_model(settings: Result<&(CheckedSettings, PathBuf), &ConfigError>) -> Check {
+    let resolved = settings
+        .map(|(settings, home)| SpeakerConfig::load(&settings.speaker, home))
+        .map_err(|error| error_chain(error))
         .and_then(|config| {
             WeSpeaker::check_from(&aria_speaker::wespeaker::Config {
                 model: config.model,
@@ -273,9 +291,10 @@ fn speaker_model() -> Check {
 
 /// A missing segmentation model warns: system transcription still names speakers, less
 /// reliably, and dictation still types every voice.
-fn segmentation_model() -> Check {
-    let resolved = loaded(|settings, home| Ok(SpeakerConfig::load(&settings.speaker, home)))
-        .map_err(|error| error_chain(&error))
+fn segmentation_model(settings: Result<&(CheckedSettings, PathBuf), &ConfigError>) -> Check {
+    let resolved = settings
+        .map(|(settings, home)| SpeakerConfig::load(&settings.speaker, home))
+        .map_err(|error| error_chain(error))
         .and_then(|config| {
             Pyannote::check_from(&aria_segmentation::pyannote::Config {
                 model: config.segmentation_model,
@@ -295,13 +314,17 @@ fn segmentation_model() -> Check {
 
 /// System transcription accepts any engine that streams. A config or model it can't
 /// use warns, because dictation still works without it.
-fn system_transcription() -> Check {
-    let resolved = loaded(|settings, home| {
-        let transcripts = home.join(aria_settings::TRANSCRIPTS_DIRECTORY);
-        let mut config = SystemTranscriptionConfig::load(settings, home)?;
-        config.engine = aria_voice::stt::resolve_system_transcription_fallback(config.engine, home);
-        Ok((config, transcripts))
-    });
+fn system_transcription(settings: Result<&(CheckedSettings, PathBuf), &ConfigError>) -> Check {
+    let resolved = settings
+        .map_err(|error| error_chain(error))
+        .and_then(|(settings, home)| {
+            let transcripts = home.join(aria_settings::TRANSCRIPTS_DIRECTORY);
+            let mut config = SystemTranscriptionConfig::load(settings, home)
+                .map_err(|error| error_chain(&error))?;
+            config.engine =
+                aria_voice::stt::resolve_system_transcription_fallback(config.engine, home);
+            Ok((config, transcripts))
+        });
     match resolved {
         Ok((config, transcripts)) => match config.engine.check_model() {
             Ok(_) => Check::ok(
@@ -321,11 +344,10 @@ fn system_transcription() -> Check {
                 ),
             ),
         },
-        Err(error) => Check::warning(
+        Err(detail) => Check::warning(
             SYSTEM_TRANSCRIPTION,
             format!(
-                "{}; set transcription.backend to one of {} to transcribe your Mac's audio",
-                error_chain(&error),
+                "{detail}; set transcription.backend to one of {} to transcribe your Mac's audio",
                 aria_settings::config::backend::STREAMING.join(", ")
             ),
         ),
@@ -371,21 +393,92 @@ fn relay_is_listening(port: u16) -> bool {
     TcpStream::connect_timeout(&address, RELAY_PROBE_TIMEOUT).is_ok()
 }
 
-fn daemon(paths: Option<&PreparedRuntimePaths>, wake: Option<&WakeConfig>) -> Check {
-    match paths {
-        Some(paths) => daemon_at(paths.socket_path(), wake),
-        None => Check::warning(DAEMON, "not checked: the runtime directory failed"),
+struct ProbedDaemon<'a> {
+    socket: &'a Path,
+    result: Result<Liveness, ProbeError>,
+}
+
+fn daemon_from_probe(probe: Option<&mut ProbedDaemon<'_>>, wake: Option<&WakeConfig>) -> Check {
+    let Some(probe) = probe else {
+        return Check::warning(DAEMON, "not checked: the runtime directory failed");
+    };
+    match &mut probe.result {
+        Ok(Liveness::Ready(client)) => running_daemon(probe.socket, client, wake),
+        Ok(Liveness::Starting(_)) => {
+            Check::warning(DAEMON, format!("starting at {}", probe.socket.display()))
+        }
+        Ok(Liveness::NotRunning(_)) => not_running(probe.socket, wake),
+        Err(error) => Check::failed(DAEMON, error_chain(error)),
     }
 }
 
+#[cfg(test)]
 fn daemon_at(socket: &Path, wake: Option<&WakeConfig>) -> Check {
-    match probe_daemon(socket) {
-        Ok(Liveness::Ready(mut client)) => running_daemon(socket, &mut client, wake),
-        Ok(Liveness::Starting(_)) => {
-            Check::warning(DAEMON, format!("starting at {}", socket.display()))
+    let mut probe = ProbedDaemon {
+        socket,
+        result: probe_daemon(socket),
+    };
+    daemon_from_probe(Some(&mut probe), wake)
+}
+
+fn history(loaded: Option<&(Settings, &Path)>, probe: Option<&mut ProbedDaemon<'_>>) -> Check {
+    let Some((settings, home)) = loaded else {
+        return Check::warning(HISTORY, SETTINGS_FAILED);
+    };
+    if !settings.history_enabled {
+        return Check::ok(HISTORY, "disabled");
+    }
+    let db_path = home
+        .join(aria_voice::history::DIRECTORY)
+        .join(aria_voice::history::DB_FILE);
+    match probe.map(|probe| &mut probe.result) {
+        Some(Ok(Liveness::Ready(client))) => {
+            history_online(&db_path, client.check_service_ready(HISTORY_HEALTH_SERVICE))
         }
-        Ok(Liveness::NotRunning(_)) => not_running(socket, wake),
-        Err(error) => Check::failed(DAEMON, error_chain(&error)),
+        Some(Ok(Liveness::Starting(_))) => {
+            Check::warning(HISTORY, "not checked: the daemon is starting")
+        }
+        Some(Ok(Liveness::NotRunning(_)) | Err(_)) | None => check_history_files(home),
+    }
+}
+
+fn history_online(db_path: &Path, result: Result<(), ClientError>) -> Check {
+    match result {
+        Ok(()) => Check::ok(HISTORY, db_path.display().to_string()),
+        Err(ClientError::NotProvided) => Check::warning(
+            HISTORY,
+            "not checked: the running daemon does not report history health",
+        ),
+        Err(ClientError::NotServing) => Check::failed(
+            HISTORY,
+            format!(
+                "unavailable at {}; dictations are not being saved to history",
+                db_path.display()
+            ),
+        ),
+        Err(error) => Check::warning(
+            HISTORY,
+            format!("status unreadable: {}", error_chain(&error)),
+        ),
+    }
+}
+
+fn check_history_files(home: &Path) -> Check {
+    let dir = home.join(aria_voice::history::DIRECTORY);
+    let db = dir.join(aria_voice::history::DB_FILE);
+    match HistoryStore::check(&dir) {
+        Ok(HistoryFiles::NotCreated) => Check::ok(
+            HISTORY,
+            format!("not created yet; will be stored at {}", db.display()),
+        ),
+        Ok(HistoryFiles::Ready) => Check::ok(
+            HISTORY,
+            format!("{} (daemon not running; database not opened)", db.display()),
+        ),
+        Err(error) => Check::failed(
+            HISTORY,
+            format!("{}: {}", db.display(), error_chain(&error)),
+        ),
     }
 }
 
@@ -465,8 +558,8 @@ fn serving_suffix(wake: Option<&WakeConfig>) -> &'static str {
 
 /// Why the dictation hotkey is not armed, and the fix when one exists.
 pub fn hotkey_unarmed_reason(state: Option<HotkeyState>) -> String {
-    match loaded(|settings, _home| Ok(settings.aria_key())) {
-        Ok(key) => PlatformHotkeyListener::unarmed_reason(key, state),
+    match load_settings() {
+        Ok((settings, _home)) => PlatformHotkeyListener::unarmed_reason(settings.aria_key(), state),
         Err(error) => format!("the settings file could not be read: {error}"),
     }
 }
@@ -492,9 +585,9 @@ fn not_running(socket: &Path, wake: Option<&WakeConfig>) -> Check {
 
 /// Modifier Keys acts before any app sees a key. Pressing a remapped Aria
 /// key never fires the hotkey. Only a key remapped onto the Aria key can.
-fn aria_key() -> Check {
-    match loaded(|settings, _home| Ok(settings.aria_key())) {
-        Ok(key) => match PlatformHotkeyListener::remap(key) {
+fn aria_key(settings: Result<&(CheckedSettings, PathBuf), &ConfigError>) -> Check {
+    match settings {
+        Ok((settings, _home)) => match PlatformHotkeyListener::remap(settings.aria_key()) {
             Some(remap) => Check::warning(
                 ARIA_KEY,
                 remap_detail(remap.key(), remap.destination(), remap.senders()),
@@ -522,10 +615,8 @@ fn remap_detail(key: &str, destination: &str, senders: &[&str]) -> String {
 
 /// The model is optional, so a problem with it only warns. Each press decides
 /// whether it delivers whole, so this doesn't judge delivery.
-fn cleanup_model() -> Check {
-    let Ok((settings, home)) =
-        loaded(|settings, home| Ok((Settings::from_file(settings)?, home.to_path_buf())))
-    else {
+fn cleanup_model(loaded: Option<&(Settings, &Path)>) -> Check {
+    let Some((settings, home)) = loaded else {
         return Check::warning(CLEANUP_MODEL, SETTINGS_FAILED);
     };
     let Some(target) = settings.cleanup_target() else {
@@ -533,7 +624,7 @@ fn cleanup_model() -> Check {
     };
     let cleanup = settings.cleanup_enabled && settings.cleanup_llm_enabled;
     cleanup_check(&target, cleanup, || {
-        LlmCleanup::read_prompt(&home)?;
+        LlmCleanup::read_prompt(home)?;
         Ok(LlmCleanup::check_ready(&target))
     })
 }
@@ -817,5 +908,30 @@ mod tests {
 
         assert!(!healthy.has_failure());
         assert!(broken.has_failure());
+    }
+
+    #[test]
+    fn offline_history_check_delegates_to_store_without_creating_files() {
+        let home = tempfile::TempDir::new().unwrap();
+        let dir = home.path().join(aria_voice::history::DIRECTORY);
+        let db = dir.join(aria_voice::history::DB_FILE);
+
+        let fresh = check_history_files(home.path());
+        assert_eq!(fresh.status, Status::Ok);
+        assert!(!dir.exists());
+
+        fs::create_dir_all(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(&db, b"header").unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(check_history_files(home.path()).status, Status::Ok);
+
+        let link_home = tempfile::TempDir::new().unwrap();
+        let target_aria = link_home.path().join("real-aria");
+        fs::create_dir(&target_aria).unwrap();
+        std::os::unix::fs::symlink(&target_aria, link_home.path().join(".aria")).unwrap();
+        let symlinked_parent = check_history_files(link_home.path());
+        assert_eq!(symlinked_parent.status, Status::Failed);
+        assert!(symlinked_parent.detail.contains("not a directory"));
     }
 }

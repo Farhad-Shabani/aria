@@ -313,7 +313,8 @@ impl SystemTranscriptionState {
     }
 
     fn unsaved_folder(&self) -> Result<UnsavedFolder, RpcFailure> {
-        UnsavedFolder::open(&self.home, self.history.storage().ok().as_deref())
+        self.history
+            .open_unsaved_folder(&self.home)
             .map_err(|error| RpcFailure::from(&error))
     }
 
@@ -367,8 +368,8 @@ fn open_transcript(
     output: Option<PathBuf>,
     save: SaveHistory,
 ) -> Result<(TranscriptFile, KeptTranscript), RpcFailure> {
-    let (sink, kept) = TranscriptFolders::at(home)
-        .start(output, history.storage().ok(), save)
+    let (sink, kept) = history
+        .start_transcript(home, output, save)
         .map_err(|error| RpcFailure::from(&error))?;
     Ok((sink, KeptTranscript::new(kept, Arc::clone(history))))
 }

@@ -168,6 +168,7 @@ impl Server {
         tasks.supervise(actors.settings_status);
         tasks.supervise(actors.speaker);
         tasks.supervise(actors.vocabulary);
+        actors.history.announce().await;
         tasks.supervise(actors.history);
         if let Some(backlog) = actors.memory {
             tasks.supervise(backlog);

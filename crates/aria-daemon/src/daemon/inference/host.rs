@@ -1051,7 +1051,8 @@ pub(in crate::daemon) mod tests {
         );
         fixture.idle().await;
         let mut too_long = vec![start(wire::RecognitionStrategy::Whole)];
-        let chunks_past_ten_minutes = (600 * 16_000 * 2) / MAX_AUDIO_MESSAGE_BYTES + 1;
+        let chunks_past_ten_minutes =
+            crate::inference::MAX_AUDIO_BYTES / MAX_AUDIO_MESSAGE_BYTES + 1;
         too_long
             .extend((0..chunks_past_ten_minutes).map(|_| audio(vec![0; MAX_AUDIO_MESSAGE_BYTES])));
         too_long.push(stop());

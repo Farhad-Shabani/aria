@@ -60,7 +60,7 @@ pub enum DeliveryOutcome {
     /// Never typed: the press ended away from its field, and history keeps
     /// the words.
     InHistory,
-    /// Never typed, and with history saving off nothing keeps them.
+    /// Never typed, and nothing kept them (history saving is off or failed).
     NotTyped,
 }
 
@@ -131,6 +131,33 @@ pub struct Delivered {
     pub outcome: DeliveryOutcome,
     /// How many words went there. `None` when the whole transcript did.
     pub words: Option<u32>,
+}
+
+impl Delivered {
+    pub fn with_history(self, record: HistoryRecord) -> Self {
+        match (self.outcome, record) {
+            (DeliveryOutcome::NotTyped, HistoryRecord::Saved) => Self {
+                outcome: DeliveryOutcome::InHistory,
+                ..self
+            },
+            _ => self,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryRecord {
+    NotSaved,
+    Saved,
+}
+
+impl HistoryRecord {
+    pub fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Saved, _) | (_, Self::Saved) => Self::Saved,
+            (Self::NotSaved, Self::NotSaved) => Self::NotSaved,
+        }
+    }
 }
 
 /// How many words a press delivered. Without a count from the press, the
@@ -311,6 +338,7 @@ pub trait TranscriptSink {
         &mut self,
         _recording: &mut aria_kit::audio::RecordingReader,
         _result: Result<(), &super::DictationError>,
-    ) {
+    ) -> HistoryRecord {
+        HistoryRecord::NotSaved
     }
 }
