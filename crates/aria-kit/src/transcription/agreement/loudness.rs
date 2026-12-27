@@ -229,6 +229,23 @@ impl Loudness {
         Some(self.pause_in(start..start + quiet_from(start)))
     }
 
+    pub(super) fn has_pause_after(&self, word: std::ops::Range<usize>) -> bool {
+        let until = self.squares.len();
+        let end = word.end.min(until);
+        let Some(last_sound) = (word.start..end).rfind(|&frame| self.is_speech(frame)) else {
+            return false;
+        };
+        let mut start = last_sound + 1;
+        let limit = (word.end + HEARD_MARGIN_FRAMES).min(until);
+        while start < limit && self.is_speech(start) {
+            start += 1;
+        }
+        let quiet = (start..until)
+            .take_while(|&frame| !self.is_speech(frame))
+            .count();
+        quiet >= TRIM_SILENCE_FRAMES
+    }
+
     fn pause_in(&self, quiet: std::ops::Range<usize>) -> Pause {
         let at = quiet.start + quiet.len() / 2;
         Pause {

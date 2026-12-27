@@ -452,6 +452,9 @@ fn matches_plain(plain: &Plain, cores: &[&str]) -> bool {
             if Number::parse(cores).and_then(|number| number.whole_value()) == Some(*value) {
                 return true;
             }
+            if parse_mixed_amount(cores).and_then(Amount::whole) == Some(*value) {
+                return true;
+            }
             digits.len() >= 3 && grammar::digits(cores).as_deref() == Some(digits.as_str())
         }
         Plain::Digits(digits) => grammar::digits(cores).as_deref() == Some(digits.as_str()),
@@ -459,6 +462,13 @@ fn matches_plain(plain: &Plain, cores: &[&str]) -> bool {
             if let Some(number) = Number::parse(cores)
                 && number.decimal_parts() == Some((*whole, fraction.as_str()))
             {
+                return true;
+            }
+            if matches!(
+                parse_mixed_amount(cores),
+                Some(Amount::Decimal(parsed_whole, parsed_fraction))
+                    if parsed_whole == *whole && parsed_fraction == *fraction
+            ) {
                 return true;
             }
             if (1..=12).contains(whole)
@@ -612,7 +622,65 @@ fn parse_amount(cores: &[&str]) -> Option<Amount> {
             Plain::Digits(_) | Plain::Dotted(_) => {}
         }
     }
-    None
+    parse_mixed_amount(cores)
+}
+
+fn parse_mixed_amount(cores: &[&str]) -> Option<Amount> {
+    if cores.len() < 2 {
+        return None;
+    }
+    match parse_plain(cores[0])? {
+        Plain::Integer { value, .. } => {
+            if cores[1] == "point" {
+                let tail = &cores[2..];
+                if tail.len() == 1 && is_ascii_digits(tail[0]) {
+                    return Some(Amount::Decimal(value, tail[0].to_owned()));
+                }
+                return grammar::digits(tail).map(|frac| Amount::Decimal(value, frac));
+            }
+            let scale = scale_value(cores[1])?;
+            if scale == 100 && !(1..100).contains(&value) {
+                return None;
+            }
+            let base = value.checked_mul(scale)?;
+            let rest = &cores[2..];
+            if rest.is_empty() {
+                return Some(Amount::Whole(base));
+            }
+            let tail = rest.strip_prefix(&["and"]).unwrap_or(rest);
+            if tail.is_empty() {
+                return None;
+            }
+            let add = parse_amount(tail).and_then(Amount::whole)?;
+            (add < scale)
+                .then(|| base.checked_add(add))
+                .flatten()
+                .map(Amount::Whole)
+        }
+        Plain::Decimal { whole, fraction } if cores.len() == 2 => {
+            let NumberWord::Scale(scale) = NumberWord::parse(cores[1])? else {
+                return None;
+            };
+            let places = u32::try_from(fraction.len()).ok()?;
+            let divisor = 10u128.checked_pow(places)?;
+            if scale.value % divisor != 0 {
+                return None;
+            }
+            let frac_value = fraction.parse::<u128>().ok()?;
+            let whole_part = whole.checked_mul(scale.value)?;
+            let frac_part = frac_value.checked_mul(scale.value / divisor)?;
+            whole_part.checked_add(frac_part).map(Amount::Whole)
+        }
+        _ => None,
+    }
+}
+
+fn scale_value(word: &str) -> Option<u128> {
+    match NumberWord::parse(word)? {
+        NumberWord::Hundred => Some(100),
+        NumberWord::Scale(scale) => Some(scale.value),
+        _ => None,
+    }
 }
 
 /// The start of a number phrase in `0..len` that strictly straddles `split`.
@@ -678,6 +746,239 @@ pub(in crate::transcription) fn trailing_number_start<'a>(
         index = end;
     }
     None
+}
+
+pub(in crate::transcription) fn open_number_start<'a>(
+    len: usize,
+    word_at: impl Fn(usize) -> &'a str,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last_raw = word_at(len - 1);
+    let last_parts = Parts::of(last_raw);
+    if !last_parts.trail.chars().all(|c| CLOSE_MARKS.contains(&c)) {
+        return None;
+    }
+    let trailing_written = is_open_written_number(last_raw);
+    if !trailing_written && !can_precede_split(&last_parts) {
+        return None;
+    }
+    let mut suffix = vec![last_parts];
+    let mut from = len - 1;
+    while from > 0 && suffix.last().is_some_and(|part| part.lead.is_empty()) {
+        let raw = word_at(from - 1);
+        let parts = Parts::of(raw);
+        if !parts.trail.is_empty() || !can_continue_number_phrase(&parts, raw) {
+            break;
+        }
+        suffix.push(parts);
+        from -= 1;
+    }
+    suffix.reverse();
+    let slice_word = |i: usize| word_at(from + i);
+    let mut index = 0;
+    while index < suffix.len() {
+        if !is_written_numeric_head(suffix[index].core.as_str()) {
+            index += 1;
+            continue;
+        }
+        let Some(end) = phrase_end(&slice_word, &suffix, index) else {
+            index += 1;
+            continue;
+        };
+        if end == suffix.len() {
+            return (suffix.len() - index <= MAX_NUMBER_PHRASE_WORDS).then_some(from + index);
+        }
+        index = end;
+    }
+    trailing_written.then_some(len - 1)
+}
+
+pub(in crate::transcription) fn is_number_prefix(tail: &[&str], joined: &str) -> bool {
+    if tail.len() < 2 || trailing_number_start(tail.len(), |i| tail[i]) != Some(0) {
+        return false;
+    }
+    let Some(written) = WrittenNumber::parse(joined) else {
+        return false;
+    };
+    let parts: Vec<Parts<'_>> = tail.iter().map(|word| Parts::of(word)).collect();
+    let cores: Vec<&str> = parts.iter().map(|part| part.core.as_str()).collect();
+    let (base_parts, base_cores, trailing) = match cores.last().copied() {
+        Some(connector @ ("point" | "and")) => (
+            &parts[..parts.len() - 1],
+            &cores[..cores.len() - 1],
+            Some(connector),
+        ),
+        _ => (&parts[..], &cores[..], None),
+    };
+    if base_cores.is_empty() {
+        return false;
+    }
+    if trailing == Some("point") {
+        let Some(whole) = parse_amount(base_cores).and_then(Amount::whole) else {
+            return false;
+        };
+        return match written.kind {
+            Kind::Plain(Plain::Decimal { whole: w, .. }) => w == whole,
+            Kind::Plain(Plain::Dotted(ref text)) => {
+                text.split('.')
+                    .next()
+                    .and_then(|head| head.parse::<u128>().ok())
+                    == Some(whole)
+            }
+            _ => false,
+        };
+    }
+    let dollar_at = base_cores
+        .iter()
+        .position(|core| Unit::named(core) == Some(Unit::Dollar));
+    if base_parts[0].lead == "$" || dollar_at.is_some() {
+        let whole = if base_parts[0].lead == "$" {
+            strip_thousands(base_cores[0]).and_then(|digits| digits.parse::<u128>().ok())
+        } else {
+            dollar_at.and_then(|at| parse_amount(&base_cores[..at]).and_then(Amount::whole))
+        };
+        let Some(whole) = whole else {
+            return false;
+        };
+        let rest_start = dollar_at.map_or(1, |at| at + 1);
+        let cents_cores = base_cores[rest_start..]
+            .strip_prefix(&["and"])
+            .unwrap_or(&base_cores[rest_start..]);
+        let expected_cents = (!cents_cores.is_empty())
+            .then(|| {
+                parse_amount(cents_cores)
+                    .and_then(Amount::whole)
+                    .filter(|&c| c < 100)
+                    .and_then(|c| u8::try_from(c).ok())
+            })
+            .flatten();
+        if !cents_cores.is_empty() && expected_cents.is_none() {
+            return false;
+        }
+        return match written.kind {
+            Kind::Dollars { whole: w, cents } if w == whole => match (expected_cents, trailing) {
+                (Some(expected), None) => cents == Some(expected),
+                (None, Some("and")) => cents.is_some(),
+                (None, None) => true,
+                _ => false,
+            },
+            _ => false,
+        };
+    }
+    if trailing.is_none()
+        && let Some(digits) = grammar::digits(base_cores)
+    {
+        let joined_digits: String = trim_outer_marks(joined)
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        if joined_digits.starts_with(&digits) {
+            return true;
+        }
+    }
+    if trailing.is_none()
+        && let Some((hour, minutes)) = grammar::clock(base_cores)
+        && match written.kind {
+            Kind::Clock {
+                hour: h,
+                minutes: m,
+            } => h == hour && minutes.is_none_or(|min| min == m),
+            Kind::MeridiemTime {
+                hour: h,
+                minutes: m,
+                ..
+            } => h == hour && minutes.is_none_or(|min| m == Some(min)),
+            _ => false,
+        }
+    {
+        return true;
+    }
+    let Some(amount) = parse_amount(base_cores) else {
+        return false;
+    };
+    let tail_scale = base_cores
+        .last()
+        .copied()
+        .and_then(scale_value)
+        .unwrap_or(1);
+    match (amount, written.kind) {
+        (
+            Amount::Whole(base),
+            Kind::Plain(Plain::Integer { value, .. }) | Kind::Dollars { whole: value, .. },
+        ) => extends_whole(base, tail_scale, trailing == Some("and"), value),
+        (
+            Amount::Whole(base),
+            Kind::Percent(Plain::Integer { value, .. }) | Kind::Ordinal(value),
+        ) => trailing.is_none() && extends_whole(base, tail_scale, false, value),
+        (Amount::Decimal(w, f), Kind::Plain(Plain::Decimal { whole, fraction })) => {
+            trailing.is_none() && whole == w && fraction.starts_with(&f)
+        }
+        _ => false,
+    }
+}
+
+fn extends_whole(base: u128, tail_scale: u128, needs_remainder: bool, target: u128) -> bool {
+    let Some(lower) = base.checked_add(u128::from(needs_remainder)) else {
+        return false;
+    };
+    let Some(upper) = base.checked_add(tail_scale) else {
+        return false;
+    };
+    let range = lower..upper;
+    if range.contains(&target) {
+        return true;
+    }
+    let mut factor = 1_000_u128;
+    while factor <= target {
+        if factor > base && range.contains(&(target / factor)) {
+            return true;
+        }
+        let Some(next) = factor.checked_mul(1_000) else {
+            break;
+        };
+        factor = next;
+    }
+    false
+}
+
+pub(in crate::transcription) fn continues_written_number(earlier: &str, later: &str) -> bool {
+    if !is_open_written_number(earlier) {
+        return false;
+    }
+    let later_raw = trim_outer_marks(later);
+    if !is_open_written_number(later) && WrittenNumber::parse(later_raw).is_none() {
+        return false;
+    }
+    let earlier_digits: String = trim_outer_marks(earlier)
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    let later_digits: String = later_raw.chars().filter(char::is_ascii_digit).collect();
+    if earlier_digits.is_empty() || later_digits.len() < earlier_digits.len() {
+        return false;
+    }
+    let stem = if earlier_digits.starts_with('0') {
+        earlier_digits.as_str()
+    } else {
+        earlier_digits.trim_end_matches('0')
+    };
+    later_digits.starts_with(stem)
+}
+
+fn is_open_written_number(word: &str) -> bool {
+    let raw = trim_outer_marks(word);
+    if !raw.bytes().any(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if is_ascii_digits(raw) {
+        return true;
+    }
+    matches!(
+        WrittenNumber::parse(raw).map(|number| number.kind),
+        Some(Kind::Plain(_) | Kind::Dollars { cents: None, .. } | Kind::Clock { .. })
+    )
 }
 
 fn is_phrase_continuation(core: &str, heard: &str) -> bool {
@@ -750,8 +1051,32 @@ fn phrase_end<'a>(
             if Unit::named(next) == Some(Unit::Dollar) {
                 return Some(extend_cents(parts, start + 2));
             }
+            if next == "point" && !first.contains('.') && strip_thousands(first).is_some() {
+                return advance_written_decimal(parts, start + 1);
+            }
+            if ends_on_hundred_or_scale(next) {
+                let mut end = advance_number_words(parts, start + 1);
+                if reads_on(parts, end - 1) && is_ascii_digits(parts[end].core.as_str()) {
+                    end += 1;
+                } else if reads_on(parts, end - 1)
+                    && parts[end].core == "and"
+                    && reads_on(parts, end)
+                    && is_ascii_digits(parts[end + 1].core.as_str())
+                {
+                    end += 2;
+                }
+                if reads_on(parts, end - 1) {
+                    let unit = parts[end].core.as_str();
+                    if Unit::named(unit) == Some(Unit::Dollar) {
+                        return Some(extend_cents(parts, end + 1));
+                    }
+                    if matches!(Unit::named(unit), Some(Unit::Cent | Unit::Percent)) {
+                        return Some(end + 1);
+                    }
+                }
+                return Some(end);
+            }
             if matches!(Unit::named(next), Some(Unit::Cent | Unit::Percent))
-                || ends_on_hundred_or_scale(next)
                 || (Meridiem::parse(heard_slice(word_at(start + 1), &parts[start + 1])).is_some()
                     && parse_clock_or_hour(first).is_some())
             {
@@ -760,6 +1085,36 @@ fn phrase_end<'a>(
         }
     }
     None
+}
+
+fn advance_written_decimal(parts: &[Parts<'_>], point: usize) -> Option<usize> {
+    if point + 1 == parts.len() {
+        return Some(point + 1);
+    }
+    if !reads_on(parts, point) {
+        return None;
+    }
+    let next = parts[point + 1].core.as_str();
+    if is_ascii_digits(next) {
+        return Some(point + 2);
+    }
+    if !is_number_word(next) && !is_oh(next) {
+        return None;
+    }
+    let mut last = point + 1;
+    while reads_on(parts, last) {
+        let word = parts[last + 1].core.as_str();
+        if !continues(
+            word,
+            parts[last].core.as_str(),
+            next_after(parts, last + 1),
+            true,
+        ) {
+            break;
+        }
+        last += 1;
+    }
+    Some(last + 1)
 }
 
 fn spoken_meridiem_follows<'a>(
@@ -871,7 +1226,7 @@ fn next_after<'a>(parts: &'a [Parts<'_>], index: usize) -> Next<'a> {
 mod tests {
     use rstest::rstest;
 
-    use super::{SpokenWords, WrittenNumber, split_number_start};
+    use super::{SpokenWords, WrittenNumber, open_number_start, split_number_start};
 
     fn spoken<'a>(words: &[&'a str]) -> SpokenWords<'a> {
         SpokenWords::from_words(words.iter().copied())
@@ -959,6 +1314,7 @@ mod tests {
     #[case::three_decimal_dollars("$24", &["24.125", "dollars"])]
     #[case::signed_dollars("$20", &["-20", "dollars"])]
     #[case::dollar_before_meridiem("9am", &["$9", "am"])]
+    #[case::over_hundred_before_hundred("20,000", &["200", "hundred"])]
     fn boundaries_and_mismatches_do_not_match(#[case] written: &str, #[case] words: &[&str]) {
         let matched = WrittenNumber::parse(written).and_then(|n| n.said_in(&spoken(words), 0));
         assert_eq!(matched, None);
@@ -1011,5 +1367,37 @@ mod tests {
         let long = vec!["five"; 15];
         assert_eq!(split_number_start(long.len(), 12, |i| long[i]), Some(0));
         assert_eq!(split_number_start(long.len(), 13, |i| long[i]), None);
+    }
+
+    #[rstest]
+    #[case::whole_dollars(&["rated", "at", "$250,000."], Some(2))]
+    #[case::clock_without_meridiem(&["at", "9:30."], Some(1))]
+    #[case::written_scale(&["at", "200", "thousand"], Some(1))]
+    #[case::written_scale_and(&["at", "200", "thousand", "and"], Some(1))]
+    #[case::written_point(&["version", "2", "point"], Some(1))]
+    #[case::leading_zero_pair(&["zip", "02"], Some(1))]
+    #[case::written_scale_prose_after_and(&["at", "200", "thousand", "and", "left"], None)]
+    #[case::written_dollars_and_digits(&["came", "to", "20", "dollars", "and", "50"], Some(2))]
+    #[case::after_sentence_period(&["say", "20.", "30"], Some(2))]
+    #[case::percent_closed(&["up", "50%."], None)]
+    #[case::meridiem_closed(&["at", "9:30pm."], None)]
+    #[case::dollars_with_cents_closed(&["cost", "$250.50."], None)]
+    #[case::written_percent_closed(&["up", "50", "percent"], None)]
+    #[case::spoken_phrase_not_held(&["rated", "at", "two", "hundred", "and"], None)]
+    fn open_number_start_finds_only_open_written_numbers(
+        #[case] words: &[&str],
+        #[case] expected: Option<usize>,
+    ) {
+        assert_eq!(open_number_start(words.len(), |i| words[i]), expected);
+    }
+
+    #[test]
+    fn open_number_start_bounds_holdback_length() {
+        let mut twelve = vec!["$20", "and"];
+        twelve.extend(std::iter::repeat_n("five", 10));
+        let mut thirteen = vec!["$20", "and"];
+        thirteen.extend(std::iter::repeat_n("five", 11));
+        assert_eq!(open_number_start(twelve.len(), |i| twelve[i]), Some(0));
+        assert_eq!(open_number_start(thirteen.len(), |i| thirteen[i]), None);
     }
 }

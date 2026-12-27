@@ -2443,7 +2443,7 @@ fn trailing_decay_within_heard_margin_of_delivered_word_is_not_skipped() {
 
 #[test]
 fn a_spelling_equivalent_delivered_word_retimes_without_triggering_skipped_speech() {
-    const SPOKEN: [Spoken; 2] = [("one", 8_000, 0.5, 1.6), ("world", 7_000, 1.7, 2.1)];
+    const SPOKEN: [Spoken; 2] = [("first", 8_000, 0.5, 1.6), ("world", 7_000, 1.7, 2.1)];
     let audio = spoken_audio(&SPOKEN, 3.0);
     let cadence = Cadence::from_millis(500, 20_000);
     let (mut recording, pace) = paced(strides_of(cadence, &audio));
@@ -2456,7 +2456,7 @@ fn a_spelling_equivalent_delivered_word_retimes_without_triggering_skipped_speec
         |window| {
             if window.len() >= sample_at(1.0) && window.len() < sample_at(2.0) {
                 Hypothesis::with_words(
-                    "1",
+                    "1st",
                     vec![TimedWord {
                         start: 0.5,
                         end: 0.8,
@@ -2474,7 +2474,7 @@ fn a_spelling_equivalent_delivered_word_retimes_without_triggering_skipped_speec
     );
 
     assert_eq!(cuts, 0);
-    assert_eq!(run.transcript(), "1 world");
+    assert_eq!(run.transcript(), "1st world");
 }
 
 const CAP_CADENCE: Cadence = Cadence::from_millis(500, 2_000);

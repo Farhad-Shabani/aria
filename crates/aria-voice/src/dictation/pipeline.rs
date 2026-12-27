@@ -5532,11 +5532,11 @@ mod tests {
             let (capture, engine) = scripted(
                 SPEECH,
                 &[
-                    (SPEECH, "meet at 2"),
-                    (SPEECH, "meet at 2"),
-                    (SPEECH, "meet at 2 actually 3"),
+                    (SPEECH, "meet on Tuesday"),
+                    (SPEECH, "meet on Tuesday"),
+                    (SPEECH, "meet on Tuesday actually on Wednesday"),
                 ],
-                Hypothesis::new("meet at 2 actually 3"),
+                Hypothesis::new("meet on Tuesday actually on Wednesday"),
             );
             let log = CallLog::default();
             let pipeline = DictationPipeline::new(
@@ -5548,14 +5548,14 @@ mod tests {
                 .run(with_cleanup(settings(mode, OutputMode::Insert), true, true))
                 .unwrap();
             let expected = if mode == DeliveryMode::Complete {
-                "meet at 3"
+                "meet on Wednesday"
             } else {
-                "meet at 2 actually 3"
+                "meet on Tuesday actually on Wednesday"
             };
             assert_eq!(result.text, expected);
             let log = log.entries();
-            assert!(log.contains(&"segment:meet at 2".to_owned()));
-            assert!(log.contains(&"segment:actually 3".to_owned()));
+            assert!(log.contains(&"segment:meet on Tuesday".to_owned()));
+            assert!(log.contains(&"segment:actually on Wednesday".to_owned()));
             assert!(log.contains(&format!("completed:{expected}")));
             assert_eq!(delivered(&log), expected);
         }

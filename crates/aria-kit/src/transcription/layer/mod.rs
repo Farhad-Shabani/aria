@@ -24,7 +24,8 @@ pub use correction::{Corrected, JoinSymbols, Writing};
 pub(super) use letter_words::{hyphenated_letters, is_capital};
 pub(super) use number_words::remaining_digits;
 pub(super) use numbers::{
-    SpokenWords, WrittenNumber, retains_meridiem_period, split_number_start, trailing_number_start,
+    SpokenWords, WrittenNumber, continues_written_number, is_number_prefix, open_number_start,
+    retains_meridiem_period, split_number_start, trailing_number_start,
 };
 mod removal;
 mod repeats;
