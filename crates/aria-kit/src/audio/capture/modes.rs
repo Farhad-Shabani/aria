@@ -23,32 +23,55 @@ pub(super) enum CaptureProgress {
 
 /// Samples a recording has left before its length limit. Audio past the limit
 /// ends the recording with what fits instead of failing it.
-pub(super) struct Room(u64);
+struct Room(u64);
 
 impl Room {
-    pub(super) fn new(samples: u64) -> Self {
+    fn new(samples: u64) -> Self {
         Self(samples)
     }
 
-    pub(super) fn is_full(&self) -> bool {
+    fn is_full(&self) -> bool {
         self.0 == 0
     }
 
     /// How many of `wanted` samples fit, now spent.
-    pub(super) fn take(&mut self, wanted: usize) -> usize {
+    fn take(&mut self, wanted: usize) -> usize {
         let fits = wanted.min(usize::try_from(self.0).unwrap_or(usize::MAX));
         self.0 -= fits as u64;
         fits
     }
+}
 
-    pub(super) fn push<V: VoiceActivityDetector>(
-        &mut self,
-        recording: &mut CaptureRecording<V>,
-        samples: &[i16],
-    ) -> Result<CaptureProgress> {
-        let fits = self.take(samples.len());
-        let progress = recording.push(&samples[..fits])?;
-        if self.0 == 0 {
+pub(super) struct CaptureRecording<V> {
+    mode: CaptureMode<V>,
+    room: Room,
+}
+
+enum CaptureMode<V> {
+    OnSilence(Box<SilenceRecording<V>>),
+    UntilStopped(LimitedWriter),
+    UntilQuiet(Box<QuietRecording<V>>),
+}
+
+impl<V: VoiceActivityDetector> CaptureRecording<V> {
+    pub(super) fn new(limited: LimitedWriter, mode: RecordingMode, vad: V) -> Self {
+        let room = Room::new(limited.maximum_samples());
+        let mode = match mode {
+            RecordingMode::StopOnSilence { trailing_silence } => CaptureMode::OnSilence(Box::new(
+                SilenceRecording::new(limited, vad, trailing_silence),
+            )),
+            RecordingMode::UntilStopped => CaptureMode::UntilStopped(limited),
+            RecordingMode::UntilQuiet { auto_stop } => {
+                CaptureMode::UntilQuiet(Box::new(QuietRecording::new(limited, vad, auto_stop)))
+            }
+        };
+        Self { mode, room }
+    }
+
+    pub(super) fn push(&mut self, samples: &[i16]) -> Result<CaptureProgress> {
+        let fits = self.room.take(samples.len());
+        let progress = self.mode.push(&samples[..fits])?;
+        if self.room.is_full() {
             tracing::info!(
                 stage = "recording",
                 "the recording reached its limit; keeping what fits"
@@ -57,28 +80,33 @@ impl Room {
         }
         Ok(progress)
     }
-}
 
-pub(super) enum CaptureRecording<V> {
-    OnSilence(Box<SilenceRecording<V>>),
-    UntilStopped(LimitedWriter),
-    UntilQuiet(Box<QuietRecording<V>>),
-}
-
-impl<V: VoiceActivityDetector> CaptureRecording<V> {
-    pub(super) fn new(limited: LimitedWriter, mode: RecordingMode, vad: V) -> Self {
-        match mode {
-            RecordingMode::StopOnSilence { trailing_silence } => Self::OnSilence(Box::new(
-                SilenceRecording::new(limited, vad, trailing_silence),
-            )),
-            RecordingMode::UntilStopped => Self::UntilStopped(limited),
-            RecordingMode::UntilQuiet { auto_stop } => {
-                Self::UntilQuiet(Box::new(QuietRecording::new(limited, vad, auto_stop)))
-            }
-        }
+    pub(super) fn accepts_tail(&self) -> bool {
+        !self.room.is_full() && self.mode.accepts_tail()
     }
 
-    pub(super) fn push(&mut self, samples: &[i16]) -> Result<CaptureProgress> {
+    /// Writes samples still buffered when a manual stop lands, keeping what
+    /// fits within the recording's remaining room.
+    pub(super) fn push_tail(&mut self, samples: &[i16]) -> Result<CaptureProgress> {
+        let Some(limited) = self.mode.tail() else {
+            return Ok(CaptureProgress::Complete);
+        };
+        let fits = self.room.take(samples.len());
+        limited.push(&samples[..fits])?;
+        Ok(if self.room.is_full() {
+            CaptureProgress::Complete
+        } else {
+            CaptureProgress::Continue
+        })
+    }
+
+    pub(super) fn finish(self) -> Result<()> {
+        self.mode.finish()
+    }
+}
+
+impl<V: VoiceActivityDetector> CaptureMode<V> {
+    fn push(&mut self, samples: &[i16]) -> Result<CaptureProgress> {
         match self {
             Self::OnSilence(recording) => recording.push(samples),
             Self::UntilStopped(limited) => {
@@ -89,9 +117,11 @@ impl<V: VoiceActivityDetector> CaptureRecording<V> {
         }
     }
 
-    /// Where the samples still buffered when a manual stop lands go, so the
-    /// last words before the stop are kept. `None` once silence ended it.
-    pub(super) fn tail(&mut self) -> Option<&mut LimitedWriter> {
+    fn accepts_tail(&self) -> bool {
+        !matches!(self, Self::OnSilence(_))
+    }
+
+    fn tail(&mut self) -> Option<&mut LimitedWriter> {
         match self {
             Self::OnSilence(_) => None,
             Self::UntilStopped(limited) => Some(limited),
@@ -99,7 +129,7 @@ impl<V: VoiceActivityDetector> CaptureRecording<V> {
         }
     }
 
-    pub(super) fn finish(self) -> Result<()> {
+    fn finish(self) -> Result<()> {
         match self {
             Self::OnSilence(recording) => recording.finish(),
             Self::UntilStopped(limited) => limited.finish().map_err(Into::into),

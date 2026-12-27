@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::audio::capture::modes::{CaptureProgress, CaptureRecording, Room};
+use crate::audio::capture::modes::{CaptureProgress, CaptureRecording};
 use crate::audio::limit::LimitedWriter;
 use crate::audio::recording::{self, RecordingWriter};
-use crate::audio::{CaptureError, RecordingReader, RecordingSource, StopSignal, canonical_samples};
+use crate::audio::{CaptureError, RecordingReader, RecordingSource, StopSignal};
 use crate::voice_activity::VoiceActivityDetector;
 
 use super::{FeedEnd, MicrophoneError, PushedFeed, RecordingMode};
@@ -118,12 +118,11 @@ impl Session {
         first: &[i16],
         stop: &StopSignal,
     ) -> Result<FeedEnd, CaptureError> {
-        let mut room = Room::new(canonical_samples(self.maximum_duration));
-        if room.push(recording, first)? == CaptureProgress::Complete {
+        if recording.push(first)? == CaptureProgress::Complete {
             return Ok(FeedEnd::Ended);
         }
         // Audio its device held while it couldn't send arrives late, by up
-        // to the gap the feed may leave. `room` still limits how much counts.
+        // to the gap the feed may leave. `recording` still limits how much counts.
         // A feed that may stall without end has no deadline.
         let deadline = self
             .maximum_duration
@@ -134,7 +133,7 @@ impl Session {
             match self.feed.recv_timeout(STOP_POLL) {
                 Ok(samples) => {
                     heard = Instant::now();
-                    if room.push(recording, &samples)? == CaptureProgress::Complete {
+                    if recording.push(&samples)? == CaptureProgress::Complete {
                         return Ok(FeedEnd::Ended);
                     }
                 }
@@ -149,9 +148,7 @@ impl Session {
                 Err(RecvTimeoutError::Disconnected) => return Ok(FeedEnd::Ended),
             }
             if stop.should_stop() {
-                return self
-                    .drain_tail(recording, &mut room)
-                    .map(|()| FeedEnd::Ended);
+                return self.drain_tail(recording).map(|()| FeedEnd::Ended);
             }
             // The sender's clock started first and its packets lag, so its
             // own limit can land just past this one.
@@ -170,16 +167,14 @@ impl Session {
     fn drain_tail<V: VoiceActivityDetector>(
         &self,
         recording: &mut CaptureRecording<V>,
-        room: &mut Room,
     ) -> Result<(), CaptureError> {
-        let Some(limited) = recording.tail() else {
+        if !recording.accepts_tail() {
             return Ok(());
-        };
-        while !room.is_full()
-            && let Ok(samples) = self.feed.try_recv()
-        {
-            let fits = room.take(samples.len());
-            limited.push(&samples[..fits])?;
+        }
+        while let Ok(samples) = self.feed.try_recv() {
+            if recording.push_tail(&samples)? == CaptureProgress::Complete {
+                break;
+            }
         }
         Ok(())
     }
