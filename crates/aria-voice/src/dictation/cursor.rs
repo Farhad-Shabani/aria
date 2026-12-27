@@ -6,9 +6,8 @@ use insertion::{Post, Unit};
 
 use super::execution::{ArmedReturn, TakenReturn};
 use super::{
-    Backlog, CompletedDelivery, DeliveryMode, DictationDelivery, DictationError, DictationSettings,
-    ExecutionControl, Held, InterruptedDelivery, Paced, ReturnOffer, TargetApplication, Typed,
-    TypingOutcome, Utterance,
+    Backlog, DeliveryMode, DictationDelivery, DictationError, DictationSettings, ExecutionControl,
+    Held, Paced, ReturnOffer, TargetApplication, Typed, TypingOutcome, Utterance,
 };
 use aria_kit::transcription::Writing;
 use aria_platform::delivery::{
@@ -199,7 +198,7 @@ impl PostClock {
 enum Stage {
     Typing(Option<ArmedReturn>),
     // The last word may still need a space.
-    Interrupted,
+    Refused,
     Finished,
     Offer,
 }
@@ -288,11 +287,11 @@ impl<D: TextDelivery> Session<D> {
             }
             Ok(None) => Ok(Paced::default()),
             Err(DeliveryError::Cancelled) => {
-                Err(self.interrupt(DeliveryError::Cancelled, self.insertion.has_words()))
+                Err(self.refuse(DeliveryError::Cancelled, self.insertion.has_words()))
             }
             Err(error) if !self.insertion.has_words() => {
                 if !self.plan.keeps_queue(&error) {
-                    let _ = self.interrupt(error, false);
+                    let _ = self.refuse(error, false);
                     tracing::warn!("closing period not typed");
                 }
                 Ok(self.insertion.discard_mark())
@@ -301,7 +300,7 @@ impl<D: TextDelivery> Session<D> {
                 self.hold_for_person();
                 Ok(Paced::default())
             }
-            Err(error) => Err(self.interrupt(error, true)),
+            Err(error) => Err(self.refuse(error, true)),
         }
     }
 
@@ -374,8 +373,8 @@ impl<D: TextDelivery> Session<D> {
 
     /// A lone mark can fail without failing the press. Report the skipped
     /// automatic Return even then.
-    fn interrupt(&mut self, error: DeliveryError, has_words: bool) -> DeliveryError {
-        self.stage = Stage::Interrupted;
+    fn refuse(&mut self, error: DeliveryError, has_words: bool) -> DeliveryError {
+        self.stage = Stage::Refused;
         if !has_words && self.plan.output() == OutputMode::InsertAndSubmit {
             self.control.drop_submitted_return();
         }
@@ -415,7 +414,7 @@ impl<D: TextDelivery> Session<D> {
                     && let Err(error) = delivery.validate(prepared, words.text)
                 {
                     let has_words = !is_mark || self.insertion.has_words();
-                    return Err(self.interrupt(error, has_words));
+                    return Err(self.refuse(error, has_words));
                 }
                 self.insertion
                     .enqueue_paced(words, is_mark, &self.clock, || delivery.caret(prepared));
@@ -457,7 +456,7 @@ impl<D: TextDelivery> Session<D> {
                 Some(_) => return Err(error),
                 None => self.hold_for_person(),
             },
-            Err(error) => return Err(self.interrupt(error, has_words)),
+            Err(error) => return Err(self.refuse(error, has_words)),
         }
         Ok(Paced::default())
     }
@@ -499,7 +498,7 @@ impl<D: TextDelivery> Session<D> {
                     posted(retried, self.held());
                 }
                 if let Err(error) = self.leave_queue(leftover, delivery) {
-                    self.stage = Stage::Interrupted;
+                    self.stage = Stage::Refused;
                     return Err(error);
                 }
             }
@@ -702,6 +701,10 @@ where
         self.session.as_ref()?.typed
     }
 
+    fn target_application(&self) -> Option<TargetApplication> {
+        self.session.as_ref()?.target_application(&self.delivery)
+    }
+
     fn held(&self) -> Held {
         self.session.as_ref().map_or(Held::Nothing, Session::held)
     }
@@ -755,46 +758,30 @@ where
         self.delivery.placement(&session.target.prepared)
     }
 
-    fn finish(&mut self) -> CompletedDelivery {
-        let Some(mut session) = self.session.take() else {
-            return CompletedDelivery::default();
-        };
-        let typed = session.typed;
-        let target = session.target_application(&self.delivery);
-        let return_offer = match session.stage {
+    fn finish(&mut self) -> Option<ReturnOffer> {
+        let mut session = self.session.take()?;
+        match session.stage {
             Stage::Offer => session.target.into_offer(&self.delivery),
             Stage::Finished => None,
             // A refused closing mark ends typing without failing the press.
-            Stage::Typing(_) | Stage::Interrupted => {
+            Stage::Typing(_) | Stage::Refused => {
                 session.disarm();
                 let _ = session
                     .insertion
                     .type_closing_space(&session.target, &*self.delivery);
                 None
             }
-        };
-        CompletedDelivery {
-            typed,
-            target,
-            return_offer,
         }
     }
 
-    fn interrupt(&mut self, error: &DictationError) -> InterruptedDelivery {
+    fn interrupt(&mut self, error: &DictationError) -> usize {
         let Some(session) = self.session.take() else {
-            return InterruptedDelivery::default();
+            return 0;
         };
-        let target = self
-            .delivery
-            .target_application(&session.target.prepared)
-            .cloned();
-        let flushed = match session.stage {
+        match session.stage {
             Stage::Offer | Stage::Finished => 0,
-            Stage::Typing(_) | Stage::Interrupted => {
-                session.finish_incomplete(error, &self.delivery)
-            }
-        };
-        InterruptedDelivery { target, flushed }
+            Stage::Typing(_) | Stage::Refused => session.finish_incomplete(error, &self.delivery),
+        }
     }
 }
 
@@ -1277,7 +1264,7 @@ mod tests {
             cursor
                 .completed(Utterance::anonymous("we should."), &mut |_, _| {})
                 .unwrap();
-            let return_offer = cursor.finish().return_offer;
+            let return_offer = cursor.finish();
 
             assert!(return_offer.is_some());
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:we should"]);
@@ -1549,7 +1536,7 @@ mod tests {
                 TargetApplication::Intended(notes.clone())
             };
             assert_eq!(
-                cursor.finish().target,
+                cursor.target_application(),
                 Some(target),
                 "{delivery:?} {output:?}, leaves: {leaves}"
             );
@@ -1567,7 +1554,7 @@ mod tests {
         *cursor.delivery.front.lock().unwrap() = Some(app("Slack", "com.tinyspeck.slackmacgap"));
 
         assert_eq!(
-            cursor.finish().target,
+            cursor.target_application(),
             Some(TargetApplication::Intended(notes))
         );
     }
@@ -1581,7 +1568,11 @@ mod tests {
 
         let error = cursor.segment(Utterance::anonymous("there")).unwrap_err();
 
-        assert_eq!(cursor.interrupt(&error.into()).target, Some(notes));
+        assert!(matches!(error, DeliveryError::TargetChanged));
+        assert_eq!(
+            cursor.target_application(),
+            Some(TargetApplication::Intended(notes))
+        );
     }
 
     #[test]
@@ -1886,7 +1877,7 @@ mod tests {
         cursor
             .completed(Utterance::anonymous("we should. Ship it"), &mut |_, _| {})
             .unwrap();
-        let return_offer = cursor.finish().return_offer;
+        let return_offer = cursor.finish();
 
         let offer = return_offer.unwrap();
         offer
@@ -2024,7 +2015,7 @@ mod tests {
         cursor
             .completed(Utterance::anonymous("hello."), &mut |_, _| {})
             .unwrap();
-        let return_offer = cursor.finish().return_offer;
+        let return_offer = cursor.finish();
 
         assert!(return_offer.is_none());
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
@@ -2386,7 +2377,7 @@ mod tests {
             cursor
                 .completed(Utterance::anonymous("go"), &mut |_, _| {})
                 .unwrap();
-            let return_offer = cursor.finish().return_offer;
+            let return_offer = cursor.finish();
             let offer = return_offer.unwrap();
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:go"]);
             offer
@@ -2409,7 +2400,7 @@ mod tests {
             cursor
                 .completed(Utterance::anonymous("go"), &mut |_, _| {})
                 .unwrap();
-            let return_offer = cursor.finish().return_offer;
+            let return_offer = cursor.finish();
 
             let pressed = log.entries().iter().any(|entry| entry == "return");
             assert_eq!(pressed, takes_return);
@@ -2436,7 +2427,7 @@ mod tests {
             cursor
                 .completed(Utterance::anonymous("go now"), &mut |_, _| {})
                 .unwrap();
-            let return_offer = cursor.finish().return_offer;
+            let return_offer = cursor.finish();
             assert_eq!(
                 &log.entries()[..3],
                 ["prepare:Insert", "deliver:go", "deliver: now"]
@@ -2649,7 +2640,7 @@ mod tests {
         cursor
             .completed(Utterance::anonymous("hello"), &mut |_, _| {})
             .unwrap();
-        let return_offer = cursor.finish().return_offer;
+        let return_offer = cursor.finish();
 
         let late = return_offer.expect("typed text offers one");
         late.press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
@@ -2674,7 +2665,7 @@ mod tests {
             cursor
                 .completed(Utterance::anonymous("hello"), &mut |_, _| {})
                 .unwrap();
-            let return_offer = cursor.finish().return_offer;
+            let return_offer = cursor.finish();
 
             let offer = return_offer.unwrap();
             offer
@@ -2711,7 +2702,7 @@ mod tests {
         cursor
             .completed(Utterance::anonymous("hello"), &mut |_, _| {})
             .unwrap();
-        let return_offer = cursor.finish().return_offer;
+        let return_offer = cursor.finish();
 
         let offer = return_offer.unwrap();
         assert_eq!(offer.application(), Some(&notes));
@@ -2733,7 +2724,7 @@ mod tests {
         cursor
             .completed(Utterance::anonymous("hello"), &mut |_, _| {})
             .unwrap();
-        let return_offer = cursor.finish().return_offer;
+        let return_offer = cursor.finish();
 
         let late = return_offer.expect("typed text offers one");
         assert_eq!(
@@ -2753,7 +2744,7 @@ mod tests {
             cursor
                 .completed(Utterance::anonymous("hello"), &mut |_, _| {})
                 .unwrap();
-            let return_offer = cursor.finish().return_offer;
+            let return_offer = cursor.finish();
 
             assert!(return_offer.is_none(), "{mode:?}");
         }
@@ -2771,7 +2762,7 @@ mod tests {
         cursor
             .completed(Utterance::anonymous("hello"), &mut |_, _| {})
             .unwrap();
-        let return_offer = cursor.finish().return_offer;
+        let return_offer = cursor.finish();
 
         assert!(return_offer.is_none());
     }
@@ -2785,7 +2776,7 @@ mod tests {
         cursor
             .completed(Utterance::anonymous("hello"), &mut |_, _| {})
             .unwrap();
-        let return_offer = cursor.finish().return_offer;
+        let return_offer = cursor.finish();
 
         assert!(return_offer.is_none());
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
@@ -2797,7 +2788,7 @@ mod tests {
         cursor
             .completed(Utterance::anonymous("hello"), &mut |_, _| {})
             .unwrap();
-        let return_offer = cursor.finish().return_offer;
+        let return_offer = cursor.finish();
         let late = return_offer.expect("typed text offers one");
         *cursor.delivery.return_refusal.lock().unwrap() = Some(|| DeliveryError::TargetChanged);
 
@@ -2968,7 +2959,7 @@ mod tests {
         cursor
             .completed(Utterance::anonymous("hello there again"), &mut |_, _| {})
             .unwrap();
-        let return_offer = cursor.finish().return_offer;
+        let return_offer = cursor.finish();
 
         assert_eq!(
             log.entries(),
@@ -3555,7 +3546,7 @@ mod tests {
                 cursor
                     .completed(Utterance::anonymous("hello"), &mut |_, _| {})
                     .unwrap();
-                let return_offer = cursor.finish().return_offer;
+                let return_offer = cursor.finish();
                 let offer = return_offer.expect("typed text offers one");
                 watch
                     .refusing

@@ -48,8 +48,8 @@ use super::{
     CaptionSnapshot, DeliveryMode, DictationDelivery, DictationError, DictationEventEmitter,
     DictationHistory, DictationResult, DictationSettings, DictationStage, Executed,
     ExecutionControl, FinishedPress, HeardSpeaker, Held, Paced, PressAudio, PressNames,
-    PressOutcome, RecordingId, RecordingOrigin, StopMode, Transcribed, TypingOutcome, Utterance,
-    VocabularyReadiness,
+    PressOutcome, RecordingId, RecordingOrigin, StopMode, TargetApplication, Transcribed,
+    TypingOutcome, Utterance, VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
 
@@ -72,6 +72,27 @@ pub struct DictationPipeline<C, V, E, G, T, M: Mode, L, D, H = ()> {
 struct Outputs<D, H> {
     delivery: D,
     history: H,
+}
+
+impl<D: DictationDelivery, H: DictationHistory> Outputs<D, H> {
+    fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), D::Error> {
+        self.history.segment(utterance.clone());
+        self.delivery.segment(utterance)
+    }
+
+    fn close_sentence(&mut self, mark: Utterance<'_>) -> Result<(), D::Error> {
+        self.history.segment(mark.clone());
+        self.delivery.close_sentence(mark)
+    }
+
+    fn completed(
+        &mut self,
+        utterance: Utterance<'_>,
+        posted: &mut impl FnMut(Paced, Held),
+    ) -> Result<(), D::Error> {
+        self.history.completed(utterance.clone());
+        self.delivery.completed(utterance, posted)
+    }
 }
 
 struct Listening<V, E, G> {
@@ -821,45 +842,50 @@ where
         } else {
             result
         };
-        let result = result
-            .and_then(|result| control.catching_crash(|| Ok((result, outputs.delivery.finish()))));
+        let target = outputs.delivery.target_application();
         let outcome = names.press.finish();
         let project = outcome.project.as_deref();
         let ended = match result {
-            Ok((result, completed)) => {
+            Ok(result) => {
+                let typed = outputs.delivery.typed();
+                // The words are already out. A crash here costs the offer,
+                // not the press.
+                let return_offer = control
+                    .catching_crash(|| Ok(outputs.delivery.finish()))
+                    .unwrap_or_default();
                 let record = outputs.history.finish(
                     &mut whole,
                     FinishedPress {
                         project,
                         outcome: PressOutcome::Succeeded {
-                            target: completed.target.as_ref(),
+                            target: target.as_ref(),
                         },
                     },
                 );
-                let delivered = completed.typed.map(|typed| typed.into_delivered(record));
+                let delivered = typed.map(|typed| typed.into_delivered(record));
                 control.announce_terminal_stage(
                     DictationStage::delivered(delivered, &result.text),
                     events,
                 );
                 Ok(Executed {
                     result,
-                    return_offer: completed.return_offer,
+                    return_offer,
                     delivered,
                 })
             }
             Err(error) => {
                 // Typing what is left can crash too, and history must still
                 // keep the press.
-                let interrupted = control
+                let flushed = control
                     .catching_crash(|| Ok(outputs.delivery.interrupt(&error)))
                     .unwrap_or_default();
-                report_posted(events, interrupted.flushed);
+                report_posted(events, flushed);
                 outputs.history.finish(
                     &mut whole,
                     FinishedPress {
                         project,
                         outcome: PressOutcome::Failed {
-                            target: interrupted.target.as_ref(),
+                            target: target.as_ref().map(TargetApplication::application),
                             error: &error,
                         },
                     },
@@ -1813,8 +1839,7 @@ impl Delivery<'_> {
         #[cfg(feature = "latency-bench")]
         let utterance = utterance.with_piece(self.next_piece(typed));
         let typing = Instant::now();
-        outputs.history.segment(utterance.clone());
-        if let Err(error) = outputs.delivery.segment(utterance) {
+        if let Err(error) = outputs.segment(utterance) {
             let error = stopped_partway(map_delivery_error(error, self.control), &outputs.delivery);
             return Err(log_delivery_error(self.started_at.elapsed(), error));
         }
@@ -1946,8 +1971,7 @@ impl Delivery<'_> {
         #[cfg(feature = "latency-bench")]
         let utterance = utterance.with_piece(self.next_piece(&mark));
         let words_waited = outputs.delivery.held() != Held::Nothing;
-        outputs.history.segment(utterance.clone());
-        if let Err(error) = outputs.delivery.close_sentence(utterance) {
+        if let Err(error) = outputs.close_sentence(utterance) {
             if words_waited {
                 let error =
                     stopped_partway(map_delivery_error(error, self.control), &outputs.delivery);
@@ -2039,12 +2063,11 @@ impl Delivery<'_> {
             self.show_preview(&outputs.delivery);
         }
         let utterance = Utterance::anonymous(transcript.as_str());
-        outputs.history.completed(utterance.clone());
         if let Some(error) = self.failure {
+            outputs.history.completed(utterance);
             return Err(error);
         }
         outputs
-            .delivery
             .completed(utterance, &mut |paced, held| self.progress(paced, held))
             .map_err(|error| {
                 log_delivery_error(
@@ -2235,9 +2258,7 @@ fn deliver_transcript<D: DictationDelivery, H: DictationHistory>(
     let stage_started = Instant::now();
     let mut utterance = Utterance::anonymous(finished.transcript.as_str());
     utterance.spacing.attachment = finished.attachment;
-    outputs.history.completed(utterance.clone());
     outputs
-        .delivery
         .completed(utterance, &mut |_, _| {})
         .map_err(|error| map_delivery_error(error, control))
         .map_err(|error| log_delivery_error(stage_started.elapsed(), error))?;
@@ -2501,11 +2522,11 @@ mod tests {
     use crate::dictation::testing::FinalLayer;
     use crate::dictation::testing::{
         CallLog, FieldWithText, Hypotheses, Loud, Operations, PLACED, PacedDelivery,
-        PlacedDelivery, RecordingDelivery, RecordingHistory, SilentDelivery, settings, timed,
+        PlacedDelivery, RecordingDelivery, RecordingHistory, SilentDelivery, lands_nowhere,
+        settings, timed,
     };
     use crate::dictation::{
-        CompletedDelivery, Cursor, Delivered, GhostSnapshot, HistoryRecord, InterruptedDelivery,
-        RecordingId, TargetApplication,
+        Cursor, Delivered, GhostSnapshot, HistoryRecord, RecordingId, ReturnOffer, Typed,
     };
     use crate::speaker::testing::{OWN, Voice, diarizer, tracker};
     use crate::stt::{
@@ -3829,6 +3850,14 @@ mod tests {
         type Error = DictationError;
         const STREAMS: bool = false;
 
+        fn start(
+            &mut self,
+            _: &DictationSettings,
+            _: &Arc<ExecutionControl>,
+        ) -> Result<Option<Destination>, DictationError> {
+            Ok(None)
+        }
+
         fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
             Ok(())
         }
@@ -3840,6 +3869,8 @@ mod tests {
         ) -> Result<(), DictationError> {
             Ok(())
         }
+
+        lands_nowhere!();
     }
 
     #[test]
@@ -4554,6 +4585,14 @@ mod tests {
         impl DictationDelivery for TimedDelivery {
             type Error = DictationError;
 
+            fn start(
+                &mut self,
+                _: &DictationSettings,
+                _: &Arc<ExecutionControl>,
+            ) -> Result<Option<Destination>, DictationError> {
+                Ok(None)
+            }
+
             fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
                 self.delivered.lock().unwrap().push((
                     self.started.elapsed().as_micros() as u64,
@@ -4569,6 +4608,8 @@ mod tests {
             ) -> Result<(), DictationError> {
                 Ok(())
             }
+
+            lands_nowhere!();
         }
 
         let output = std::env::var_os("ARIA_VOCABULARY_PIPELINE_RESULTS")
@@ -8947,6 +8988,14 @@ mod tests {
         impl DictationDelivery for FailingPeriod {
             type Error = DictationError;
 
+            fn start(
+                &mut self,
+                _: &DictationSettings,
+                _: &Arc<ExecutionControl>,
+            ) -> Result<Option<Destination>, DictationError> {
+                Ok(None)
+            }
+
             fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
                 if utterance.text == "." {
                     self.refused += 1;
@@ -8962,6 +9011,8 @@ mod tests {
             ) -> Result<(), DictationError> {
                 Ok(())
             }
+
+            lands_nowhere!();
         }
 
         let control = ExecutionControl::for_test();
@@ -9288,6 +9339,8 @@ mod tests {
             ) -> Result<(), DictationError> {
                 Ok(())
             }
+
+            lands_nowhere!();
         }
 
         let (events, stages) = stage_events();
@@ -9362,6 +9415,8 @@ mod tests {
                 assert!(self.control.as_ref().unwrap().cancel());
                 Ok(())
             }
+
+            lands_nowhere!();
         }
 
         let finished = Arc::new(Mutex::new(Vec::new()));
@@ -9386,7 +9441,7 @@ mod tests {
     }
 
     #[test]
-    fn history_learns_the_target_app_and_that_it_took_the_text_only_on_success() {
+    fn history_learns_the_target_app_even_when_delivery_crashes_at_the_end() {
         struct Listener(Vec<String>);
 
         impl DictationHistory for Listener {
@@ -9419,10 +9474,19 @@ mod tests {
         struct Typist {
             application: Application,
             fails: bool,
+            crashes_at_the_end: bool,
         }
 
         impl DictationDelivery for Typist {
             type Error = DictationError;
+
+            fn start(
+                &mut self,
+                _: &DictationSettings,
+                _: &Arc<ExecutionControl>,
+            ) -> Result<Option<Destination>, DictationError> {
+                Ok(None)
+            }
 
             fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
                 Ok(())
@@ -9439,28 +9503,38 @@ mod tests {
                 Ok(())
             }
 
-            fn finish(&mut self) -> CompletedDelivery {
-                CompletedDelivery {
-                    target: Some(TargetApplication::TypedWhole(self.application.clone())),
-                    ..CompletedDelivery::default()
-                }
+            fn typed(&self) -> Option<Typed> {
+                None
             }
 
-            fn interrupt(&mut self, _: &DictationError) -> InterruptedDelivery {
-                InterruptedDelivery {
-                    target: Some(self.application.clone()),
-                    flushed: 0,
-                }
+            fn target_application(&self) -> Option<TargetApplication> {
+                Some(TargetApplication::TypedWhole(self.application.clone()))
+            }
+
+            fn finish(&mut self) -> Option<ReturnOffer> {
+                assert!(!self.crashes_at_the_end, "the delivery crashed");
+                None
+            }
+
+            fn interrupt(&mut self, _: &DictationError) -> usize {
+                assert!(!self.crashes_at_the_end, "the delivery crashed");
+                0
             }
         }
 
-        for (fails, expected) in [(false, "typed into Notes"), (true, "failed for Notes")] {
+        for (fails, crashes_at_the_end, expected) in [
+            (false, false, "typed into Notes"),
+            (true, false, "failed for Notes"),
+            (false, true, "typed into Notes"),
+            (true, true, "failed for Notes"),
+        ] {
             let typist = Typist {
                 application: Application {
                     name: "Notes".into(),
                     bundle_id: None,
                 },
                 fails,
+                crashes_at_the_end,
             };
             let (events, _stages) = stage_events();
             let (_directory, capture) = capture();
@@ -9476,7 +9550,10 @@ mod tests {
                 &events,
             );
 
-            assert_eq!(result.is_err(), fails);
+            assert_eq!(
+                result.err().map(|error| RpcErrorCode::from(&error)),
+                fails.then_some(RpcErrorCode::DeliveryTargetChanged)
+            );
             assert_eq!(pipeline.outputs().history.0, [expected]);
         }
     }
@@ -10020,6 +10097,14 @@ mod tests {
         impl DictationDelivery for FailingNumber {
             type Error = DictationError;
 
+            fn start(
+                &mut self,
+                _: &DictationSettings,
+                _: &Arc<ExecutionControl>,
+            ) -> Result<Option<Destination>, DictationError> {
+                Ok(None)
+            }
+
             fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
                 if utterance.text == "21" {
                     return Err(DictationError::DeliveryTargetChanged);
@@ -10034,6 +10119,8 @@ mod tests {
             ) -> Result<(), DictationError> {
                 panic!("a failed delivery hears no completion")
             }
+
+            lands_nowhere!();
         }
 
         let control = ExecutionControl::for_test();
@@ -10603,6 +10690,8 @@ mod tests {
             ) -> Result<(), DictationError> {
                 Ok(())
             }
+
+            lands_nowhere!();
         }
 
         let (events, stages) = stage_events();
@@ -11230,6 +11319,8 @@ mod tests {
         ) -> Result<(), DictationError> {
             panic!("the delivery crashed")
         }
+
+        lands_nowhere!();
     }
 
     /// How a streaming press into `delivery` ends, and whether that came soon.
@@ -11279,92 +11370,6 @@ mod tests {
         let (cancelled, soon) = early_end(EndsEarly::CrashingAfterEscape);
         assert!(matches!(cancelled, Err(DictationError::Cancelled)));
         assert!(soon, "a crash after Escape");
-    }
-
-    #[test]
-    fn a_crash_as_delivery_ends_still_leaves_the_press_to_history() {
-        /// Fails its words, or accepts them, then crashes as the press ends.
-        struct CrashesAtTheEnd {
-            fails: bool,
-        }
-
-        impl DictationDelivery for CrashesAtTheEnd {
-            type Error = DictationError;
-
-            fn segment(&mut self, _: Utterance<'_>) -> Result<(), DictationError> {
-                Ok(())
-            }
-
-            fn completed(
-                &mut self,
-                _: Utterance<'_>,
-                _: &mut impl FnMut(Paced, Held),
-            ) -> Result<(), DictationError> {
-                if self.fails {
-                    return Err(DictationError::DeliveryTargetChanged);
-                }
-                Ok(())
-            }
-
-            fn finish(&mut self) -> CompletedDelivery {
-                panic!("the delivery crashed")
-            }
-
-            fn interrupt(&mut self, _: &DictationError) -> InterruptedDelivery {
-                panic!("the delivery crashed")
-            }
-        }
-
-        #[derive(Default)]
-        struct Ending {
-            text: String,
-            error: Option<RpcErrorCode>,
-        }
-
-        impl DictationHistory for Ending {
-            fn start(&mut self, _: &DictationSettings) {}
-
-            fn served_by(&mut self, _: &'static str) {}
-
-            fn segment(&mut self, _: Utterance<'_>) {}
-
-            fn completed(&mut self, utterance: Utterance<'_>) {
-                self.text = utterance.text.to_owned();
-            }
-
-            fn finish(
-                &mut self,
-                _: &mut RecordingReader,
-                press: FinishedPress<'_>,
-            ) -> HistoryRecord {
-                if let PressOutcome::Failed { error, .. } = press.outcome {
-                    self.error = Some(error.into());
-                }
-                HistoryRecord::Saved
-            }
-        }
-
-        for (fails, expected) in [
-            (true, RpcErrorCode::DeliveryTargetChanged),
-            (false, RpcErrorCode::from(&DictationError::Crashed)),
-        ] {
-            let (_directory, capture) = capture();
-            let pipeline = DictationPipeline::new(
-                capture,
-                Transcription::complete(Answering("hello")),
-                CrashesAtTheEnd { fails },
-            )
-            .saving_history(Ending::default());
-
-            let error = pipeline
-                .run(settings(DeliveryMode::Complete, OutputMode::Insert))
-                .unwrap_err();
-
-            assert_eq!(RpcErrorCode::from(&error), expected);
-            let outputs = pipeline.outputs();
-            assert_eq!(outputs.history.text, "hello");
-            assert_eq!(outputs.history.error, Some(expected));
-        }
     }
 
     #[test]

@@ -580,15 +580,15 @@ mod tests {
         ))
     }
 
-    fn sink(
+    fn history(
         directory: &Path,
         served_by: &'static str,
         samples: usize,
     ) -> (Arc<HistoryStore>, History, RecordingReader) {
         let saved = store(directory);
-        let sink = History::new(Arc::clone(&saved), served_by);
+        let history = History::new(Arc::clone(&saved), served_by);
         let recording = RecordingReader::from_samples(&vec![0.25; samples]);
-        (saved, sink, recording)
+        (saved, history, recording)
     }
 
     fn ended(result: Result<(), &DictationError>) -> FinishedPress<'_> {
@@ -614,11 +614,11 @@ mod tests {
 
     fn failed_audio_only(directory: &Path) -> (Arc<HistoryStore>, History) {
         let saved = store(directory);
-        let mut sink = History::new(Arc::clone(&saved), "test");
+        let mut history = History::new(Arc::clone(&saved), "test");
         let mut settings = settings();
         settings.history_keep_audio = false;
-        sink.start(&settings);
-        (saved, sink)
+        history.start(&settings);
+        (saved, history)
     }
 
     fn entries(store: &HistoryStore) -> Vec<HistoryEntry> {
@@ -660,20 +660,20 @@ mod tests {
             (HistoryStatus::DeliveryFailed, true),
         ] {
             let directory = tempfile::tempdir().unwrap();
-            let (saved, mut sink, mut recording) = sink(directory.path(), "test", 16_000);
+            let (saved, mut history, mut recording) = history(directory.path(), "test", 16_000);
             let mut settings = settings();
             settings.history_keep_audio = retain_audio;
-            sink.start(&settings);
-            sink.segment(Utterance::anonymous("hello"));
-            sink.segment(Utterance::anonymous("world"));
-            sink.completed(Utterance::anonymous("hello world"));
+            history.start(&settings);
+            history.segment(Utterance::anonymous("hello"));
+            history.segment(Utterance::anonymous("world"));
+            history.completed(Utterance::anonymous("hello world"));
             let error = DictationError::DeliveryTargetChanged;
             let outcome = if status == HistoryStatus::Success {
                 Ok(())
             } else {
                 Err(&error)
             };
-            sink.finish(&mut recording, ended(outcome));
+            history.finish(&mut recording, ended(outcome));
             let found = entries(&saved);
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].text, "hello world");
@@ -690,7 +690,7 @@ mod tests {
             );
             assert_eq!(found[0].duration_ms, Some(1_000));
             let id = found[0].id;
-            drop(sink);
+            drop(history);
             drop(saved);
             let reopened = store(directory.path());
             assert_eq!(reopened.get(id).unwrap().text, "hello world");
@@ -706,37 +706,37 @@ mod tests {
     fn a_failed_entry_keeps_the_raw_dispute_separate_from_the_partial_transcript() {
         use aria_voice::stt::TranscriptSegment;
 
-        let mut sink = History::new(Arc::new(HistoryStore::new()), "test");
+        let mut history = History::new(Arc::new(HistoryStore::new()), "test");
         let error = DictationError::from(TranscriptionError::incomplete(Some(
             TranscriptSegment::new("4-9 now", None).unwrap(),
         )));
         for (prefix, expected) in [(None, "4-9 now"), (Some("code four"), "code four\n4-9 now")] {
-            sink.start(&settings());
+            history.start(&settings());
             if let Some(prefix) = prefix {
-                sink.segment(Utterance::anonymous(prefix));
+                history.segment(Utterance::anonymous(prefix));
             }
-            let entry = sink.finish_entry(Err(&error)).unwrap();
+            let entry = history.finish_entry(Err(&error)).unwrap();
             assert_eq!(entry.text, expected);
             let failure = entry.error.unwrap();
             assert_eq!(failure.code, RpcErrorCode::TranscriptionIncomplete);
             assert!(!failure.message.contains("4-9 now"));
         }
-        sink.start(&settings());
+        history.start(&settings());
         let prefix = "x".repeat(MAX_ENTRY_BYTES - "4-9 now".len());
-        sink.segment(Utterance::anonymous(&prefix));
-        assert!(sink.finish_entry(Err(&error)).is_none());
+        history.segment(Utterance::anonymous(&prefix));
+        assert!(history.finish_entry(Err(&error)).is_none());
     }
 
     #[test]
     fn transcription_failure_keeps_partial_text_and_its_audio() {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 16_000);
+        let (saved, mut history, mut recording) = history(directory.path(), "test", 16_000);
         let mut settings = settings();
         settings.own_voice_only = true;
-        sink.start(&settings);
-        sink.segment(Utterance::anonymous("accepted"));
-        sink.segment(Utterance::anonymous("partial"));
-        sink.finish(
+        history.start(&settings);
+        history.segment(Utterance::anonymous("accepted"));
+        history.segment(Utterance::anonymous("partial"));
+        history.finish(
             &mut recording,
             ended(Err(&DictationError::Transcription(
                 TranscriptionError::NoNativeStream,
@@ -761,15 +761,15 @@ mod tests {
     #[test]
     fn capture_failure_keeps_every_sample_before_the_cut_for_retry() {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink) = failed_audio_only(directory.path());
+        let (saved, mut history) = failed_audio_only(directory.path());
         let (mut reader, mut writer) = Recording::open();
         writer.push(&[0.25; 800]);
         let mut whole = reader.fork_window();
         writer.push(&[0.5; 800]);
         drop(writer);
         let error = DictationError::from(reader.fill().unwrap_err());
-        sink.finish(&mut whole, ended(Err(&error)));
-        drop(sink);
+        history.finish(&mut whole, ended(Err(&error)));
+        drop(history);
         drop(saved);
 
         let reopened = store(directory.path());
@@ -793,11 +793,11 @@ mod tests {
     #[test]
     fn capture_failure_before_the_first_sample_has_nothing_to_retry() {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink) = failed_audio_only(directory.path());
+        let (saved, mut history) = failed_audio_only(directory.path());
         let (mut reader, writer) = Recording::open();
         drop(writer);
         let error = DictationError::from(reader.fill().unwrap_err());
-        sink.finish(&mut reader, ended(Err(&error)));
+        history.finish(&mut reader, ended(Err(&error)));
 
         let entry = &entries(&saved)[0];
         assert_eq!(entry.audio(), AudioAvailability::Unavailable);
@@ -811,11 +811,11 @@ mod tests {
     #[test]
     fn a_gap_is_saved_with_the_entry_without_keeping_successful_audio() {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink) = failed_audio_only(directory.path());
+        let (saved, mut history) = failed_audio_only(directory.path());
         let mut reader = recording_with_gap(&[0.25; 800], &[0.5; 800]);
         let mut whole = reader.fork_window();
-        sink.completed(Utterance::anonymous("kept words"));
-        sink.finish(&mut whole, ended(Ok(())));
+        history.completed(Utterance::anonymous("kept words"));
+        history.finish(&mut whole, ended(Ok(())));
 
         let entry = &entries(&saved)[0];
         assert_eq!(entry.status, HistoryStatus::Success);
@@ -859,9 +859,9 @@ mod tests {
             .unwrap();
         drop(database);
 
-        let (saved, mut sink) = failed_audio_only(directory.path());
+        let (saved, mut history) = failed_audio_only(directory.path());
         let mut reader = recording_with_gap(&[0.25; 800], &[0.5; 800]);
-        sink.finish(
+        history.finish(
             &mut reader,
             ended(Err(&DictationError::Transcription(
                 TranscriptionError::NoNativeStream,
@@ -893,17 +893,17 @@ mod tests {
     #[test]
     fn partial_text_is_spaced_as_it_was_typed() {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.start(&settings());
+        let (saved, mut history, mut recording) = history(directory.path(), "test", 1_600);
+        history.start(&settings());
         for text in ["we should", ". Ship it", "."] {
-            sink.segment(Utterance::anonymous(text));
+            history.segment(Utterance::anonymous(text));
         }
-        sink.segment(Utterance::anonymous("open src"));
+        history.segment(Utterance::anonymous("open src"));
         let mut joined = Utterance::anonymous("/main");
         joined.spacing.attachment = aria_kit::transcription::Attachment::Joined;
-        sink.segment(joined);
-        sink.segment(Utterance::anonymous("/compact"));
-        sink.finish(
+        history.segment(joined);
+        history.segment(Utterance::anonymous("/compact"));
+        history.finish(
             &mut recording,
             ended(Err(&DictationError::DeliveryTargetChanged)),
         );
@@ -917,10 +917,10 @@ mod tests {
     #[test]
     fn interrupted_stream_keeps_audio_when_delivery_fails_before_completion() {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.start(&settings());
-        sink.segment(Utterance::anonymous("partial"));
-        sink.finish(
+        let (saved, mut history, mut recording) = history(directory.path(), "test", 1_600);
+        history.start(&settings());
+        history.segment(Utterance::anonymous("partial"));
+        history.finish(
             &mut recording,
             ended(Err(&DictationError::DeliveryTargetChanged)),
         );
@@ -938,7 +938,7 @@ mod tests {
     fn transcript_only_disabled_history_cancellation_and_rejected_speech_leave_no_entries() {
         let directory = tempfile::tempdir().unwrap();
         let saved = store(directory.path());
-        let mut sink = History::new(Arc::clone(&saved), "test");
+        let mut history = History::new(Arc::clone(&saved), "test");
         for (disabled, transcript_only, failure) in [
             (true, false, None),
             (false, true, None),
@@ -953,10 +953,10 @@ mod tests {
                 TranscriptRoute::Deliver
             };
             let mut recording = RecordingReader::from_samples(&[0.25; 1_600]);
-            sink.start(&settings);
-            sink.segment(Utterance::anonymous("partial"));
+            history.start(&settings);
+            history.segment(Utterance::anonymous("partial"));
             assert_eq!(
-                sink.finish(&mut recording, ended(failure.as_ref().map_or(Ok(()), Err))),
+                history.finish(&mut recording, ended(failure.as_ref().map_or(Ok(()), Err))),
                 HistoryRecord::NotSaved
             );
         }
@@ -975,10 +975,10 @@ mod tests {
         target: Option<TargetApplication>,
     ) -> Vec<HistoryEntry> {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.start(settings);
-        sink.completed(Utterance::anonymous(text));
-        sink.finish(
+        let (saved, mut history, mut recording) = history(directory.path(), "test", 1_600);
+        history.start(settings);
+        history.completed(Utterance::anonymous(text));
+        history.finish(
             &mut recording,
             FinishedPress {
                 project: None,
@@ -1054,7 +1054,7 @@ mod tests {
     #[test]
     fn each_press_records_the_project_it_found() {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink, _) = sink(directory.path(), "test", 0);
+        let (saved, mut history, _) = history(directory.path(), "test", 0);
         let settings = DictationSettings {
             project: ProjectLookup::InFront {
                 fallback: Some(
@@ -1071,9 +1071,9 @@ mod tests {
         ];
         for (project, result) in presses {
             let mut recording = RecordingReader::from_samples(&[0.25; 1_600]);
-            sink.start(&settings);
-            sink.segment(Utterance::anonymous("words"));
-            sink.finish(
+            history.start(&settings);
+            history.segment(Utterance::anonymous("words"));
+            history.finish(
                 &mut recording,
                 FinishedPress {
                     project,
@@ -1094,14 +1094,14 @@ mod tests {
     #[test]
     fn served_by_replaces_the_engine_the_sink_was_built_with() {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink, mut recording) = sink(directory.path(), "server", 1_600);
-        sink.start(&DictationSettings {
+        let (saved, mut history, mut recording) = history(directory.path(), "server", 1_600);
+        history.start(&DictationSettings {
             source: HistorySource::Relay,
             ..settings()
         });
-        sink.served_by("parakeet");
-        sink.completed(Utterance::anonymous("from relay"));
-        sink.finish(&mut recording, ended(Ok(())));
+        history.served_by("parakeet");
+        history.completed(Utterance::anonymous("from relay"));
+        history.finish(&mut recording, ended(Ok(())));
         let entry = &entries(&saved)[0];
         assert_eq!(entry.source, HistorySource::Relay);
         assert_eq!(entry.dictation().unwrap().engine, "parakeet");
@@ -1111,11 +1111,11 @@ mod tests {
     fn unavailable_storage_warns_without_failing_successful_dictation() {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join(".aria"), "blocked").unwrap();
-        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.start(&settings());
-        sink.completed(Utterance::anonymous("delivered words"));
+        let (saved, mut history, mut recording) = history(directory.path(), "test", 1_600);
+        history.start(&settings());
+        history.completed(Utterance::anonymous("delivered words"));
         assert_eq!(
-            sink.finish(&mut recording, ended(Ok(()))),
+            history.finish(&mut recording, ended(Ok(()))),
             HistoryRecord::NotSaved
         );
         assert_eq!(
@@ -1138,12 +1138,12 @@ mod tests {
     #[test]
     fn oversized_transcript_warns_instead_of_saving_truncated_text() {
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        sink.start(&settings());
-        sink.segment(Utterance::anonymous("partial"));
-        sink.completed(Utterance::anonymous(&"x".repeat(MAX_ENTRY_BYTES + 1)));
+        let (saved, mut history, mut recording) = history(directory.path(), "test", 1_600);
+        history.start(&settings());
+        history.segment(Utterance::anonymous("partial"));
+        history.completed(Utterance::anonymous(&"x".repeat(MAX_ENTRY_BYTES + 1)));
         assert_eq!(
-            sink.finish(&mut recording, ended(Ok(()))),
+            history.finish(&mut recording, ended(Ok(()))),
             HistoryRecord::NotSaved
         );
         let page = saved
@@ -1165,16 +1165,16 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
+        let (saved, mut history, mut recording) = history(directory.path(), "test", 1_600);
         let history_dir = directory.path().join(".aria/history");
         let health = saved.subscribe_health();
         assert_eq!(*health.borrow(), HistoryHealth::Healthy);
 
         // Block journal creation in DELETE journal mode so SQLite INSERT fails.
         std::fs::set_permissions(&history_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-        sink.start(&settings());
-        sink.completed(Utterance::anonymous("cannot commit"));
-        let record = sink.finish(&mut recording, ended(Ok(())));
+        history.start(&settings());
+        history.completed(Utterance::anonymous("cannot commit"));
+        let record = history.finish(&mut recording, ended(Ok(())));
         let warning_recorded = saved.warning.lock().unwrap().is_some();
 
         let maintenance = saved.maintenance().unwrap();
@@ -1194,10 +1194,10 @@ mod tests {
         assert_eq!(health_after_reads, HistoryHealth::Unavailable);
         assert!(warning_recorded);
 
-        sink.start(&settings());
-        sink.completed(Utterance::anonymous("commits now"));
+        history.start(&settings());
+        history.completed(Utterance::anonymous("commits now"));
         assert_eq!(
-            sink.finish(&mut recording, ended(Ok(()))),
+            history.finish(&mut recording, ended(Ok(()))),
             HistoryRecord::Saved
         );
         assert_eq!(*health.borrow(), HistoryHealth::Healthy);

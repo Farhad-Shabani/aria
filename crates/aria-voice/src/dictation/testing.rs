@@ -93,6 +93,30 @@ impl DictationHistory for RecordingHistory {
     }
 }
 
+/// Ends a spy delivery that says nothing about where its text went.
+#[cfg(test)]
+macro_rules! lands_nowhere {
+    () => {
+        fn typed(&self) -> Option<$crate::dictation::Typed> {
+            None
+        }
+
+        fn target_application(&self) -> Option<$crate::dictation::TargetApplication> {
+            None
+        }
+
+        fn finish(&mut self) -> Option<$crate::dictation::ReturnOffer> {
+            None
+        }
+
+        fn interrupt(&mut self, _error: &$crate::dictation::DictationError) -> usize {
+            0
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use lands_nowhere;
+
 /// Takes every word and types none.
 #[cfg(test)]
 pub(crate) struct SilentDelivery;
@@ -100,6 +124,14 @@ pub(crate) struct SilentDelivery;
 #[cfg(test)]
 impl super::DictationDelivery for SilentDelivery {
     type Error = DictationError;
+
+    fn start(
+        &mut self,
+        _settings: &DictationSettings,
+        _control: &Arc<ExecutionControl>,
+    ) -> Result<Option<aria_platform::delivery::Destination>, DictationError> {
+        Ok(None)
+    }
 
     fn segment(&mut self, _utterance: Utterance<'_>) -> Result<(), DictationError> {
         Ok(())
@@ -112,6 +144,8 @@ impl super::DictationDelivery for SilentDelivery {
     ) -> Result<(), DictationError> {
         Ok(())
     }
+
+    lands_nowhere!();
 }
 
 /// A field that reports `caret`, in the application `front`.

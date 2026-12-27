@@ -223,7 +223,7 @@ impl fmt::Debug for ReturnOffer {
     }
 }
 
-/// The app a successful press was for. It can differ from the app in front
+/// The app a press was for. It can differ from the app in front
 /// when recording began.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetApplication {
@@ -241,26 +241,10 @@ impl TargetApplication {
     }
 }
 
-/// What a delivery hands over when its press succeeds.
-#[derive(Debug, Default)]
-pub struct CompletedDelivery {
-    pub typed: Option<Typed>,
-    pub target: Option<TargetApplication>,
-    pub return_offer: Option<ReturnOffer>,
-}
-
-/// What a delivery hands over when its press fails or is cancelled.
-#[derive(Debug, Default)]
-pub struct InterruptedDelivery {
-    pub target: Option<Application>,
-    /// Queued segments posted during cleanup, not earlier.
-    pub flushed: usize,
-}
-
 /// Puts a press's text where the person wants it. Outlives one press: each
 /// begins with `start`, once the microphone is running and before any text,
-/// and ends with one `finish` or `interrupt`. After an error from `segment` or
-/// `advance`, only `interrupt` follows.
+/// and ends with one `finish` or `interrupt`. `interrupt` also follows a
+/// `start` that failed.
 ///
 /// The defaults answer for a delivery that takes text at once and never holds
 /// any back.
@@ -274,11 +258,9 @@ pub trait DictationDelivery {
     /// it.
     fn start(
         &mut self,
-        _settings: &DictationSettings,
-        _control: &Arc<ExecutionControl>,
-    ) -> Result<Option<Destination>, Self::Error> {
-        Ok(None)
-    }
+        settings: &DictationSettings,
+        control: &Arc<ExecutionControl>,
+    ) -> Result<Option<Destination>, Self::Error>;
 
     fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), Self::Error>;
 
@@ -297,9 +279,10 @@ pub trait DictationDelivery {
     ) -> Result<(), Self::Error>;
 
     /// Where the text went so far, once any did.
-    fn typed(&self) -> Option<Typed> {
-        None
-    }
+    fn typed(&self) -> Option<Typed>;
+
+    /// The app the press is for, once known. Read it before the press ends.
+    fn target_application(&self) -> Option<TargetApplication>;
 
     /// Report only unsent words, not an insertion still under observation.
     fn held(&self) -> Held {
@@ -336,13 +319,12 @@ pub trait DictationDelivery {
         None
     }
 
-    fn finish(&mut self) -> CompletedDelivery {
-        CompletedDelivery::default()
-    }
+    /// Ends a press that succeeded.
+    fn finish(&mut self) -> Option<ReturnOffer>;
 
-    fn interrupt(&mut self, _error: &DictationError) -> InterruptedDelivery {
-        InterruptedDelivery::default()
-    }
+    /// Ends a press that failed or was cancelled. Returns how many queued
+    /// segments it posted.
+    fn interrupt(&mut self, error: &DictationError) -> usize;
 }
 
 /// How a press ended, as history records it.
