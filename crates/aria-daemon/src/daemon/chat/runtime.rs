@@ -905,18 +905,23 @@ impl ChatRuntime {
                 now,
             ))
         };
-        save().unwrap_or_else(|error| {
-            let code = RpcErrorCode::from(&error);
-            tracing::warn!(
-                code = code.label(),
-                "a cancelled question could not be saved"
-            );
-            self.history.warn(format!(
-                "A cancelled question could not be saved: {}",
-                code.words()
-            ));
-            None
-        })
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(save))
+            .unwrap_or_else(|_panic| {
+                tracing::error!("saving a cancelled question panicked");
+                Ok(None)
+            })
+            .unwrap_or_else(|error| {
+                let code = RpcErrorCode::from(&error);
+                tracing::warn!(
+                    code = code.label(),
+                    "a cancelled question could not be saved"
+                );
+                self.history.warn(format!(
+                    "A cancelled question could not be saved: {}",
+                    code.words()
+                ));
+                None
+            })
     }
 
     /// Forgets the resume id and the folder before the asks go, so a delete

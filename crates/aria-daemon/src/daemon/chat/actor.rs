@@ -600,13 +600,7 @@ impl ChatActor {
             let seed = seed.clone();
             let runtime = Arc::clone(&self.runtime);
             let task = self.saves.spawn_blocking(move || {
-                let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    runtime.save_unstarted(ask, seed)
-                }))
-                .unwrap_or_else(|_panic| {
-                    tracing::error!(?ticket, "saving a cancelled question panicked");
-                    None
-                });
+                let saved = runtime.save_unstarted(ask, seed);
                 if let Some(ticket) = ticket {
                     runtime.cancel_unstarted(ticket, assistant, saved);
                 }

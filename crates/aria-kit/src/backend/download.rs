@@ -51,10 +51,10 @@ pub fn fetch_pinned(
     dest: &Path,
     stop: &impl Stop,
 ) -> Result<(), DownloadError> {
-    fetch_verified(file, dest, false, &mut |_| ControlFlow::Continue(()), stop)
+    fetch_pinned_with(file, dest, false, &mut |_| ControlFlow::Continue(()), stop)
 }
 
-fn fetch_verified(
+fn fetch_pinned_with(
     file: &ModelDownload,
     dest: &Path,
     meter: bool,
@@ -157,7 +157,7 @@ fn extract(
     received: &mut dyn FnMut(u64) -> ControlFlow<()>,
     stop: &impl Stop,
 ) -> Result<(), DownloadError> {
-    fetch_verified(file, archive, meter, received, stop)?;
+    fetch_pinned_with(file, archive, meter, received, stop)?;
     let part = partial(dest);
     discard_untrusted_part(&part)?;
     let output = OpenOptions::new()
