@@ -118,7 +118,7 @@ impl TryFrom<wire::InferenceComplete> for Completion {
     type Error = ProtocolError;
 
     fn try_from(value: wire::InferenceComplete) -> Result<Self, Self::Error> {
-        if value.text.len() > MAX_TEXT_BYTES || !valid_engine(&value.engine_id) {
+        if !valid_text(&value.text) || !valid_engine(&value.engine_id) {
             return Err(ProtocolError::InvalidInference);
         }
         Ok(Self {
@@ -257,7 +257,7 @@ fn preview(
     window: Option<wire::InferenceSpan>,
     decoded_to: u64,
 ) -> Result<TranscriptUpdate, ProtocolError> {
-    if text.len() > MAX_TEXT_BYTES
+    if !valid_text(&text)
         || window
             .as_ref()
             .is_some_and(|span| out_of_bounds(span, decoded_to))
@@ -274,7 +274,7 @@ fn finalized(
     segment: wire::InferenceSegment,
     decoded_to: u64,
 ) -> Result<TranscriptSegment, ProtocolError> {
-    if segment.text.len() > MAX_TEXT_BYTES
+    if !valid_text(&segment.text)
         || segment
             .shared_sources
             .iter()
@@ -363,17 +363,22 @@ fn marked_word(mark: i32, word: Option<String>) -> Result<Option<MarkedWord>, Pr
         Err(_) => None,
     };
     match word {
-        Some(word) if word.is_empty() || word.len() > MAX_TEXT_BYTES => {
-            Err(ProtocolError::InvalidInference)
-        }
+        Some(word) if word.is_empty() || !valid_text(&word) => Err(ProtocolError::InvalidInference),
         word => Ok(mark
             .zip(word)
             .map(|(mark, word)| MarkedWord::new(word, mark))),
     }
 }
 
+fn valid_text(text: &str) -> bool {
+    text.len() <= MAX_TEXT_BYTES
+        && !text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
 fn valid_engine(engine: &str) -> bool {
-    !engine.is_empty() && engine.len() <= MAX_ENGINE_NAME_BYTES
+    !engine.is_empty() && engine.len() <= MAX_ENGINE_NAME_BYTES && valid_text(engine)
 }
 
 fn wire_span(span: Range<u64>) -> wire::InferenceSpan {
@@ -390,6 +395,82 @@ fn out_of_bounds(span: &wire::InferenceSpan, decoded_to: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inference_rejects_control_and_line_break_characters() {
+        for bad in [
+            "run\nls",
+            "run\rls",
+            "tab\there",
+            "esc\u{1b}[31m",
+            "line\u{2028}sep",
+            "para\u{2029}sep",
+        ] {
+            assert!(
+                Completion::try_from(wire::InferenceComplete {
+                    text: bad.into(),
+                    engine_id: "whisper".into(),
+                })
+                .is_err(),
+                "completion accepted {bad:?}"
+            );
+            assert!(
+                Event::try_from(wire::InferenceResponse {
+                    body: Some(wire::inference_response::Body::Update(
+                        wire::InferenceUpdate {
+                            retained_from_sample: 0,
+                            decoded_to_sample: Some(16),
+                            body: Some(wire::inference_update::Body::Provisional(bad.into())),
+                            ..Default::default()
+                        },
+                    )),
+                })
+                .is_err(),
+                "provisional accepted {bad:?}"
+            );
+            assert!(
+                Event::try_from(wire::InferenceResponse {
+                    body: Some(wire::inference_response::Body::Update(
+                        wire::InferenceUpdate {
+                            retained_from_sample: 0,
+                            decoded_to_sample: Some(16),
+                            body: Some(wire::inference_update::Body::Finalized(
+                                wire::InferenceSegment {
+                                    text: bad.into(),
+                                    ..Default::default()
+                                },
+                            )),
+                            ..Default::default()
+                        },
+                    )),
+                })
+                .is_err(),
+                "finalized accepted {bad:?}"
+            );
+            assert!(
+                Event::try_from(wire::InferenceResponse {
+                    body: Some(wire::inference_response::Body::Update(
+                        wire::InferenceUpdate {
+                            retained_from_sample: 0,
+                            decoded_to_sample: Some(16),
+                            body: Some(wire::inference_update::Body::Finalized(
+                                wire::InferenceSegment {
+                                    text: "ok".into(),
+                                    sentence_ended_before: Some(true),
+                                    closing_mark_before: Some(wire::ClosingMark::Period.into()),
+                                    marked_word_before: Some(bad.into()),
+                                    ..Default::default()
+                                },
+                            )),
+                            ..Default::default()
+                        },
+                    )),
+                })
+                .is_err(),
+                "marked_word_before accepted {bad:?}"
+            );
+        }
+    }
 
     #[test]
     fn inference_rejects_unknown_strategy_and_invalid_language() {

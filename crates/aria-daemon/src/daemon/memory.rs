@@ -83,7 +83,10 @@ impl MemoryBacklog {
             Ok(Err(Skipped::Failed(error))) => {
                 tracing::warn!(error = %error_chain(&error), "the memory backlog did not run");
             }
-            Err(error) => tracing::warn!(%error, "the memory backlog did not finish"),
+            Err(error) => tracing::warn!(
+                reason = super::operation::join_failure(&error),
+                "the memory backlog did not finish"
+            ),
         }
     }
 

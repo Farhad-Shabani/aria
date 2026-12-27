@@ -14,7 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use aria_voice::speech::{SpeechOutcome, SpeechRequest};
 
-use super::super::operation::{CallError, Reply, cancellable_call, operation_cancellation};
+use super::super::operation::{
+    CallError, Reply, cancellable_call, join_failure, operation_cancellation,
+};
 use super::super::tasks::Supervised;
 use super::runtime::{SpeechRuntime, SpeechRuntimeError};
 
@@ -158,6 +160,9 @@ impl SpeechActor {
 
 fn observe(finished: Result<(), tokio::task::JoinError>) {
     if let Err(error) = finished {
-        tracing::error!(%error, "a speech job ended unexpectedly");
+        tracing::error!(
+            reason = join_failure(&error),
+            "a speech job ended unexpectedly"
+        );
     }
 }

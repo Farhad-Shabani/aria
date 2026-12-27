@@ -67,7 +67,7 @@ impl Advert {
         let registration = tokio::time::timeout(REGISTER_TIMEOUT, registering)
             .await
             .map_err(|_elapsed| AdvertError::Unanswered)?
-            .map_err(AdvertError::Panicked)??;
+            .map_err(|_| AdvertError::Panicked)??;
         tracing::info!(
             service = SERVICE_TYPE,
             instance = instance.as_str(),
@@ -127,7 +127,7 @@ pub(in crate::daemon) enum AdvertError {
     #[error("mDNSResponder didn't answer within {} s", REGISTER_TIMEOUT.as_secs())]
     Unanswered,
     #[error("registering the advert panicked")]
-    Panicked(#[source] tokio::task::JoinError),
+    Panicked,
 }
 
 #[cfg(test)]

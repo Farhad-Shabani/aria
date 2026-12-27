@@ -75,10 +75,10 @@ where
     pub(super) fn run(self, job: &'static str, work: impl FnOnce() -> Result<T, E>) {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
             .map(|result| result.map_err(CallError::Runtime))
-            .unwrap_or_else(|panic| {
+            .unwrap_or_else(|_panic| {
                 // Answered, not dropped: the caller must not read a panic
                 // as daemon shutdown.
-                tracing::error!(job, panic = panic_message(panic.as_ref()), "a job panicked");
+                tracing::error!(job, "a job panicked");
                 Err(CallError::JobFailed)
             });
         // A caller that stopped waiting no longer wants the answer.
@@ -156,11 +156,11 @@ fn finish<T, E>(
     }
 }
 
-/// Renders a panic payload for logging, without the payload's type noise.
-pub(super) fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
-    panic
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("non-string panic payload")
+/// Omits the panic payload, which may quote personal content.
+pub(super) fn join_failure(error: &tokio::task::JoinError) -> &'static str {
+    if error.is_cancelled() {
+        "cancelled"
+    } else {
+        "panicked"
+    }
 }

@@ -24,7 +24,7 @@ use aria_assistant::chat::{DeliverCall, PendingAsk, SessionKey, Ticket};
 use aria_platform::delivery::DeliveryOutcome;
 use aria_settings::{ChatKey, ChatName};
 
-use super::super::operation::{CallError, Reply, call, cancellable_call, panic_message};
+use super::super::operation::{CallError, Reply, call, cancellable_call, join_failure};
 use super::super::tasks::Supervised;
 use super::control::JobControl;
 use super::error::ChatError;
@@ -518,23 +518,20 @@ impl ChatActor {
             let _escapable = escapable;
             match job {
                 Job::Run(job) => {
+                    let assistant_id = job.assistant_id();
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         runtime.execute(ticket, job, &control);
                     }));
-                    if let Err(panic) = outcome {
-                        tracing::error!(%ticket, panic = panic_message(panic.as_ref()), "a chat job panicked");
+                    if outcome.is_err() {
+                        tracing::error!(%ticket, "a chat job panicked");
+                        runtime.report_panic(ticket, assistant_id);
                     }
                 }
                 Job::Deliver(DeliverJob { call, reply, .. }) => {
                     reply.run("chat delivery", || runtime.deliver(&call, &control));
                 }
-                Job::Delete(DeleteJob {
-                    chat,
-                    reply,
-                }) => {
-                    reply.run("chat delete", || {
-                        runtime.delete_chat(&chat)
-                    });
+                Job::Delete(DeleteJob { chat, reply }) => {
+                    reply.run("chat delete", || runtime.delete_chat(&chat));
                 }
                 Job::Rename(RenameJob { chat, name, reply }) => {
                     reply.run("chat rename", || runtime.rename_chat(&chat, name));
@@ -603,7 +600,13 @@ impl ChatActor {
             let seed = seed.clone();
             let runtime = Arc::clone(&self.runtime);
             let task = self.saves.spawn_blocking(move || {
-                let saved = runtime.save_unstarted(ask, seed);
+                let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    runtime.save_unstarted(ask, seed)
+                }))
+                .unwrap_or_else(|_panic| {
+                    tracing::error!(?ticket, "saving a cancelled question panicked");
+                    None
+                });
                 if let Some(ticket) = ticket {
                     runtime.cancel_unstarted(ticket, assistant, saved);
                 }
@@ -619,7 +622,10 @@ impl ChatActor {
         let id = match result {
             Ok((id, ())) => id,
             Err(error) => {
-                tracing::error!(%error, "saving a cancelled question failed");
+                tracing::error!(
+                    reason = join_failure(&error),
+                    "saving a cancelled question failed"
+                );
                 error.id()
             }
         };
@@ -683,7 +689,10 @@ impl ChatActor {
         let held = match finished {
             Ok(held) => held,
             Err(error) => {
-                tracing::error!(%error, "a chat job ended unexpectedly");
+                tracing::error!(
+                    reason = join_failure(&error),
+                    "a chat job ended unexpectedly"
+                );
                 return;
             }
         };
@@ -728,7 +737,10 @@ impl ChatActor {
         }
         while let Some(finished) = self.jobs.join_next().await {
             if let Err(error) = finished {
-                tracing::error!(%error, "a chat job ended unexpectedly");
+                tracing::error!(
+                    reason = join_failure(&error),
+                    "a chat job ended unexpectedly"
+                );
             }
         }
     }
@@ -1612,5 +1624,30 @@ mod tests {
         );
 
         harness.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panicking_chat_job_reports_failure_instead_of_hanging() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let (runtime, events) =
+            runtime_with(directory.path(), |_assistant_id| -> ParkedAssistant {
+                panic!("simulated assistant panic")
+            });
+        let (handle, actor) = channel(Arc::new(runtime));
+        let shutdown = CancellationToken::new();
+        let actor = tokio::spawn(actor.run(shutdown.clone()));
+
+        let ticket = handle
+            .ask(job("1", directory.path(), false))
+            .await
+            .expect("taken")
+            .0;
+
+        let code = (0..4)
+            .filter_map(|_| events.recv_timeout(PATIENCE).ok())
+            .find_map(|stage| ended_as(&stage, ticket));
+        assert_eq!(code, Some(RpcErrorCode::Internal));
+        shutdown.cancel();
+        actor.await.expect("the actor drains");
     }
 }

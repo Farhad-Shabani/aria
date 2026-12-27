@@ -368,7 +368,10 @@ impl DictationRuntime {
             })
             .await
         {
-            tracing::warn!(%error, "could not stop the undo selection wait");
+            tracing::warn!(
+                reason = super::super::operation::join_failure(&error),
+                "could not stop the undo selection wait"
+            );
         }
     }
 

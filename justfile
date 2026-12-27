@@ -209,7 +209,7 @@ version := `sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1`
 
 # Build Aria.app with the daemon inside, into clients/build/mac
 app profile="dist" configuration="Release": swift-project
-    cargo build --locked --profile {{ profile }} --bin aria
+    GGML_NATIVE=OFF cargo build --locked --profile {{ profile }} --bin aria
     cd clients && xcodebuild -project Aria.xcodeproj -scheme Aria \
         -configuration {{ configuration }} -derivedDataPath build/mac -onlyUsePackageVersionsFromResolvedFile \
         ARCHS=$(uname -m) \

@@ -60,16 +60,14 @@ pub(super) fn init_daemon_logging(log_path: &Path) -> anyhow::Result<()> {
 
 /// A detached daemon's stderr goes nowhere, so a panic has to reach the log.
 /// Only its place is logged, because a panic message can quote personal content.
-fn log_panics() {
-    let print_panic = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |panic| {
+pub(super) fn log_panics() {
+    std::panic::set_hook(Box::new(|panic| {
         let thread = std::thread::current();
         tracing::error!(
             thread = thread.name().unwrap_or("unnamed"),
             location = panic.location().map(tracing::field::display),
             "a thread panicked"
         );
-        print_panic(panic);
     }));
 }
 
@@ -100,32 +98,19 @@ where
 mod tests {
     use super::*;
 
-    #[test]
-    fn daemon_logging_excludes_http_payloads_under_trace_overrides() {
+    fn run_logging_child(test_name: &str, env_var: &str, rust_log: &str) -> [String; 2] {
         use aria_primitives::process::{ChildProcess, WaitOutcome};
         use std::io::Read;
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
 
-        const CHILD_LOG_PATH: &str = "ARIA_TEST_HTTP_LOG_PATH";
-        if let Some(path) = std::env::var_os(CHILD_LOG_PATH) {
-            init_daemon_logging(Path::new(&path)).unwrap();
-            tracing_log::log::trace!(target: "ureq_proto::util", "private-response-marker");
-            tracing_log::log::debug!(target: "ureq::body", "private-header-marker");
-            tracing::info!(target: "aria", "application-marker");
-            return;
-        }
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("daemon.log");
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args([
-                "--exact",
-                "commands::logging::tests::daemon_logging_excludes_http_payloads_under_trace_overrides",
-                "--nocapture",
-            ])
-            .env(CHILD_LOG_PATH, &path)
-            .env("RUST_LOG", "trace,ureq_proto::util=trace,ureq::body=trace")
+            .args(["--exact", test_name, "--nocapture"])
+            .env(env_var, &path)
+            .env("RUST_LOG", rust_log)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -142,13 +127,49 @@ mod tests {
             (outcome.unwrap(), reader.join().unwrap())
         });
         assert!(matches!(outcome, WaitOutcome::Exited(status) if status.success()));
-        for output in [
+        [
             std::fs::read_to_string(path).unwrap(),
             String::from_utf8(stderr).unwrap(),
-        ] {
+        ]
+    }
+
+    #[test]
+    fn daemon_logging_excludes_http_payloads_under_trace_overrides() {
+        const CHILD_LOG_PATH: &str = "ARIA_TEST_HTTP_LOG_PATH";
+        if let Some(path) = std::env::var_os(CHILD_LOG_PATH) {
+            init_daemon_logging(Path::new(&path)).unwrap();
+            tracing_log::log::trace!(target: "ureq_proto::util", "private-response-marker");
+            tracing_log::log::debug!(target: "ureq::body", "private-header-marker");
+            tracing::info!(target: "aria", "application-marker");
+            return;
+        }
+        for output in run_logging_child(
+            "commands::logging::tests::daemon_logging_excludes_http_payloads_under_trace_overrides",
+            CHILD_LOG_PATH,
+            "trace,ureq_proto::util=trace,ureq::body=trace",
+        ) {
             assert!(output.contains("application-marker"));
             assert!(!output.contains("private-response-marker"));
             assert!(!output.contains("private-header-marker"));
+        }
+    }
+
+    #[test]
+    fn daemon_logging_omits_panic_payloads_from_log_and_stderr() {
+        const CHILD_LOG_PATH: &str = "ARIA_TEST_PANIC_LOG_PATH";
+        const SECRET_PANIC: &str = "private-dictated-panic-payload";
+        if let Some(path) = std::env::var_os(CHILD_LOG_PATH) {
+            init_daemon_logging(Path::new(&path)).unwrap();
+            let _ = std::panic::catch_unwind(|| panic!("{SECRET_PANIC}"));
+            return;
+        }
+        for output in run_logging_child(
+            "commands::logging::tests::daemon_logging_omits_panic_payloads_from_log_and_stderr",
+            CHILD_LOG_PATH,
+            "error",
+        ) {
+            assert!(output.contains("a thread panicked"), "{output}");
+            assert!(!output.contains(SECRET_PANIC), "{output}");
         }
     }
 

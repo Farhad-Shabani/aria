@@ -6,6 +6,7 @@ mod router;
 
 use super::chat::ChatHandle;
 use super::dictation::{DictationHandle, DictationRuntime};
+use super::operation::join_failure;
 use super::subscriptions::Subscriptions;
 use super::tasks::Supervised;
 use crate::ipc::HOTKEY_HEALTH_SERVICE;
@@ -214,7 +215,10 @@ fn listener_exit(result: Result<(), tokio::task::JoinError>) -> HotkeyExit {
     match result {
         Ok(()) => HotkeyExit::Shutdown,
         Err(error) => {
-            tracing::error!(%error, "hotkey listener ended unexpectedly");
+            tracing::error!(
+                reason = join_failure(&error),
+                "hotkey listener ended unexpectedly"
+            );
             HotkeyExit::Failed
         }
     }

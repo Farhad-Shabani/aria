@@ -26,6 +26,7 @@ use aria_voice::dictation::{
 use super::DictationInitializationError;
 use super::dictation::DictationRuntimeError;
 use super::dictation::{DictationCallError, DictationHandle};
+use super::operation::join_failure;
 use super::tasks::Supervised;
 
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -221,7 +222,10 @@ fn listener_exit(result: Result<WakeExit, tokio::task::JoinError>) -> WakeExit {
     match result {
         Ok(exit) => exit,
         Err(error) => {
-            tracing::error!(%error, "wake-word listener ended unexpectedly");
+            tracing::error!(
+                reason = join_failure(&error),
+                "wake-word listener ended unexpectedly"
+            );
             WakeExit::Failed
         }
     }

@@ -751,6 +751,18 @@ impl ChatRuntime {
         });
     }
 
+    pub(super) fn report_panic(&self, ticket: Ticket, assistant_id: AssistantId) {
+        self.emitter.emit(ChatStage {
+            ticket,
+            assistant_id,
+            kind: ChatStageKind::Failed {
+                code: RpcErrorCode::Internal,
+                message: "the operation ended unexpectedly".to_owned(),
+                history_entry_id: None,
+            },
+        });
+    }
+
     /// The contents of a prompt's file. For a stored prompt, that is the file the list names now.
     pub(in crate::daemon) fn prompt_contents(
         &self,

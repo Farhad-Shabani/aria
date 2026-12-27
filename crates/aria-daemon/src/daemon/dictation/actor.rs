@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use aria_voice::dictation::{DictationOutcome, DictationRequest, EscapeRule};
 
 use super::super::operation::{
-    CallError, Pending, Reply, cancellable_call, operation_cancellation,
+    CallError, Pending, Reply, cancellable_call, join_failure, operation_cancellation,
 };
 use super::super::tasks::Supervised;
 use super::runtime::{AutoStopRule, CallProgress, DictationRuntime, DictationRuntimeError};
@@ -190,6 +190,9 @@ impl DictationActor {
 
 fn observe(finished: Result<(), tokio::task::JoinError>) {
     if let Err(error) = finished {
-        tracing::error!(%error, "a dictation job ended unexpectedly");
+        tracing::error!(
+            reason = join_failure(&error),
+            "a dictation job ended unexpectedly"
+        );
     }
 }

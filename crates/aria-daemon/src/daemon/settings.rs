@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use aria_settings::config::AssistantId;
 use aria_settings::{SettingsPatch, SettingsSnapshot, SettingsStore, StoreError, UpdateResult};
 
-use super::operation::{self, CallError, Pending, call};
+use super::operation::{self, CallError, Pending, call, join_failure};
 use super::subscriptions::Subscriptions;
 use super::tasks::Supervised;
 use aria_settings::SettingsStatus;
@@ -228,7 +228,10 @@ impl Supervised for StatusBroadcast {
 
 fn observe(finished: Result<(), tokio::task::JoinError>) {
     if let Err(error) = finished {
-        tracing::error!(%error, "a settings job ended unexpectedly");
+        tracing::error!(
+            reason = join_failure(&error),
+            "a settings job ended unexpectedly"
+        );
     }
 }
 

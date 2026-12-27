@@ -121,7 +121,9 @@ impl AtRest {
         Ok(Self { key })
     }
 
-    /// Whether the database `name` in `directory` is unencrypted.
+    /// Whether the database `name` in `directory` is unencrypted. The caller
+    /// holds the database exclusively, so closing the descriptor cannot drop a
+    /// sibling connection's POSIX locks.
     pub(super) fn is_plaintext(&self, directory: &File, name: &OsStr) -> Result<bool, Error> {
         let file = rustix::fs::openat(
             directory,
@@ -455,5 +457,52 @@ mod tests {
             Err(Error::Busy)
         ));
         assert!(fs::read(&path).unwrap().starts_with(PLAINTEXT_HEADER));
+    }
+
+    #[test]
+    fn opening_a_second_connection_preserves_a_sibling_write_lock() {
+        const CHILD_DB_PATH: &str = "ARIA_TEST_SQLITE_LOCK_DB";
+        if let Some(path) = std::env::var_os(CHILD_DB_PATH) {
+            let db = open(Path::new(&path), &AtRest::for_tests()).unwrap();
+            db.busy_timeout(Duration::ZERO).unwrap();
+            let err = db.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    rusqlite::Error::SqliteFailure(failure, _)
+                        if failure.code == ErrorCode::DatabaseBusy
+                ),
+                "expected DatabaseBusy from child process, got {err:?}"
+            );
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("data.db");
+        let first = open(&path, &AtRest::for_tests()).unwrap();
+        write_secret(&first);
+        first.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let _second = open(&path, &AtRest::for_tests()).unwrap();
+
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "sqlite::macos::tests::opening_a_second_connection_preserves_a_sibling_write_lock",
+            ])
+            .env(CHILD_DB_PATH, &path);
+        let mut child = aria_primitives::process::ChildProcess::spawn(&mut command).unwrap();
+        let outcome = child
+            .wait_until(std::time::Instant::now() + Duration::from_secs(5), || false)
+            .unwrap();
+        child.terminate_in_place().unwrap();
+        assert!(
+            matches!(
+                outcome,
+                aria_primitives::process::WaitOutcome::Exited(status) if status.success()
+            ),
+            "child process did not see DatabaseBusy: {outcome:?}"
+        );
     }
 }
