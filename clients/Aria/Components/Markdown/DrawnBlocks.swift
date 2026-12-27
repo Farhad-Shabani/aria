@@ -6,9 +6,9 @@ class DrawnBlock: NSTextBlock {
     init(color: NSColor, top: CGFloat, indent: CGFloat) {
         self.color = color
         super.init()
-        setContentWidth(100, type: .percentage)
-        setWidth(top, type: .absolute, for: .margin, edge: .minY)
-        setWidth(indent, type: .absolute, for: .margin, edge: .minX)
+        setContentWidth(100, type: .percentageValueType)
+        setWidth(top, type: .absoluteValueType, for: .margin, edge: .minY)
+        setWidth(indent, type: .absoluteValueType, for: .margin, edge: .minX)
     }
 
     @available(*, unavailable)
@@ -44,7 +44,7 @@ final class QuoteBar: DrawnBlock {
 
     override init(color: NSColor, top: CGFloat, indent: CGFloat) {
         super.init(color: color, top: top, indent: indent)
-        setWidth(Self.width + 10, type: .absolute, for: .padding, edge: .minX)
+        setWidth(Self.width + 10, type: .absoluteValueType, for: .padding, edge: .minX)
     }
 
     override func draw(_ shape: NSRect) {

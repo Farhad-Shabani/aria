@@ -12,12 +12,12 @@ final class CodeCard: DrawnBlock {
         self.code = code
         self.language = language
         super.init(color: color, top: top, indent: indent)
-        setWidth(Self.padding, type: .absolute, for: .padding)
+        setWidth(Self.padding, type: .absoluteValueType, for: .padding)
         if language == nil {
             // Without a label, the button shares the first line.
-            setWidth(Self.padding + Self.buttonSide, type: .absolute, for: .padding, edge: .maxX)
+            setWidth(Self.padding + Self.buttonSide, type: .absoluteValueType, for: .padding, edge: .maxX)
         } else {
-            setWidth(Self.labelBarHeight, type: .absolute, for: .padding, edge: .minY)
+            setWidth(Self.labelBarHeight, type: .absoluteValueType, for: .padding, edge: .minY)
         }
     }
 
