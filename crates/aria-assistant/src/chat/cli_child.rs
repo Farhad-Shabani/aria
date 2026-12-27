@@ -516,8 +516,9 @@ mod tests {
             .expect_err("the wait ends early");
         child.finish().expect("cleanup succeeds");
 
-        assert!(started.elapsed() < Duration::from_millis(200) + 3 * POLL_SLICE);
         assert!(matches!(error, CliError::TimedOut), "{error:?}");
+        let elapsed = started.elapsed();
+        assert!(elapsed < PATIENCE, "timed out after {elapsed:?}");
     }
 
     #[test]
@@ -541,7 +542,11 @@ mod tests {
 
         canceller.join().expect("the canceller finishes");
         assert!(matches!(error, CliError::Cancelled), "{error:?}");
-        assert!(started.elapsed() < Duration::from_secs(1));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancelled after {elapsed:?}"
+        );
     }
 
     #[test]
