@@ -829,7 +829,7 @@ where
                 .map_or("none", VocabularyReadiness::as_str),
             ready_at_start = outcome.readiness.and(names.telemetry.ready_at_start),
             project_terms = names.telemetry.project_terms,
-            boost_phrases = names.telemetry.boost_phrases,
+            boost_phrases = names.boost_phrases(),
             boost_refreshes = names.telemetry.boost_refreshes,
             correction_passes = names.telemetry.correction_passes,
             correction_us = names.telemetry.correction_us,
@@ -905,11 +905,7 @@ where
             let control = Arc::clone(control);
             board.token(move || control.should_stop())
         };
-        let mut applied_favored = names.press.favored();
-        self.transcription
-            .favor(&applied_favored, &cancel)
-            .map_err(started)?;
-        names.telemetry.record_initial_favored(&applied_favored);
+        names.favor(&self.transcription, &cancel).map_err(started)?;
         let operation = match settings.delivery_mode {
             DeliveryMode::Streaming => self
                 .transcription
@@ -954,7 +950,6 @@ where
                 recording,
                 feed,
                 operation,
-                applied_favored,
                 published,
                 sinks,
                 &cancel,
@@ -1017,18 +1012,11 @@ where
                 .map_err(failed)?
             {
                 if M::INCREMENTAL {
-                    let next_favored = published.ends.names.press.favored();
-                    if next_favored != applied_favored {
-                        self.transcription
-                            .favor(&next_favored, &cancel)
-                            .map_err(started)?;
-                        published
-                            .ends
-                            .names
-                            .telemetry
-                            .record_favored_refresh(&next_favored);
-                        applied_favored = next_favored;
-                    }
+                    published
+                        .ends
+                        .names
+                        .favor(&self.transcription, &cancel)
+                        .map_err(started)?;
                 }
                 act(event, &mut published, sinks)?;
                 published.publish_after_pause(hearing.pause(), Instant::now(), sinks)?;
@@ -1090,33 +1078,20 @@ where
                 let control = Arc::clone(control);
                 CancelToken::from_fn(move || control.should_stop())
             };
-            let favored = Some(published.ends.names.press.favored())
-                .filter(|newest| *newest != applied_favored);
+            let names = &mut *published.ends.names;
             let kept = match preview {
                 Err(TranscriptionError::NoSpeech) => {
                     if !has_unvoiced_speech(whole.samples()) {
                         return Err(started(TranscriptionError::NoSpeech));
                     }
-                    self.recover_unvoiced(whole, settings, favored, control, |applied| {
-                        published
-                            .ends
-                            .names
-                            .telemetry
-                            .record_favored_refresh(applied);
-                    })
-                    .map_err(|error| log_budgeted_decode_error(error, control, started_at))?
-                    .into()
+                    self.recover_unvoiced(whole, settings, names, control)
+                        .map_err(|error| log_budgeted_decode_error(error, control, started_at))?
+                        .into()
                 }
                 preview => {
                     let streamed = preview.map(|text| (text, released_segments));
                     let (transcript, segments) =
-                        match self.with_full_context(whole, settings, favored, control, |applied| {
-                            published
-                                .ends
-                                .names
-                                .telemetry
-                                .record_favored_refresh(applied);
-                        }) {
+                        match self.with_full_context(whole, settings, names, control) {
                             Ok(Some(decoded)) => Ok(decoded),
                             Ok(None) => streamed,
                             Err(BudgetedDecodeError::Transcription(error))
@@ -1159,13 +1134,12 @@ where
         }
     }
 
-    fn with_full_context(
+    fn with_full_context<N: PressNames>(
         &self,
         whole: &mut RecordingReader,
         settings: &DictationSettings,
-        favored: Option<FavoredWords>,
+        names: &mut Names<'_, N>,
         control: &Arc<ExecutionControl>,
-        on_favored: impl FnOnce(&FavoredWords),
     ) -> Result<Option<(Transcript, Vec<TranscriptSegment>)>, BudgetedDecodeError> {
         decode_within(control, half_budget(control), |cancel| {
             let Some(mut operation) = self
@@ -1174,10 +1148,7 @@ where
             else {
                 return Ok(None);
             };
-            if let Some(favored) = favored {
-                self.transcription.favor(&favored, cancel)?;
-                on_favored(&favored);
-            }
+            names.favor(&self.transcription, cancel)?;
             let mut segments = Vec::new();
             while let Some(segment) = operation.next_finalized(whole)? {
                 segments.push(segment);
@@ -1187,22 +1158,18 @@ where
         })
     }
 
-    fn recover_unvoiced(
+    fn recover_unvoiced<N: PressNames>(
         &self,
         whole: &mut RecordingReader,
         settings: &DictationSettings,
-        favored: Option<FavoredWords>,
+        names: &mut Names<'_, N>,
         control: &Arc<ExecutionControl>,
-        on_favored: impl FnOnce(&FavoredWords),
     ) -> Result<Transcript, BudgetedDecodeError> {
         decode_within(control, half_budget(control), |cancel| {
             let mut operation = self
                 .transcription
                 .start_whole(&settings.stt_language, cancel)?;
-            if let Some(favored) = favored {
-                self.transcription.favor(&favored, cancel)?;
-                on_favored(&favored);
-            }
+            names.favor(&self.transcription, cancel)?;
             operation.finish(whole)
         })
     }
@@ -1217,7 +1184,6 @@ where
         recording: &mut RecordingReader,
         feed: TurnFeed<&mut V, VoiceprintTracker<'_, E, &mut G>>,
         operation: Operation<'_, T>,
-        applied_favored: FavoredWords,
         mut published: Published<'_, '_, N>,
         sinks: &mut S,
         cancel: &CancelToken,
@@ -1243,17 +1209,7 @@ where
         }
         let (timeline, utterances) =
             walk.map_err(|error| hearing_failed(error, control, started_at))?;
-        let next_favored = published.ends.names.press.favored();
-        if next_favored != applied_favored {
-            self.transcription
-                .favor(&next_favored, cancel)
-                .map_err(started)?;
-            published
-                .ends
-                .names
-                .telemetry
-                .record_favored_refresh(&next_favored);
-        }
+        names.favor(&self.transcription, cancel).map_err(started)?;
         let decoded = self
             .filtered_complete(
                 recording,
@@ -1312,22 +1268,12 @@ struct SegmentEnds<'a, 'b, N> {
 struct VocabularyTelemetry {
     ready_at_start: Option<bool>,
     project_terms: usize,
-    boost_phrases: usize,
     boost_refreshes: u32,
     correction_passes: u32,
     correction_us: u64,
 }
 
 impl VocabularyTelemetry {
-    fn record_initial_favored(&mut self, favored: &FavoredWords) {
-        self.boost_phrases = favored.project_iter().count();
-    }
-
-    fn record_favored_refresh(&mut self, favored: &FavoredWords) {
-        self.boost_refreshes = self.boost_refreshes.saturating_add(1);
-        self.boost_phrases = favored.project_iter().count();
-    }
-
     fn record_readiness(&mut self, readiness: VocabularyReadiness) {
         self.ready_at_start.get_or_insert(matches!(
             readiness,
@@ -1359,6 +1305,7 @@ impl VocabularyTelemetry {
 struct Names<'a, N> {
     press: &'a mut N,
     current: Option<Arc<VocabularyMatcher>>,
+    applied: Option<FavoredWords>,
     recording: RecordingId,
     events: &'a DictationEventEmitter,
     announced: Option<VocabularyReadiness>,
@@ -1370,11 +1317,34 @@ impl<'a, N: PressNames> Names<'a, N> {
         Self {
             press,
             current: None,
+            applied: None,
             recording,
             events,
             announced: None,
             telemetry: VocabularyTelemetry::default(),
         }
+    }
+
+    fn favor<T: Recognizer, M: Mode>(
+        &mut self,
+        transcription: &Transcription<T, M>,
+        cancel: &CancelToken,
+    ) -> Result<(), TranscriptionError> {
+        let words = self.press.favored();
+        if self.applied.as_ref() == Some(&words) {
+            return Ok(());
+        }
+        transcription.favor(&words, cancel)?;
+        if self.applied.replace(words).is_some() {
+            self.telemetry.boost_refreshes = self.telemetry.boost_refreshes.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn boost_phrases(&self) -> usize {
+        self.applied
+            .as_ref()
+            .map_or(0, |words| words.project_iter().count())
     }
 
     /// Emits the press's vocabulary readiness when it differs from the one
@@ -5064,6 +5034,17 @@ mod tests {
         project: Vec<String>,
     }
 
+    impl ProjectFavoredNames {
+        fn ready_after_start() -> Self {
+            Self {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                ready_after: 1,
+                matcher: personal(&["Qwen"]),
+                project: vec!["cargo dot toml".to_owned()],
+            }
+        }
+    }
+
     impl PressNames for ProjectFavoredNames {
         fn find(&mut self, _destination: Option<Destination>) {}
 
@@ -5158,12 +5139,8 @@ mod tests {
             ),
             (sinks.history(), sinks.cursor()),
         );
-        let mut names = ProjectFavoredNames {
-            calls: std::sync::atomic::AtomicUsize::new(0),
-            ready_after: 1,
-            matcher: personal(&["Qwen"]),
-            project: vec!["cargo dot toml".to_owned()],
-        };
+        let mut names = ProjectFavoredNames::ready_after_start();
+        let captured = CapturedLogs::start(tracing::Level::INFO);
 
         pipeline
             .execute(
@@ -5175,6 +5152,10 @@ mod tests {
             )
             .unwrap();
 
+        let summary = captured.text();
+        assert!(summary.contains("boost_phrases=1"), "{summary}");
+        assert!(summary.contains("boost_refreshes=1"), "{summary}");
+        drop(captured);
         let events = log.lock().unwrap();
         assert_eq!(events.first().map(String::as_str), Some("favor:Qwen|"));
         assert!(
@@ -5193,12 +5174,8 @@ mod tests {
             }),
             (sinks.history(), sinks.cursor()),
         );
-        let mut names = ProjectFavoredNames {
-            calls: std::sync::atomic::AtomicUsize::new(0),
-            ready_after: 1,
-            matcher: personal(&["Qwen"]),
-            project: vec!["cargo dot toml".to_owned()],
-        };
+        let mut names = ProjectFavoredNames::ready_after_start();
+        let captured = CapturedLogs::start(tracing::Level::INFO);
         pipeline
             .execute(
                 settings(DeliveryMode::Complete, OutputMode::Insert),
@@ -5209,6 +5186,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(*complete_log.lock().unwrap(), ["favor:Qwen|", "decode"]);
+        let summary = captured.text();
+        assert!(summary.contains("boost_phrases=0"), "{summary}");
+        assert!(summary.contains("boost_refreshes=0"), "{summary}");
     }
 
     #[test]
@@ -5224,17 +5204,58 @@ mod tests {
             CallLog::default().history(),
         );
 
+        let mut press = ProjectFavoredNames::ready_after_start();
+        let events = DictationEventEmitter::unsubscribed();
+        let mut names = Names::new(&mut press, RecordingId(0), &events);
+        names
+            .favor(&pipeline.transcription, &CancelToken::new())
+            .unwrap();
         pipeline
             .with_full_context(
                 &mut RecordingReader::from_samples(&[0.1; 16_000]),
                 &settings(DeliveryMode::Complete, OutputMode::Insert),
-                Some(personal(&["Qwen"]).favored()),
+                &mut names,
                 &ExecutionControl::for_test(),
-                |_| {},
             )
             .unwrap();
 
-        assert_eq!(*log.lock().unwrap(), ["favor:Qwen|", "decode"]);
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["favor:Qwen|", "favor:Qwen|cargo dot toml", "decode"]
+        );
+        assert_eq!(names.telemetry.boost_refreshes, 1);
+    }
+
+    #[test]
+    fn unvoiced_recovery_counts_the_refresh_before_decoding() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let pipeline = DictationPipeline::new(
+            Finished(whispered_audio()),
+            Transcription::complete(RecordingFavorRecognizer {
+                log: Arc::clone(&log),
+                fail_on_project: false,
+            }),
+            CallLog::default().history(),
+        )
+        .hearing_speech(Some(SilentVad));
+        let captured = CapturedLogs::start(tracing::Level::INFO);
+        pipeline
+            .execute(
+                settings(DeliveryMode::Complete, OutputMode::Insert),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(),
+                &DictationEventEmitter::unsubscribed(),
+                &mut ProjectFavoredNames::ready_after_start(),
+            )
+            .unwrap();
+
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["favor:Qwen|", "favor:Qwen|cargo dot toml", "decode"]
+        );
+        let summary = captured.text();
+        assert!(summary.contains("boost_phrases=1"), "{summary}");
+        assert!(summary.contains("boost_refreshes=1"), "{summary}");
     }
 
     #[test]
@@ -5253,12 +5274,8 @@ mod tests {
             ),
             (sinks.history(), sinks.cursor()),
         );
-        let mut names = ProjectFavoredNames {
-            calls: std::sync::atomic::AtomicUsize::new(0),
-            ready_after: 1,
-            matcher: personal(&["Qwen"]),
-            project: vec!["cargo dot toml".to_owned()],
-        };
+        let mut names = ProjectFavoredNames::ready_after_start();
+        let captured = CapturedLogs::start(tracing::Level::INFO);
 
         let result = pipeline.execute(
             settings(DeliveryMode::Streaming, OutputMode::Insert),
@@ -5269,6 +5286,9 @@ mod tests {
         );
 
         assert!(matches!(result, Err(DictationError::Cancelled)));
+        let summary = captured.text();
+        assert!(summary.contains("boost_phrases=0"), "{summary}");
+        assert!(summary.contains("boost_refreshes=0"), "{summary}");
     }
 
     #[test]
