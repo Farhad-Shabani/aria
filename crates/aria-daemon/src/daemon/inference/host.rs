@@ -582,21 +582,6 @@ pub(in crate::daemon) mod tests {
             .unwrap();
         }
 
-        pub(in crate::daemon) async fn pair_via(&self, home: PathBuf, endpoint: ServerEndpoint) {
-            let invite = super::super::identity::Invitation {
-                endpoint,
-                certificate_pem: self.invite.certificate_pem.clone(),
-                fingerprint: self.invite.fingerprint,
-                code: self.invite.code.clone(),
-            };
-            let invitation = serde_json::to_string(&invite).unwrap();
-            tokio::task::spawn_blocking(move || {
-                super::super::pairing::pair_server(&home, &invitation).unwrap()
-            })
-            .await
-            .unwrap();
-        }
-
         async fn idle(&self) {
             tokio::time::timeout(Duration::from_secs(2), async {
                 loop {

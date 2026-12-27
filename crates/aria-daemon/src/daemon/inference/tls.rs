@@ -23,8 +23,8 @@ use aria_settings::config::ServerEndpoint;
 
 // Bounds dead-link detection within `LAN_KEEPALIVE_INTERVAL` while tolerating
 // brief Wi-Fi jitter.
-pub(super) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
-pub(super) const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(5);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn server(access: &Arc<ServerAccess>) -> Result<TlsAcceptor, Error> {
     let verifier = ClientVerifier {

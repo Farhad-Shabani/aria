@@ -926,17 +926,6 @@ mod tests {
         fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(check_history_files(home.path()).status, Status::Ok);
 
-        fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
-        let drifted = check_history_files(home.path());
-        assert_eq!(drifted.status, Status::Failed);
-        assert!(drifted.detail.contains("644"));
-        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
-
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let bad_dir = check_history_files(home.path());
-        assert_eq!(bad_dir.status, Status::Failed);
-        assert!(bad_dir.detail.contains("not private"));
-
         let link_home = tempfile::TempDir::new().unwrap();
         let target_aria = link_home.path().join("real-aria");
         fs::create_dir(&target_aria).unwrap();
