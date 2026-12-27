@@ -582,6 +582,21 @@ pub(in crate::daemon) mod tests {
             .unwrap();
         }
 
+        pub(in crate::daemon) async fn pair_via(&self, home: PathBuf, endpoint: ServerEndpoint) {
+            let invite = super::super::identity::Invitation {
+                endpoint,
+                certificate_pem: self.invite.certificate_pem.clone(),
+                fingerprint: self.invite.fingerprint,
+                code: self.invite.code.clone(),
+            };
+            let invitation = serde_json::to_string(&invite).unwrap();
+            tokio::task::spawn_blocking(move || {
+                super::super::pairing::pair_server(&home, &invitation).unwrap()
+            })
+            .await
+            .unwrap();
+        }
+
         async fn idle(&self) {
             tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
@@ -1051,7 +1066,8 @@ pub(in crate::daemon) mod tests {
         );
         fixture.idle().await;
         let mut too_long = vec![start(wire::RecognitionStrategy::Whole)];
-        let chunks_past_ten_minutes = (600 * 16_000 * 2) / MAX_AUDIO_MESSAGE_BYTES + 1;
+        let chunks_past_ten_minutes =
+            crate::inference::MAX_AUDIO_BYTES / MAX_AUDIO_MESSAGE_BYTES + 1;
         too_long
             .extend((0..chunks_past_ten_minutes).map(|_| audio(vec![0; MAX_AUDIO_MESSAGE_BYTES])));
         too_long.push(stop());

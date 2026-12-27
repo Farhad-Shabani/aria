@@ -21,6 +21,11 @@ use super::identity::{CERTIFICATE_NAME, Credentials, Invitation, PinnedServer, S
 use crate::daemon::relay::fingerprint;
 use aria_settings::config::ServerEndpoint;
 
+// Bounds dead-link detection within `LAN_KEEPALIVE_INTERVAL` while tolerating
+// brief Wi-Fi jitter.
+pub(super) const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+pub(super) const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub(super) fn server(access: &Arc<ServerAccess>) -> Result<TlsAcceptor, Error> {
     let verifier = ClientVerifier {
         access: Arc::clone(access),
@@ -83,6 +88,9 @@ fn configured_endpoint(
         .timeout(Duration::from_secs(5));
     Ok(Endpoint::from_shared(address.to_string())?
         .connect_timeout(Duration::from_secs(5))
+        .http2_keep_alive_interval(KEEPALIVE_INTERVAL)
+        .keep_alive_timeout(KEEPALIVE_TIMEOUT)
+        .keep_alive_while_idle(true)
         .tls_config_with_verifier(tls, verifier)?)
 }
 
