@@ -1,7 +1,8 @@
 //! How a running capture learns it should end.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use crate::cancel::CancelToken;
 
@@ -39,20 +40,48 @@ impl From<Stopper> for StopSignal {
 /// A handle that ends a recording from anywhere: clone it, hand it to a
 /// hotkey or UI, call `stop()`.
 #[derive(Clone, Debug, Default)]
-pub struct Stopper(Arc<AtomicBool>);
+pub struct Stopper(Arc<Stop>);
+
+#[derive(Debug, Default)]
+struct Stop {
+    clock: Option<fn() -> Duration>,
+    requested: AtomicBool,
+    at: OnceLock<Duration>,
+}
 
 impl Stopper {
     pub fn new() -> Self {
         Self::default()
     }
 
+    pub fn timed(clock: fn() -> Duration) -> Self {
+        Self(Arc::new(Stop {
+            clock: Some(clock),
+            ..Stop::default()
+        }))
+    }
+
     /// Whether this call stopped it. `false` if it was already stopped.
     pub fn stop(&self) -> bool {
-        !self.0.swap(true, Ordering::AcqRel)
+        if self.0.requested.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        // A reader must see Stop even while the clock is being sampled.
+        if let Some(clock) = self.0.clock {
+            self.0.at.get_or_init(clock);
+        }
+        true
     }
 
     pub fn is_stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.requested.load(Ordering::Acquire)
+    }
+
+    pub fn stopped_at(&self) -> Option<Duration> {
+        if !self.is_stopped() {
+            return None;
+        }
+        Some(*self.0.at.get_or_init(self.0.clock?))
     }
 }
 
@@ -73,6 +102,38 @@ mod tests {
         assert!(!signal.should_stop());
         stopper.stop();
         assert!(signal.should_stop());
+    }
+
+    #[test]
+    fn only_the_first_stop_reads_the_clock() {
+        use std::sync::atomic::AtomicU64;
+
+        static NOW: AtomicU64 = AtomicU64::new(1);
+        let stopper = Stopper::timed(|| Duration::from_secs(NOW.fetch_add(1, Ordering::Relaxed)));
+        assert_eq!(stopper.stopped_at(), None);
+        assert!(stopper.stop());
+        assert!(!stopper.stop());
+        assert_eq!(stopper.stopped_at(), Some(Duration::from_secs(1)));
+        assert_eq!(NOW.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn capture_stops_before_the_clock_returns() {
+        static SAMPLED: OnceLock<()> = OnceLock::new();
+        static RELEASE: OnceLock<()> = OnceLock::new();
+        let stopper = Stopper::timed(|| {
+            SAMPLED.set(()).unwrap();
+            RELEASE.wait();
+            Duration::from_secs(7)
+        });
+        std::thread::scope(|scope| {
+            scope.spawn(|| stopper.stop());
+            SAMPLED.wait();
+            let stopped = stopper.is_stopped();
+            RELEASE.set(()).unwrap();
+            assert!(stopped);
+            assert_eq!(stopper.stopped_at(), Some(Duration::from_secs(7)));
+        });
     }
 
     #[test]

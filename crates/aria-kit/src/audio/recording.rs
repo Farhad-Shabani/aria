@@ -59,26 +59,25 @@ pub enum CaptureError {
 
 /// The two ends of one recording, before capture begins.
 pub(super) fn ends() -> (RecordingReader, RecordingWriter) {
-    ends_paced(Pace::Free)
+    ends_at(0, Pace::Free)
 }
 
 /// The two ends of one recording whose writer waits for its readers to
 /// catch up before each write: see [`Recording::append_when_caught_up`].
 #[cfg(not(target_family = "wasm"))]
 pub(super) fn ends_in_lockstep() -> (RecordingReader, RecordingWriter) {
-    ends_paced(Pace::Lockstep)
+    ends_at(0, Pace::Lockstep)
 }
 
-/// The two ends of one recording. In lockstep, the reader made here holds
-/// the writer back from the start.
-fn ends_paced(pace: Pace) -> (RecordingReader, RecordingWriter) {
-    let recording = Arc::new(Recording::new(pace));
-    let (queue, _from) = recording.enrol();
+/// In lockstep, the reader made here holds the writer back from the start.
+fn ends_at(at: usize, pace: Pace) -> (RecordingReader, RecordingWriter) {
+    let recording = Arc::new(Recording::new(at, pace));
+    let (queue, offset) = recording.enrol();
     recording.mark(queue, Reading::Busy);
     let reader = RecordingReader {
         recording: Arc::clone(&recording),
         samples: Vec::new(),
-        offset: 0,
+        offset,
         queue,
         owns_outcome: true,
         outcome: None,
@@ -115,8 +114,9 @@ struct State {
     queues: Vec<Queue>,
     /// Counts up, so an id stays unique after other queues retire.
     next_queue: u64,
-    /// Samples written so far. Stream positions count from the first.
-    appended: usize,
+    /// Stream position of the first sample.
+    opened_at: usize,
+    appended_to: usize,
     ended: Option<Ended>,
     /// Set when the recording is made, never after.
     pace: Pace,
@@ -182,7 +182,7 @@ pub(super) enum Halt {
 impl State {
     fn issue(&self) -> Option<RecordingIssue> {
         if self.ended.as_ref().is_some_and(|ended| ended.failed) {
-            (self.appended != 0).then_some(RecordingIssue::Truncated)
+            (self.appended_to != self.opened_at).then_some(RecordingIssue::Truncated)
         } else {
             self.audio_gap.then_some(RecordingIssue::Gap)
         }
@@ -193,7 +193,7 @@ impl State {
             return;
         }
         let count = samples.len();
-        self.appended += count;
+        self.appended_to += count;
         // Written once into the first queue, then copied across from there,
         // so the iterator is walked once however many readers there are.
         if let Some((first, rest)) = self.queues.split_first_mut() {
@@ -204,7 +204,7 @@ impl State {
             }
         }
         #[cfg(feature = "latency-bench")]
-        crate::marks::available(self.appended as u64);
+        crate::marks::available(self.appended_to as u64);
     }
 
     fn enrol(&mut self) -> u64 {
@@ -279,7 +279,13 @@ impl Recording {
     /// A new recording's two ends, for samples pushed in as they arrive.
     /// Capture is live at once.
     pub fn open() -> (RecordingReader, RecordingWriter) {
-        let (reader, writer) = ends();
+        Self::open_at(0)
+    }
+
+    /// Like [`Self::open`], for audio that continues an earlier recording. The
+    /// first sample pushed has the stream position `at`.
+    pub fn open_at(at: usize) -> (RecordingReader, RecordingWriter) {
+        let (reader, writer) = ends_at(at, Pace::Free);
         writer.begin(RecordingSource::Pushed);
         (reader, writer)
     }
@@ -346,9 +352,11 @@ impl Drop for RecordingWriter {
 }
 
 impl Recording {
-    fn new(pace: Pace) -> Self {
+    fn new(at: usize, pace: Pace) -> Self {
         Self {
             state: Mutex::new(State {
+                opened_at: at,
+                appended_to: at,
                 pace,
                 ..State::default()
             }),
@@ -463,7 +471,7 @@ impl Recording {
     fn enrol(&self) -> (u64, u64) {
         let mut state = self.lock();
         let id = state.enrol();
-        (id, state.appended as u64)
+        (id, state.appended_to as u64)
     }
 
     /// Closes a reader's queue, so capture stops copying into it.
@@ -505,9 +513,8 @@ impl Recording {
 /// One reader; [`RecordingReader::fork`] adds another.
 ///
 /// The window holds what this reader has collected and not yet released.
-/// Audio is addressed by stream position — counted from the first sample
-/// capture ever appended — so a position keeps meaning what it meant after a
-/// release moves the window forward.
+/// Audio is addressed by stream position, so a position keeps meaning what it
+/// meant after a release moves the window forward.
 /// Wakes a recording's waiting readers, so a reader waiting for audio
 /// notices whatever else it waits for.
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
@@ -818,12 +825,13 @@ impl RecordingReader {
     /// Stream position just past the last sample capture has written, whether
     /// or not this reader has taken it.
     pub fn written(&self) -> u64 {
-        self.recording.lock().appended as u64
+        self.recording.lock().appended_to as u64
     }
 
     /// How much audio capture has written, whether or not it has been read.
     pub fn duration(&self) -> Duration {
-        canonical_duration(self.written())
+        let state = self.recording.lock();
+        canonical_duration((state.appended_to - state.opened_at) as u64)
     }
 
     /// Waits for capture to append or end.
@@ -979,6 +987,40 @@ mod tests {
             3,
             "and still counts from the first sample ever"
         );
+    }
+
+    #[test]
+    fn a_recording_that_goes_on_counts_from_where_the_last_one_ended() {
+        let (mut recording, mut capture) = Recording::open_at(100);
+        let mut early = recording.fork();
+        capture.push(&[0.1, 0.2]);
+        let mut late = recording.fork();
+        let window = recording.fork_window();
+        capture.push(&[0.3]);
+
+        assert!(recording.fill_through(103).unwrap());
+        assert!(early.fill_through(103).unwrap());
+        assert!(late.fill_through(103).unwrap());
+
+        for reader in [&recording, &early] {
+            assert_eq!((reader.held_from(), reader.held_to()), (100, 103));
+            assert_eq!(reader.span(101..103), [0.2, 0.3]);
+            assert_eq!(reader.span(0..101), [0.1]);
+        }
+        assert_eq!((late.held_from(), late.samples()), (102, &[0.3][..]));
+        assert_eq!(window.held_from(), 100);
+        recording.release_before(102);
+        assert_eq!(recording.held_from(), 102);
+        assert_eq!(recording.written(), 103);
+        assert_eq!(recording.duration(), canonical_duration(3));
+    }
+
+    #[test]
+    fn a_recording_that_goes_on_and_fails_before_any_audio_has_no_issue() {
+        let (reader, writer) = Recording::open_at(100);
+        writer.close(Err(CaptureError::SourceGone));
+
+        assert_eq!(reader.issue(), None);
     }
 
     #[test]

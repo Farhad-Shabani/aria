@@ -1,6 +1,5 @@
 //! Bounded transfer from the microphone stream to the recording.
 
-use std::collections::VecDeque;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -10,6 +9,7 @@ use crate::audio::{CaptureError, StopSignal};
 use crate::voice_activity::VoiceActivityDetector;
 
 use super::Result;
+use super::pre_press::PrePress;
 use super::stream::{DRAIN_BUFFER_SAMPLES, StreamInput};
 use super::worker::RecordCommand;
 
@@ -24,13 +24,16 @@ pub(super) fn capture<V: VoiceActivityDetector>(
     live: &mut StreamInput,
     request: &RecordCommand,
     vad: V,
-    pre_press: &mut VecDeque<i16>,
+    pre_press: &mut PrePress,
+    earliest: Duration,
     maximum_duration: Duration,
 ) -> Result<()> {
+    pre_press.drop_before(earliest);
+    live.skip_before(earliest);
     // Pre-press audio sits outside `maximum_duration`; adding its length here
     // leaves `maximum_duration` of room after `prepend_pre_press` consumes it.
-    let limited =
-        LimitedWriter::with_extra_samples(maximum_duration, pre_press.len(), &request.writer)?;
+    let held = pre_press.samples().len();
+    let limited = LimitedWriter::with_extra_samples(maximum_duration, held, &request.writer)?;
     let mut recording = CaptureRecording::new(limited, request.mode, vad);
     // An overload before the press isn't part of this recording.
     live.take_gap();
@@ -52,11 +55,11 @@ pub(super) fn capture<V: VoiceActivityDetector>(
 fn transfer<V: VoiceActivityDetector>(
     live: &mut StreamInput,
     recording: &mut CaptureRecording<V>,
-    pre_press: &mut VecDeque<i16>,
+    pre_press: &mut PrePress,
     maximum_duration: Duration,
     stop: &StopSignal,
 ) -> Result<()> {
-    let received_pre_press = !pre_press.is_empty();
+    let received_pre_press = !pre_press.samples().is_empty();
     let reason = if prepend_pre_press(recording, pre_press)? == CaptureProgress::Complete {
         PumpEnd::Complete
     } else {
@@ -78,8 +81,8 @@ fn drain_tail<V: VoiceActivityDetector>(
         return Ok(());
     }
     let mut scratch = [0_i16; DRAIN_BUFFER_SAMPLES];
-    while let input @ [_, ..] = live.pop(&mut scratch)? {
-        if recording.push_tail(input)? == CaptureProgress::Complete {
+    while let Some(heard) = live.pop(&mut scratch)? {
+        if recording.push_tail(&scratch[..heard.samples])? == CaptureProgress::Complete {
             break;
         }
     }
@@ -88,9 +91,9 @@ fn drain_tail<V: VoiceActivityDetector>(
 
 fn prepend_pre_press<V: VoiceActivityDetector>(
     recording: &mut CaptureRecording<V>,
-    pre_press: &mut VecDeque<i16>,
+    pre_press: &mut PrePress,
 ) -> Result<CaptureProgress> {
-    let progress = recording.push(pre_press.make_contiguous())?;
+    let progress = recording.push(pre_press.samples())?;
     pre_press.clear();
     Ok(progress)
 }
@@ -105,9 +108,9 @@ fn pump<V: VoiceActivityDetector>(
     let deadline = Instant::now() + maximum_duration;
     let mut scratch = [0_i16; DRAIN_BUFFER_SAMPLES];
     loop {
-        let input = live.pop(&mut scratch)?;
-        received_samples |= !input.is_empty();
-        if recording.push(input)? == CaptureProgress::Complete {
+        let samples = live.pop(&mut scratch)?.map_or(0, |heard| heard.samples);
+        received_samples |= samples > 0;
+        if recording.push(&scratch[..samples])? == CaptureProgress::Complete {
             return Ok(PumpEnd::Complete);
         }
         live.check_state()?;
@@ -125,7 +128,7 @@ fn pump<V: VoiceActivityDetector>(
             );
             return Ok(PumpEnd::Complete);
         }
-        if input.is_empty() {
+        if samples == 0 {
             thread::park_timeout(EMPTY_BUFFER_WAIT);
         }
     }
