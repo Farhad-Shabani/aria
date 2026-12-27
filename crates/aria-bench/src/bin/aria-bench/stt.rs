@@ -1,3 +1,4 @@
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -8,9 +9,9 @@ use aria_bench::speech::corpus::Corpus;
 use aria_bench::speech::corpus::builders::{self, BuildError, Kind};
 use aria_bench::speech::matrix::{Depths, Matrix, Shared};
 use aria_bench::speech::model::{self, ModelError};
-use aria_bench::speech::results::Results;
+use aria_bench::speech::results::{Results, ResultsError};
 use aria_bench::speech::run::{self, Event, JobOutcome, Rescored, RunDir, RunError, Summary};
-use aria_bench_driver::{Delivery, DepthKind};
+use aria_bench_driver::{Delivery, DepthKind, Outcome};
 use aria_kit::primitives::user_home;
 use aria_settings::config::{backend, model_folder};
 use aria_testkit::artifact::Provenance;
@@ -27,6 +28,8 @@ const CACHE: &str = "build/bench/cache";
 const RUNS: &str = "build/bench/runs";
 const NOISE: &str = "build/noise";
 const MODELS: &str = "build/models";
+const MAX_REPORTED_FAILURES: usize = 20;
+const MAX_REASON_CHARS: usize = 200;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -468,23 +471,112 @@ fn run_jobs(
 }
 
 fn report(summary: &Summary) -> Exit {
-    let scored: Vec<PathBuf> = summary
+    let mut stdout = io::stdout().lock();
+    report_to(summary, &mut stdout)
+}
+
+fn report_to(summary: &Summary, out: &mut impl Write) -> Exit {
+    let loaded: Vec<Result<Results, ResultsError>> = summary
         .jobs
         .iter()
         .filter_map(|job| match &job.outcome {
-            JobOutcome::Scored { results, .. } => Some(results.clone()),
+            JobOutcome::Scored { results, .. } => Some(Results::load(results)),
             JobOutcome::Unsupported(_) | JobOutcome::Failed(_) => None,
         })
         .collect();
-    show_tables(&scored);
+    show_loaded_tables(&loaded, out);
+    let mut scored = loaded.iter();
     for job in &summary.jobs {
         match &job.outcome {
-            JobOutcome::Scored { .. } => {}
-            JobOutcome::Unsupported(reason) => println!("{} unsupported: {reason}", job.name),
-            JobOutcome::Failed(reason) => println!("{} failed: {reason}", job.name),
+            JobOutcome::Scored {
+                results, failures, ..
+            } => {
+                let entry = scored.next().expect("every scored job was loaded");
+                if *failures > 0 {
+                    write_failed_entries(&job.name, results, *failures, entry, out);
+                }
+            }
+            JobOutcome::Unsupported(reason) => {
+                let _ = writeln!(out, "{} unsupported: {reason}", job.name);
+            }
+            JobOutcome::Failed(reason) => {
+                let _ = writeln!(out, "{} failed: {reason}", job.name);
+            }
         }
     }
     run_exit(summary)
+}
+
+fn report_rescored_to(rescored: &[Rescored], out: &mut impl Write) -> Exit {
+    let loaded: Vec<Result<Results, ResultsError>> = rescored
+        .iter()
+        .map(|file| Results::load(&file.results))
+        .collect();
+    show_loaded_tables(&loaded, out);
+    for (file, entry) in rescored.iter().zip(&loaded) {
+        if file.failures > 0 {
+            let name = file
+                .results
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("results");
+            write_failed_entries(name, &file.results, file.failures, entry, out);
+        }
+    }
+    score_exit(rescored)
+}
+
+fn write_failed_entries(
+    name: &str,
+    path: &Path,
+    failures: usize,
+    loaded: &Result<Results, ResultsError>,
+    out: &mut impl Write,
+) {
+    match loaded {
+        Ok(results) => {
+            let mut shown = 0;
+            let mut total = 0;
+            for row in results.rows() {
+                if let Outcome::Failed(reason) = &row.outcome {
+                    total += 1;
+                    if shown < MAX_REPORTED_FAILURES {
+                        let summary = truncate_reason(reason);
+                        let _ = writeln!(out, "{name} {} failed: {summary}", row.id);
+                        shown += 1;
+                    }
+                }
+            }
+            if total > shown {
+                let _ = writeln!(
+                    out,
+                    "{name}: {} more failed recordings (see {})",
+                    total - shown,
+                    path.display()
+                );
+            } else if total == 0 {
+                let _ = writeln!(out, "{name} failed: {failures} recordings failed");
+            }
+        }
+        Err(error) => {
+            let _ = writeln!(
+                out,
+                "{name} failed: {failures} recordings failed (could not read {}: {error})",
+                path.display()
+            );
+        }
+    }
+}
+
+fn truncate_reason(reason: &str) -> String {
+    let line = reason.lines().next().unwrap_or(reason).trim();
+    let mut chars = line.chars();
+    let head: String = chars.by_ref().take(MAX_REASON_CHARS).collect();
+    if chars.next().is_some() || reason.contains('\n') {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 fn run_exit(summary: &Summary) -> Exit {
@@ -580,11 +672,11 @@ fn score_run(cli: &ScoreCli) -> Result<Ended, Failure> {
     let given = load_corpora(&cli.corpus, &root).map_err(usage)?;
     let to = run_folder(cli.out.as_deref(), &root, &capture_provenance()?.run_id);
     let rescored = run::rescore(&cli.run, &root.join(CORPORA), given, &to).map_err(run_failure)?;
-    let results: Vec<PathBuf> = rescored.iter().map(|file| file.results.clone()).collect();
-    show_tables(&results);
+    let mut stdout = io::stdout().lock();
+    let exit = report_rescored_to(&rescored, &mut stdout);
     Ok(Ended {
         folder: Some(to),
-        result: Ok(score_exit(&rescored)),
+        result: Ok(exit),
     })
 }
 
@@ -612,15 +704,24 @@ fn compare_results(cli: &CompareCli) -> Result<Exit, Failure> {
             compare::render_markdown(&results).map_err(compare_failure)?
         );
     } else {
-        print_tables(&results, cli.by_tag, cli.json)?;
+        let mut stdout = io::stdout().lock();
+        write_tables(&results, cli.by_tag, cli.json, &mut stdout)?;
     }
     Ok(Exit::Clean)
 }
 
-fn show_tables(paths: &[PathBuf]) {
-    if let Err(failure) =
-        load_results(paths).and_then(|results| print_tables(&results, false, false))
-    {
+fn show_loaded_tables(loaded: &[Result<Results, ResultsError>], out: &mut impl Write) {
+    let mut results = Vec::new();
+    for entry in loaded {
+        match entry {
+            Ok(item) => results.push(item.clone()),
+            Err(error) => {
+                eprintln!("warning: no table: {error:?}");
+                return;
+            }
+        }
+    }
+    if let Err(failure) = write_tables(&results, false, false, out) {
         eprintln!("warning: no table: {:?}", failure.error);
     }
 }
@@ -632,17 +733,22 @@ fn load_results(paths: &[PathBuf]) -> Result<Vec<Results>, Failure> {
         .collect()
 }
 
-fn print_tables(results: &[Results], by_tag: bool, json: bool) -> Result<(), Failure> {
+fn write_tables(
+    results: &[Results],
+    by_tag: bool,
+    json: bool,
+    out: &mut impl Write,
+) -> Result<(), Failure> {
     let tables = compare::tables(results, by_tag).map_err(compare_failure)?;
     if json {
         let text = serde_json::to_string_pretty(&tables)
             .context("failed to print the tables")
             .map_err(failed)?;
-        println!("{text}");
+        let _ = writeln!(out, "{text}");
         return Ok(());
     }
     for table in &tables {
-        println!("{table}");
+        let _ = writeln!(out, "{table}");
     }
     Ok(())
 }
@@ -987,6 +1093,162 @@ mod tests {
         };
 
         assert_eq!(report(&summary), Exit::Clean);
+    }
+
+    #[test]
+    fn run_and_score_report_failed_entries_cap_reasons_and_exit_failed() {
+        use aria_bench::speech::results::{
+            Edits, Header, Row, ScoredJob, ScoredModel, ScoredReadout, SpokenScore,
+        };
+        use aria_bench_driver::{Build, Device, ModelFile};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("pipeline-long.jsonl");
+        let long_reason = format!("{}\nsecond line", "x".repeat(MAX_REASON_CHARS + 20));
+        let mut entries = vec![PathBuf::from("ok.wav")];
+        let mut rows = vec![Row {
+            id: "ok".to_owned(),
+            tags: Vec::new(),
+            spoken: "hello".to_owned(),
+            written: None,
+            text: "hello".to_owned(),
+            outcome: Outcome::Heard,
+            spoken_errors: SpokenScore {
+                words: Edits::default(),
+                reference_words: 1,
+            },
+            written_errors: None,
+            names: None,
+        }];
+        for i in 0..=MAX_REPORTED_FAILURES {
+            let id = format!("bad-{i:02}");
+            let reason = if i == 0 {
+                long_reason.clone()
+            } else {
+                "the transcription contains unresolved speech".to_owned()
+            };
+            entries.push(PathBuf::from(format!("{id}.wav")));
+            rows.push(Row {
+                id,
+                tags: Vec::new(),
+                spoken: "two hundred".to_owned(),
+                written: None,
+                text: "250".to_owned(),
+                outcome: Outcome::Failed(reason),
+                spoken_errors: SpokenScore {
+                    words: Edits {
+                        deletions: 2,
+                        ..Edits::default()
+                    },
+                    reference_words: 2,
+                },
+                written_errors: None,
+                names: None,
+            });
+        }
+        Results::new(
+            Header {
+                provenance: Provenance::capture().unwrap(),
+                job: ScoredJob {
+                    depth: DepthKind::Pipeline,
+                    delivery: Some(Delivery::Streaming),
+                    backend: "parakeet".to_owned(),
+                    entries,
+                },
+                readout: ScoredReadout {
+                    build: Build {
+                        label: Some("HEAD".to_owned()),
+                        commit: Some("abc".to_owned()),
+                        dirty: Some(false),
+                        version: "0.15.0".to_owned(),
+                    },
+                    model: ScoredModel {
+                        name: PathBuf::from("parakeet"),
+                        files: vec![ModelFile {
+                            name: PathBuf::from("model.bin"),
+                            bytes: 1,
+                            sha256: "hash".to_owned(),
+                        }],
+                    },
+                    device: Device::Cpu,
+                    language: "en".to_owned(),
+                    writing: None,
+                    stride_ms: Some(500),
+                    load_ms: 100,
+                },
+                readout_sha256: "readout".to_owned(),
+                driver_sha256: "driver".to_owned(),
+                corpus: "long".to_owned(),
+                corpus_sha256: "corpus".to_owned(),
+                scorer_sha256: "scorer".to_owned(),
+                driver_wall_ms: 1_000,
+                audio_ms: 10_000,
+            },
+            rows,
+        )
+        .unwrap()
+        .write(&path)
+        .unwrap();
+
+        let missing = directory.path().join("missing.jsonl");
+        let summary = Summary {
+            jobs: vec![
+                JobSummary {
+                    name: "HEAD-pipeline-missing-parakeet".to_owned(),
+                    selection: Selection::Named,
+                    engine: parakeet(),
+                    outcome: JobOutcome::Scored {
+                        results: missing,
+                        failures: 1,
+                        hit: false,
+                    },
+                },
+                JobSummary {
+                    name: "HEAD-pipeline-long-parakeet".to_owned(),
+                    selection: Selection::Named,
+                    engine: parakeet(),
+                    outcome: JobOutcome::Scored {
+                        results: path.clone(),
+                        failures: MAX_REPORTED_FAILURES + 1,
+                        hit: false,
+                    },
+                },
+            ],
+        };
+
+        let mut run_out = Vec::new();
+        assert_eq!(report_to(&summary, &mut run_out), Exit::Failed);
+        let run_text = String::from_utf8(run_out).unwrap();
+        assert!(run_text.contains(
+            "HEAD-pipeline-missing-parakeet failed: 1 recordings failed (could not read"
+        ));
+        assert!(run_text.contains(&format!(
+            "HEAD-pipeline-long-parakeet bad-00 failed: {}…",
+            "x".repeat(MAX_REASON_CHARS)
+        )));
+        assert!(!run_text.contains("second line"));
+        assert!(run_text.contains(
+            "HEAD-pipeline-long-parakeet bad-01 failed: the transcription contains unresolved speech"
+        ));
+        assert!(!run_text.contains("bad-20 failed"));
+        assert!(run_text.contains(&format!(
+            "HEAD-pipeline-long-parakeet: 1 more failed recordings (see {})",
+            path.display()
+        )));
+
+        let mut score_out = Vec::new();
+        let rescored = [Rescored {
+            results: path,
+            failures: MAX_REPORTED_FAILURES + 1,
+        }];
+        assert_eq!(report_rescored_to(&rescored, &mut score_out), Exit::Failed);
+        let score_text = String::from_utf8(score_out).unwrap();
+        assert!(
+            score_text.contains(
+                "pipeline-long bad-01 failed: the transcription contains unresolved speech"
+            )
+        );
+        assert!(score_text.contains("pipeline-long: 1 more failed recordings"));
     }
 
     #[test]
