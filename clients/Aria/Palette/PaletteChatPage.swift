@@ -19,7 +19,8 @@ struct PaletteChatPage: View {
                     readFailed: chats.error != nil,
                     readEarlier: chats.readEarlier,
                     retryRead: chats.retryRead,
-                    openEntry: controller.openEntry(of:))
+                    openEntry: controller.openEntry(of:),
+                    copyCode: history.copy(text:))
             }
         } bottom: {
             PaletteFooter {
@@ -92,7 +93,6 @@ private enum Metrics {
     static let earlierPeek: CGFloat = 56
     /// Between a question's highlight and its reply's, so neither covers the other.
     static let replyGap: CGFloat = 2
-    static let replyLineSpacing: CGFloat = 3
     /// How far a question's bubble stays from the reply side, so it reads as the person's.
     static let bubbleIndent: CGFloat = 160
     static let bubblePadding = EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12)
@@ -111,6 +111,7 @@ private struct PaletteChatDetail: View {
     let readEarlier: () -> Void
     let retryRead: () -> Void
     let openEntry: (ChatAsk) -> Void
+    let copyCode: (String) -> Void
 
     var body: some View {
         let selected = selection.isResting ? [] : Set(selection.selected(in: chat.asks))
@@ -139,7 +140,9 @@ private struct PaletteChatDetail: View {
                                     PaletteQuestionView(question: ask.question, isSelected: isSelected)
                                 }
                                 message(ask, .reply, selected: selected) { _ in
-                                    PaletteReplyView(ask: ask, assistantName: assistantName) { openEntry(ask) }
+                                    PaletteReplyView(
+                                        ask: ask, assistantName: assistantName, showResults: { openEntry(ask) },
+                                        copyCode: copyCode)
                                 }
                             }
                             .frame(
@@ -232,13 +235,11 @@ private struct PaletteReplyView: View {
     let ask: ChatAsk
     let assistantName: String?
     let showResults: () -> Void
+    let copyCode: (String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             answer
-                // One element, so VoiceOver reads only the label, not the spinner and its step.
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(spokenAnswer)
             details
         }
     }
@@ -247,31 +248,32 @@ private struct PaletteReplyView: View {
     private var answer: some View {
         switch ask.state {
         case .running(let step):
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text(step)
+            spoken(step) {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(step)
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
             }
-            .font(.callout)
-            .foregroundStyle(.secondary)
         case .replied(let reply):
-            // Equatable on its text, so another ask's step changing doesn't parse the Markdown again.
-            PaletteReplyText(reply: reply).equatable()
+            MarkdownText(source: reply, copyCode: copyCode)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(speaker)
         case .failed(let message, _):
-            NoticeText(notice: message)
+            spoken(message) { NoticeText(notice: message) }
         case .lost:
-            NoticeText(notice: ChatAsk.lost)
+            spoken(ChatAsk.lost) { NoticeText(notice: ChatAsk.lost) }
         }
     }
 
-    private var spokenAnswer: String {
-        let text =
-            switch ask.state {
-            case .running(let step): step
-            case .replied(let reply): reply
-            case .failed(let message, _): message
-            case .lost: ChatAsk.lost
-            }
-        return "\(assistantName.map { "\($0) replied" } ?? "Reply"): \(text)"
+    private var speaker: String { assistantName.map { "\($0) replied" } ?? "Reply" }
+
+    // Keep VoiceOver from reading the step twice.
+    private func spoken(_ text: String, @ViewBuilder content: () -> some View) -> some View {
+        content()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(speaker): \(text)")
     }
 
     private var details: some View {
@@ -286,26 +288,5 @@ private struct PaletteReplyView: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-    }
-}
-
-/// Assistants answer in Markdown. Inline marks show as styles, and line breaks stay.
-private struct PaletteReplyText: View, Equatable {
-    let reply: String
-
-    var body: some View {
-        Text(formatted)
-            .lineSpacing(Metrics.replyLineSpacing)
-            // A reply is untrusted: it can echo a project's files. Only a web link opens.
-            .environment(
-                \.openURL,
-                OpenURLAction { url in
-                    ["http", "https"].contains(url.scheme?.lowercased()) ? .systemAction : .discarded
-                })
-    }
-
-    private var formatted: AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: reply, options: options)) ?? AttributedString(reply)
     }
 }

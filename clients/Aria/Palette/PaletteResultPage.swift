@@ -42,8 +42,7 @@ struct PaletteResultPage: View {
             PalettePageProgress(step)
         case .replied(let text)?:
             ScrollView {
-                Text(text)
-                    .textSelection(.enabled)
+                MarkdownText(source: text, copyCode: history.copy(text:))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, PageLayout.textInset)
                     .padding(.vertical, PageLayout.verticalInset)

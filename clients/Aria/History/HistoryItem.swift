@@ -158,6 +158,10 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
         return parts.joined(separator: " · ")
     }
 
+    var reply: String? {
+        if case .ask(let reply) = kind { reply } else { nil }
+    }
+
     var copyText: String {
         if case .ask(let reply) = kind { reply ?? "" } else { text }
     }

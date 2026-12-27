@@ -2359,6 +2359,18 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(actions.followUpReturn, .type("Text 2"))
     }
 
+    func testCopyCodeShowsOnlyForASelectedReplyWithCode() {
+        let reply = "Run:\n\n```\nls\n```"
+        let chat = Self.repliedChat(question: "How?", reply: reply)
+        var model = modelOnChatPage()
+        func copyCode() -> PaletteAction? {
+            PaletteActions(model: model, chat: chat).all.first { $0.kind == .copyCode("ls") }
+        }
+        XCTAssertEqual(copyCode()?.isInFooter, false)
+        model.messageSelection.move(by: -1, extending: false, in: chat.asks)
+        XCTAssertNil(copyCode(), "the question has the keys")
+    }
+
     func testARowWhoseChatRepliesOffItsPageCanStopIt() throws {
         var model = openModel(history: [Self.entry(1, at: 100), Self.chatRow(2, at: 200)])
         var quoting = Chat(id: 1, key: Self.chatKey, folder: "/code/aria", quote: "Text 1")

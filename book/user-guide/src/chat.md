@@ -56,6 +56,7 @@ The same assistant answers in the same folder.
 | **↑** or **↓** | Select a question or reply |
 | **⇧↑** or **⇧↓** | Select more |
 | **⌘C** | Copy the selection |
+| **⇧⌘C** | Copy code blocks from selected replies |
 | **Return**, with nothing typed | Type the selection in the previous app |
 | **⌘.** | Stop a reply |
 | **⌘E** | Rename the chat |

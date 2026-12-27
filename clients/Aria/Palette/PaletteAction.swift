@@ -10,6 +10,7 @@ struct PaletteAction: Identifiable, Equatable {
         case copyDetail
         case copyText(String)
         case copyTranscript
+        case copyCode(String)
         case runPrompt(on: HistoryItem)
         case useInChat(ChatGuide)
         /// Lists them in the search bar.
@@ -49,6 +50,7 @@ struct PaletteAction: Identifiable, Equatable {
     var id: String {
         switch kind {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript, .copyPairingCode: "copy"
+        case .copyCode: "copy-code"
         case .runPrompt: "run-prompt"
         case .useInChat: "use-in-chat"
         case .listSettings: "list-settings"
@@ -77,6 +79,7 @@ struct PaletteAction: Identifiable, Equatable {
     var title: String {
         switch kind {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript: "Copy"
+        case .copyCode: "Copy Code"
         case .runPrompt: "Run Prompt"
         case .useInChat: "Use in Chat"
         case .listSettings: "Search Settings"
@@ -106,6 +109,7 @@ struct PaletteAction: Identifiable, Equatable {
     var key: PaletteKey {
         switch kind {
         case .copyEntry, .copyDetail, .copyText, .copyTranscript, .copyPairingCode: .copy
+        case .copyCode: .copyCode
         case .runPrompt, .useInChat, .listSettings: .tab
         case .transcribeAgain: .transcribeAgain
         case .rename, .renameChat: .rename
