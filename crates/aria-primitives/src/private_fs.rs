@@ -38,6 +38,27 @@ pub fn prepare_directory(path: &Path) -> Result<(), PrivateDirectoryError> {
     Ok(())
 }
 
+/// Checks an existing directory without following symlinks, creating it, or
+/// mutating permissions. Returns `Ok(false)` when absent.
+pub fn verify_directory_owner(path: &Path) -> Result<bool, PrivateDirectoryError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(PrivateDirectoryError::Inspect(source)),
+    };
+    if !metadata.file_type().is_dir() {
+        return Err(PrivateDirectoryError::NotDirectory);
+    }
+    let expected_uid = rustix::process::getuid().as_raw();
+    if metadata.uid() != expected_uid {
+        return Err(PrivateDirectoryError::WrongOwner {
+            expected_uid,
+            actual_uid: metadata.uid(),
+        });
+    }
+    Ok(true)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PrivateDirectoryError {
     #[error("failed to create the directory")]

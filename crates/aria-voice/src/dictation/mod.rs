@@ -52,8 +52,8 @@ pub use names::{FixedNames, PressNames};
 pub use pipeline::DictationPipeline;
 pub use rewrites::{Cleanup, Rewrites};
 pub use transcripts::{
-    Backlog, Delivered, DeliveryOutcome, Held, Paced, ReturnOffer, TranscriptSink, Utterance,
-    word_count,
+    Backlog, Delivered, DeliveryOutcome, Held, HistoryRecord, Paced, ReturnOffer, TranscriptSink,
+    Utterance, word_count,
 };
 pub use undo::Undo;
 

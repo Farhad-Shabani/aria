@@ -487,12 +487,12 @@ impl DictationRuntime {
     ) -> Result<HistoryEntry, HistoryError> {
         let deadline = Deadline::after(MAX_DICTATION_TIMEOUT);
         check_retry(&cancel, deadline)?;
-        let store = self.history.storage()?;
+        self.history.ensure_open()?;
         let _admission = self
             .microphone
             .admit_history_retry()
             .ok_or(HistoryError::Busy)?;
-        let mut lease = store.begin_retry(id)?;
+        let mut lease = self.history.begin_retry(id)?;
         let requested = options.engine.unwrap_or_else(|| {
             lease
                 .entry
@@ -513,7 +513,7 @@ impl DictationRuntime {
         })();
         match attempt {
             Ok((retried, settings)) => {
-                let mut recovered = store.recover(
+                let mut recovered = self.history.recover(
                     id,
                     retried.transcript.as_str(),
                     retried.engine,
@@ -527,7 +527,7 @@ impl DictationRuntime {
                 Ok(recovered)
             }
             Err(error) => {
-                store.attempt_failed(id, &error)?;
+                self.history.attempt_failed(id, &error)?;
                 Err(error)
             }
         }
@@ -1338,7 +1338,7 @@ mod history_tests {
                 Arc::new(crate::daemon::storage::StorageKey::for_tests()),
             ));
             let original = history
-                .storage()
+                .storage_for_tests()
                 .unwrap()
                 .insert(entry(), Some(&[0.25; 16_000]))
                 .unwrap();
@@ -1561,7 +1561,7 @@ mod history_tests {
             let original = fixture
                 .runtime
                 .history
-                .storage()
+                .storage_for_tests()
                 .unwrap()
                 .insert(original, Some(speech.samples()))
                 .unwrap();
@@ -1688,7 +1688,7 @@ mod history_tests {
             fixture
                 .runtime
                 .history
-                .storage()
+                .storage_for_tests()
                 .unwrap()
                 .begin_retry(entry.id)
                 .is_ok()

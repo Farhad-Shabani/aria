@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use tokio::sync::watch;
+
 use aria_kit::audio::RecordingReader;
 use aria_platform::delivery::{Application, Caret};
 use aria_platform::sqlite::AtRestError;
@@ -9,12 +11,12 @@ use aria_primitives::error_chain;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_settings::{ChatKey, ChatName, Quote};
 use aria_voice::dictation::{
-    DictationError, DictationSettings, ExecutionControl, TranscriptSink, Utterance,
+    DictationError, DictationSettings, ExecutionControl, HistoryRecord, TranscriptSink, Utterance,
 };
 use aria_voice::history::{
-    AudioAvailability, ChatPage, ChatQuery, ClearHistoryResult, DictationContent, HistoryContent,
-    HistoryEntry, HistoryError, HistoryPage, HistoryQuery, HistorySection, HistoryStatus,
-    MAX_ENTRY_BYTES, NewAsk, PromptResult, Store, Title,
+    AskSlot, AudioAvailability, ChatPage, ChatQuery, ClearHistoryResult, DictationContent,
+    HistoryContent, HistoryEntry, HistoryError, HistoryPage, HistoryQuery, HistorySection,
+    HistoryStatus, MAX_ENTRY_BYTES, NewAsk, PromptResult, RetryLease, Store, Title,
 };
 
 use super::storage::StorageKey;
@@ -28,6 +30,7 @@ pub(super) struct HistoryStore {
     /// Held across an open, so two callers never race for `history.lock`.
     opening: Mutex<()>,
     warning: Mutex<Option<String>>,
+    health: watch::Sender<bool>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -42,16 +45,60 @@ impl HistoryStore {
     /// Opens the store now if it can, so maintenance runs at startup.
     /// Until it opens, every use tries again.
     pub(super) fn open(directory: &Path, key: Arc<StorageKey>) -> Self {
+        let (health, _receiver) = watch::channel(false);
         let history = Self {
             directory: directory.to_path_buf(),
             key,
             storage: Mutex::new(None),
             opening: Mutex::new(()),
             warning: Mutex::new(None),
+            health,
         };
         // A failure is logged and kept as a warning; later uses try again.
         let _ = history.storage();
         history
+    }
+
+    pub(super) fn subscribe_health(&self) -> watch::Receiver<bool> {
+        self.health.subscribe()
+    }
+
+    fn set_healthy(&self, healthy: bool) {
+        self.health.send_if_modified(|current| {
+            if *current == healthy {
+                false
+            } else {
+                *current = healthy;
+                true
+            }
+        });
+    }
+
+    fn read_store<T>(
+        &self,
+        op: impl FnOnce(&Store) -> Result<T, HistoryError>,
+    ) -> Result<T, HistoryError> {
+        let result = self.storage().and_then(|store| op(&store));
+        if matches!(
+            result,
+            Err(HistoryError::Unavailable | HistoryError::Storage(_))
+        ) {
+            self.set_healthy(false);
+        }
+        result
+    }
+
+    fn write_store<T>(
+        &self,
+        op: impl FnOnce(&Arc<Store>) -> Result<T, HistoryError>,
+    ) -> Result<T, HistoryError> {
+        let result = self.storage().and_then(|store| op(&store));
+        match &result {
+            Ok(_) => self.set_healthy(true),
+            Err(HistoryError::Unavailable | HistoryError::Storage(_)) => self.set_healthy(false),
+            Err(_) => {}
+        }
+        result
     }
 
     /// History that never opens: a directory with no parent can't be made
@@ -61,7 +108,65 @@ impl HistoryStore {
         Self::open(Path::new(""), Arc::new(StorageKey::for_tests()))
     }
 
-    pub(super) fn storage(&self) -> Result<Arc<Store>, HistoryError> {
+    #[cfg(test)]
+    pub(super) fn storage_for_tests(&self) -> Result<Arc<Store>, HistoryError> {
+        self.storage()
+    }
+
+    pub(super) fn ensure_open(&self) -> Result<(), HistoryError> {
+        self.storage().map(|_| ())
+    }
+
+    pub(super) fn reserve_ask(&self) -> Option<AskSlot> {
+        self.opened().map(|store| store.reserve_ask())
+    }
+
+    pub(super) fn begin_retry(&self, id: u64) -> Result<RetryLease, HistoryError> {
+        self.write_store(|store| store.begin_retry(id))
+    }
+
+    pub(super) fn recover(
+        &self,
+        id: u64,
+        text: &str,
+        engine: &str,
+        language: &str,
+        retain_audio: bool,
+    ) -> Result<HistoryEntry, HistoryError> {
+        self.write_store(|store| store.recover(id, text, engine, language, retain_audio))
+    }
+
+    pub(super) fn attempt_failed(&self, id: u64, error: &HistoryError) -> Result<(), HistoryError> {
+        self.write_store(|store| store.attempt_failed(id, error))
+    }
+
+    pub(super) fn with_optional_store<T>(&self, op: impl FnOnce(Option<&Store>) -> T) -> T {
+        op(self.storage().ok().as_deref())
+    }
+
+    pub(super) fn write_optional_store<T, E>(
+        &self,
+        op: impl FnOnce(Option<Arc<Store>>) -> Result<T, E>,
+        wrote: impl FnOnce(&T) -> bool,
+        history_error: impl FnOnce(&E) -> Option<&HistoryError>,
+    ) -> Result<T, E> {
+        let result = op(self.storage().ok());
+        match &result {
+            Ok(value) if wrote(value) => self.set_healthy(true),
+            Err(error)
+                if matches!(
+                    history_error(error),
+                    Some(HistoryError::Unavailable | HistoryError::Storage(_))
+                ) =>
+            {
+                self.set_healthy(false);
+            }
+            _ => {}
+        }
+        result
+    }
+
+    fn storage(&self) -> Result<Arc<Store>, HistoryError> {
         if let Some(store) = self.opened() {
             return Ok(store);
         }
@@ -71,11 +176,15 @@ impl HistoryStore {
         }
         match self.open_store() {
             Ok(store) => {
+                // Publish health before exposing `store` via `self.storage` so a
+                // concurrent write failure cannot be overwritten back to true.
+                self.set_healthy(true);
                 *self.storage.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(Arc::clone(&store));
                 Ok(store)
             }
             Err(error) => {
+                self.set_healthy(false);
                 tracing::warn!(error = %error_chain(&error), "dictation history could not be opened");
                 self.warn(error.to_string());
                 Err(HistoryError::Unavailable)
@@ -83,7 +192,7 @@ impl HistoryStore {
         }
     }
 
-    pub(super) fn opened(&self) -> Option<Arc<Store>> {
+    fn opened(&self) -> Option<Arc<Store>> {
         self.storage
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -102,19 +211,19 @@ impl HistoryStore {
         resume: &str,
         max_bytes: usize,
     ) -> Result<Vec<HistoryEntry>, HistoryError> {
-        self.storage()?.recall(resume, max_bytes)
+        self.read_store(|store| store.recall(resume, max_bytes))
     }
 
     pub(super) fn session_quote(&self, resume: &str) -> Result<Option<Quote>, HistoryError> {
-        self.storage()?.session_quote(resume)
+        self.read_store(|store| store.session_quote(resume))
     }
 
     pub(super) fn chat_quote(&self, chat: &ChatKey) -> Result<Option<Quote>, HistoryError> {
-        self.storage()?.chat_quote(chat)
+        self.read_store(|store| store.chat_quote(chat))
     }
 
     pub(super) fn list(&self, query: HistoryQuery) -> Result<HistoryPage, HistoryError> {
-        let mut page = self.storage()?.list(&query)?;
+        let mut page = self.read_store(|store| store.list(&query))?;
         // Reporting a saved warning consumes it, so one failure does not pin a
         // banner over whatever the store later finds on its own.
         if let Some(message) = self
@@ -135,7 +244,7 @@ impl HistoryStore {
     }
 
     pub(super) fn get(&self, id: u64) -> Result<HistoryEntry, HistoryError> {
-        self.storage()?.get(id)
+        self.read_store(|store| store.get(id))
     }
 
     pub(super) fn rename(
@@ -143,34 +252,34 @@ impl HistoryStore {
         id: u64,
         title: Option<&Title>,
     ) -> Result<HistoryEntry, HistoryError> {
-        self.storage()?.rename(id, title)
+        self.write_store(|store| store.rename(id, title))
     }
 
     pub(super) fn delete(&self, id: u64) -> Result<(), HistoryError> {
-        self.storage()?.delete(id).map(|_| ())
+        self.write_store(|store| store.delete(id).map(|_| ()))
     }
 
     pub(super) fn clear(
         &self,
         section: Option<HistorySection>,
     ) -> Result<ClearHistoryResult, HistoryError> {
-        self.storage()?.clear(section)
+        self.write_store(|store| store.clear(section))
     }
 
     pub(super) fn chat(&self, query: &ChatQuery) -> Result<ChatPage, HistoryError> {
-        self.storage()?.chat(query)
+        self.read_store(|store| store.chat(query))
     }
 
     pub(super) fn rename_chat(&self, chat: &ChatKey, name: &ChatName) -> Result<(), HistoryError> {
-        self.storage()?.rename_chat(chat, name)
+        self.write_store(|store| store.rename_chat(chat, name))
     }
 
     pub(super) fn delete_chat(&self, chat: &ChatKey) -> Result<bool, HistoryError> {
-        self.storage()?.delete_chat(chat)
+        self.write_store(|store| store.delete_chat(chat))
     }
 
     pub(super) fn results(&self, entry: u64) -> Result<Vec<PromptResult>, HistoryError> {
-        self.storage()?.results(entry)
+        self.read_store(|store| store.results(entry))
     }
 
     /// Saves a prompt's reply under `entry`. Like `save`, a failure is logged
@@ -182,9 +291,8 @@ impl HistoryStore {
         text: &str,
         created_at_ms: u64,
     ) {
-        let saved = self
-            .storage()
-            .and_then(|store| store.save_result(entry, prompt_name, text, created_at_ms));
+        let saved =
+            self.write_store(|store| store.save_result(entry, prompt_name, text, created_at_ms));
         if let Err(error) = saved {
             tracing::warn!(error = %error_chain(&error), "prompt result could not be saved");
             self.warn(format!(
@@ -194,7 +302,7 @@ impl HistoryStore {
     }
 
     pub(super) fn maintenance(&self) -> Result<(), HistoryError> {
-        self.storage()?.maintenance()
+        self.read_store(Store::maintenance)
     }
 
     /// Like `save`, a failure is logged and kept as a warning, never returned
@@ -207,9 +315,7 @@ impl HistoryStore {
         duration_ms: u64,
         failure: Option<RpcFailure>,
     ) -> bool {
-        let finished = self
-            .storage()
-            .and_then(|store| store.finish_transcript(id, duration_ms, failure));
+        let finished = self.write_store(|store| store.finish_transcript(id, duration_ms, failure));
         match finished {
             Ok(entry) => entry.is_some(),
             Err(error) => {
@@ -221,7 +327,7 @@ impl HistoryStore {
     }
 
     pub(super) fn save_ask(&self, ask: NewAsk<'_>) -> Option<u64> {
-        let saved = self.storage().and_then(|store| store.save_ask(ask));
+        let saved = self.write_store(|store| store.save_ask(ask));
         match saved {
             Ok(entry) => {
                 if let Some(message) = entry.warning {
@@ -237,19 +343,23 @@ impl HistoryStore {
         }
     }
 
-    pub(super) fn save(&self, entry: HistoryEntry, audio: Option<&[f32]>) {
-        let warning = match self.storage().and_then(|store| store.insert(entry, audio)) {
-            Ok(entry) => entry.warning,
+    pub(super) fn save(&self, entry: HistoryEntry, audio: Option<&[f32]>) -> HistoryRecord {
+        let (record, warning) = match self.write_store(|store| store.insert(entry, audio)) {
+            Ok(entry) => (HistoryRecord::Saved, entry.warning),
             Err(error) => {
                 tracing::warn!(error = %error_chain(&error), "dictation history could not be saved");
-                Some(format!(
-                    "A dictation could not be saved to history: {error}"
-                ))
+                (
+                    HistoryRecord::NotSaved,
+                    Some(format!(
+                        "A dictation could not be saved to history: {error}"
+                    )),
+                )
             }
         };
         if let Some(message) = warning {
             self.warn(message);
         }
+        record
     }
 }
 
@@ -340,7 +450,11 @@ impl History {
         Some(entry)
     }
 
-    fn save_recording(&self, recording: &mut RecordingReader, mut entry: HistoryEntry) {
+    fn save_recording(
+        &self,
+        recording: &mut RecordingReader,
+        mut entry: HistoryEntry,
+    ) -> HistoryRecord {
         let retain_audio = self.retain_audio || entry.status == HistoryStatus::TranscriptionFailed;
         // A failed decoder may stop before capture does.
         let ended = retain_audio && recording.wait_for_end(Duration::from_secs(2));
@@ -356,7 +470,7 @@ impl History {
         if let Some(dictation) = entry.dictation_mut() {
             dictation.recording_issue = recording.issue();
         }
-        self.store.save(entry, audio);
+        self.store.save(entry, audio)
     }
 }
 
@@ -428,9 +542,10 @@ impl TranscriptSink for History {
         &mut self,
         recording: &mut RecordingReader,
         result: Result<(), &DictationError>,
-    ) {
-        if let Some(entry) = self.finish_entry(result) {
-            self.save_recording(recording, entry);
+    ) -> HistoryRecord {
+        match self.finish_entry(result) {
+            Some(entry) => self.save_recording(recording, entry),
+            None => HistoryRecord::NotSaved,
         }
     }
 
@@ -510,11 +625,14 @@ mod tests {
         std::fs::write(&blocker, b"").unwrap();
         let history =
             HistoryStore::open(&blocker.join("history"), Arc::new(StorageKey::for_tests()));
+        let health = history.subscribe_health();
+        assert!(!*health.borrow());
         assert!(matches!(history.storage(), Err(HistoryError::Unavailable)));
 
         std::fs::remove_file(&blocker).unwrap();
 
         assert!(history.storage().is_ok());
+        assert!(*health.borrow());
     }
 
     #[test]
@@ -976,8 +1094,12 @@ mod tests {
             .unwrap();
         sink.completed(Utterance::anonymous("delivered words"))
             .unwrap();
-        sink.recording_finished(&mut recording, Ok(()));
+        assert_eq!(
+            sink.recording_finished(&mut recording, Ok(())),
+            HistoryRecord::NotSaved
+        );
         sink.dictation_finished(Ok(()));
+        assert!(!*saved.subscribe_health().borrow());
         assert!(saved.warning.lock().unwrap().is_some());
         assert!(matches!(
             saved.list(HistoryQuery {
@@ -1000,7 +1122,10 @@ mod tests {
         sink.segment(Utterance::anonymous("partial")).unwrap();
         sink.completed(Utterance::anonymous(&"x".repeat(MAX_ENTRY_BYTES + 1)))
             .unwrap();
-        sink.recording_finished(&mut recording, Ok(()));
+        assert_eq!(
+            sink.recording_finished(&mut recording, Ok(())),
+            HistoryRecord::NotSaved
+        );
         let page = saved
             .list(HistoryQuery {
                 section: None,
@@ -1012,5 +1137,83 @@ mod tests {
             .unwrap();
         assert!(page.entries.is_empty());
         assert!(page.warning.is_some());
+        assert!(*saved.subscribe_health().borrow());
+    }
+
+    #[test]
+    fn recording_finished_reports_whether_history_persisted_the_entry() {
+        let directory = tempfile::tempdir().unwrap();
+        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
+        assert!(*saved.subscribe_health().borrow());
+
+        sink.dictation_started(&settings(), &ExecutionControl::for_test())
+            .unwrap();
+        sink.completed(Utterance::anonymous("kept in sqlite"))
+            .unwrap();
+        assert_eq!(
+            sink.recording_finished(&mut recording, Ok(())),
+            HistoryRecord::Saved
+        );
+        sink.dictation_finished(Ok(()));
+
+        let mut disabled = settings();
+        disabled.history_enabled = false;
+        sink.dictation_started(&disabled, &ExecutionControl::for_test())
+            .unwrap();
+        sink.completed(Utterance::anonymous("not saved")).unwrap();
+        assert_eq!(
+            sink.recording_finished(&mut recording, Ok(())),
+            HistoryRecord::NotSaved
+        );
+        sink.dictation_finished(Ok(()));
+    }
+
+    #[test]
+    fn a_write_failure_on_an_open_store_reports_not_saved_and_marks_unhealthy() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
+        let history_dir = directory.path().join(".aria/history");
+        let health = saved.subscribe_health();
+        assert!(*health.borrow());
+
+        // Block journal creation in DELETE journal mode so SQLite INSERT fails.
+        std::fs::set_permissions(&history_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        sink.dictation_started(&settings(), &ExecutionControl::for_test())
+            .unwrap();
+        sink.completed(Utterance::anonymous("cannot commit"))
+            .unwrap();
+        let record = sink.recording_finished(&mut recording, Ok(()));
+        sink.dictation_finished(Ok(()));
+        let warning_recorded = saved.warning.lock().unwrap().is_some();
+
+        // Read-only queries and no-op maintenance sweeps on the unwritable store
+        // must not flip health back to Serving while writes still fail.
+        let _ = saved.maintenance();
+        let _ = saved.list(HistoryQuery {
+            section: None,
+            query: String::new(),
+            before_id: None,
+            limit: 10,
+            collapse_chats: false,
+        });
+        let health_after_reads = *health.borrow();
+
+        std::fs::set_permissions(&history_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(record, HistoryRecord::NotSaved);
+        assert!(!health_after_reads);
+        assert!(warning_recorded);
+
+        sink.dictation_started(&settings(), &ExecutionControl::for_test())
+            .unwrap();
+        sink.completed(Utterance::anonymous("commits now")).unwrap();
+        assert_eq!(
+            sink.recording_finished(&mut recording, Ok(())),
+            HistoryRecord::Saved
+        );
+        sink.dictation_finished(Ok(()));
+        assert!(*health.borrow());
     }
 }

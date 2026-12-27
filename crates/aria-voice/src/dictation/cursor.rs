@@ -104,13 +104,12 @@ impl<D: TextDelivery> Target<D> {
 enum Plan {
     Complete(OutputMode),
     Streaming(Leftover),
-    StreamingSubmit(Leftover),
+    StreamingSubmit,
 }
 
 #[derive(Clone, Copy)]
 enum Leftover {
     Clipboard,
-    History,
     Nowhere,
 }
 
@@ -119,15 +118,10 @@ impl Plan {
         if settings.delivery_mode == DeliveryMode::Complete {
             return Ok(Self::Complete(settings.output_mode));
         }
-        let leftover = if settings.history_enabled {
-            Leftover::History
-        } else {
-            Leftover::Nowhere
-        };
         match settings.output_mode {
-            OutputMode::Insert => Ok(Self::Streaming(leftover)),
+            OutputMode::Insert => Ok(Self::Streaming(Leftover::Nowhere)),
             OutputMode::InsertOrCopy => Ok(Self::Streaming(Leftover::Clipboard)),
-            OutputMode::InsertAndSubmit => Ok(Self::StreamingSubmit(leftover)),
+            OutputMode::InsertAndSubmit => Ok(Self::StreamingSubmit),
             OutputMode::Copy => Err(DeliveryError::InsertionUnsupported),
         }
     }
@@ -136,7 +130,15 @@ impl Plan {
         match self {
             Self::Complete(output) => output,
             Self::Streaming(_) => OutputMode::Insert,
-            Self::StreamingSubmit(_) => OutputMode::InsertAndSubmit,
+            Self::StreamingSubmit => OutputMode::InsertAndSubmit,
+        }
+    }
+
+    fn streaming_leftover(self) -> Option<Leftover> {
+        match self {
+            Self::Complete(_) => None,
+            Self::Streaming(leftover) => Some(leftover),
+            Self::StreamingSubmit => Some(Leftover::Nowhere),
         }
     }
 
@@ -469,7 +471,6 @@ impl<D: TextDelivery> Session<D> {
             return Ok(());
         }
         let outcome = match leftover {
-            Leftover::History => DeliveryOutcome::InHistory,
             Leftover::Nowhere => DeliveryOutcome::NotTyped,
             Leftover::Clipboard => self.target.copy(text, delivery, &self.control)?,
         };
@@ -486,11 +487,11 @@ impl<D: TextDelivery> Session<D> {
         delivery: &D,
         posted: &mut impl FnMut(Paced, Held),
     ) -> Result<(), DeliveryError> {
-        match self.plan {
-            Plan::Complete(_) => {
+        match self.plan.streaming_leftover() {
+            None => {
                 self.type_text(Text::Words(utterance), delivery)?;
             }
-            Plan::Streaming(leftover) | Plan::StreamingSubmit(leftover) => {
+            Some(leftover) => {
                 self.drain(delivery, posted)?;
                 if !self.is_typing() {
                     return Ok(());
@@ -1471,11 +1472,8 @@ mod tests {
     }
 
     #[test]
-    fn plain_insertion_reports_text_queued_at_the_end_as_kept_not_copied() {
-        for (history, outcome) in [
-            (true, DeliveryOutcome::InHistory),
-            (false, DeliveryOutcome::NotTyped),
-        ] {
+    fn plain_insertion_reports_text_queued_at_the_end_as_not_typed() {
+        for history in [true, false] {
             let log = CallLog::default();
             let mut cursor = Cursor::new(wandering(&log));
             let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
@@ -1495,7 +1493,7 @@ mod tests {
             assert_eq!(
                 cursor.delivered(),
                 Some(Delivered {
-                    outcome,
+                    outcome: DeliveryOutcome::NotTyped,
                     words: Some(2)
                 })
             );
@@ -1807,7 +1805,7 @@ mod tests {
     }
 
     #[test]
-    fn words_held_by_a_selection_to_the_end_are_kept_in_history() {
+    fn words_held_by_a_selection_to_the_end_are_reported_as_not_typed() {
         for output in [OutputMode::Insert, OutputMode::InsertAndSubmit] {
             let (log, mut cursor, control) = streaming_at(output, Caret::default());
             cursor.segment(Utterance::anonymous("hello")).unwrap();
@@ -1825,7 +1823,7 @@ mod tests {
             assert_eq!(
                 cursor.delivered(),
                 Some(Delivered {
-                    outcome: DeliveryOutcome::InHistory,
+                    outcome: DeliveryOutcome::NotTyped,
                     words: Some(2)
                 })
             );

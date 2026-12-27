@@ -58,6 +58,13 @@ pub enum DriftedMode {
     Repair,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabasePresence {
+    /// The database directory or file does not exist yet.
+    Missing,
+    Present,
+}
+
 /// Fields drop in order: the lock must outlive SQLite's last use of the file.
 pub struct Database {
     connection: Connection,
@@ -171,6 +178,95 @@ impl Database {
             _ownership: ownership,
         })
     }
+
+    /// Inspects the database directory, lockfile, database file, and sidecars
+    /// against `policy` without opening SQLite, taking any lock, mutating
+    /// permissions, or creating missing paths.
+    pub fn check_read_only(path: &Path, policy: &Policy) -> Result<DatabasePresence, Error> {
+        let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(Error::Path);
+        };
+        if directory.as_os_str().is_empty() {
+            return Err(Error::Path);
+        }
+        let observed = match std::fs::symlink_metadata(directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(DatabasePresence::Missing);
+            }
+            Err(error) => return Err(PrivateDirectoryError::Inspect(error).into()),
+            Ok(meta) if !meta.file_type().is_dir() => {
+                return Err(PrivateDirectoryError::NotDirectory.into());
+            }
+            Ok(meta) => meta,
+        };
+        let canonical = directory
+            .canonicalize()
+            .map_err(io("resolve the database directory"))?;
+        let directory_handle = open_directory(&canonical)?;
+        let opened = directory_handle
+            .metadata()
+            .map_err(io("inspect the database directory"))?;
+        if opened.dev() != observed.dev() || opened.ino() != observed.ino() {
+            return Err(Error::Replaced);
+        }
+        let lock_name = match policy.ownership {
+            Ownership::Shared { lock } | Ownership::Exclusive { lock } => OsStr::new(lock),
+        };
+        if let Some(stat) = inspect(&directory_handle, lock_name)? {
+            check_private(
+                &directory_handle,
+                lock_name,
+                &stat,
+                u64::MAX,
+                &DriftedMode::Refuse,
+            )?;
+        }
+        let presence = match inspect(&directory_handle, name)? {
+            Some(stat) => {
+                check_private(
+                    &directory_handle,
+                    name,
+                    &stat,
+                    policy.max_bytes,
+                    &DriftedMode::Refuse,
+                )?;
+                DatabasePresence::Present
+            }
+            None => DatabasePresence::Missing,
+        };
+        check_sidecars(
+            &directory_handle,
+            name,
+            policy,
+            &DriftedMode::Refuse,
+            &CancelToken::never(),
+        )?;
+        Ok(presence)
+    }
+}
+
+fn check_sidecars(
+    directory_handle: &File,
+    name: &OsStr,
+    policy: &Policy,
+    drifted_mode: &DriftedMode,
+    cancel: &CancelToken,
+) -> Result<(), Error> {
+    for suffix in SIDECAR_SUFFIXES {
+        check_cancelled(cancel)?;
+        let mut sidecar = name.to_owned();
+        sidecar.push(suffix);
+        if let Some(stat) = inspect(directory_handle, &sidecar)? {
+            check_private(
+                directory_handle,
+                &sidecar,
+                &stat,
+                policy.max_bytes + SIDECAR_ALLOWANCE,
+                drifted_mode,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn open_keyed(
@@ -182,20 +278,7 @@ fn open_keyed(
     cancel: &CancelToken,
 ) -> Result<Connection, Error> {
     let before = check_database(directory_handle, name, policy)?;
-    for suffix in SIDECAR_SUFFIXES {
-        check_cancelled(cancel)?;
-        let mut sidecar = name.to_owned();
-        sidecar.push(suffix);
-        if let Some(stat) = inspect(directory_handle, &sidecar)? {
-            check_private(
-                directory_handle,
-                &sidecar,
-                &stat,
-                policy.max_bytes + SIDECAR_ALLOWANCE,
-                &policy.drifted_mode,
-            )?;
-        }
-    }
+    check_sidecars(directory_handle, name, policy, &policy.drifted_mode, cancel)?;
     check_cancelled(cancel)?;
 
     let connection = Connection::open_with_flags(
@@ -561,5 +644,86 @@ mod tests {
             .filter(|target| target.ino() == database.ino())
             .count();
         assert_eq!(descriptors, 1);
+    }
+
+    #[test]
+    fn check_read_only_validates_files_sidecars_and_lock_without_creating_them() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("store");
+        let db = dir.join("data.db");
+
+        assert_eq!(
+            Database::check_read_only(&db, &POLICY).unwrap(),
+            DatabasePresence::Missing
+        );
+        assert!(!dir.exists());
+
+        private_fs::prepare_directory(&dir).unwrap();
+        fs::write(&db, b"data").unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            Database::check_read_only(&db, &POLICY).unwrap(),
+            DatabasePresence::Present
+        );
+
+        let journal = dir.join("data.db-journal");
+        fs::write(&journal, b"j").unwrap();
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            Database::check_read_only(&db, &POLICY),
+            Err(Error::File(PrivateFileError::NotPrivate { .. }))
+        ));
+        assert_eq!(
+            fs::metadata(&journal).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        fs::remove_file(&journal).unwrap();
+
+        let lock = dir.join("data.lock");
+        fs::write(&lock, b"").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            Database::check_read_only(&db, &POLICY),
+            Err(Error::File(PrivateFileError::NotPrivate { .. }))
+        ));
+        fs::remove_file(&lock).unwrap();
+
+        let link = dir.join("data.hardlink");
+        fs::hard_link(&db, &link).unwrap();
+        assert!(matches!(
+            Database::check_read_only(&db, &POLICY),
+            Err(Error::Linked)
+        ));
+        fs::remove_file(&link).unwrap();
+
+        let file = fs::OpenOptions::new().write(true).open(&db).unwrap();
+        file.set_len(POLICY.max_bytes + 1).unwrap();
+        assert!(matches!(
+            Database::check_read_only(&db, &POLICY),
+            Err(Error::TooLarge)
+        ));
+        file.set_len(4).unwrap();
+
+        let alias = temp.path().join("alias");
+        symlink(&dir, &alias).unwrap();
+        assert!(matches!(
+            Database::check_read_only(&alias.join("data.db"), &POLICY),
+            Err(Error::Directory(PrivateDirectoryError::NotDirectory))
+        ));
+
+        assert!(matches!(
+            Database::check_read_only(Path::new("data.db"), &POLICY),
+            Err(Error::Path)
+        ));
+
+        fs::remove_file(&db).unwrap();
+        fs::write(&journal, b"j").unwrap();
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            Database::check_read_only(&db, &POLICY),
+            Err(Error::File(PrivateFileError::NotPrivate { .. }))
+        ));
     }
 }

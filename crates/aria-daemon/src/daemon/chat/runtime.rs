@@ -147,7 +147,7 @@ enum Place {
 
 impl AskJob {
     pub(super) fn reserve(&mut self, runtime: &ChatRuntime) {
-        self.slot = runtime.history.opened().map(|store| store.reserve_ask());
+        self.slot = runtime.history.reserve_ask();
     }
 
     pub(super) fn seed(&self) -> Option<&Path> {
@@ -3420,7 +3420,7 @@ esac
     fn a_prompt_runs_only_on_a_mac_audio_transcript_read_whole() {
         let home = tempfile::tempdir().expect("a temp home");
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
-        let store = runtime.history.storage().expect("history opens");
+        let store = runtime.history.storage_for_tests().expect("history opens");
         let (sink, kept) = aria_voice::system_transcription::TranscriptFolders::at(home.path())
             .start(
                 None,

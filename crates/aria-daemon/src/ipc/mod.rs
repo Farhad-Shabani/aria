@@ -23,6 +23,11 @@ pub const HOTKEY_HEALTH_SERVICE: &str = "aria.hotkey";
 /// the model loads again. Only a persistent daemon reports it.
 pub const DICTATION_HEALTH_SERVICE: &str = "aria.dictation";
 
+/// The health-reporter name for dictation history storage, by the same rule:
+/// serving while the history database is usable, not serving after an open or
+/// storage failure.
+pub const HISTORY_HEALTH_SERVICE: &str = "aria.history";
+
 pub use client::{ClientError, ConnectError, DaemonEvent, EventStream};
 pub use client::{DaemonClient, Liveness, ProbeError, SpeechModelStatus, probe_daemon};
 pub use protocol::TransportFailure;

@@ -2,7 +2,9 @@ mod store;
 
 pub use store::transcripts::TRANSCRIPTION_INTERRUPTED;
 pub(crate) use store::transcripts::{CreateError, OwnedFiles};
-pub use store::{AskSlot, DB_FILE, DIRECTORY, MAX_ENTRY_BYTES, NewAsk, RetryLease, Store};
+pub use store::{
+    AskSlot, DB_FILE, DIRECTORY, HistoryFiles, MAX_ENTRY_BYTES, NewAsk, RetryLease, Store,
+};
 
 use aria_primitives::Cause;
 use std::borrow::Cow;

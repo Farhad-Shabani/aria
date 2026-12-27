@@ -274,8 +274,11 @@ fn compose(
         )),
         HotkeyConfig::Disabled => None,
     };
-    let (history, history_actor) =
-        HistoryRpc::new(Arc::clone(&history_store), Arc::clone(&dictation_runtime));
+    let (history, history_actor) = HistoryRpc::new(
+        Arc::clone(&history_store),
+        Arc::clone(&dictation_runtime),
+        health.clone(),
+    );
     let settings_rpc = SettingsRpc::new(settings_handle, cache.status());
     // Without usable pairing the relay stays off, but the Mac still dictates.
     let relay = relay_port.and_then(|port| {
