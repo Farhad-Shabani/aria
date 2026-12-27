@@ -55,7 +55,7 @@ impl<'a> Utterance<'a> {
     }
 }
 
-/// Where a press's words went, once history has answered too.
+/// Where a press's words went, including whether history kept them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryOutcome {
     Inserted,
@@ -137,7 +137,6 @@ impl fmt::Debug for Backlog {
     }
 }
 
-/// Where a press's text went, once any did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Delivered {
     pub outcome: DeliveryOutcome,
@@ -145,11 +144,10 @@ pub struct Delivered {
     pub words: Option<u32>,
 }
 
-/// What a delivery did with its text, before history answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Typed {
     pub outcome: TypingOutcome,
-    /// How many words went there. `None` when the whole transcript did.
+    /// How many words went there. `None` means all the text so far.
     pub words: Option<u32>,
 }
 
@@ -223,11 +221,11 @@ impl fmt::Debug for ReturnOffer {
     }
 }
 
-/// The app a press was for. It can differ from the app in front
-/// when recording began.
+/// The app a press was for. It can differ from the app in front when
+/// recording began.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetApplication {
-    /// Some words were copied or never typed, or the app left the front.
+    /// Not confirmed to hold every word, or no longer in front.
     Intended(Application),
     /// Every word was typed into it, and it is still in front.
     TypedWhole(Application),
@@ -241,21 +239,21 @@ impl TargetApplication {
     }
 }
 
-/// Puts a press's text where the person wants it. Outlives one press: each
-/// begins with `start`, once the microphone is running and before any text,
-/// and ends with one `finish` or `interrupt`. `interrupt` also follows a
-/// `start` that failed.
+/// Puts a press's text where the person wants it. One value serves many
+/// presses. Each begins with `start`, once the microphone is running and
+/// before any text, and ends with one `finish` or `interrupt`. `interrupt`
+/// also follows a `start` that failed.
 ///
-/// The defaults answer for a delivery that takes text at once and never holds
-/// any back.
+/// The defaults suit a delivery that takes text at once and never holds any
+/// back.
 pub trait DictationDelivery {
     type Error: Into<DictationError>;
 
     /// Whether it can take text while recording runs.
     const STREAMS: bool = true;
 
-    /// Returns where the press's text goes. The press finds its project from
-    /// it.
+    /// Returns where the press's text goes, which can name the press's
+    /// project.
     fn start(
         &mut self,
         settings: &DictationSettings,
@@ -278,7 +276,8 @@ pub trait DictationDelivery {
         posted: &mut impl FnMut(Paced, Held),
     ) -> Result<(), Self::Error>;
 
-    /// Where the text went so far, once any did.
+    /// Where the text went so far. `None` until any is typed, copied, or given
+    /// up on.
     fn typed(&self) -> Option<Typed>;
 
     /// The app the press is for, once known. Read it before the press ends.
@@ -327,7 +326,6 @@ pub trait DictationDelivery {
     fn interrupt(&mut self, error: &DictationError) -> usize;
 }
 
-/// How a press ended, as history records it.
 #[derive(Debug)]
 pub struct FinishedPress<'a> {
     pub project: Option<&'a Path>,
@@ -345,15 +343,15 @@ pub enum PressOutcome<'a> {
     },
 }
 
-/// Keeps a record of each press. It hears every segment and the completion
-/// before delivery does, so text an app refuses is still on record. Its own
-/// failures never fail a press.
+/// Keeps a record of each press. It hears text before delivery does, so text
+/// an app refuses is still on record. Its own failures never fail a press.
 ///
-/// Outlives one press: each begins with `start` and ends with `finish`.
+/// One value serves many presses. Each begins with `start` and ends with
+/// `finish`.
 pub trait DictationHistory {
     fn start(&mut self, settings: &DictationSettings);
 
-    /// The operation named the engine serving this press.
+    /// The engine serving this press, when the operation names one.
     fn served_by(&mut self, engine: &'static str);
 
     fn segment(&mut self, utterance: Utterance<'_>);
@@ -371,7 +369,6 @@ pub trait DictationHistory {
     ) -> HistoryRecord;
 }
 
-/// Keeps nothing.
 impl DictationHistory for () {
     fn start(&mut self, _settings: &DictationSettings) {}
 

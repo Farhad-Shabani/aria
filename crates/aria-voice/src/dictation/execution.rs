@@ -75,9 +75,9 @@ pub trait DictationExecutor: Send + Sync + 'static {
         events: &DictationEventEmitter,
     ) -> Result<Executed, DictationError>;
 
-    /// Hears a recording captured somewhere else — a phone or watch on the
-    /// LAN — through the engine this executor already holds. No capture and
-    /// no delivery: the caller brings the audio and takes the text.
+    /// Hears a recording that a phone or watch on the LAN captured, through the
+    /// engine this executor already holds. The caller brings the audio and
+    /// takes the text.
     ///
     /// Applies the same speaker filtering as local dictation when enabled.
     fn transcribe(
