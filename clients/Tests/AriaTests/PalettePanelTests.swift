@@ -111,7 +111,7 @@ final class PalettePanelTests: XCTestCase {
 
     func testClickingAReplyLeavesTheCaretInTheFieldUnlessItSelects() throws {
         try withReply { window, field, reply in
-            func mouse(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+            @MainActor func mouse(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
                 let point = reply.convert(NSPoint(x: x, y: 6), to: nil)
                 return try XCTUnwrap(
                     NSEvent.mouseEvent(
