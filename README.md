@@ -145,7 +145,7 @@ request.
 
 ### License
 
-- The daemon, CLI, macOS app, and `aria-bench`:
+- The daemon, CLI, macOS app, `aria-bench`, and `aria-bench-driver`:
   [GPL-3.0-only](https://github.com/Farhad-Shabani/aria/blob/main/LICENSE-GPL).
 - The library crates, `aria-testkit`, `aria-bench-speaker`, and the protocol in
   `proto/`: [Apache-2.0](https://github.com/Farhad-Shabani/aria/blob/main/LICENSE-APACHE).

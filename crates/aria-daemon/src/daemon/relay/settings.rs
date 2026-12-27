@@ -103,18 +103,58 @@ impl wire::settings_service_server::SettingsService for LanSettings {
 
 /// Strips Mac-only choices and identifying fields (paths, bundle IDs, device
 /// IDs). Keeps `vocabulary_dir` present so the phone can offer to clear it.
+/// Every proto field is named, so a new one fails to compile until it is kept
+/// or stripped here.
 fn without_mac_choices(snapshot: &mut wire::SettingsSnapshot) {
-    snapshot.transcripts_dir = String::new();
-    if let Some(settings) = &mut snapshot.settings {
-        settings.assistant_id = None;
-        settings.assistant_models.clear();
-        settings.microphone = String::new();
-        if settings.vocabulary_dir.is_some() {
-            settings.vocabulary_dir = Some(String::new());
+    let wire::SettingsSnapshot {
+        revision: _,
+        settings,
+        streaming_unavailable: _,
+        assistant_name: _,
+        transcripts_dir,
+    } = snapshot;
+    transcripts_dir.clear();
+    if let Some(wire::Settings {
+        output_mode: _,
+        delivery_mode: _,
+        silence_duration_ms: _,
+        auto_stop_ms: _,
+        hold_microphone: _,
+        mute_sound: _,
+        return_sends: _,
+        cleanup_enabled: _,
+        cleanup_fillers: _,
+        cleanup_backtrack: _,
+        cleanup_llm_enabled: _,
+        own_voice_only: _,
+        vocabulary_enabled: _,
+        history_enabled: _,
+        history_keep_audio: _,
+        memory_enabled: _,
+        aria_key: _,
+        ask_shortcut: _,
+        prompt_list_shortcut: _,
+        phone_submits: _,
+        stt_language: _,
+        tts_rate: _,
+        microphone,
+        vocabulary_dir,
+        assistant_id,
+        assistant_models,
+        prompts,
+        application_overrides,
+        provider_endpoint,
+    }) = settings
+    {
+        *assistant_id = None;
+        assistant_models.clear();
+        microphone.clear();
+        if vocabulary_dir.is_some() {
+            *vocabulary_dir = Some(String::new());
         }
-        settings.prompts = Some(wire::Prompts::default());
-        settings.application_overrides = Some(wire::ApplicationOverrides::default());
-        settings.provider_endpoint = None;
+        *prompts = Some(wire::Prompts::default());
+        *application_overrides = Some(wire::ApplicationOverrides::default());
+        *provider_endpoint = None;
     }
 }
 
@@ -489,9 +529,21 @@ mod tests {
             assistant_name: String::new(),
             transcripts_dir: "/Users/you/.aria/transcripts".to_owned(),
             settings: Some(wire::Settings {
+                assistant_id: Some(wire::AssistantId::Codex as i32),
+                assistant_models: vec![wire::AssistantModelSetting {
+                    assistant_id: wire::AssistantId::Codex as i32,
+                    model_id: "gpt-5".to_owned(),
+                }],
                 prompts: Some(wire::Prompts {
                     entries: vec![wire::Prompt {
                         file: "/Users/you/reply.md".to_owned(),
+                        ..Default::default()
+                    }],
+                }),
+                application_overrides: Some(wire::ApplicationOverrides {
+                    entries: vec![wire::ApplicationOverride {
+                        application_id: "com.tinyspeck.slackmacgap".to_owned(),
+                        excluded: true,
                         ..Default::default()
                     }],
                 }),
@@ -507,6 +559,8 @@ mod tests {
 
         assert_eq!(snapshot.transcripts_dir, "");
         let settings = snapshot.settings.unwrap();
+        assert_eq!(settings.assistant_id, None);
+        assert!(settings.assistant_models.is_empty());
         assert_eq!(settings.microphone, "");
 
         assert_eq!(settings.prompts, Some(wire::Prompts::default()));

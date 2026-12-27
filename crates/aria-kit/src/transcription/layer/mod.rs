@@ -40,11 +40,11 @@ pub use vocabulary::VocabularyMatcher;
 #[cfg(test)]
 mod tests;
 
-const MAX_TEXT_BYTES: usize = 64 * 1024;
+const MAX_GROWTH_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("processed transcript exceeds 64 KiB")]
+    #[error("processed transcript grew by more than 64 KiB")]
     TooLarge,
     #[error("a transcription layer failed")]
     Failed(#[source] Cause),
@@ -147,8 +147,10 @@ impl<L: Layer, I: Layer> Layered<L, I> {
 
 impl<L: Layer, I: Layer> Layer for Layered<L, I> {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        let max_bytes = growth_limit(text.len());
         checked(&self.inner, text, None, cancel)?;
-        checked(&self.layer, text, None, cancel)
+        checked(&self.layer, text, None, cancel)?;
+        check_growth(text.len(), max_bytes)
     }
 
     fn apply_in(
@@ -157,8 +159,10 @@ impl<L: Layer, I: Layer> Layer for Layered<L, I> {
         language: &Language,
         cancel: &CancelToken,
     ) -> Result<(), TranscriptionError> {
+        let max_bytes = growth_limit(text.len());
         checked(&self.inner, text, Some(language), cancel)?;
-        checked(&self.layer, text, Some(language), cancel)
+        checked(&self.layer, text, Some(language), cancel)?;
+        check_growth(text.len(), max_bytes)
     }
 
     fn understands(&self, language: &Language) -> bool {
@@ -253,9 +257,10 @@ impl<L: Layer> Layer for &L {
 
 impl Layer for VocabularyMatcher {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        let max_bytes = growth_limit(text.len());
         if let Some(corrected) = self.correct_checked(text, &|bytes| {
             check_cancelled(cancel)?;
-            check_size(bytes)
+            check_growth(bytes, max_bytes)
         })? {
             *text = corrected;
         }
@@ -281,17 +286,21 @@ fn checked<L: Layer>(
     if !applies {
         return Ok(());
     }
-    check_size(text.len())?;
+    let max_bytes = growth_limit(text.len());
     match language {
         Some(language) => layer.apply_in(text, language, cancel)?,
         None => layer.apply(text, cancel)?,
     }
     check_cancelled(cancel)?;
-    check_size(text.len())
+    check_growth(text.len(), max_bytes)
 }
 
-fn check_size(bytes: usize) -> Result<(), TranscriptionError> {
-    if bytes > MAX_TEXT_BYTES {
+fn growth_limit(before: usize) -> usize {
+    before.saturating_add(MAX_GROWTH_BYTES)
+}
+
+fn check_growth(bytes: usize, max_bytes: usize) -> Result<(), TranscriptionError> {
+    if bytes > max_bytes {
         return Err(TranscriptionError::Processing(Error::TooLarge));
     }
     Ok(())

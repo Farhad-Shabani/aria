@@ -2219,6 +2219,7 @@ struct Dictated {
 
 /// Two sinks in order. A failure in the first hides that call from the
 /// second, so history is written before the cursor moves.
+#[deny(clippy::missing_trait_methods)]
 impl<A, B> TranscriptSink for (A, B)
 where
     A: TranscriptSink,

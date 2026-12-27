@@ -483,6 +483,7 @@ mod tests {
 
     #[test]
     fn every_setting_round_trips_through_its_key() {
+        let defaults = Settings::default();
         let chord = Chord::new(
             15,
             Modifiers {
@@ -507,10 +508,14 @@ mod tests {
             ),
             cleanup_enabled: false,
             tts_rate: SpeakingRate::new(1.5).expect("valid"),
-            mute_sound: true,
+            mute_sound: false,
             return_sends: false,
             stt_language: "de".parse().expect("a language"),
-            output_mode: OutputMode::Copy,
+            output_mode: if defaults.output_mode == OutputMode::Copy {
+                OutputMode::Insert
+            } else {
+                OutputMode::Copy
+            },
             delivery_mode: crate::DeliveryMode::Complete,
             silence_duration: SilenceDuration::new(Duration::from_millis(2000)).expect("valid"),
             auto_stop: None,
@@ -521,7 +526,7 @@ mod tests {
             ask_shortcut: Some(Shortcut::Chord(chord)),
             prompt_list_shortcut: None,
             phone_submits: false,
-            vocabulary_enabled: true,
+            vocabulary_enabled: false,
             vocabulary_dir: Some(crate::Directory::new("/src/writ".into()).expect("valid")),
             application_overrides: ApplicationOverrides::new([(
                 ApplicationId::new("com.tinyspeck.slackmacgap").expect("valid"),
@@ -544,7 +549,45 @@ mod tests {
             ])
             .expect("prompts"),
         };
-        let patch = patch(&Settings::default(), &next).expect("encodes");
+        macro_rules! assert_every_field_differs {
+            ($($field:ident),+ $(,)?) => {
+                let Settings { $($field),+ } = &next;
+                $(assert_ne!(*$field, defaults.$field, stringify!($field));)+
+            };
+        }
+        assert_every_field_differs!(
+            output_mode,
+            delivery_mode,
+            silence_duration,
+            auto_stop,
+            microphone,
+            hold_microphone,
+            mute_sound,
+            return_sends,
+            own_voice_only,
+            cleanup_enabled,
+            cleanup_fillers,
+            cleanup_backtrack,
+            cleanup_llm_enabled,
+            cleanup_llm_model,
+            vocabulary_enabled,
+            vocabulary_dir,
+            history_enabled,
+            history_keep_audio,
+            assistant_id,
+            assistant_models,
+            memory_enabled,
+            prompts,
+            application_overrides,
+            aria_key,
+            ask_shortcut,
+            prompt_list_shortcut,
+            phone_submits,
+            stt_language,
+            tts_rate,
+            provider_endpoint,
+        );
+        let patch = patch(&defaults, &next).expect("encodes");
         for key in patch.keys() {
             assert_eq!(key.apply(), crate::Apply::Live, "{key}");
         }

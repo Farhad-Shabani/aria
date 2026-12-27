@@ -7,7 +7,7 @@ use super::super::{Attachment, Language, SentenceBoundary};
 use super::claim::{Claimed, Place};
 use super::{
     Layer, RemoveHesitations, RemoveRepeats, TranscriptionError, VocabularyMatcher,
-    check_cancelled, check_size, numbers,
+    check_cancelled, check_growth, growth_limit, numbers,
 };
 use super::{built_in_words, letters, symbols};
 
@@ -21,6 +21,7 @@ pub struct JoinSymbols;
 
 impl Layer for JoinSymbols {
     fn apply(&self, text: &mut String, cancel: &CancelToken) -> Result<(), TranscriptionError> {
+        let max_bytes = growth_limit(text.len());
         let vocabulary = VocabularyMatcher::default();
         let (corrected, _) = vocabulary.correct_with(
             text,
@@ -37,7 +38,7 @@ impl Layer for JoinSymbols {
             },
             &|bytes| {
                 check_cancelled(cancel)?;
-                check_size(bytes)
+                check_growth(bytes, max_bytes)
             },
         )?;
         if let Some(corrected) = corrected {
