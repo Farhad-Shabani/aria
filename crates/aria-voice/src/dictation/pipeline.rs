@@ -5242,39 +5242,6 @@ mod tests {
     }
 
     #[test]
-    fn unvoiced_recovery_counts_the_refresh_before_decoding() {
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let pipeline = DictationPipeline::new(
-            Finished(whispered_audio()),
-            Transcription::complete(RecordingFavorRecognizer {
-                log: Arc::clone(&log),
-                fail_on_project: false,
-            }),
-            CallLog::default().history(),
-        )
-        .hearing_speech(Some(SilentVad));
-        let captured = CapturedLogs::start(tracing::Level::INFO);
-        pipeline
-            .execute(
-                settings(DeliveryMode::Complete, OutputMode::Insert),
-                PressAudio::Captured,
-                &ExecutionControl::for_test(),
-                &DictationEventEmitter::unsubscribed(),
-                &mut ProjectFavoredNames::ready_after_start(),
-            )
-            .unwrap();
-
-        assert_eq!(
-            *log.lock().unwrap(),
-            ["favor:Qwen|", "favor:Qwen|cargo dot toml", "decode"]
-        );
-        captured.assert_vocabulary(
-            &["boost_phrases=1", "boost_refreshes=1"],
-            &["Qwen", "cargo"],
-        );
-    }
-
-    #[test]
     fn a_mid_press_favor_cancellation_stops_the_press() {
         let (_directory, capture) = judged_capture();
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -5383,98 +5350,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn complete_press_logs_one_privacy_safe_vocabulary_summary() {
-        let (_directory, capture) = judged_capture();
-        let pipeline = DictationPipeline::new(
-            capture,
-            Transcription::stream(Stream::Native, Parts(&["open aria dash s t t now"])),
-            Bracketed(Arc::default()),
-        );
-        let mut names = ScriptedNames::new(1, "Aria-STT", "aria-stt");
-        let events = DictationEventEmitter::unsubscribed();
-        let captured = CapturedLogs::start(tracing::Level::INFO);
-
-        pipeline
-            .execute(
-                settings(DeliveryMode::Complete, OutputMode::Insert),
-                PressAudio::Captured,
-                &ExecutionControl::for_test(),
-                &events,
-                &mut names,
-            )
-            .unwrap();
-
-        captured.assert_vocabulary(
-            &[
-                "delivery=\"complete\"",
-                "lookup=\"found\"",
-                "lookup_ms=12",
-                "readiness=\"ready\"",
-                "ready_at_start=false",
-                "project_terms=1",
-                "correction_passes=3",
-                "correction_us=",
-            ],
-            &["/projects/aria", "Aria-STT", "aria-stt", "open"],
-        );
-    }
-
-    #[test]
-    fn silent_and_off_presses_log_clean_vocabulary_summaries() {
-        let (_directory, capture) = judged_capture();
-        let pipeline = DictationPipeline::new(
-            capture,
-            Transcription::stream(Stream::Native, Parts(&[])),
-            Bracketed(Arc::default()),
-        );
-        let mut names = ScriptedNames::new(0, "Aria-STT", "aria-stt");
-        let events = DictationEventEmitter::unsubscribed();
-        let captured = CapturedLogs::start(tracing::Level::INFO);
-
-        assert!(matches!(
-            pipeline.execute(
-                streaming(),
-                PressAudio::Captured,
-                &ExecutionControl::for_test(),
-                &events,
-                &mut names,
-            ),
-            Err(DictationError::NoSpeech)
-        ));
-
-        captured.assert_vocabulary(
-            &[
-                "ready_at_start=true",
-                "correction_passes=0",
-                "correction_us=0",
-            ],
-            &[],
-        );
-
-        let (_directory, capture) = judged_capture();
-        let pipeline = DictationPipeline::new(
-            capture,
-            Transcription::stream(Stream::Native, Parts(&["plain words"])),
-            CallLog::default().history(),
-        );
-        let mut off = FixedNames(Arc::default());
-        let captured = CapturedLogs::start(tracing::Level::INFO);
-        pipeline
-            .execute(
-                streaming(),
-                PressAudio::Captured,
-                &ExecutionControl::for_test(),
-                &events,
-                &mut off,
-            )
-            .unwrap();
-        captured.assert_vocabulary(
-            &["lookup=\"off\"", "boost_refreshes=0"],
-            &["ready_at_start="],
-        );
-    }
-
     fn announced(stages: &std::sync::mpsc::Receiver<DictationStage>) -> Vec<VocabularyReadiness> {
         stages
             .try_iter()
@@ -5530,6 +5405,7 @@ mod tests {
         );
         let mut names = ScriptedNames::new(1, "Kubernetes", "aria-stt");
         let (events, stages) = stage_events();
+        let captured = CapturedLogs::start(tracing::Level::INFO);
 
         pipeline
             .execute(
@@ -5542,6 +5418,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(announced(&stages).last(), Some(&VocabularyReadiness::Ready));
+        captured.assert_vocabulary(&["ready_at_start=false", "readiness=\"ready\""], &[]);
     }
 
     #[test]

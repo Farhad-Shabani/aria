@@ -702,7 +702,8 @@ mod tests {
     #[test]
     fn cleaning_drops_hesitations_and_repeats_only_when_on() {
         for (enabled, expected) in [(false, "send the the um report"), (true, "send the report")] {
-            let transcript = Corrections::default()
+            let mut corrections = Corrections::default();
+            let transcript = corrections
                 .finish(
                     Transcript::new("send the the um report").unwrap(),
                     CorrectionSettings {
@@ -723,6 +724,7 @@ mod tests {
                 .unwrap();
 
             assert_eq!(transcript.transcript.as_str(), expected);
+            assert_eq!(corrections.passes, 1);
         }
     }
 

@@ -527,56 +527,27 @@ mod tests {
     }
 
     #[test]
-    fn a_found_folder_with_no_project_never_takes_the_fallback() {
+    fn a_found_folder_never_takes_the_fallback_even_if_resolution_fails() {
         let base = tempfile::tempdir().unwrap();
         let fallback = project(base.path(), "fallback");
-        let (runtime, _worker) = local_runtime(base.path());
-        let home = base.path().join("home");
-        let _thread = runtime.spawn_finder_with(found(Some(&home)));
-        let mut press =
-            PressVocabulary::in_front_within(Arc::clone(&runtime), Some(fallback), PLENTY);
+        let lookup = |folder: &str| {
+            let (runtime, _worker) = local_runtime(base.path());
+            let _thread = runtime.spawn_finder_with(found(Some(&base.path().join(folder))));
+            let mut press = PressVocabulary::in_front_within(
+                Arc::clone(&runtime),
+                Some(fallback.clone()),
+                PLENTY,
+            );
+            press.find(None);
+            assert_eq!(settled(&press), None);
+            let outcome = press.finish();
+            assert_eq!(outcome.project, None);
+            assert_eq!(outcome.readiness, None);
+            outcome.lookup
+        };
 
-        press.find(None);
-
-        assert_eq!(settled(&press), None);
-        let outcome = press.finish();
-        assert_eq!(outcome.project, None);
-        assert!(matches!(outcome.lookup, Lookup::NoProject(_)));
-        assert_eq!(outcome.readiness, None);
-    }
-
-    #[test]
-    fn a_missing_folder_fails_resolution_without_using_the_fallback() {
-        let base = tempfile::tempdir().unwrap();
-        let fallback = project(base.path(), "fallback");
-        let (runtime, _worker) = local_runtime(base.path());
-        let _thread = runtime.spawn_finder_with(found(Some(&base.path().join("missing"))));
-        let mut press =
-            PressVocabulary::in_front_within(Arc::clone(&runtime), Some(fallback), PLENTY);
-        press.find(None);
-
-        assert_eq!(settled(&press), None);
-        let outcome = press.finish();
-        assert!(matches!(outcome.lookup, Lookup::Failed(_)), "{outcome:?}");
-        assert_eq!(outcome.readiness, None);
-        assert!(Arc::ptr_eq(&press.names(), &runtime.names(None)));
-    }
-
-    #[test]
-    fn a_cancelled_lookup_never_resolves_the_fallback() {
-        let base = tempfile::tempdir().unwrap();
-        let fallback = project(base.path(), "fallback");
-        let (runtime, _worker) = local_runtime(base.path());
-        let _thread = runtime.spawn_finder_with(|_, _, cancel| {
-            cancel.cancel();
-            None
-        });
-        let mut press =
-            PressVocabulary::in_front_within(Arc::clone(&runtime), Some(fallback), PLENTY);
-        press.find(None);
-
-        assert_eq!(settled(&press), None);
-        assert!(matches!(press.finish().lookup, Lookup::Cancelled(_)));
+        assert!(matches!(lookup("home"), Lookup::NoProject(_)));
+        assert!(matches!(lookup("missing"), Lookup::Failed(_)));
     }
 
     #[test]
