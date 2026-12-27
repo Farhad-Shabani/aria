@@ -1087,8 +1087,9 @@ mod tests {
             let pipeline = DictationPipeline::new(
                 capture,
                 Transcription::<_, Streaming>::delegated(remote),
-                (log.history(), log.cursor()),
+                log.cursor(),
             )
+            .saving_history(log.history())
             .hearing_speech(Some(Loud));
             let events = DictationEventEmitter::forwarded_by(move |event| {
                 if matches!(
@@ -1174,8 +1175,9 @@ mod tests {
             DictationPipeline::new(
                 Capture(std::sync::Mutex::new(Some(recording))),
                 Transcription::<_, Streaming>::delegated(remote),
-                (log.history(), log.cursor()),
+                log.cursor(),
             )
+            .saving_history(log.history())
             .hearing_speech(Some(Loud))
             .execute(
                 settings(delivery, OutputMode::Insert),

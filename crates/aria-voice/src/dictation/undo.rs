@@ -256,7 +256,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use crate::dictation::testing::{CallLog, settings};
-    use crate::dictation::{ActiveDictation, StopMode, TranscriptSink, Utterance};
+    use crate::dictation::{ActiveDictation, DictationDelivery, StopMode, Utterance};
     use crate::microphone::Admitted;
     use aria_kit::cancel::CancelToken;
     use aria_settings::DeliveryMode;
@@ -321,7 +321,7 @@ mod tests {
             undo.insertion.discard();
             let mut cursor = CallLog::default().cursor();
             cursor
-                .dictation_started(
+                .start(
                     &settings(DeliveryMode::Streaming, OutputMode::Insert),
                     &control,
                 )
@@ -330,7 +330,7 @@ mod tests {
                 cursor.segment(Utterance::anonymous("two words")).unwrap();
             }
             assert!(ActiveDictation::new(control).take_escape());
-            cursor.dictation_finished(Err(&super::super::DictationError::Cancelled));
+            cursor.interrupt(&super::super::DictationError::Cancelled);
             let (events, stages) = outcomes();
             undo.cancelled(RecordingId(7), &events);
             if let Some(undo) = tracker.current()

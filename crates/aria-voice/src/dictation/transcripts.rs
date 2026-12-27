@@ -2,13 +2,16 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{DictationError, DictationSettings, ExecutionControl};
 use crate::speaker::Label;
+use aria_kit::audio::RecordingReader;
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{Caret, Spacing};
-use aria_platform::delivery::{Application, DeliveryError, Placement, ReturnIntent};
+use aria_platform::delivery::{Application, DeliveryError, Destination, Placement, ReturnIntent};
 
 /// `at` gives the audio start even without word timings. Speaker attribution
 /// requires `span`.
@@ -52,7 +55,7 @@ impl<'a> Utterance<'a> {
     }
 }
 
-/// Where a press's words went.
+/// Where a press's words went, including whether history kept them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryOutcome {
     Inserted,
@@ -64,7 +67,16 @@ pub enum DeliveryOutcome {
     NotTyped,
 }
 
-impl From<aria_platform::delivery::DeliveryOutcome> for DeliveryOutcome {
+/// Where delivery alone put a press's words. Only history knows whether it
+/// kept the ones never typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypingOutcome {
+    Inserted,
+    Copied,
+    NotTyped,
+}
+
+impl From<aria_platform::delivery::DeliveryOutcome> for TypingOutcome {
     fn from(outcome: aria_platform::delivery::DeliveryOutcome) -> Self {
         match outcome {
             aria_platform::delivery::DeliveryOutcome::Inserted => Self::Inserted,
@@ -96,7 +108,7 @@ pub struct Paced {
     pub dropped_mark: bool,
 }
 
-/// Text a pacing sink accepted and has not typed, spaced as it will type.
+/// Text a pacing delivery accepted and has not typed, spaced as it will type.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Backlog {
     pub text: String,
@@ -125,7 +137,6 @@ impl fmt::Debug for Backlog {
     }
 }
 
-/// Where a sink's text went, once any did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Delivered {
     pub outcome: DeliveryOutcome,
@@ -133,14 +144,24 @@ pub struct Delivered {
     pub words: Option<u32>,
 }
 
-impl Delivered {
-    pub fn with_history(self, record: HistoryRecord) -> Self {
-        match (self.outcome, record) {
-            (DeliveryOutcome::NotTyped, HistoryRecord::Saved) => Self {
-                outcome: DeliveryOutcome::InHistory,
-                ..self
-            },
-            _ => self,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Typed {
+    pub outcome: TypingOutcome,
+    /// How many words went there. `None` means all the text so far.
+    pub words: Option<u32>,
+}
+
+impl Typed {
+    pub fn into_delivered(self, record: HistoryRecord) -> Delivered {
+        let outcome = match (self.outcome, record) {
+            (TypingOutcome::Inserted, _) => DeliveryOutcome::Inserted,
+            (TypingOutcome::Copied, _) => DeliveryOutcome::Copied,
+            (TypingOutcome::NotTyped, HistoryRecord::Saved) => DeliveryOutcome::InHistory,
+            (TypingOutcome::NotTyped, HistoryRecord::NotSaved) => DeliveryOutcome::NotTyped,
+        };
+        Delivered {
+            outcome,
+            words: self.words,
         }
     }
 }
@@ -149,15 +170,6 @@ impl Delivered {
 pub enum HistoryRecord {
     NotSaved,
     Saved,
-}
-
-impl HistoryRecord {
-    pub fn or(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Saved, _) | (_, Self::Saved) => Self::Saved,
-            (Self::NotSaved, Self::NotSaved) => Self::NotSaved,
-        }
-    }
 }
 
 /// How many words a press delivered. Without a count from the press, the
@@ -209,31 +221,44 @@ impl fmt::Debug for ReturnOffer {
     }
 }
 
-/// Where the pipeline publishes what it heard. Segments arrive as they
-/// finalize. The completion reaches every sink once the decoder has it, even
-/// after a later sink failed, so a rejected last insertion still leaves the
-/// utterance in history — a sink may see `completed` after its own `segment`
-/// returned an error. A sink that persists — a transcript file, the dictation
-/// history — reports its write failures here.
-///
-/// A dictation sink outlives one dictation. It learns of each through
-/// `dictation_started`, once the microphone is running and before any text,
-/// and clears what one left behind in `dictation_finished`, however it
-/// ended. System transcription opens its file before it starts and calls neither.
-pub trait TranscriptSink {
-    type Error;
+/// The app a press was for. It can differ from the app in front when
+/// recording began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetApplication {
+    /// Not confirmed to hold every word, or no longer in front.
+    Intended(Application),
+    /// Every word was typed into it, and it is still in front.
+    TypedWhole(Application),
+}
 
-    /// Whether it can take text while recording runs. A sink that types
-    /// nothing can.
+impl TargetApplication {
+    pub fn application(&self) -> &Application {
+        match self {
+            Self::Intended(application) | Self::TypedWhole(application) => application,
+        }
+    }
+}
+
+/// Puts a press's text where the person wants it. One value serves many
+/// presses. Each begins with `start`, once the microphone is running and
+/// before any text, and ends with one `finish` or `interrupt`. `interrupt`
+/// also follows a `start` that failed.
+///
+/// The defaults suit a delivery that takes text at once and never holds any
+/// back.
+pub trait DictationDelivery {
+    type Error: Into<DictationError>;
+
+    /// Whether it can take text while recording runs.
     const STREAMS: bool = true;
 
-    fn dictation_started(
+    /// Returns where the press's text goes, which can name the press's
+    /// project.
+    fn start(
         &mut self,
-        _settings: &DictationSettings,
-        _control: &Arc<ExecutionControl>,
-    ) -> Result<(), Self::Error> {
-        Ok(())
-    }
+        settings: &DictationSettings,
+        control: &Arc<ExecutionControl>,
+    ) -> Result<Option<Destination>, Self::Error>;
 
     fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), Self::Error>;
 
@@ -243,33 +268,20 @@ pub trait TranscriptSink {
         self.segment(mark)
     }
 
-    fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), Self::Error>;
-
-    fn completed_with(
+    /// The whole transcript is known. `posted` hears of each queued post as
+    /// it goes out.
+    fn completed(
         &mut self,
         utterance: Utterance<'_>,
-        _posted: &mut impl FnMut(Paced, Held),
-    ) -> Result<(), Self::Error> {
-        self.completed(utterance)
-    }
+        posted: &mut impl FnMut(Paced, Held),
+    ) -> Result<(), Self::Error>;
 
-    /// The operation named the engine serving this dictation.
-    fn served_by(&mut self, _engine: &'static str) {}
+    /// Where the text went so far. `None` until any is typed, copied, or given
+    /// up on.
+    fn typed(&self) -> Option<Typed>;
 
-    /// Where the text went, once any did. A sink that types nothing says so.
-    fn delivered(&self) -> Option<Delivered> {
-        None
-    }
-
-    /// The intended app, even if the text went to the clipboard instead.
-    fn target_application(&self) -> Option<&Application> {
-        None
-    }
-
-    /// Only if every word was typed and the target is still in front.
-    fn typed_application(&self) -> Option<&Application> {
-        None
-    }
+    /// The app the press is for, once known. Read it before the press ends.
+    fn target_application(&self) -> Option<TargetApplication>;
 
     /// Report only unsent words, not an insertion still under observation.
     fn held(&self) -> Held {
@@ -278,17 +290,17 @@ pub trait TranscriptSink {
 
     /// Time passed: retry queued words, or type those the pacer made due
     /// by `now`.
-    fn advance(&mut self, _now: std::time::Instant) -> Result<Paced, Self::Error> {
+    fn advance(&mut self, _now: Instant) -> Result<Paced, Self::Error> {
         Ok(Paced::default())
     }
 
     /// When [`Self::advance`] next has paced work due, or `None` when nothing
     /// is paced.
-    fn next_due(&self, _now: std::time::Instant) -> Option<std::time::Instant> {
+    fn next_due(&self, _now: Instant) -> Option<Instant> {
         None
     }
 
-    /// `None` unless the sink paces its text.
+    /// `None` unless the delivery paces its text.
     fn backlog(&self) -> Option<Backlog> {
         None
     }
@@ -306,38 +318,70 @@ pub trait TranscriptSink {
         None
     }
 
-    /// Where the press's text goes. The press finds its project from it.
-    fn destination(&self) -> Option<aria_platform::delivery::Destination> {
-        None
-    }
+    /// Ends a press that succeeded.
+    fn finish(&mut self) -> Option<ReturnOffer>;
 
-    /// The press's project root, once its transcription ends.
-    fn set_project(&mut self, _project: Option<&std::path::Path>) {}
+    /// Ends a press that failed or was cancelled. Returns how many queued
+    /// segments it posted.
+    fn interrupt(&mut self, error: &DictationError) -> usize;
+}
 
-    /// The target can differ from the app in front when recording began.
-    fn set_application(&mut self, _application: &Application) {}
+#[derive(Debug)]
+pub struct FinishedPress<'a> {
+    pub project: Option<&'a Path>,
+    pub outcome: PressOutcome<'a>,
+}
 
-    /// Only on success, before [`Self::recording_finished`].
-    fn typed_into(&mut self, _application: &Application) {}
+#[derive(Debug)]
+pub enum PressOutcome<'a> {
+    Succeeded {
+        target: Option<&'a TargetApplication>,
+    },
+    Failed {
+        target: Option<&'a Application>,
+        error: &'a DictationError,
+    },
+}
 
-    /// Return the number of queued segments posted during cleanup, not earlier.
-    fn dictation_finished(&mut self, _result: Result<(), &super::DictationError>) -> usize {
-        0
-    }
+/// Keeps a record of each press. It hears text before delivery does, so text
+/// an app refuses is still on record. Its own failures never fail a press.
+///
+/// One value serves many presses. Each begins with `start` and ends with
+/// `finish`.
+pub trait DictationHistory {
+    fn start(&mut self, settings: &DictationSettings);
 
-    /// The Return the dictation that just finished offers after its text.
-    /// `None` once taken, once the next dictation starts, or when it offers
-    /// none.
-    fn take_return_offer(&mut self) -> Option<ReturnOffer> {
-        None
-    }
+    /// The engine serving this press, when the operation names one.
+    fn served_by(&mut self, engine: &'static str);
 
-    /// Transcription has ended. `recording` reads the whole recording, from
-    /// its first sample, though capture may still be finishing.
-    fn recording_finished(
+    fn segment(&mut self, utterance: Utterance<'_>);
+
+    /// The whole transcript, which replaces the segments. Skipped when
+    /// decoding fails.
+    fn completed(&mut self, utterance: Utterance<'_>);
+
+    /// `recording` reads the whole recording, from its first sample, though
+    /// capture may still be finishing.
+    fn finish(
         &mut self,
-        _recording: &mut aria_kit::audio::RecordingReader,
-        _result: Result<(), &super::DictationError>,
+        recording: &mut RecordingReader,
+        press: FinishedPress<'_>,
+    ) -> HistoryRecord;
+}
+
+impl DictationHistory for () {
+    fn start(&mut self, _settings: &DictationSettings) {}
+
+    fn served_by(&mut self, _engine: &'static str) {}
+
+    fn segment(&mut self, _utterance: Utterance<'_>) {}
+
+    fn completed(&mut self, _utterance: Utterance<'_>) {}
+
+    fn finish(
+        &mut self,
+        _recording: &mut RecordingReader,
+        _press: FinishedPress<'_>,
     ) -> HistoryRecord {
         HistoryRecord::NotSaved
     }

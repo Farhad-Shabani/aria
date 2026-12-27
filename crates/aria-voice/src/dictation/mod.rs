@@ -52,7 +52,8 @@ pub use names::{FixedNames, PressNames, VocabularyLookup, VocabularyOutcome};
 pub use pipeline::DictationPipeline;
 pub use rewrites::{Cleanup, Rewrites};
 pub use transcripts::{
-    Backlog, Delivered, DeliveryOutcome, Held, HistoryRecord, Paced, ReturnOffer, TranscriptSink,
+    Backlog, Delivered, DeliveryOutcome, DictationDelivery, DictationHistory, FinishedPress, Held,
+    HistoryRecord, Paced, PressOutcome, ReturnOffer, TargetApplication, Typed, TypingOutcome,
     Utterance, word_count,
 };
 pub use undo::Undo;

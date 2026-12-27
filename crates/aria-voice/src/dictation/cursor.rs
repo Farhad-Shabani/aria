@@ -6,12 +6,12 @@ use insertion::{Post, Unit};
 
 use super::execution::{ArmedReturn, TakenReturn};
 use super::{
-    Backlog, Delivered, DeliveryMode, DeliveryOutcome, DictationError, DictationSettings,
-    ExecutionControl, Held, Paced, ReturnOffer, TranscriptSink, Utterance,
+    Backlog, DeliveryMode, DictationDelivery, DictationError, DictationSettings, ExecutionControl,
+    Held, Paced, ReturnOffer, TargetApplication, Typed, TypingOutcome, Utterance,
 };
 use aria_kit::transcription::Writing;
 use aria_platform::delivery::{
-    Application, Caret, DeliveryError, Finished, Input, OutputMode, Placement, ReturnIntent,
+    Caret, DeliveryError, Destination, Finished, Input, OutputMode, Placement, ReturnIntent,
     TargetFocus, TargetPolicy, TextDelivery,
 };
 use std::sync::Arc;
@@ -32,9 +32,6 @@ pub struct Cursor<D: TextDelivery> {
     delivery: Arc<D>,
     watching: Watching,
     session: Option<Session<D>>,
-    /// Offered by the dictation that finished last, until taken or the next
-    /// one starts.
-    return_offer: Option<ReturnOffer>,
 }
 
 struct Target<D: TextDelivery> {
@@ -69,7 +66,7 @@ impl<D: TextDelivery> Target<D> {
         text: &str,
         delivery: &D,
         control: &ExecutionControl,
-    ) -> Result<DeliveryOutcome, DeliveryError> {
+    ) -> Result<TypingOutcome, DeliveryError> {
         // The starting app's overrides don't apply to the clipboard. Exclusions still do.
         if self.policy.excludes(delivery.frontmost().as_ref()) {
             return Err(DeliveryError::ApplicationExcluded);
@@ -168,7 +165,7 @@ struct Session<D: TextDelivery> {
     clock: PostClock,
     retried: Option<Instant>,
     stage: Stage,
-    delivered: Option<Delivered>,
+    typed: Option<Typed>,
     return_process: Option<u32>,
 }
 
@@ -201,7 +198,7 @@ impl PostClock {
 enum Stage {
     Typing(Option<ArmedReturn>),
     // The last word may still need a space.
-    Interrupted,
+    Refused,
     Finished,
     Offer,
 }
@@ -271,7 +268,7 @@ impl<D: TextDelivery> Session<D> {
             clock: PostClock::default(),
             retried: None,
             stage: Stage::Typing(armed),
-            delivered: None,
+            typed: None,
             return_process,
         })
     }
@@ -290,11 +287,11 @@ impl<D: TextDelivery> Session<D> {
             }
             Ok(None) => Ok(Paced::default()),
             Err(DeliveryError::Cancelled) => {
-                Err(self.interrupt(DeliveryError::Cancelled, self.insertion.has_words()))
+                Err(self.refuse(DeliveryError::Cancelled, self.insertion.has_words()))
             }
             Err(error) if !self.insertion.has_words() => {
                 if !self.plan.keeps_queue(&error) {
-                    let _ = self.interrupt(error, false);
+                    let _ = self.refuse(error, false);
                     tracing::warn!("closing period not typed");
                 }
                 Ok(self.insertion.discard_mark())
@@ -303,7 +300,7 @@ impl<D: TextDelivery> Session<D> {
                 self.hold_for_person();
                 Ok(Paced::default())
             }
-            Err(error) => Err(self.interrupt(error, true)),
+            Err(error) => Err(self.refuse(error, true)),
         }
     }
 
@@ -344,15 +341,15 @@ impl<D: TextDelivery> Session<D> {
         }
     }
 
-    fn posted(&mut self, outcome: DeliveryOutcome, delivery: &D) {
-        if self.delivered.is_none()
-            && outcome == DeliveryOutcome::Inserted
+    fn posted(&mut self, outcome: TypingOutcome, delivery: &D) {
+        if self.typed.is_none()
+            && outcome == TypingOutcome::Inserted
             && let Some(undo) = self.control.undo.get()
         {
             undo.inserted();
         }
         if let Some(process) = self.return_process
-            && outcome == DeliveryOutcome::Inserted
+            && outcome == TypingOutcome::Inserted
             && let Stage::Typing(armed) = &mut self.stage
         {
             // A terminal can show that its caret moves only after a post.
@@ -368,7 +365,7 @@ impl<D: TextDelivery> Session<D> {
             }
         }
         self.retried = None;
-        self.delivered = Some(Delivered {
+        self.typed = Some(Typed {
             outcome,
             words: None,
         });
@@ -376,8 +373,8 @@ impl<D: TextDelivery> Session<D> {
 
     /// A lone mark can fail without failing the press. Report the skipped
     /// automatic Return even then.
-    fn interrupt(&mut self, error: DeliveryError, has_words: bool) -> DeliveryError {
-        self.stage = Stage::Interrupted;
+    fn refuse(&mut self, error: DeliveryError, has_words: bool) -> DeliveryError {
+        self.stage = Stage::Refused;
         if !has_words && self.plan.output() == OutputMode::InsertAndSubmit {
             self.control.drop_submitted_return();
         }
@@ -417,7 +414,7 @@ impl<D: TextDelivery> Session<D> {
                     && let Err(error) = delivery.validate(prepared, words.text)
                 {
                     let has_words = !is_mark || self.insertion.has_words();
-                    return Err(self.interrupt(error, has_words));
+                    return Err(self.refuse(error, has_words));
                 }
                 self.insertion
                     .enqueue_paced(words, is_mark, &self.clock, || delivery.caret(prepared));
@@ -459,7 +456,7 @@ impl<D: TextDelivery> Session<D> {
                 Some(_) => return Err(error),
                 None => self.hold_for_person(),
             },
-            Err(error) => return Err(self.interrupt(error, has_words)),
+            Err(error) => return Err(self.refuse(error, has_words)),
         }
         Ok(Paced::default())
     }
@@ -471,10 +468,10 @@ impl<D: TextDelivery> Session<D> {
             return Ok(());
         }
         let outcome = match leftover {
-            Leftover::Nowhere => DeliveryOutcome::NotTyped,
+            Leftover::Nowhere => TypingOutcome::NotTyped,
             Leftover::Clipboard => self.target.copy(text, delivery, &self.control)?,
         };
-        self.delivered = Some(Delivered {
+        self.typed = Some(Typed {
             outcome,
             words: Some(text.split_whitespace().count() as u32),
         });
@@ -501,7 +498,7 @@ impl<D: TextDelivery> Session<D> {
                     posted(retried, self.held());
                 }
                 if let Err(error) = self.leave_queue(leftover, delivery) {
-                    self.stage = Stage::Interrupted;
+                    self.stage = Stage::Refused;
                     return Err(error);
                 }
             }
@@ -510,10 +507,10 @@ impl<D: TextDelivery> Session<D> {
         // Disarm first so the next Return reaches the app.
         let taken = self.disarm();
         self.stage = Stage::Finished;
-        let Some(delivered) = self.delivered else {
+        let Some(typed) = self.typed else {
             return Ok(());
         };
-        if delivered.outcome != DeliveryOutcome::Inserted || closed.is_err() {
+        if typed.outcome != TypingOutcome::Inserted || closed.is_err() {
             if self.plan.output() == OutputMode::InsertAndSubmit {
                 self.control.drop_submitted_return();
             }
@@ -580,13 +577,29 @@ impl<D: TextDelivery> Session<D> {
         }
     }
 
-    fn finish_incomplete(mut self, result: Result<(), &DictationError>, delivery: &D) -> usize {
+    fn target_application(&self, delivery: &D) -> Option<TargetApplication> {
+        let application = delivery.target_application(&self.target.prepared)?;
+        let typed_whole = matches!(self.stage, Stage::Finished | Stage::Offer)
+            && self
+                .typed
+                .is_some_and(|typed| typed.outcome == TypingOutcome::Inserted)
+            // A focus change can send the last keys to another app.
+            && delivery.frontmost().as_ref() == Some(application);
+        let application = application.clone();
+        Some(if typed_whole {
+            TargetApplication::TypedWhole(application)
+        } else {
+            TargetApplication::Intended(application)
+        })
+    }
+
+    fn finish_incomplete(mut self, error: &DictationError, delivery: &D) -> usize {
         // Hearing has released the focus watch. Cleanup can still post words,
         // but must neither take another key nor arm Return for the first time.
         let taken = self.disarm();
         let queued = self.insertion.queued_segments();
         // Preserve the original error. Never submit a partial transcript.
-        if result.is_err_and(|error| !matches!(error, DictationError::Cancelled))
+        if !matches!(error, DictationError::Cancelled)
             && !self.control.should_stop()
             && matches!(self.held(), Held::OnField | Held::OnPacer)
             && let Err(error) = self.type_text(Text::Queued, delivery)
@@ -596,8 +609,8 @@ impl<D: TextDelivery> Session<D> {
         // Cancelling must not join the last word to the next one.
         let _ = self.insertion.type_closing_space(&self.target, delivery);
         if let Some(taken) = taken
-            && matches!(result, Err(DictationError::NoSpeech))
-            && self.delivered.is_none()
+            && matches!(error, DictationError::NoSpeech)
+            && self.typed.is_none()
             && queued == 0
             && (self.plan.waits_for_focus()
                 || delivery.prepared_caret(&self.target.prepared).is_some())
@@ -619,7 +632,6 @@ impl<D: TextDelivery> Cursor<D> {
             delivery: Arc::new(delivery),
             watching: Watching::default(),
             session: None,
-            return_offer: None,
         }
     }
 
@@ -631,29 +643,27 @@ impl<D: TextDelivery> Cursor<D> {
     }
 }
 
-impl<D: TextDelivery> TranscriptSink for Cursor<D>
+#[deny(clippy::missing_trait_methods)]
+impl<D: TextDelivery> DictationDelivery for Cursor<D>
 where
     D::Prepared: 'static,
 {
     type Error = DeliveryError;
     const STREAMS: bool = D::STREAMS;
 
-    fn dictation_started(
+    fn start(
         &mut self,
         settings: &DictationSettings,
         control: &Arc<ExecutionControl>,
-    ) -> Result<(), DeliveryError> {
-        self.return_offer = None;
+    ) -> Result<Option<Destination>, DeliveryError> {
         self.session = None;
-        if settings.route.delivers() {
-            self.session = Some(Session::start(
-                settings,
-                &*self.delivery,
-                control,
-                &self.watching,
-            )?);
+        if !settings.route.delivers() {
+            return Ok(None);
         }
-        Ok(())
+        let session = Session::start(settings, &*self.delivery, control, &self.watching)?;
+        let destination = self.delivery.destination(&session.target.prepared);
+        self.session = Some(session);
+        Ok(destination)
     }
 
     fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DeliveryError> {
@@ -674,11 +684,7 @@ where
         Ok(())
     }
 
-    fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), DeliveryError> {
-        self.completed_with(utterance, &mut |_, _| {})
-    }
-
-    fn completed_with(
+    fn completed(
         &mut self,
         utterance: Utterance<'_>,
         posted: &mut impl FnMut(Paced, Held),
@@ -691,25 +697,12 @@ where
         Ok(())
     }
 
-    fn delivered(&self) -> Option<Delivered> {
-        self.session.as_ref()?.delivered
+    fn typed(&self) -> Option<Typed> {
+        self.session.as_ref()?.typed
     }
 
-    fn target_application(&self) -> Option<&Application> {
-        let session = self.session.as_ref()?;
-        self.delivery.target_application(&session.target.prepared)
-    }
-
-    fn typed_application(&self) -> Option<&Application> {
-        let session = self.session.as_ref()?;
-        if session.delivered?.outcome != DeliveryOutcome::Inserted
-            || !matches!(session.stage, Stage::Finished | Stage::Offer)
-        {
-            return None;
-        }
-        let application = self.target_application()?;
-        // A focus change can send the last keys to another app.
-        (self.delivery.frontmost().as_ref() == Some(application)).then_some(application)
+    fn target_application(&self) -> Option<TargetApplication> {
+        self.session.as_ref()?.target_application(&self.delivery)
     }
 
     fn held(&self) -> Held {
@@ -765,29 +758,30 @@ where
         self.delivery.placement(&session.target.prepared)
     }
 
-    fn destination(&self) -> Option<aria_platform::delivery::Destination> {
-        self.delivery
-            .destination(&self.session.as_ref()?.target.prepared)
-    }
-
-    fn dictation_finished(&mut self, result: Result<(), &DictationError>) -> usize {
-        let Some(session) = self.session.take() else {
-            return 0;
-        };
+    fn finish(&mut self) -> Option<ReturnOffer> {
+        let mut session = self.session.take()?;
         match session.stage {
-            Stage::Offer if result.is_ok() => {
-                self.return_offer = session.target.into_offer(&self.delivery);
-                0
-            }
-            Stage::Offer | Stage::Finished => 0,
-            Stage::Typing(_) | Stage::Interrupted => {
-                session.finish_incomplete(result, &self.delivery)
+            Stage::Offer => session.target.into_offer(&self.delivery),
+            Stage::Finished => None,
+            // A refused closing mark ends typing without failing the press.
+            Stage::Typing(_) | Stage::Refused => {
+                session.disarm();
+                let _ = session
+                    .insertion
+                    .type_closing_space(&session.target, &*self.delivery);
+                None
             }
         }
     }
 
-    fn take_return_offer(&mut self) -> Option<ReturnOffer> {
-        self.return_offer.take()
+    fn interrupt(&mut self, error: &DictationError) -> usize {
+        let Some(session) = self.session.take() else {
+            return 0;
+        };
+        match session.stage {
+            Stage::Offer | Stage::Finished => 0,
+            Stage::Typing(_) | Stage::Refused => session.finish_incomplete(error, &self.delivery),
+        }
     }
 }
 
@@ -1056,7 +1050,7 @@ mod tests {
         let mut cursor = Cursor::new(delivery);
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(&settings(DeliveryMode::Streaming, output), &control)
+            .start(&settings(DeliveryMode::Streaming, output), &control)
             .unwrap();
         (log, cursor, control)
     }
@@ -1067,7 +1061,7 @@ mod tests {
         let mut cursor = Cursor::new(wandering(&log));
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(&settings(DeliveryMode::Streaming, mode), &control)
+            .start(&settings(DeliveryMode::Streaming, mode), &control)
             .unwrap();
         cursor.segment(first).unwrap();
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
@@ -1139,7 +1133,7 @@ mod tests {
         let mut cursor = Cursor::new(wandering(&log));
         *cursor.delivery.front.lock().unwrap() = Some(app("com.notes", "com.notes"));
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &ExecutionControl::for_test(),
             )
@@ -1200,7 +1194,7 @@ mod tests {
         ] {
             let mut cursor = Cursor::new(wandering(&CallLog::default()));
             cursor
-                .dictation_started(&settings(mode, output), &ExecutionControl::for_test())
+                .start(&settings(mode, output), &ExecutionControl::for_test())
                 .unwrap();
             assert_eq!(
                 cursor
@@ -1222,19 +1216,19 @@ mod tests {
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::InsertOrCopy);
         settings.target.overridden_for = Some("com.notes".into());
         cursor
-            .dictation_started(&settings, &ExecutionControl::for_test())
+            .start(&settings, &ExecutionControl::for_test())
             .unwrap();
         cursor.segment(Utterance::anonymous("hello")).unwrap();
         *cursor.delivery.front.lock().unwrap() = Some(app("Safari", "com.safari"));
 
         cursor.segment(Utterance::anonymous("there")).unwrap();
         cursor
-            .completed(Utterance::anonymous("hello there"))
+            .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
             .unwrap();
 
         assert_eq!(
-            cursor.delivered().map(|delivered| delivered.outcome),
-            Some(DeliveryOutcome::Copied)
+            cursor.typed().map(|typed| typed.outcome),
+            Some(TypingOutcome::Copied)
         );
     }
 
@@ -1245,12 +1239,12 @@ mod tests {
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::InsertOrCopy);
         settings.target.excluded = vec!["com.secret".into()];
         cursor
-            .dictation_started(&settings, &ExecutionControl::for_test())
+            .start(&settings, &ExecutionControl::for_test())
             .unwrap();
         *cursor.delivery.front.lock().unwrap() = Some(app("Vault", "com.secret"));
 
         cursor.segment(Utterance::anonymous("hello")).unwrap();
-        let ended = cursor.completed(Utterance::anonymous("hello"));
+        let ended = cursor.completed(Utterance::anonymous("hello"), &mut |_, _| {});
 
         assert!(matches!(ended, Err(DeliveryError::ApplicationExcluded)));
         assert_eq!(log.entries(), ["prepare:Insert"]);
@@ -1268,11 +1262,11 @@ mod tests {
             assert_eq!(cursor.held(), Held::Nothing);
             cursor.delivery.come_back();
             cursor
-                .completed(Utterance::anonymous("we should."))
+                .completed(Utterance::anonymous("we should."), &mut |_, _| {})
                 .unwrap();
-            cursor.dictation_finished(Ok(()));
+            let return_offer = cursor.finish();
 
-            assert!(cursor.take_return_offer().is_some());
+            assert!(return_offer.is_some());
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:we should"]);
         }
     }
@@ -1299,7 +1293,7 @@ mod tests {
             match next {
                 Cleared => {
                     cursor.delivery.select(false);
-                    cursor.completed(whole).unwrap();
+                    cursor.completed(whole, &mut |_, _| {}).unwrap();
                     assert_eq!(
                         log.entries(),
                         ["prepare:InsertAndSubmit", "deliver:hello", "submit"]
@@ -1307,7 +1301,7 @@ mod tests {
                     assert!(!control.return_dropped());
                 }
                 StillSelected => {
-                    cursor.completed(whole).unwrap();
+                    cursor.completed(whole, &mut |_, _| {}).unwrap();
                     assert_eq!(log.entries(), ["prepare:InsertAndSubmit", "deliver:hello"]);
                     assert!(control.return_dropped());
                 }
@@ -1315,7 +1309,7 @@ mod tests {
                     cursor.delivery.select(false);
                     assert!(control.cancel());
                     assert!(matches!(
-                        cursor.completed(whole),
+                        cursor.completed(whole, &mut |_, _| {}),
                         Err(DeliveryError::Cancelled)
                     ));
                     assert_eq!(log.entries(), ["prepare:InsertAndSubmit", "deliver:hello"]);
@@ -1334,7 +1328,9 @@ mod tests {
             Err(DeliveryError::TargetChanged)
         ));
         cursor.delivery.come_back();
-        cursor.completed(Utterance::anonymous("hello.")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello."), &mut |_, _| {})
+            .unwrap();
 
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
         assert!(!control.return_dropped());
@@ -1349,7 +1345,9 @@ mod tests {
             Err(DeliveryError::TargetChanged)
         ));
         cursor.delivery.come_back();
-        cursor.completed(Utterance::anonymous("hello.")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello."), &mut |_, _| {})
+            .unwrap();
 
         assert_eq!(log.entries(), ["prepare:InsertAndSubmit", "deliver:hello"]);
         assert!(control.return_dropped());
@@ -1367,7 +1365,7 @@ mod tests {
         cursor.delivery.select(false);
         cursor.delivery.set_pending(false);
         cursor
-            .completed(Utterance::anonymous("hello there."))
+            .completed(Utterance::anonymous("hello there."), &mut |_, _| {})
             .unwrap();
         assert_eq!(
             log.entries(),
@@ -1381,14 +1379,14 @@ mod tests {
 
         cursor.segment(opened_with_mark(". Ship it")).unwrap();
         cursor
-            .completed(Utterance::anonymous("we should. Ship it"))
+            .completed(Utterance::anonymous("we should. Ship it"), &mut |_, _| {})
             .unwrap();
 
         assert_eq!(log.entries().last().unwrap(), "deliver:Ship it");
         assert_eq!(
-            cursor.delivered(),
-            Some(Delivered {
-                outcome: DeliveryOutcome::Copied,
+            cursor.typed(),
+            Some(Typed {
+                outcome: TypingOutcome::Copied,
                 words: Some(2)
             })
         );
@@ -1431,7 +1429,7 @@ mod tests {
         cursor.segment(Utterance::anonymous("there")).unwrap();
         cursor.delivery.come_back();
         cursor
-            .completed(Utterance::anonymous("hello there"))
+            .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
             .unwrap();
 
         assert_eq!(
@@ -1439,8 +1437,8 @@ mod tests {
             ["prepare:Insert", "deliver:hello", "deliver: there"]
         );
         assert_eq!(
-            cursor.delivered().map(|delivered| delivered.outcome),
-            Some(DeliveryOutcome::Inserted)
+            cursor.typed().map(|typed| typed.outcome),
+            Some(TypingOutcome::Inserted)
         );
     }
 
@@ -1450,7 +1448,7 @@ mod tests {
 
         cursor.segment(Utterance::anonymous("over there")).unwrap();
         cursor
-            .completed(Utterance::anonymous("hello over there"))
+            .completed(Utterance::anonymous("hello over there"), &mut |_, _| {})
             .unwrap();
 
         assert_eq!(
@@ -1463,9 +1461,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            cursor.delivered(),
-            Some(Delivered {
-                outcome: DeliveryOutcome::Copied,
+            cursor.typed(),
+            Some(Typed {
+                outcome: TypingOutcome::Copied,
                 words: Some(2)
             })
         );
@@ -1479,21 +1477,21 @@ mod tests {
             let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
             settings.history_enabled = history;
             cursor
-                .dictation_started(&settings, &ExecutionControl::for_test())
+                .start(&settings, &ExecutionControl::for_test())
                 .unwrap();
             cursor.segment(Utterance::anonymous("hello")).unwrap();
             cursor.delivery.leave(|| DeliveryError::TargetChanged);
 
             cursor.segment(Utterance::anonymous("over there")).unwrap();
             cursor
-                .completed(Utterance::anonymous("hello over there"))
+                .completed(Utterance::anonymous("hello over there"), &mut |_, _| {})
                 .unwrap();
 
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
             assert_eq!(
-                cursor.delivered(),
-                Some(Delivered {
-                    outcome: DeliveryOutcome::NotTyped,
+                cursor.typed(),
+                Some(Typed {
+                    outcome: TypingOutcome::NotTyped,
                     words: Some(2)
                 })
             );
@@ -1508,15 +1506,15 @@ mod tests {
         let mut cursor = Cursor::new(wandering(&CallLog::default()));
         *cursor.delivery.front.lock().unwrap() = Some(front.clone());
         cursor
-            .dictation_started(&settings(delivery, output), &ExecutionControl::for_test())
+            .start(&settings(delivery, output), &ExecutionControl::for_test())
             .unwrap();
         cursor
     }
 
     #[test]
-    fn only_text_typed_whole_names_its_app() {
+    fn only_text_typed_whole_confirms_its_app() {
         let notes = app("Notes", "com.apple.Notes");
-        for (delivery, output, leaves, expected) in [
+        for (delivery, output, leaves, typed_whole) in [
             (DeliveryMode::Complete, OutputMode::Insert, false, true),
             (DeliveryMode::Complete, OutputMode::Copy, false, false),
             (DeliveryMode::Streaming, OutputMode::Insert, false, true),
@@ -1529,12 +1527,17 @@ mod tests {
             }
             cursor.segment(Utterance::anonymous("there")).unwrap();
             cursor
-                .completed(Utterance::anonymous("hello there"))
+                .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
                 .unwrap();
 
+            let target = if typed_whole {
+                TargetApplication::TypedWhole(notes.clone())
+            } else {
+                TargetApplication::Intended(notes.clone())
+            };
             assert_eq!(
-                cursor.typed_application(),
-                expected.then_some(&notes),
+                cursor.target_application(),
+                Some(target),
                 "{delivery:?} {output:?}, leaves: {leaves}"
             );
         }
@@ -1544,24 +1547,32 @@ mod tests {
     fn switching_apps_keeps_the_target_but_cannot_confirm_delivery() {
         let notes = app("Notes", "com.apple.Notes");
         let mut cursor = started_in(&notes, DeliveryMode::Complete, OutputMode::Insert);
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
 
         *cursor.delivery.front.lock().unwrap() = Some(app("Slack", "com.tinyspeck.slackmacgap"));
 
-        assert_eq!(cursor.target_application(), Some(&notes));
-        assert_eq!(cursor.typed_application(), None);
+        assert_eq!(
+            cursor.target_application(),
+            Some(TargetApplication::Intended(notes))
+        );
     }
 
     #[test]
-    fn a_press_that_fails_partway_names_no_app() {
+    fn a_press_that_fails_partway_still_names_its_target() {
         let notes = app("Notes", "com.apple.Notes");
         let mut cursor = started_in(&notes, DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
         cursor.segment(Utterance::anonymous("hello")).unwrap();
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
 
-        cursor.segment(Utterance::anonymous("there")).unwrap_err();
+        let error = cursor.segment(Utterance::anonymous("there")).unwrap_err();
 
-        assert_eq!(cursor.typed_application(), None);
+        assert!(matches!(error, DeliveryError::TargetChanged));
+        assert_eq!(
+            cursor.target_application(),
+            Some(TargetApplication::Intended(notes))
+        );
     }
 
     #[test]
@@ -1571,7 +1582,7 @@ mod tests {
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         settings.target.excluded = vec!["com.secret".into()];
         cursor
-            .dictation_started(&settings, &ExecutionControl::for_test())
+            .start(&settings, &ExecutionControl::for_test())
             .unwrap();
         *cursor.delivery.front.lock().unwrap() = Some(app("Vault", "com.secret"));
 
@@ -1588,9 +1599,9 @@ mod tests {
         cursor.delivery.set_pending(true);
         cursor.segment(Utterance::anonymous("second")).unwrap();
         assert!(control.take_return());
-        cursor.dictation_finished(Err(&DictationError::Transcription(
+        cursor.interrupt(&DictationError::Transcription(
             crate::stt::TranscriptionError::NoNativeStream,
-        )));
+        ));
 
         assert_eq!(
             log.entries(),
@@ -1613,7 +1624,7 @@ mod tests {
         delivery.on_bind = Some(Box::new(move |_| assert!(!active.take_return())));
         let mut cursor = Cursor::new(delivery);
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &control,
             )
@@ -1621,7 +1632,7 @@ mod tests {
         cursor.delivery.set_pending(true);
         cursor.segment(streamed("first")).unwrap();
         assert_eq!(cursor.held(), Held::OnField);
-        cursor.dictation_finished(Err(&DictationError::DeliveryInterrupted));
+        cursor.interrupt(&DictationError::DeliveryInterrupted);
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:first"]);
     }
 
@@ -1631,7 +1642,7 @@ mod tests {
         cursor.delivery.set_pending(true);
         cursor.segment(Utterance::anonymous("second")).unwrap();
         assert!(control.cancel());
-        cursor.dictation_finished(Err(&DictationError::Cancelled));
+        cursor.interrupt(&DictationError::Cancelled);
 
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:first"]);
     }
@@ -1751,7 +1762,9 @@ mod tests {
             cursor.segment(streamed("open")).unwrap();
             cursor.delivery.move_caret(Caret::between("open ", "notes"));
 
-            cursor.completed(Utterance::anonymous("open")).unwrap();
+            cursor
+                .completed(Utterance::anonymous("open"), &mut |_, _| {})
+                .unwrap();
 
             let pressed = if output == OutputMode::Insert {
                 "return"
@@ -1775,7 +1788,7 @@ mod tests {
         let mut cursor = Cursor::new(wandering(&log));
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(&settings(DeliveryMode::Streaming, output), &control)
+            .start(&settings(DeliveryMode::Streaming, output), &control)
             .unwrap();
         cursor.segment(first).unwrap();
         (log, cursor, control)
@@ -1813,7 +1826,7 @@ mod tests {
 
             cursor.segment(Utterance::anonymous("over there")).unwrap();
             cursor
-                .completed(Utterance::anonymous("hello over there"))
+                .completed(Utterance::anonymous("hello over there"), &mut |_, _| {})
                 .unwrap();
 
             assert_eq!(
@@ -1821,9 +1834,9 @@ mod tests {
                 [&format!("prepare:{output:?}"), "deliver:hello"]
             );
             assert_eq!(
-                cursor.delivered(),
-                Some(Delivered {
-                    outcome: DeliveryOutcome::NotTyped,
+                cursor.typed(),
+                Some(Typed {
+                    outcome: TypingOutcome::NotTyped,
                     words: Some(2)
                 })
             );
@@ -1862,11 +1875,11 @@ mod tests {
         cursor.delivery.move_caret(Caret::between("(", ""));
         cursor.advance(Instant::now()).unwrap();
         cursor
-            .completed(Utterance::anonymous("we should. Ship it"))
+            .completed(Utterance::anonymous("we should. Ship it"), &mut |_, _| {})
             .unwrap();
-        cursor.dictation_finished(Ok(()));
+        let return_offer = cursor.finish();
 
-        let offer = cursor.take_return_offer().unwrap();
+        let offer = return_offer.unwrap();
         offer
             .press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
             .unwrap();
@@ -1887,7 +1900,9 @@ mod tests {
             typed(OutputMode::InsertAndSubmit, Utterance::anonymous("hello"));
         cursor.delivery.move_caret(Caret::between("x", ""));
 
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
 
         assert_eq!(
             log.entries(),
@@ -1904,7 +1919,9 @@ mod tests {
             cursor.close_sentence(opened_with_mark(".")),
             Err(DeliveryError::CaretMoved)
         ));
-        cursor.completed(Utterance::anonymous("hello.")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello."), &mut |_, _| {})
+            .unwrap();
 
         assert_eq!(
             log.entries(),
@@ -1920,7 +1937,9 @@ mod tests {
         assert!(active.take_return());
         cursor.delivery.move_caret(Caret::between("x", ""));
 
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
 
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
         assert!(!control.return_dropped());
@@ -1934,7 +1953,9 @@ mod tests {
         cursor.delivery.move_caret(Caret::between("open ", "notes"));
 
         cursor.segment(streamed("my")).unwrap();
-        cursor.completed(Utterance::anonymous("open my")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("open my"), &mut |_, _| {})
+            .unwrap();
 
         assert_eq!(
             log.entries(),
@@ -1956,7 +1977,7 @@ mod tests {
         *cursor.delivery.front.lock().unwrap() = Some(app("Messages", "com.apple.MobileSMS"));
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit),
                 &control,
             )
@@ -1976,7 +1997,7 @@ mod tests {
         cursor.delivery.select(false);
         cursor.advance(Instant::now()).unwrap();
         cursor
-            .completed(Utterance::anonymous("hello world"))
+            .completed(Utterance::anonymous("hello world"), &mut |_, _| {})
             .unwrap();
 
         assert_eq!(log.entries(), ["prepare:InsertAndSubmit", "deliver:hello"]);
@@ -1991,10 +2012,12 @@ mod tests {
             cursor.close_sentence(opened_with_mark(".")),
             Err(DeliveryError::CaretMoved)
         ));
-        cursor.completed(Utterance::anonymous("hello.")).unwrap();
-        cursor.dictation_finished(Ok(()));
+        cursor
+            .completed(Utterance::anonymous("hello."), &mut |_, _| {})
+            .unwrap();
+        let return_offer = cursor.finish();
 
-        assert!(cursor.take_return_offer().is_none());
+        assert!(return_offer.is_none());
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
     }
 
@@ -2013,7 +2036,7 @@ mod tests {
             assert!(!cursor.session.as_ref().unwrap().insertion.is_queueing());
             cursor.delivery.come_back();
             cursor
-                .completed(Utterance::anonymous("hello there"))
+                .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
                 .unwrap();
 
             assert_eq!(
@@ -2033,9 +2056,9 @@ mod tests {
         let error = cursor.segment(streamed("world")).unwrap_err();
         cursor.delivery.come_back();
         cursor
-            .completed(Utterance::anonymous("hello world"))
+            .completed(Utterance::anonymous("hello world"), &mut |_, _| {})
             .unwrap();
-        cursor.dictation_finished(Err(&error.into()));
+        cursor.interrupt(&error.into());
 
         assert_eq!(
             log.entries(),
@@ -2050,16 +2073,16 @@ mod tests {
             let (log, mut cursor) = cursor();
             let control = ExecutionControl::for_test();
             cursor
-                .dictation_started(&settings(mode, OutputMode::InsertAndSubmit), &control)
+                .start(&settings(mode, OutputMode::InsertAndSubmit), &control)
                 .unwrap();
             cursor.segment(Utterance::anonymous("hello")).unwrap();
             cursor.segment(Utterance::anonymous("there")).unwrap();
             assert!(!log.entries().iter().any(|entry| entry == "submit"));
             cursor
-                .completed(Utterance::anonymous("hello there"))
+                .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
                 .unwrap();
             cursor
-                .completed(Utterance::anonymous("hello there"))
+                .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
                 .unwrap();
             let expected = match mode {
                 DeliveryMode::Complete => {
@@ -2082,7 +2105,9 @@ mod tests {
             streaming_at(OutputMode::InsertAndSubmit, Caret::between("", "notes"));
         cursor.segment(streamed("hello")).unwrap();
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
         assert_eq!(log.entries(), ["prepare:InsertAndSubmit", "deliver:hello"]);
         assert!(control.return_dropped());
     }
@@ -2100,8 +2125,9 @@ mod tests {
         };
 
         let error = cursor
-            .dictation_started(&settings, &control)
-            .expect_err("another app is in front");
+            .start(&settings, &control)
+            .err()
+            .expect("another app is in front");
 
         assert!(matches!(error, DeliveryError::TargetChanged));
         assert!(log.entries().is_empty());
@@ -2112,7 +2138,7 @@ mod tests {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit),
                 &control,
             )
@@ -2121,7 +2147,7 @@ mod tests {
         Arc::get_mut(&mut cursor.delivery).unwrap().fail = true;
         assert!(cursor.segment(Utterance::anonymous("there")).is_err());
         cursor
-            .completed(Utterance::anonymous("hello there"))
+            .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
             .unwrap();
         assert_eq!(
             log.entries(),
@@ -2134,7 +2160,7 @@ mod tests {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit),
                 &control,
             )
@@ -2142,16 +2168,20 @@ mod tests {
         cursor.segment(Utterance::anonymous("hello")).unwrap();
         Arc::get_mut(&mut cursor.delivery).unwrap().fail = true;
 
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
 
         assert_eq!(
             log.entries(),
             ["prepare:InsertAndSubmit", "deliver:hello", "submit"]
         );
         assert_eq!(
-            cursor.delivered().map(|delivered| delivered.outcome),
-            Some(DeliveryOutcome::Inserted)
+            cursor.typed().map(|typed| typed.outcome),
+            Some(TypingOutcome::Inserted)
         );
         assert!(control.return_dropped());
     }
@@ -2161,7 +2191,7 @@ mod tests {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &control,
             )
@@ -2173,7 +2203,7 @@ mod tests {
         assert!(active.take_return());
         cursor.segment(Utterance::anonymous("there")).unwrap();
         cursor
-            .completed(Utterance::anonymous("hello there"))
+            .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
             .unwrap();
 
         assert_eq!(
@@ -2197,7 +2227,7 @@ mod tests {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &control,
             )
@@ -2207,7 +2237,7 @@ mod tests {
         assert!(cursor.segment(Utterance::anonymous("hello")).is_err());
 
         assert!(!control.take_return(), "typing ended with the failure");
-        let _ = cursor.completed(Utterance::anonymous("hello"));
+        let _ = cursor.completed(Utterance::anonymous("hello"), &mut |_, _| {});
         assert!(!log.entries().iter().any(|entry| entry == "return"));
     }
 
@@ -2216,14 +2246,16 @@ mod tests {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Complete, OutputMode::InsertAndSubmit),
                 &control,
             )
             .unwrap();
 
         assert!(control.take_return());
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
 
         assert_eq!(
             log.entries(),
@@ -2242,7 +2274,9 @@ mod tests {
             cursor.segment(Utterance::anonymous("hello")).unwrap();
 
             assert!(!takes_return || control.take_return());
-            cursor.completed(Utterance::anonymous("hello")).unwrap();
+            cursor
+                .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+                .unwrap();
 
             let returns = log.entries().iter().filter(|e| *e == "return").count();
             assert_eq!(returns, usize::from(takes_return));
@@ -2263,7 +2297,7 @@ mod tests {
             }));
             let mut cursor = Cursor::new(delivery);
             cursor
-                .dictation_started(
+                .start(
                     &settings(DeliveryMode::Streaming, OutputMode::Insert),
                     &control,
                 )
@@ -2271,11 +2305,13 @@ mod tests {
 
             if let Some(text) = text {
                 cursor.segment(streamed(text)).unwrap();
-                cursor.completed(Utterance::anonymous(text)).unwrap();
-                cursor.dictation_finished(Ok(()));
+                cursor
+                    .completed(Utterance::anonymous(text), &mut |_, _| {})
+                    .unwrap();
+                cursor.finish();
                 assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
             } else {
-                cursor.dictation_finished(Err(&DictationError::NoSpeech));
+                cursor.interrupt(&DictationError::NoSpeech);
                 assert_eq!(log.entries(), ["prepare:Insert"]);
             }
         }
@@ -2286,7 +2322,7 @@ mod tests {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &control,
             )
@@ -2294,7 +2330,7 @@ mod tests {
 
         assert!(control.take_return());
         // No speech: the press ends without completing.
-        cursor.dictation_finished(Err(&DictationError::NoSpeech));
+        cursor.interrupt(&DictationError::NoSpeech);
 
         assert_eq!(log.entries(), ["prepare:Insert", "return"]);
         assert!(!control.return_dropped());
@@ -2307,9 +2343,7 @@ mod tests {
     ) -> (Cursor<Wandering>, Arc<ExecutionControl>) {
         let mut cursor = Cursor::new(delivery);
         let control = ExecutionControl::for_test();
-        cursor
-            .dictation_started(&settings(mode, output), &control)
-            .unwrap();
+        cursor.start(&settings(mode, output), &control).unwrap();
         (cursor, control)
     }
 
@@ -2324,7 +2358,7 @@ mod tests {
             delivery.prepared_caret = Some(Caret::default());
             let (mut cursor, control) = start_press(delivery, mode, output);
             assert!(control.take_return());
-            cursor.dictation_finished(Err(&DictationError::NoSpeech));
+            cursor.interrupt(&DictationError::NoSpeech);
             assert_eq!(&log.entries()[1..], ["return"], "{mode:?} {output:?}");
             assert!(!control.return_dropped());
         }
@@ -2340,9 +2374,11 @@ mod tests {
             assert!(!control.take_return());
             cursor.segment(streamed("go")).unwrap();
             assert!(!control.take_return());
-            cursor.completed(Utterance::anonymous("go")).unwrap();
-            cursor.dictation_finished(Ok(()));
-            let offer = cursor.take_return_offer().unwrap();
+            cursor
+                .completed(Utterance::anonymous("go"), &mut |_, _| {})
+                .unwrap();
+            let return_offer = cursor.finish();
+            let offer = return_offer.unwrap();
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:go"]);
             offer
                 .press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
@@ -2361,12 +2397,14 @@ mod tests {
                 start_press(delivery, DeliveryMode::Streaming, OutputMode::Insert);
             cursor.segment(streamed("go")).unwrap();
             assert!(!takes_return || control.take_return());
-            cursor.completed(Utterance::anonymous("go")).unwrap();
-            cursor.dictation_finished(Ok(()));
+            cursor
+                .completed(Utterance::anonymous("go"), &mut |_, _| {})
+                .unwrap();
+            let return_offer = cursor.finish();
 
             let pressed = log.entries().iter().any(|entry| entry == "return");
             assert_eq!(pressed, takes_return);
-            assert!(cursor.take_return_offer().is_none());
+            assert!(return_offer.is_none());
         }
     }
 
@@ -2386,14 +2424,16 @@ mod tests {
             }
             cursor.segment(streamed("now")).unwrap();
             assert_eq!(control.take_return(), moves);
-            cursor.completed(Utterance::anonymous("go now")).unwrap();
-            cursor.dictation_finished(Ok(()));
+            cursor
+                .completed(Utterance::anonymous("go now"), &mut |_, _| {})
+                .unwrap();
+            let return_offer = cursor.finish();
             assert_eq!(
                 &log.entries()[..3],
                 ["prepare:Insert", "deliver:go", "deliver: now"]
             );
             assert_eq!(log.entries().iter().any(|entry| entry == "return"), moves);
-            assert!(cursor.take_return_offer().is_none());
+            assert!(return_offer.is_none());
         }
     }
 
@@ -2406,7 +2446,7 @@ mod tests {
         cursor.segment(Utterance::anonymous("there")).unwrap();
 
         cursor
-            .completed(Utterance::anonymous("hello there"))
+            .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
             .unwrap();
 
         assert!(
@@ -2434,7 +2474,7 @@ mod tests {
                     .unwrap();
                 let active = ActiveDictation::new(Arc::clone(&control));
                 cursor
-                    .dictation_started(
+                    .start(
                         &settings(DeliveryMode::Streaming, OutputMode::Insert),
                         &control,
                     )
@@ -2466,7 +2506,9 @@ mod tests {
                 assert_eq!(active.target_process(), Some(TYPED_PROCESS));
                 assert!(active.take_return());
 
-                cursor.completed(Utterance::anonymous("hello")).unwrap();
+                cursor
+                    .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+                    .unwrap();
                 assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
                 assert!(!control.return_dropped());
             }
@@ -2490,7 +2532,7 @@ mod tests {
         let active = ActiveDictation::new(Arc::clone(&control));
 
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &control,
             )
@@ -2504,7 +2546,9 @@ mod tests {
         assert_eq!(active.target_process(), Some(TYPED_PROCESS));
         assert!(active.take_return());
 
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
         assert!(!control.return_dropped());
     }
@@ -2516,7 +2560,9 @@ mod tests {
         assert!(control.take_return());
         *cursor.delivery.return_refusal.lock().unwrap() = Some(|| DeliveryError::TargetChanged);
 
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
 
         assert!(!log.entries().iter().any(|entry| entry == "return"));
     }
@@ -2526,7 +2572,7 @@ mod tests {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &control,
             )
@@ -2535,7 +2581,7 @@ mod tests {
 
         // The field holds the person's own text, which the Return would send
         // without the words they meant to add.
-        cursor.dictation_finished(Err(&DictationError::DeliveryInterrupted));
+        cursor.interrupt(&DictationError::DeliveryInterrupted);
 
         assert_eq!(log.entries(), ["prepare:Insert"]);
         assert!(control.return_dropped());
@@ -2546,7 +2592,7 @@ mod tests {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Complete, OutputMode::Insert),
                 &control,
             )
@@ -2554,7 +2600,7 @@ mod tests {
         assert!(control.take_return());
 
         // No speech, and no field bound to show where the Return went.
-        cursor.dictation_finished(Err(&DictationError::NoSpeech));
+        cursor.interrupt(&DictationError::NoSpeech);
 
         assert_eq!(log.entries(), ["prepare:Insert"]);
     }
@@ -2565,7 +2611,7 @@ mod tests {
         let cancel = aria_kit::cancel::CancelToken::new();
         let control = ExecutionControl::for_test_with_cancellation(cancel.clone());
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &control,
             )
@@ -2573,7 +2619,7 @@ mod tests {
         assert!(control.take_return());
 
         cancel.cancel();
-        cursor.dictation_finished(Err(&DictationError::Cancelled));
+        cursor.interrupt(&DictationError::Cancelled);
 
         assert!(!log.entries().iter().any(|entry| entry == "return"));
     }
@@ -2583,23 +2629,24 @@ mod tests {
         let log = CallLog::default();
         let mut cursor = Cursor::new(wandering(&log));
         cursor
-            .dictation_started(&settings(DeliveryMode::Complete, mode), control)
+            .start(&settings(DeliveryMode::Complete, mode), control)
             .unwrap();
         (log, cursor)
     }
 
     #[test]
-    fn text_typed_into_its_field_offers_return_once() {
+    fn text_typed_into_its_field_offers_return() {
         let (log, mut cursor) = started(OutputMode::Insert, &ExecutionControl::for_test());
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-        cursor.dictation_finished(Ok(()));
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
+        let return_offer = cursor.finish();
 
-        let late = cursor.take_return_offer().expect("typed text offers one");
+        let late = return_offer.expect("typed text offers one");
         late.press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
             .expect("the field still holds the text");
 
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
-        assert!(cursor.take_return_offer().is_none());
     }
 
     #[test]
@@ -2610,15 +2657,17 @@ mod tests {
         ] {
             let (log, mut cursor) = cursor();
             cursor
-                .dictation_started(
+                .start(
                     &settings(DeliveryMode::Complete, OutputMode::Insert),
                     &ExecutionControl::for_test(),
                 )
                 .unwrap();
-            cursor.completed(Utterance::anonymous("hello")).unwrap();
-            cursor.dictation_finished(Ok(()));
+            cursor
+                .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+                .unwrap();
+            let return_offer = cursor.finish();
 
-            let offer = cursor.take_return_offer().unwrap();
+            let offer = return_offer.unwrap();
             offer
                 .press(intent, &aria_kit::cancel::CancelToken::new())
                 .unwrap();
@@ -2638,7 +2687,7 @@ mod tests {
         }));
         let mut cursor = Cursor::new(delivery);
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &ExecutionControl::for_test(),
             )
@@ -2650,10 +2699,12 @@ mod tests {
         cursor.delivery.come_back();
         cursor.advance(Instant::now()).unwrap();
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello"]);
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-        cursor.dictation_finished(Ok(()));
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
+        let return_offer = cursor.finish();
 
-        let offer = cursor.take_return_offer().unwrap();
+        let offer = return_offer.unwrap();
         assert_eq!(offer.application(), Some(&notes));
     }
 
@@ -2663,17 +2714,19 @@ mod tests {
         let mut cursor = Cursor::new(wandering(&log));
         *cursor.delivery.front.lock().unwrap() = Some(app("Messages", "com.apple.MobileSMS"));
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Complete, OutputMode::Insert),
                 &ExecutionControl::for_test(),
             )
             .unwrap();
         // Where the text went, not where the person looks once it landed.
         *cursor.delivery.front.lock().unwrap() = Some(app("Safari", "com.apple.Safari"));
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-        cursor.dictation_finished(Ok(()));
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
+        let return_offer = cursor.finish();
 
-        let late = cursor.take_return_offer().expect("typed text offers one");
+        let late = return_offer.expect("typed text offers one");
         assert_eq!(
             late.application().map(|app| app.name.as_str()),
             Some("Messages")
@@ -2688,10 +2741,12 @@ mod tests {
             OutputMode::InsertOrCopy,
         ] {
             let (_log, mut cursor) = started(mode, &ExecutionControl::for_test());
-            cursor.completed(Utterance::anonymous("hello")).unwrap();
-            cursor.dictation_finished(Ok(()));
+            cursor
+                .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+                .unwrap();
+            let return_offer = cursor.finish();
 
-            assert!(cursor.take_return_offer().is_none(), "{mode:?}");
+            assert!(return_offer.is_none(), "{mode:?}");
         }
     }
 
@@ -2699,15 +2754,17 @@ mod tests {
     fn a_delivery_with_no_target_process_offers_no_return() {
         let mut cursor = Cursor::new(FieldWithText::new(CallLog::default(), Caret::default()));
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Complete, OutputMode::Insert),
                 &ExecutionControl::for_test(),
             )
             .unwrap();
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-        cursor.dictation_finished(Ok(()));
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
+        let return_offer = cursor.finish();
 
-        assert!(cursor.take_return_offer().is_none());
+        assert!(return_offer.is_none());
     }
 
     #[test]
@@ -2716,46 +2773,23 @@ mod tests {
         let (log, mut cursor) = started(OutputMode::Insert, &control);
         assert!(control.take_return());
 
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-        cursor.dictation_finished(Ok(()));
-
-        assert!(cursor.take_return_offer().is_none());
-        assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
-    }
-
-    #[test]
-    fn a_dictation_that_failed_after_typing_offers_no_return() {
-        let (_log, mut cursor) = started(OutputMode::Insert, &ExecutionControl::for_test());
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-
-        cursor.dictation_finished(Err(&DictationError::Cancelled));
-
-        assert!(cursor.take_return_offer().is_none());
-    }
-
-    #[test]
-    fn the_next_dictation_drops_an_unpressed_return_offer() {
-        let (log, mut cursor) = started(OutputMode::Insert, &ExecutionControl::for_test());
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-        cursor.dictation_finished(Ok(()));
-
         cursor
-            .dictation_started(
-                &settings(DeliveryMode::Complete, OutputMode::Insert),
-                &ExecutionControl::for_test(),
-            )
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
             .unwrap();
+        let return_offer = cursor.finish();
 
-        assert!(cursor.take_return_offer().is_none());
-        assert!(!log.entries().iter().any(|entry| entry == "return"));
+        assert!(return_offer.is_none());
+        assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
     }
 
     #[test]
     fn a_return_offer_after_the_field_left_is_refused() {
         let (log, mut cursor) = started(OutputMode::Insert, &ExecutionControl::for_test());
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-        cursor.dictation_finished(Ok(()));
-        let late = cursor.take_return_offer().expect("typed text offers one");
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
+        let return_offer = cursor.finish();
+        let late = return_offer.expect("typed text offers one");
         *cursor.delivery.return_refusal.lock().unwrap() = Some(|| DeliveryError::TargetChanged);
 
         let pressed = late.press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new());
@@ -2775,7 +2809,7 @@ mod tests {
             return_sends: false,
             ..settings(DeliveryMode::Streaming, OutputMode::Insert)
         };
-        cursor.dictation_started(&off, &control).unwrap();
+        cursor.start(&off, &control).unwrap();
 
         assert!(!control.take_return());
     }
@@ -2785,7 +2819,7 @@ mod tests {
         let (_log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Complete, OutputMode::Copy),
                 &control,
             )
@@ -2856,16 +2890,18 @@ mod tests {
         let mut cursor = Cursor::new(ClipboardFallback);
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Complete, OutputMode::InsertOrCopy),
                 &control,
             )
             .unwrap();
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
         assert_eq!(
-            cursor.delivered(),
-            Some(Delivered {
-                outcome: DeliveryOutcome::Copied,
+            cursor.typed(),
+            Some(Typed {
+                outcome: TypingOutcome::Copied,
                 words: None
             })
         );
@@ -2880,10 +2916,12 @@ mod tests {
         ] {
             let mut cursor = Cursor::new(PlacedDelivery);
             cursor
-                .dictation_started(&settings(mode, OutputMode::Insert), &control)
+                .start(&settings(mode, OutputMode::Insert), &control)
                 .unwrap();
             assert_eq!(cursor.placement().is_some(), placed);
-            cursor.completed(Utterance::anonymous("hello")).unwrap();
+            cursor
+                .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+                .unwrap();
             assert!(cursor.placement().is_none());
         }
     }
@@ -2895,7 +2933,7 @@ mod tests {
         let (log, mut cursor, _) = typed(OutputMode::Insert, streamed("hello"));
         cursor.segment(streamed("there")).unwrap();
         cursor
-            .completed(Utterance::anonymous("hello there"))
+            .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
             .unwrap();
 
         assert_eq!(
@@ -2919,15 +2957,15 @@ mod tests {
         cursor.advance(start + QUEUE_RETRY).unwrap();
         cursor.segment(streamed("again")).unwrap();
         cursor
-            .completed(Utterance::anonymous("hello there again"))
+            .completed(Utterance::anonymous("hello there again"), &mut |_, _| {})
             .unwrap();
-        cursor.dictation_finished(Ok(()));
+        let return_offer = cursor.finish();
 
         assert_eq!(
             log.entries(),
             ["prepare:Insert", "deliver:hello there", "deliver: again"]
         );
-        assert!(cursor.take_return_offer().is_some());
+        assert!(return_offer.is_some());
     }
 
     #[test]
@@ -2937,11 +2975,13 @@ mod tests {
         let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         settings.route = crate::dictation::TranscriptRoute::TranscriptOnly;
 
-        cursor.dictation_started(&settings, &control).unwrap();
+        cursor.start(&settings, &control).unwrap();
         cursor.segment(Utterance::anonymous("hello")).unwrap();
-        cursor.completed(Utterance::anonymous("hello")).unwrap();
-        assert_eq!(cursor.delivered(), None);
-        cursor.dictation_finished(Ok(()));
+        cursor
+            .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+            .unwrap();
+        assert_eq!(cursor.typed(), None);
+        cursor.finish();
 
         assert!(log.entries().is_empty());
     }
@@ -2952,7 +2992,7 @@ mod tests {
         let control = ExecutionControl::for_test();
 
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::InsertOrCopy),
                 &control,
             )
@@ -2960,7 +3000,7 @@ mod tests {
         cursor.segment(Utterance::anonymous("hello")).unwrap();
         cursor.segment(Utterance::anonymous("there")).unwrap();
         cursor
-            .completed(Utterance::anonymous("hello there"))
+            .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
             .unwrap();
 
         assert_eq!(
@@ -2975,20 +3015,20 @@ mod tests {
         let control = ExecutionControl::for_test();
 
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Complete, OutputMode::InsertOrCopy),
                 &control,
             )
             .unwrap();
         cursor.segment(Utterance::anonymous("hello")).unwrap();
         cursor
-            .completed(Utterance::anonymous("hello there"))
+            .completed(Utterance::anonymous("hello there"), &mut |_, _| {})
             .unwrap();
 
         assert_eq!(
-            cursor.delivered(),
-            Some(Delivered {
-                outcome: DeliveryOutcome::Inserted,
+            cursor.typed(),
+            Some(Typed {
+                outcome: TypingOutcome::Inserted,
                 words: None
             })
         );
@@ -3003,7 +3043,7 @@ mod tests {
         let (log, mut cursor) = cursor();
         let control = ExecutionControl::for_test();
 
-        let started = cursor.dictation_started(
+        let started = cursor.start(
             &settings(DeliveryMode::Streaming, OutputMode::Copy),
             &control,
         );
@@ -3018,10 +3058,10 @@ mod tests {
         let control = ExecutionControl::for_test();
         let streaming = settings(DeliveryMode::Streaming, OutputMode::Insert);
 
-        cursor.dictation_started(&streaming, &control).unwrap();
+        cursor.start(&streaming, &control).unwrap();
         cursor.segment(Utterance::anonymous("one")).unwrap();
-        cursor.dictation_finished(Ok(()));
-        cursor.dictation_started(&streaming, &control).unwrap();
+        cursor.finish();
+        cursor.start(&streaming, &control).unwrap();
         cursor.segment(Utterance::anonymous("two")).unwrap();
 
         assert_eq!(
@@ -3036,8 +3076,10 @@ mod tests {
     }
 
     fn completes(cursor: &mut Cursor<FieldWithText>, _: &ExecutionControl) {
-        cursor.completed(Utterance::anonymous("")).unwrap();
-        cursor.dictation_finished(Ok(()));
+        cursor
+            .completed(Utterance::anonymous(""), &mut |_, _| {})
+            .unwrap();
+        cursor.finish();
     }
 
     /// What streaming `utterances` between `before` and `after` types,
@@ -3055,7 +3097,7 @@ mod tests {
         ));
         let control = ExecutionControl::for_test();
         cursor
-            .dictation_started(
+            .start(
                 &settings(DeliveryMode::Streaming, OutputMode::Insert),
                 &control,
             )
@@ -3077,7 +3119,7 @@ mod tests {
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
         settings.target.excluded = vec!["com.secret".into()];
 
-        let started = cursor.dictation_started(&settings, &ExecutionControl::for_test());
+        let started = cursor.start(&settings, &ExecutionControl::for_test());
 
         assert!(matches!(started, Err(DeliveryError::ApplicationExcluded)));
         assert!(log.entries().is_empty());
@@ -3101,7 +3143,7 @@ mod tests {
     fn a_cancelled_dictation_still_types_the_space_its_text_owes() {
         let typed = streamed_then("", "notes", [streamed("open src")], |cursor, control| {
             assert!(control.cancel());
-            cursor.dictation_finished(Err(&DictationError::Cancelled));
+            cursor.interrupt(&DictationError::Cancelled);
         });
         assert_eq!(typed, ["deliver:open src", "space: "]);
     }
@@ -3270,7 +3312,7 @@ mod tests {
         fn stream_through(cursor: &mut Cursor<Streamed>) {
             let control = ExecutionControl::for_test();
             cursor
-                .dictation_started(
+                .start(
                     &settings(DeliveryMode::Streaming, OutputMode::Insert),
                     &control,
                 )
@@ -3290,9 +3332,9 @@ mod tests {
             pending(cursor, false);
             cursor.advance(Instant::now()).unwrap();
             cursor
-                .completed(Utterance::anonymous("café naïve über"))
+                .completed(Utterance::anonymous("café naïve über"), &mut |_, _| {})
                 .unwrap();
-            cursor.dictation_finished(Ok(()));
+            cursor.finish();
         }
 
         #[test]
@@ -3349,7 +3391,7 @@ mod tests {
             let control = ExecutionControl::for_test();
             let mut settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
             settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
-            cursor.dictation_started(&settings, &control).unwrap();
+            cursor.start(&settings, &control).unwrap();
 
             cursor.segment(piece("hello", 0)).unwrap();
             let now = run_pacer(&mut cursor, Instant::now());
@@ -3389,7 +3431,7 @@ mod tests {
             let log = CallLog::default();
             let (mut cursor, watch) = watched(wandering(&log));
             cursor
-                .dictation_started(
+                .start(
                     &settings(DeliveryMode::Streaming, OutputMode::Insert),
                     &ExecutionControl::for_test(),
                 )
@@ -3425,7 +3467,7 @@ mod tests {
             let log = CallLog::default();
             let (mut cursor, watch) = watched(wandering(&log));
             cursor
-                .dictation_started(
+                .start(
                     &settings(DeliveryMode::Streaming, OutputMode::Insert),
                     &ExecutionControl::for_test(),
                 )
@@ -3462,7 +3504,7 @@ mod tests {
             let log = CallLog::default();
             let (mut cursor, watch) = watched(wandering(&log));
             cursor
-                .dictation_started(
+                .start(
                     &settings(DeliveryMode::Streaming, OutputMode::InsertOrCopy),
                     &ExecutionControl::for_test(),
                 )
@@ -3470,7 +3512,9 @@ mod tests {
             cursor.delivery.leave(|| DeliveryError::TargetChanged);
             cursor.segment(piece("hello", 0)).unwrap();
 
-            cursor.completed(Utterance::anonymous("hello")).unwrap();
+            cursor
+                .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+                .unwrap();
 
             assert_eq!(
                 log.entries(),
@@ -3493,15 +3537,17 @@ mod tests {
                 let log = CallLog::default();
                 let (mut cursor, watch) = watched(wandering(&log));
                 cursor
-                    .dictation_started(
+                    .start(
                         &settings(DeliveryMode::Streaming, OutputMode::Insert),
                         &ExecutionControl::for_test(),
                     )
                     .unwrap();
                 cursor.segment(Utterance::anonymous("hello")).unwrap();
-                cursor.completed(Utterance::anonymous("hello")).unwrap();
-                cursor.dictation_finished(Ok(()));
-                let offer = cursor.take_return_offer().expect("typed text offers one");
+                cursor
+                    .completed(Utterance::anonymous("hello"), &mut |_, _| {})
+                    .unwrap();
+                let return_offer = cursor.finish();
+                let offer = return_offer.expect("typed text offers one");
                 watch
                     .refusing
                     .store(refusing, std::sync::atomic::Ordering::SeqCst);
@@ -3530,7 +3576,7 @@ mod tests {
         if prose {
             settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
         }
-        cursor.dictation_started(&settings, &control).unwrap();
+        cursor.start(&settings, &control).unwrap();
         (log, cursor, control)
     }
 
@@ -3675,7 +3721,7 @@ mod tests {
         assert_eq!(cursor.next_due(now), None, "nothing is left to wake for");
         assert!(cursor.backlog().is_none(), "following ends pacing");
         cursor
-            .completed(Utterance::anonymous("we should."))
+            .completed(Utterance::anonymous("we should."), &mut |_, _| {})
             .unwrap();
         assert_eq!(posts(&log).concat(), "we should");
     }
@@ -3756,7 +3802,7 @@ mod tests {
         cursor.segment(streamed("hello world")).unwrap();
 
         cursor
-            .completed(Utterance::anonymous("hello world"))
+            .completed(Utterance::anonymous("hello world"), &mut |_, _| {})
             .unwrap();
 
         let finished = cursor.session.as_ref().unwrap().clock.now();
@@ -3773,8 +3819,8 @@ mod tests {
         cursor.segment(streamed("hello world")).unwrap();
         control.cancel();
 
-        let cancelled = cursor.completed(Utterance::anonymous("hello world"));
-        cursor.dictation_finished(Err(&DictationError::Cancelled));
+        let cancelled = cursor.completed(Utterance::anonymous("hello world"), &mut |_, _| {});
+        cursor.interrupt(&DictationError::Cancelled);
 
         assert!(matches!(cancelled, Err(DeliveryError::Cancelled)));
         assert!(posts(&log).is_empty());
@@ -3846,7 +3892,7 @@ mod tests {
             Some(last_post + pacer::POST_INTERVAL)
         );
         cursor
-            .completed(Utterance::anonymous("hello world."))
+            .completed(Utterance::anonymous("hello world."), &mut |_, _| {})
             .unwrap();
         assert_eq!(posts(&log).concat(), "hello world.");
     }
@@ -3860,14 +3906,14 @@ mod tests {
         let control = ExecutionControl::for_test();
         let mut settings = settings(DeliveryMode::Streaming, OutputMode::InsertAndSubmit);
         settings.application = Some(app("Slack", "com.tinyspeck.slackmacgap"));
-        cursor.dictation_started(&settings, &control).unwrap();
+        cursor.start(&settings, &control).unwrap();
 
         queue_closing_mark(&mut cursor, "ship it", ".");
         cursor.delivery.leave(|| DeliveryError::TargetChanged);
 
         let mut dropped = false;
         cursor
-            .completed_with(Utterance::anonymous("ship it."), &mut |paced, _| {
+            .completed(Utterance::anonymous("ship it."), &mut |paced, _| {
                 dropped |= paced.dropped_mark;
             })
             .unwrap();
@@ -3882,7 +3928,9 @@ mod tests {
         cursor.segment(streamed("")).unwrap();
         assert_eq!(cursor.held(), Held::Nothing);
         assert_eq!(cursor.next_due(Instant::now()), None);
-        cursor.completed(Utterance::anonymous("")).unwrap();
+        cursor
+            .completed(Utterance::anonymous(""), &mut |_, _| {})
+            .unwrap();
         assert!(posts(&log).is_empty());
     }
 
@@ -3905,7 +3953,7 @@ mod tests {
             assert_eq!(posted.text, rest);
             assert_eq!(posts(&log), ["h", rest]);
             cursor
-                .completed(Utterance::anonymous("hello world"))
+                .completed(Utterance::anonymous("hello world"), &mut |_, _| {})
                 .unwrap();
             assert_eq!(posts(&log), ["h", rest]);
         }

@@ -63,7 +63,7 @@ pub enum DictationStage {
         text: Arc<str>,
         speaker: Option<SpeakerName>,
     },
-    /// One per streamed segment after the sink releases it. A single post
+    /// One per streamed segment after delivery releases it. A single post
     /// can deliver several segments before the field displays them.
     SegmentDelivered,
     /// Once when typing needs the person to restore focus or clear a selection.

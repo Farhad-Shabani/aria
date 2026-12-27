@@ -47,22 +47,21 @@ use aria_voice::speaker;
 
 pub(super) type RuntimeExecutor = Box<dyn DictationExecutor>;
 
-/// The sinks a dictation publishes to, in order: history, then the cursor,
-/// so a transcript the app refuses is still on record.
-type Sinks = (History, Cursor<PlatformTextDelivery>);
+type Pipeline<T, M> = DictationPipeline<
+    Arc<CaptureBackend>,
+    LeveledVad<SileroVad>,
+    WeSpeaker,
+    Pyannote,
+    T,
+    M,
+    (),
+    Cursor<PlatformTextDelivery>,
+    History,
+>;
 
 struct EngineExecution<T: Recognizer, M: Mode> {
     engine: &'static str,
-    pipeline: DictationPipeline<
-        Arc<CaptureBackend>,
-        LeveledVad<SileroVad>,
-        WeSpeaker,
-        Pyannote,
-        T,
-        M,
-        (),
-        Sinks,
-    >,
+    pipeline: Pipeline<T, M>,
     wake: Option<WakeWordControl>,
     /// Read before every press: a voice enrolled since the daemon started
     /// must be recognized without restarting it.
@@ -389,29 +388,26 @@ impl ExecutionParts {
         let cursor = self.hosting.watched(Cursor::new(self.delivery));
         Box::new(EngineExecution::<T, M> {
             engine,
-            pipeline: DictationPipeline::new(
-                self.capture,
-                transcription,
-                (History::new(self.transcripts, engine), cursor),
-            )
-            .hearing_speech(speech_gate.map(LeveledVad::new))
-            .tracking_voices_on_first_use(
-                move || {
-                    let loaded = speaker::tracking_diarizer(&diarizer_config);
-                    if loaded.is_some() {
-                        diarizer_loaded.store(true, Ordering::SeqCst);
-                    }
-                    loaded
-                },
-                move || {
-                    let loaded = speaker::tracking_segmenter(&segmenter_config);
-                    if loaded.is_some() {
-                        segmenter_loaded.store(true, Ordering::SeqCst);
-                    }
-                    loaded
-                },
-            )
-            .rewriting(self.rewrites),
+            pipeline: DictationPipeline::new(self.capture, transcription, cursor)
+                .saving_history(History::new(self.transcripts, engine))
+                .hearing_speech(speech_gate.map(LeveledVad::new))
+                .tracking_voices_on_first_use(
+                    move || {
+                        let loaded = speaker::tracking_diarizer(&diarizer_config);
+                        if loaded.is_some() {
+                            diarizer_loaded.store(true, Ordering::SeqCst);
+                        }
+                        loaded
+                    },
+                    move || {
+                        let loaded = speaker::tracking_segmenter(&segmenter_config);
+                        if loaded.is_some() {
+                            segmenter_loaded.store(true, Ordering::SeqCst);
+                        }
+                        loaded
+                    },
+                )
+                .rewriting(self.rewrites),
             wake: self.wake,
             speaker: self.speaker,
             vocabulary: self.vocabulary,

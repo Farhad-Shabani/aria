@@ -2,8 +2,8 @@
 
 use super::{
     Cursor, DeliveryMode, DictationError, DictationEventEmitter, DictationExecutor,
-    DictationResult, DictationSettings, EscapeRule, Executed, ExecutionControl, RecordingId,
-    ReturnOffer, StopMode, Transcribed, TranscriptSink, Utterance,
+    DictationHistory, DictationResult, DictationSettings, EscapeRule, Executed, ExecutionControl,
+    FinishedPress, HistoryRecord, RecordingId, ReturnOffer, StopMode, Transcribed, Utterance,
 };
 use crate::history::HistorySource;
 use crate::stt::{Hypothesis, Language, Recognizer, Transcript, TranscriptionError};
@@ -33,8 +33,8 @@ impl CallLog {
         self.0.lock().unwrap().clone()
     }
 
-    pub fn history(&self) -> RecordingSink {
-        RecordingSink { log: self.clone() }
+    pub fn history(&self) -> RecordingHistory {
+        RecordingHistory { log: self.clone() }
     }
 
     pub fn cursor(&self) -> Cursor<RecordingDelivery> {
@@ -55,35 +55,105 @@ impl CallLog {
 
 /// Logs `engine:` for the serving engine, and `segment:` and `completed:`
 /// for each utterance history receives.
-pub struct RecordingSink {
+pub struct RecordingHistory {
     log: CallLog,
 }
 
-impl TranscriptSink for RecordingSink {
-    type Error = DictationError;
+impl DictationHistory for RecordingHistory {
+    fn start(&mut self, _settings: &DictationSettings) {}
 
-    fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
+    fn segment(&mut self, utterance: Utterance<'_>) {
         let kind = match utterance.spacing.attachment {
             Attachment::Joined => "joined",
             Attachment::Spaced => "apart",
             Attachment::Auto => "segment",
         };
         self.log.push(format!("{kind}:{}", utterance.text));
-        Ok(())
     }
 
-    fn completed(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
+    fn completed(&mut self, utterance: Utterance<'_>) {
         let kind = match utterance.spacing.attachment {
             Attachment::Joined => "completed joined",
             Attachment::Spaced => "completed apart",
             Attachment::Auto => "completed",
         };
         self.log.push(format!("{kind}:{}", utterance.text));
-        Ok(())
     }
 
     fn served_by(&mut self, engine: &'static str) {
         self.log.push(format!("engine:{engine}"));
+    }
+
+    fn finish(
+        &mut self,
+        _recording: &mut RecordingReader,
+        _press: FinishedPress<'_>,
+    ) -> HistoryRecord {
+        HistoryRecord::NotSaved
+    }
+}
+
+#[cfg(test)]
+type Answer = Result<(), DictationError>;
+
+/// A delivery that takes every word and types none, unless a closure says
+/// otherwise.
+#[cfg(test)]
+pub(crate) struct ScriptedDelivery {
+    pub on_start: Box<dyn FnMut(Arc<ExecutionControl>) -> Answer + Send>,
+    pub on_segment: Box<dyn FnMut(&str) -> Answer + Send>,
+    pub on_completed: Box<dyn FnMut() -> Answer + Send>,
+}
+
+#[cfg(test)]
+impl Default for ScriptedDelivery {
+    fn default() -> Self {
+        Self {
+            on_start: Box::new(|_| Ok(())),
+            on_segment: Box::new(|_| Ok(())),
+            on_completed: Box::new(|| Ok(())),
+        }
+    }
+}
+
+#[cfg(test)]
+impl super::DictationDelivery for ScriptedDelivery {
+    type Error = DictationError;
+
+    fn start(
+        &mut self,
+        _settings: &DictationSettings,
+        control: &Arc<ExecutionControl>,
+    ) -> Result<Option<aria_platform::delivery::Destination>, DictationError> {
+        (self.on_start)(Arc::clone(control)).map(|()| None)
+    }
+
+    fn segment(&mut self, utterance: Utterance<'_>) -> Result<(), DictationError> {
+        (self.on_segment)(utterance.text)
+    }
+
+    fn completed(
+        &mut self,
+        _utterance: Utterance<'_>,
+        _posted: &mut impl FnMut(super::Paced, super::Held),
+    ) -> Result<(), DictationError> {
+        (self.on_completed)()
+    }
+
+    fn typed(&self) -> Option<super::Typed> {
+        None
+    }
+
+    fn target_application(&self) -> Option<super::TargetApplication> {
+        None
+    }
+
+    fn finish(&mut self) -> Option<ReturnOffer> {
+        None
+    }
+
+    fn interrupt(&mut self, _error: &DictationError) -> usize {
+        0
     }
 }
 

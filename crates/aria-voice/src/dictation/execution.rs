@@ -75,9 +75,9 @@ pub trait DictationExecutor: Send + Sync + 'static {
         events: &DictationEventEmitter,
     ) -> Result<Executed, DictationError>;
 
-    /// Hears a recording captured somewhere else — a phone or watch on the
-    /// LAN — through the engine this executor already holds. No capture and
-    /// no sinks: the caller brings the audio and takes the text.
+    /// Hears a recording that a phone or watch on the LAN captured, through the
+    /// engine this executor already holds. The caller brings the audio and
+    /// takes the text.
     ///
     /// Applies the same speaker filtering as local dictation when enabled.
     fn transcribe(
@@ -835,8 +835,8 @@ impl ExecutionControl {
             .then(|| self.target_process.load(Ordering::Relaxed))
     }
 
-    /// A Return owed after the text went unpressed. Final once the sinks
-    /// heard the dictation finish.
+    /// A Return owed after the text went unpressed. Final once delivery
+    /// ends.
     pub(crate) fn return_dropped(&self) -> bool {
         ReturnWord(self.return_state.load(Ordering::Acquire)).phase() == ReturnState::Dropped
     }
