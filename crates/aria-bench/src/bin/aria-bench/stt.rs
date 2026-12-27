@@ -569,10 +569,11 @@ fn write_failed_entries(
 }
 
 fn truncate_reason(reason: &str) -> String {
-    let line = reason.lines().next().unwrap_or(reason).trim();
+    let trimmed = reason.trim();
+    let line = trimmed.lines().next().unwrap_or(trimmed).trim();
     let mut chars = line.chars();
     let head: String = chars.by_ref().take(MAX_REASON_CHARS).collect();
-    if chars.next().is_some() || reason.contains('\n') {
+    if chars.next().is_some() || trimmed.contains('\n') {
         format!("{head}…")
     } else {
         head
