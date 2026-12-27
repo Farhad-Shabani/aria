@@ -606,50 +606,78 @@ mod tests {
             .map(drop)
     }
 
-    /// One unary call to `path` with an empty message, which each method
-    /// decodes as its default request.
-    async fn call(channel: &Channel, path: &'static str) -> Result<(), Status> {
+    /// One call to `method` with an empty message, which each handler decodes
+    /// as its default request. Server-streaming methods open the stream and
+    /// drop it immediately so long-lived streams such as `Health/Watch` do not
+    /// hang waiting for EOF.
+    async fn call(channel: &Channel, method: &RpcMethod) -> Result<(), Status> {
         let mut grpc = tonic::client::Grpc::new(channel.clone());
         grpc.ready().await.expect("the channel is ready");
-        grpc.unary::<(), (), _>(
-            tonic::Request::new(()),
-            tonic::codegen::http::uri::PathAndQuery::from_static(path),
-            tonic_prost::ProstCodec::default(),
-        )
-        .await
-        .map(drop)
+        let path = tonic::codegen::http::uri::PathAndQuery::try_from(method.path.as_str())
+            .expect("descriptor RPC path must be a valid URI path");
+        if method.server_streaming {
+            grpc.server_streaming::<(), (), _>(
+                tonic::Request::new(()),
+                path,
+                tonic_prost::ProstCodec::default(),
+            )
+            .await
+            .map(drop)
+        } else {
+            grpc.unary::<(), (), _>(
+                tonic::Request::new(()),
+                path,
+                tonic_prost::ProstCodec::default(),
+            )
+            .await
+            .map(drop)
+        }
     }
 
-    async fn served(channel: &Channel, path: &'static str) -> bool {
-        !matches!(call(channel, path).await, Err(status) if status.code() == tonic::Code::Unimplemented)
+    async fn served(channel: &Channel, method: &RpcMethod) -> bool {
+        !matches!(call(channel, method).await, Err(status) if status.code() == tonic::Code::Unimplemented)
     }
 
-    const EVERY_SERVICE: [&str; 24] = [
-        "/aria.daemon.v1.RelayService/Relay",
-        "/aria.daemon.v1.RelayService/Deliver",
-        "/aria.daemon.v1.RelayService/Push",
-        "/aria.daemon.v1.SettingsService/Get",
-        "/aria.daemon.v1.PhoneMicrophoneService/Attach",
-        "/aria.daemon.v1.MicrophoneService/List",
-        "/aria.daemon.v1.PairingService/Pair",
-        "/aria.daemon.v1.WatchPairingService/PairWatch",
-        "/grpc.health.v1.Health/Check",
-        "/aria.daemon.v1.ChatService/Ask",
-        "/aria.daemon.v1.ChatService/ListChatSkills",
-        "/aria.daemon.v1.DictationService/Stop",
-        "/aria.daemon.v1.EventsService/Subscribe",
-        "/aria.daemon.v1.HistoryService/List",
-        "/aria.daemon.v1.HotkeyService/GetStatus",
-        "/aria.daemon.v1.InferenceService/GetInfo",
-        "/aria.daemon.v1.InferenceAdminService/Invite",
-        "/aria.daemon.v1.InferencePairingService/Pair",
-        "/aria.daemon.v1.PairingAdminService/IssueInvite",
-        "/aria.daemon.v1.SystemTranscriptionService/GetStatus",
-        "/aria.daemon.v1.SpeakerService/List",
-        "/aria.daemon.v1.SpeechService/Stop",
-        "/aria.daemon.v1.VocabularyService/GetStatus",
-        "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
-    ];
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct RpcMethod {
+        path: String,
+        server_streaming: bool,
+    }
+
+    /// Every RPC method compiled into the daemon, health, and reflection
+    /// descriptors, so a new service or method is probed automatically.
+    fn every_rpc_method() -> Vec<RpcMethod> {
+        use prost::Message;
+
+        let mut methods = std::collections::BTreeSet::new();
+        for encoded in [
+            super::super::FILE_DESCRIPTOR_SET,
+            tonic_health::pb::FILE_DESCRIPTOR_SET,
+            tonic_reflection::pb::v1::FILE_DESCRIPTOR_SET,
+            tonic_reflection::pb::v1alpha::FILE_DESCRIPTOR_SET,
+        ] {
+            let set = prost_types::FileDescriptorSet::decode(encoded)
+                .expect("compiled descriptor set must decode");
+            for file in &set.file {
+                let package = file.package();
+                for service in &file.service {
+                    let service_name = service.name();
+                    for method in &service.method {
+                        let path = format!("/{package}.{service_name}/{}", method.name());
+                        methods.insert(RpcMethod {
+                            path,
+                            server_streaming: method.server_streaming(),
+                        });
+                    }
+                }
+            }
+        }
+        assert!(
+            !methods.is_empty(),
+            "descriptor sets must contain daemon services"
+        );
+        methods.into_iter().collect()
+    }
 
     #[tokio::test]
     async fn the_lan_serves_exactly_six_services() {
@@ -659,23 +687,27 @@ mod tests {
         let channel = lan.connect(&phone).await;
 
         let mut reached = Vec::new();
-        for path in EVERY_SERVICE {
-            if served(&channel, path).await {
-                reached.push(path);
+        for method in every_rpc_method() {
+            if served(&channel, &method).await {
+                reached.push(method.path);
             }
         }
 
         assert_eq!(
             reached,
             [
-                "/aria.daemon.v1.RelayService/Relay",
+                "/aria.daemon.v1.PairingService/Pair",
+                "/aria.daemon.v1.PhoneMicrophoneService/Attach",
                 "/aria.daemon.v1.RelayService/Deliver",
                 "/aria.daemon.v1.RelayService/Push",
+                "/aria.daemon.v1.RelayService/Relay",
+                "/aria.daemon.v1.SettingsService/Check",
                 "/aria.daemon.v1.SettingsService/Get",
-                "/aria.daemon.v1.PhoneMicrophoneService/Attach",
-                "/aria.daemon.v1.PairingService/Pair",
+                "/aria.daemon.v1.SettingsService/GetStatus",
+                "/aria.daemon.v1.SettingsService/Update",
                 "/aria.daemon.v1.WatchPairingService/PairWatch",
                 "/grpc.health.v1.Health/Check",
+                "/grpc.health.v1.Health/Watch",
             ]
         );
         lan.stop().await;
@@ -694,18 +726,21 @@ mod tests {
         let channel = lan.connect(&watch).await;
 
         let mut answered = Vec::new();
-        for path in EVERY_SERVICE {
-            let code = match call(&channel, path).await {
+        for method in every_rpc_method() {
+            let code = match call(&channel, &method).await {
                 Ok(()) => tonic::Code::Ok,
                 Err(status) => status.code(),
             };
             if code != tonic::Code::PermissionDenied {
-                answered.push((path, code));
+                answered.push((method.path, code));
             }
         }
         assert_eq!(
             answered,
-            [("/aria.daemon.v1.RelayService/Push", tonic::Code::Ok)]
+            [(
+                "/aria.daemon.v1.RelayService/Push".to_owned(),
+                tonic::Code::Ok
+            )]
         );
         let pushed = push_as_grpc_web(&channel).await;
         let trailers = String::from_utf8_lossy(&pushed.body()[10..]).into_owned();
