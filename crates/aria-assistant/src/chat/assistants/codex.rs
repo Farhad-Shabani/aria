@@ -39,6 +39,14 @@ pub(in crate::chat) static PROGRAM: Program = Program {
 
 const MCP_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
+// A resumed thread doesn't keep its sandbox, and user config stays loaded.
+const CONFINEMENT: &[&str] = &[
+    "sandbox_mode=\"read-only\"",
+    "approval_policy=\"never\"",
+    "notify=[]",
+    "shell_environment_policy.inherit=\"core\"",
+];
+
 // Codex has no single switch for "no tools", so these are deny-lists: a
 // tool a Codex upgrade adds stays on until it is listed here.
 //
@@ -166,9 +174,7 @@ fn exec_command(
             Tools::Off => READING_OFF,
             Tools::Reading => &[],
         };
-        // A resumed thread doesn't keep the sandbox it started with.
-        command.args(["--config", "sandbox_mode=\"read-only\""]);
-        for setting in TOOLS_OFF.iter().chain(reading) {
+        for setting in CONFINEMENT.iter().chain(TOOLS_OFF).chain(reading) {
             command.args(["--config", setting]);
         }
         command
@@ -536,6 +542,9 @@ mod tests {
         );
         for setting in [
             "sandbox_mode=\"read-only\"",
+            "approval_policy=\"never\"",
+            "notify=[]",
+            "shell_environment_policy.inherit=\"core\"",
             "features.shell_tool=false",
             "project_doc_max_bytes=0",
             "mcp_servers.node_repl.enabled=false",

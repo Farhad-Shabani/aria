@@ -669,24 +669,39 @@ impl ChatRuntime {
     /// Runs one job to its end. Everything a caller learns arrives as an
     /// event under `ticket`.
     pub(in crate::daemon) fn execute(&self, ticket: Ticket, job: ChatJob, control: &JobControl) {
-        #[cfg(test)]
-        if let Some(overrides) = &self.assistant_overrides {
-            (overrides.execute)(self, ticket, job, control);
-            return;
-        }
-        match self.cli(job.assistant_id()) {
-            Some(cli) => self.execute_with(|_| cli, ticket, job, control),
-            None => {
-                let provider = job.provider().cloned();
-                self.execute_with(
-                    |history| {
-                        LocalAssistant::new(provider.as_ref(), None, SavedHistory { history })
-                    },
-                    ticket,
-                    job,
-                    control,
-                );
+        let assistant_id = job.assistant_id();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(overrides) = &self.assistant_overrides {
+                (overrides.execute)(self, ticket, job, control);
+                return;
             }
+            match self.cli(job.assistant_id()) {
+                Some(cli) => self.execute_with(|_| cli, ticket, job, control),
+                None => {
+                    let provider = job.provider().cloned();
+                    self.execute_with(
+                        |history| {
+                            LocalAssistant::new(provider.as_ref(), None, SavedHistory { history })
+                        },
+                        ticket,
+                        job,
+                        control,
+                    );
+                }
+            }
+        }));
+        if outcome.is_err() {
+            tracing::error!(%ticket, "a chat job panicked");
+            self.emitter.emit(ChatStage {
+                ticket,
+                assistant_id,
+                kind: ChatStageKind::Failed {
+                    code: RpcErrorCode::Internal,
+                    message: "the operation ended unexpectedly".to_owned(),
+                    history_entry_id: None,
+                },
+            });
         }
     }
 
@@ -893,18 +908,23 @@ impl ChatRuntime {
                 now,
             ))
         };
-        save().unwrap_or_else(|error| {
-            let code = RpcErrorCode::from(&error);
-            tracing::warn!(
-                code = code.label(),
-                "a cancelled question could not be saved"
-            );
-            self.history.warn(format!(
-                "A cancelled question could not be saved: {}",
-                code.words()
-            ));
-            None
-        })
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(save))
+            .unwrap_or_else(|_panic| {
+                tracing::error!("saving a cancelled question panicked");
+                Ok(None)
+            })
+            .unwrap_or_else(|error| {
+                let code = RpcErrorCode::from(&error);
+                tracing::warn!(
+                    code = code.label(),
+                    "a cancelled question could not be saved"
+                );
+                self.history.warn(format!(
+                    "A cancelled question could not be saved: {}",
+                    code.words()
+                ));
+                None
+            })
     }
 
     /// Forgets the resume id and the folder before the asks go, so a delete

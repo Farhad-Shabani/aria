@@ -111,10 +111,10 @@ pub struct Summary {
 
 impl Summary {
     /// With all depths selected, the same engine must still score at least one depth.
-    pub fn is_clean(&self) -> bool {
+    pub fn all_jobs_completed(&self) -> bool {
         let scored = |job: &JobSummary| matches!(job.outcome, JobOutcome::Scored { .. });
         self.jobs.iter().all(|job| match &job.outcome {
-            JobOutcome::Scored { failures, .. } => *failures == 0,
+            JobOutcome::Scored { .. } => true,
             JobOutcome::Unsupported(_) => {
                 job.selection == Selection::All
                     && self
@@ -124,6 +124,13 @@ impl Summary {
             }
             JobOutcome::Failed(_) => false,
         })
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.all_jobs_completed()
+            && self.jobs.iter().all(
+                |job| !matches!(job.outcome, JobOutcome::Scored { failures, .. } if failures > 0),
+            )
     }
 }
 
@@ -502,6 +509,7 @@ mod tests {
             panic!("the job was scored: {first:?}");
         };
         assert_eq!((*failures, *hit), (1, false));
+        assert!(first.all_jobs_completed());
         assert!(!first.is_clean());
         assert!(matches!(
             second.jobs[0].outcome,
@@ -542,12 +550,14 @@ mod tests {
         assert!(
             matches!(&named.jobs[0].outcome, JobOutcome::Unsupported(reason) if reason == "no such depth")
         );
+        assert!(!named.all_jobs_completed());
         assert!(!named.is_clean());
         assert_eq!(depths.jobs.len(), 5);
         assert!(depths.is_clean());
         assert!(
             matches!(&engine.jobs[0].outcome, JobOutcome::Unsupported(reason) if reason == "no such backend")
         );
+        assert!(!engine.all_jobs_completed());
         assert!(!engine.is_clean());
     }
 

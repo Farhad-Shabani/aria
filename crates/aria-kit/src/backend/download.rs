@@ -51,10 +51,20 @@ pub fn fetch_pinned(
     dest: &Path,
     stop: &impl Stop,
 ) -> Result<(), DownloadError> {
+    fetch_pinned_with(file, dest, false, &mut |_| ControlFlow::Continue(()), stop)
+}
+
+fn fetch_pinned_with(
+    file: &ModelDownload,
+    dest: &Path,
+    meter: bool,
+    received: &mut dyn FnMut(u64) -> ControlFlow<()>,
+    stop: &impl Stop,
+) -> Result<(), DownloadError> {
     if dest.exists() && matches_file(dest, file.bytes, file.sha256)? {
         return Ok(());
     }
-    transfer(file, dest, false, &mut |_| ControlFlow::Continue(()), stop)
+    transfer(file, dest, meter, received, stop)
 }
 
 pub fn matches_file(path: &Path, bytes: u64, digest: &str) -> Result<bool, DownloadError> {
@@ -147,7 +157,7 @@ fn extract(
     received: &mut dyn FnMut(u64) -> ControlFlow<()>,
     stop: &impl Stop,
 ) -> Result<(), DownloadError> {
-    fetch(file, archive, meter, received, stop)?;
+    fetch_pinned_with(file, archive, meter, received, stop)?;
     let part = partial(dest);
     discard_untrusted_part(&part)?;
     let output = OpenOptions::new()
@@ -180,6 +190,11 @@ fn complete(
 ) -> Result<(), DownloadError> {
     let name = command.get_program().to_string_lossy().into_owned();
     let stopped_by = stop.arm().map_err(DownloadError::Stop)?;
+    if stopped_by() {
+        return Err(DownloadError::Interrupted {
+            part: part.to_path_buf(),
+        });
+    }
     let mut process = ChildProcess::spawn(&mut command).map_err(|source| DownloadError::Spawn {
         command: name.clone(),
         source,
@@ -473,6 +488,34 @@ mod tests {
         discard_untrusted_part(&part).unwrap();
 
         assert_eq!(fs::read(&part).unwrap(), b"half");
+    }
+
+    #[test]
+    fn extract_does_not_unpack_a_leftover_archive_with_the_wrong_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("model.onnx");
+        let archive = with_suffix(&dest, ARCHIVE_SUFFIX);
+        fs::write(&archive, b"weighty").unwrap();
+        fs::set_permissions(&archive, fs::Permissions::from_mode(MODEL_FILE_MODE)).unwrap();
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+
+        let error = extract(
+            &WEIGHTS,
+            "model.onnx",
+            &dest,
+            &archive,
+            false,
+            &mut |_| ControlFlow::Continue(()),
+            &cancelled,
+        )
+        .unwrap_err();
+
+        assert!(
+            matches!(error, DownloadError::Interrupted { ref part } if *part == partial(&archive)),
+            "{error}"
+        );
+        assert!(!dest.exists());
     }
 
     #[test]

@@ -107,7 +107,7 @@ target/release/aria-bench stt check /absolute/path/candidate.jsonl \
 For one driver and backend, `stt compare --markdown RUN_FOLDER` separates scores from timings.
 
 `stt check` applies `--max-wer-increase` to the upper confidence bound.
-Use `0.001` for 0.1 percentage points. Failed recordings or too few pairs prevent a pass.
+Use `0.001` for 0.1 percentage points. Candidate recording failures or too few healthy pairs prevent a pass. When the candidate fixes baseline-only failures, `stt check` excludes those recordings from the paired comparison.
 For written accuracy, replace `--max-wer-increase 0` with `--check-written`.
 Every recording needs a written reference.
 

@@ -137,51 +137,29 @@ impl Database {
         check_cancelled(cancel)?;
 
         create_if_missing(&directory_handle, name)?;
-        let mut before = check_database(&directory_handle, name, policy)?;
-        if at_rest.is_plaintext(&directory_handle, name)? {
-            if let Ownership::Shared { .. } = policy.ownership {
-                exclusive(&ownership)?;
-            }
-            check_cancelled(cancel)?;
-            at_rest.seal(&directory_handle, &directory, name)?;
-            if let Ownership::Shared { .. } = policy.ownership {
-                ownership
-                    .lock_shared()
-                    .map_err(io("share the database lock"))?;
-            }
-            before = check_database(&directory_handle, name, policy)?;
-        }
-        for suffix in SIDECAR_SUFFIXES {
-            check_cancelled(cancel)?;
-            let mut sidecar = name.to_owned();
-            sidecar.push(suffix);
-            if let Some(stat) = inspect(&directory_handle, &sidecar)? {
-                check_private(
-                    &directory_handle,
-                    &sidecar,
-                    &stat,
-                    policy.max_bytes + SIDECAR_ALLOWANCE,
-                    &policy.drifted_mode,
-                )?;
-            }
-        }
-        check_cancelled(cancel)?;
-
-        let connection = Connection::open_with_flags(
-            directory.join(name),
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        let after = inspect(&directory_handle, name)?.ok_or(Error::Replaced)?;
-        if !is_regular_file(&after)
-            || before.st_dev != after.st_dev
-            || before.st_ino != after.st_ino
-        {
-            return Err(Error::Replaced);
-        }
-        connection.busy_timeout(policy.busy_timeout)?;
-        at_rest.unlock(&connection)?;
+        let connection =
+            match open_keyed(&directory_handle, &directory, name, policy, at_rest, cancel) {
+                Ok(connection) => connection,
+                Err(Error::Locked) => {
+                    // Hold the lock exclusively before probing: closing a raw
+                    // descriptor drops sibling POSIX locks.
+                    if let Ownership::Shared { .. } = policy.ownership {
+                        exclusive(&ownership)?;
+                    }
+                    check_cancelled(cancel)?;
+                    if !at_rest.is_plaintext(&directory_handle, name)? {
+                        return Err(Error::Locked);
+                    }
+                    at_rest.seal(&directory_handle, &directory, name)?;
+                    if let Ownership::Shared { .. } = policy.ownership {
+                        ownership
+                            .lock_shared()
+                            .map_err(io("share the database lock"))?;
+                    }
+                    open_keyed(&directory_handle, &directory, name, policy, at_rest, cancel)?
+                }
+                Err(error) => return Err(error),
+            };
         connection.pragma_update(None, "trusted_schema", false)?;
         let max_pages = i64::try_from(policy.max_bytes / page_size(&connection)?)
             .map_err(|_| Error::TooLarge)?;
@@ -193,6 +171,46 @@ impl Database {
             _ownership: ownership,
         })
     }
+}
+
+fn open_keyed(
+    directory_handle: &File,
+    directory: &Path,
+    name: &OsStr,
+    policy: &Policy,
+    at_rest: &AtRest,
+    cancel: &CancelToken,
+) -> Result<Connection, Error> {
+    let before = check_database(directory_handle, name, policy)?;
+    for suffix in SIDECAR_SUFFIXES {
+        check_cancelled(cancel)?;
+        let mut sidecar = name.to_owned();
+        sidecar.push(suffix);
+        if let Some(stat) = inspect(directory_handle, &sidecar)? {
+            check_private(
+                directory_handle,
+                &sidecar,
+                &stat,
+                policy.max_bytes + SIDECAR_ALLOWANCE,
+                &policy.drifted_mode,
+            )?;
+        }
+    }
+    check_cancelled(cancel)?;
+
+    let connection = Connection::open_with_flags(
+        directory.join(name),
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let after = inspect(directory_handle, name)?.ok_or(Error::Replaced)?;
+    if !is_regular_file(&after) || before.st_dev != after.st_dev || before.st_ino != after.st_ino {
+        return Err(Error::Replaced);
+    }
+    connection.busy_timeout(policy.busy_timeout)?;
+    at_rest.unlock(&connection)?;
+    Ok(connection)
 }
 
 /// The files a commit to `database` lands in: the database itself, or its

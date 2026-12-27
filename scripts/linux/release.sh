@@ -14,6 +14,7 @@ if [ "$(uname -sm)" != "Linux x86_64" ]; then
     exit 1
 fi
 
+export GGML_NATIVE=OFF
 cargo build --locked --profile dist --bin aria
 stage="target/linux-stage/aria-$version"
 rm -rf target/linux-stage

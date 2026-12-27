@@ -75,6 +75,7 @@ fn extraction_command(workdir: &Path, model: &str, system_prompt: &str) -> Comma
     confine(&mut command, Tools::Off);
     stream(&mut command);
     command
+        .arg("--no-session-persistence")
         .args(["--system-prompt", system_prompt, "--model", model])
         .current_dir(workdir);
     command
@@ -367,6 +368,10 @@ mod tests {
         );
         assert!(args.contains(&"--restricted".to_owned()), "{args:?}");
         assert!(args.contains(&"--strict-mcp-config".to_owned()), "{args:?}");
+        assert!(
+            args.contains(&"--no-session-persistence".to_owned()),
+            "{args:?}"
+        );
         assert_eq!(command.get_current_dir(), Some(Path::new("/tmp")));
     }
 

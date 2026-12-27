@@ -1,6 +1,6 @@
 use clap::Subcommand;
 
-use super::logging::log_filter;
+use super::logging::{log_filter, log_panics};
 
 #[derive(Subcommand)]
 pub(super) enum RemoteCommand {
@@ -127,6 +127,7 @@ pub(super) fn serve(bind: std::net::SocketAddr) -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .finish();
     tracing::subscriber::set_global_default(subscriber)?;
+    log_panics();
     aria_stt::whisper::install_logging_hooks();
     Ok(aria_daemon::serve_inference(bind)?)
 }

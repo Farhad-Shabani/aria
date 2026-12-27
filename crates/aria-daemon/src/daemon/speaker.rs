@@ -20,7 +20,9 @@ use aria_voice::enrollment::{
 };
 use aria_voice::speaker::SpeakerName;
 
-use super::operation::{self, CallError, Pending, call, cancellable_call, operation_cancellation};
+use super::operation::{
+    self, CallError, Pending, call, cancellable_call, join_failure, operation_cancellation,
+};
 use super::tasks::Supervised;
 
 /// A handoff slot, not a work queue.
@@ -251,7 +253,10 @@ impl SpeakerActor {
 
 fn observe(finished: Result<(), tokio::task::JoinError>) {
     if let Err(error) = finished {
-        tracing::error!(%error, "a speaker job ended unexpectedly");
+        tracing::error!(
+            reason = join_failure(&error),
+            "a speaker job ended unexpectedly"
+        );
     }
 }
 

@@ -353,13 +353,15 @@ struct MarkdownFormatter {
             for (column, spec) in columns.enumerated() {
                 let block = NSTextTableBlock(
                     table: table, startingRow: row, rowSpan: 1, startingColumn: column, columnSpan: 1)
-                block.setContentWidth(widths[column], type: isNatural ? .absolute : .percentage)
-                block.setWidth(Metrics.cellPadding, type: .absolute, for: .padding)
-                block.setWidth(column == 0 ? 0 : Metrics.cellPadding * 2, type: .absolute, for: .padding, edge: .minX)
-                if row == 0 { block.setWidth(gap, type: .absolute, for: .margin, edge: .minY) }
-                if column == 0 { block.setWidth(indent, type: .absolute, for: .margin, edge: .minX) }
+                block.setContentWidth(
+                    widths[column], type: isNatural ? .absoluteValueType : .percentageValueType)
+                block.setWidth(Metrics.cellPadding, type: .absoluteValueType, for: .padding)
+                block.setWidth(
+                    column == 0 ? 0 : Metrics.cellPadding * 2, type: .absoluteValueType, for: .padding, edge: .minX)
+                if row == 0 { block.setWidth(gap, type: .absoluteValueType, for: .margin, edge: .minY) }
+                if column == 0 { block.setWidth(indent, type: .absoluteValueType, for: .margin, edge: .minX) }
                 if row < rows.count - 1 {
-                    block.setWidth(1, type: .absolute, for: .border, edge: .maxY)
+                    block.setWidth(1, type: .absoluteValueType, for: .border, edge: .maxY)
                     block.setBorderColor(style.hairline)
                 }
                 let paragraph = NSMutableParagraphStyle()
