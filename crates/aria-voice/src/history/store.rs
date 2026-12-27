@@ -1656,8 +1656,10 @@ struct StoredError {
     message: String,
 }
 
-/// The numbers in existing rows. They never change. A new code takes the number
-/// `errors.proto` gives it.
+/// The numbers in existing rows. They never change. Stored codes `108..=112`
+/// sit one above `errors.proto` (`107..=111`), so `112` is already taken here
+/// by `SpeechModelUnavailable`; a new code takes its `errors.proto` number and
+/// must never reuse `112`.
 fn stored_code(code: RpcErrorCode) -> i32 {
     match code {
         RpcErrorCode::InvalidRequest => 1,
