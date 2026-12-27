@@ -196,7 +196,8 @@ pub trait TextDelivery: Send + Sync + 'static {
 
     /// Presses Return after the text. Refused once the caret leaves the text.
     /// An asked Return also goes out at the unmoved starting caret when the
-    /// recording held no speech.
+    /// recording held no speech. `SubmissionUnverified` puts only the Return
+    /// in doubt, not the text.
     fn press_return(
         &self,
         prepared: &Self::Prepared,
@@ -551,7 +552,6 @@ pub enum DeliveryError {
     #[error("insert and press Return presses its own Return, once")]
     SubmissionSpent,
 
-    #[cfg(target_os = "macos")]
     #[error(
         "Aria couldn’t confirm this field allows automatic submission, so it didn’t send Return"
     )]

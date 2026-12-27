@@ -166,15 +166,52 @@ impl PreparedInsertion {
 
     fn check_return(
         &self,
-        post: Post,
+        intent: ReturnIntent,
         should_cancel: &impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
-        guard(
-            &self.destination,
-            (&mut self.anchoring.borrow_mut(), post),
-            should_cancel,
-            observe,
+        self.check_return_with(
+            intent,
+            || {
+                self.anchoring
+                    .borrow()
+                    .check_submission(Instant::now() + FIELD_BUDGET)
+            },
+            |post| {
+                guard(
+                    &self.destination,
+                    (&mut self.anchoring.borrow_mut(), post),
+                    should_cancel,
+                    observe,
+                )
+            },
         )
+    }
+
+    fn check_return_with(
+        &self,
+        intent: ReturnIntent,
+        check_submission: impl FnOnce() -> Result<(), DeliveryError>,
+        guard: impl FnOnce(Post) -> Result<(), DeliveryError>,
+    ) -> Result<(), DeliveryError> {
+        let post = self.reserve_return(intent)?;
+        if intent == ReturnIntent::Asked {
+            return guard(post);
+        }
+        // The terminal accepted the paste, so only the Return is in doubt.
+        if self.anchoring.borrow().ignores_caret() && !self.destination.route.posts_text_as_keys() {
+            return Err(DeliveryError::SubmissionUnverified);
+        }
+        // The guard must be the last check before the key.
+        let Err(refusal) = check_submission() else {
+            return guard(post);
+        };
+        // The guard still shows whether the text landed. `CaretMoved` would
+        // trigger a retry, which could miss this refusal.
+        Err(match guard(post) {
+            Ok(()) => refusal,
+            Err(DeliveryError::CaretMoved) => DeliveryError::TargetUnverified,
+            Err(error) => error,
+        })
     }
 }
 
@@ -741,12 +778,7 @@ impl TextDelivery for MacOsTextDelivery {
             }
             // A refusal posts nothing, so the Return stays owed.
             Submission::Owed => autoreleasepool(|_| {
-                let post = target.reserve_return(ReturnIntent::Automatic)?;
-                target
-                    .anchoring
-                    .borrow()
-                    .check_submission(Instant::now() + FIELD_BUDGET)?;
-                target.check_return(post, &should_cancel)?;
+                target.check_return(ReturnIntent::Automatic, &should_cancel)?;
                 submission.set(Submission::Spent);
                 post_key(RETURN_VIRTUAL_KEY).map(|()| Finished::Submitted)
             }),
@@ -769,8 +801,7 @@ impl TextDelivery for MacOsTextDelivery {
             {
                 return Err(DeliveryError::SubmissionSpent);
             }
-            let post = target.reserve_return(intent)?;
-            target.check_return(post, &should_cancel)?;
+            target.check_return(intent, &should_cancel)?;
             if let InsertionMode::Submit(submission) = &target.mode {
                 submission.set(Submission::Spent);
             }
@@ -2186,6 +2217,53 @@ mod tests {
 
         assert!(matches!(check(own), Err(DeliveryError::TargetChanged)));
         assert!(check(Post::Segment).is_ok(), "text names its terminal");
+    }
+
+    #[test]
+    fn an_automatic_return_is_refused_alone_only_once_its_text_is_confirmed() {
+        let refused = || Err(DeliveryError::SubmissionUnverified);
+        let unlanded = |_| Err(DeliveryError::TargetUnverified);
+        let field = prepared(OutputMode::Insert, text_field(1), PREPARED_TARGET);
+        let field = field.0.as_ref().unwrap();
+
+        assert!(matches!(
+            field.check_return_with(ReturnIntent::Automatic, refused, |_| Ok(())),
+            Err(DeliveryError::SubmissionUnverified)
+        ));
+        assert!(matches!(
+            field.check_return_with(ReturnIntent::Automatic, refused, unlanded),
+            Err(DeliveryError::TargetUnverified)
+        ));
+        let moved = |_| Err(DeliveryError::CaretMoved);
+        assert!(matches!(
+            field.check_return_with(ReturnIntent::Automatic, refused, moved),
+            Err(DeliveryError::TargetUnverified)
+        ));
+        assert!(matches!(
+            field.check_return_with(ReturnIntent::Automatic, || Ok(()), moved),
+            Err(DeliveryError::CaretMoved)
+        ));
+        assert!(
+            field
+                .check_return_with(ReturnIntent::Asked, refused, |_| Ok(()))
+                .is_ok()
+        );
+
+        let routes: [(fn() -> Route, bool); 3] = [
+            (tmux_route, true),
+            (plain_ghostty, true),
+            (|| Route::Terminal(None), false),
+        ];
+        for (route, confirms_text) in routes {
+            let prepared = prepared_in(in_app(GHOSTTY, route()), || screen(1));
+            let target = prepared.0.as_ref().unwrap();
+            let result = target.check_return_with(ReturnIntent::Automatic, || Ok(()), unlanded);
+            assert_eq!(
+                matches!(result, Err(DeliveryError::SubmissionUnverified)),
+                confirms_text
+            );
+            assert!(result.is_err());
+        }
     }
 
     #[test]
