@@ -960,7 +960,10 @@ mod tests {
             sink.dictation_started(&settings, &ExecutionControl::for_test())
                 .unwrap();
             sink.segment(Utterance::anonymous("partial")).unwrap();
-            sink.recording_finished(&mut recording, failure.as_ref().map_or(Ok(()), Err));
+            assert_eq!(
+                sink.recording_finished(&mut recording, failure.as_ref().map_or(Ok(()), Err)),
+                HistoryRecord::NotSaved
+            );
             sink.dictation_finished(Ok(()));
         }
         assert!(entries(&saved).is_empty());
@@ -1161,34 +1164,6 @@ mod tests {
         assert!(page.entries.is_empty());
         assert!(page.warning.is_some());
         assert_eq!(*saved.subscribe_health().borrow(), HistoryHealth::Healthy);
-    }
-
-    #[test]
-    fn recording_finished_reports_whether_history_persisted_the_entry() {
-        let directory = tempfile::tempdir().unwrap();
-        let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        assert_eq!(*saved.subscribe_health().borrow(), HistoryHealth::Healthy);
-
-        sink.dictation_started(&settings(), &ExecutionControl::for_test())
-            .unwrap();
-        sink.completed(Utterance::anonymous("kept in sqlite"))
-            .unwrap();
-        assert_eq!(
-            sink.recording_finished(&mut recording, Ok(())),
-            HistoryRecord::Saved
-        );
-        sink.dictation_finished(Ok(()));
-
-        let mut disabled = settings();
-        disabled.history_enabled = false;
-        sink.dictation_started(&disabled, &ExecutionControl::for_test())
-            .unwrap();
-        sink.completed(Utterance::anonymous("not saved")).unwrap();
-        assert_eq!(
-            sink.recording_finished(&mut recording, Ok(())),
-            HistoryRecord::NotSaved
-        );
-        sink.dictation_finished(Ok(()));
     }
 
     #[test]

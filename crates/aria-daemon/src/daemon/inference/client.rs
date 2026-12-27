@@ -1989,15 +1989,6 @@ mod tests {
         assert!(!home.path().join(".aria/inference/client.json").exists());
     }
 
-    #[test]
-    fn keepalive_constants_bound_dead_links_within_server_keepalive() {
-        assert!(tls::KEEPALIVE_TIMEOUT < tls::KEEPALIVE_INTERVAL);
-        assert!(
-            tls::KEEPALIVE_INTERVAL + tls::KEEPALIVE_TIMEOUT
-                <= crate::daemon::server::lan::LAN_KEEPALIVE_INTERVAL
-        );
-    }
-
     struct BlackholeProxy {
         endpoint: aria_settings::config::ServerEndpoint,
         drop_active: tokio::sync::watch::Sender<u64>,

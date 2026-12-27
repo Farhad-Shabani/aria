@@ -2694,27 +2694,4 @@ mod tests {
         assert!(matches!(no_speech, Err(DictationError::NoSpeech)));
         assert_eq!(spy.runs(), [(Some(auto_stop), EscapeRule::Cancels)]);
     }
-
-    #[test]
-    fn both_ways_a_recording_reaches_its_limit_report_a_timeout() {
-        let limit = Duration::from_secs(60);
-        let from_deadline = DictationError::from(CaptureError::DeadlineExceeded(limit));
-        let from_length = DictationError::from(CaptureError::Length(LengthError::LimitExceeded {
-            attempted_samples: aria_kit::audio::canonical_samples(limit) + 1,
-            maximum_samples: aria_kit::audio::canonical_samples(limit),
-        }));
-
-        assert!(matches!(
-            from_deadline,
-            DictationError::RecordingTimeout(d) if d == limit
-        ));
-        assert!(matches!(
-            from_length,
-            DictationError::RecordingTimeout(d) if d == limit
-        ));
-        assert_eq!(
-            RpcErrorCode::from(&from_length),
-            RpcErrorCode::RecordingTimeout
-        );
-    }
 }

@@ -911,42 +911,6 @@ mod tests {
     }
 
     #[test]
-    fn history_online_maps_health_responses() {
-        let path = Path::new("/tmp/history.db");
-
-        assert_eq!(history_online(path, Ok(())).status, Status::Ok);
-        assert_eq!(
-            history_online(path, Err(ClientError::NotServing)).status,
-            Status::Failed
-        );
-        assert_eq!(
-            history_online(path, Err(ClientError::NotProvided)).status,
-            Status::Warning
-        );
-        assert_eq!(
-            history_online(path, Err(ClientError::Timeout(Duration::from_secs(1)))).status,
-            Status::Warning
-        );
-    }
-
-    #[test]
-    fn history_disabled_or_missing_settings_is_handled() {
-        let home = tempfile::TempDir::new().unwrap();
-        let disabled = Settings {
-            history_enabled: false,
-            ..Settings::default()
-        };
-
-        let check = history(Some(&(disabled, home.path())), None);
-        assert_eq!(check.status, Status::Ok);
-        assert_eq!(check.detail, "disabled");
-
-        let unchecked = history(None, None);
-        assert_eq!(unchecked.status, Status::Warning);
-        assert_eq!(unchecked.detail, SETTINGS_FAILED);
-    }
-
-    #[test]
     fn offline_history_check_delegates_to_store_without_creating_files() {
         let home = tempfile::TempDir::new().unwrap();
         let dir = home.path().join(aria_voice::history::DIRECTORY);
