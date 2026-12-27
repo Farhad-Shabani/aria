@@ -11,8 +11,8 @@ use super::{
 };
 use aria_kit::transcription::Writing;
 use aria_platform::delivery::{
-    Application, Caret, DeliveryError, Finished, Input, OutputMode, Placement, ReturnSupport,
-    TargetFocus, TargetPolicy, TextDelivery,
+    Application, Caret, DeliveryError, Finished, Input, OutputMode, Placement, ReturnIntent,
+    ReturnSupport, TargetFocus, TargetPolicy, TextDelivery,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -92,9 +92,9 @@ impl<D: TextDelivery> Target<D> {
         }
         let application = delivery.target_application(&self.prepared).cloned();
         let delivery = Arc::clone(delivery);
-        Some(ReturnOffer::new(application, move |cancel| {
+        Some(ReturnOffer::new(application, move |intent, cancel| {
             self.watching.guarded(&*delivery, &self.prepared, || {
-                delivery.press_return(&self.prepared, || cancel.is_cancelled())
+                delivery.press_return(&self.prepared, intent, || cancel.is_cancelled())
             })
         }))
     }
@@ -566,7 +566,11 @@ impl<D: TextDelivery> Session<D> {
             self.target
                 .watching
                 .guarded(delivery, &self.target.prepared, || {
-                    delivery.press_return(&self.target.prepared, should_cancel(&self.control))
+                    delivery.press_return(
+                        &self.target.prepared,
+                        ReturnIntent::Asked,
+                        should_cancel(&self.control),
+                    )
                 })
         }) {
             Ok(()) => taken.mark_pressed(),
@@ -975,13 +979,15 @@ mod tests {
         fn press_return(
             &self,
             prepared: &PreparedField,
+            intent: ReturnIntent,
             should_cancel: impl Fn() -> bool,
         ) -> Result<(), DeliveryError> {
             if let Some(refusal) = *self.return_refusal.lock().unwrap() {
                 return Err(refusal());
             }
             self.refuses_caret()?;
-            self.delivery.press_return(&prepared.mode, should_cancel)
+            self.delivery
+                .press_return(&prepared.mode, intent, should_cancel)
         }
 
         fn caret(&self, _prepared: &PreparedField) -> Caret {
@@ -1857,7 +1863,9 @@ mod tests {
         cursor.dictation_finished(Ok(()));
 
         let offer = cursor.take_return_offer().unwrap();
-        offer.press(&aria_kit::cancel::CancelToken::new()).unwrap();
+        offer
+            .press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
+            .unwrap();
         assert_eq!(
             log.entries(),
             [
@@ -2314,7 +2322,9 @@ mod tests {
             cursor.dictation_finished(Ok(()));
             let offer = cursor.take_return_offer().unwrap();
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:go"]);
-            offer.press(&aria_kit::cancel::CancelToken::new()).unwrap();
+            offer
+                .press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
+                .unwrap();
             assert_eq!(log.entries(), ["prepare:Insert", "deliver:go", "return"]);
         }
     }
@@ -2544,11 +2554,35 @@ mod tests {
         cursor.dictation_finished(Ok(()));
 
         let late = cursor.take_return_offer().expect("typed text offers one");
-        late.press(&aria_kit::cancel::CancelToken::new())
+        late.press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new())
             .expect("the field still holds the text");
 
         assert_eq!(log.entries(), ["prepare:Insert", "deliver:hello", "return"]);
         assert!(cursor.take_return_offer().is_none());
+    }
+
+    #[test]
+    fn an_offer_tells_delivery_whether_the_person_asked() {
+        for (intent, logged) in [
+            (ReturnIntent::Asked, "return"),
+            (ReturnIntent::Automatic, "automatic return"),
+        ] {
+            let (log, mut cursor) = cursor();
+            cursor
+                .dictation_started(
+                    &settings(DeliveryMode::Complete, OutputMode::Insert),
+                    &ExecutionControl::for_test(),
+                )
+                .unwrap();
+            cursor.completed(Utterance::anonymous("hello")).unwrap();
+            cursor.dictation_finished(Ok(()));
+
+            let offer = cursor.take_return_offer().unwrap();
+            offer
+                .press(intent, &aria_kit::cancel::CancelToken::new())
+                .unwrap();
+            assert_eq!(log.entries().last().unwrap(), logged);
+        }
     }
 
     #[test]
@@ -2683,7 +2717,7 @@ mod tests {
         let late = cursor.take_return_offer().expect("typed text offers one");
         *cursor.delivery.return_refusal.lock().unwrap() = Some(|| DeliveryError::TargetChanged);
 
-        let pressed = late.press(&aria_kit::cancel::CancelToken::new());
+        let pressed = late.press(ReturnIntent::Asked, &aria_kit::cancel::CancelToken::new());
 
         assert!(matches!(
             pressed,
@@ -2744,6 +2778,7 @@ mod tests {
             fn press_return(
                 &self,
                 _prepared: &Self::Prepared,
+                _intent: ReturnIntent,
                 _should_cancel: impl Fn() -> bool,
             ) -> Result<(), DeliveryError> {
                 // Names no target process, so it never takes a Return.
@@ -3131,9 +3166,10 @@ mod tests {
             fn press_return(
                 &self,
                 prepared: &OutputMode,
+                intent: ReturnIntent,
                 should_cancel: impl Fn() -> bool,
             ) -> Result<(), DeliveryError> {
-                self.delivery.press_return(prepared, should_cancel)
+                self.delivery.press_return(prepared, intent, should_cancel)
             }
 
             fn deliver(
@@ -3433,7 +3469,7 @@ mod tests {
                     cancel.cancel();
                 }
 
-                let pressed = offer.press(&cancel);
+                let pressed = offer.press(ReturnIntent::Asked, &cancel);
 
                 let returned = log.entries().iter().any(|entry| entry == "return");
                 assert_eq!(pressed.is_ok(), returned, "{refusing} {cancelled}");

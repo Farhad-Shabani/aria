@@ -18,7 +18,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 use crate::ipc::wire;
 use aria_assistant::chat::DeliverCall;
-use aria_platform::delivery::{DeliveryOutcome, OutputMode};
+use aria_platform::delivery::{DeliveryOutcome, OutputMode, ReturnIntent};
 use aria_settings::ApplicationId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_voice::dictation::{Delivered, DictationError, DictationSettings, ReturnOffer};
@@ -1051,7 +1051,7 @@ impl ReturnPolicy {
             Self::Press => {
                 let pressing = cancel.clone();
                 let withheld = CancelToken::from_fn(move || pressing.is_cancelled() || !listens());
-                match return_offer.press(&withheld) {
+                match return_offer.press(ReturnIntent::Automatic, &withheld) {
                     Ok(()) => Ok(AfterText::Submitted),
                     Err(DictationError::Cancelled) if !cancel.is_cancelled() => {
                         Ok(AfterText::Nothing)
@@ -1346,7 +1346,7 @@ where
         let _claim = microphone
             .admit_return_press()
             .ok_or(DictationError::Busy)?;
-        return_offer.press(&cancel)
+        return_offer.press(ReturnIntent::Asked, &cancel)
     })
     .await;
     Some(match pressed {
@@ -1629,7 +1629,12 @@ mod tests {
             name: typed_into.to_owned(),
             bundle_id: None,
         };
-        let return_offer = testing::return_offer(Some(application), move |_cancel| {
+        let decided = match policy {
+            ReturnPolicy::Press => ReturnIntent::Automatic,
+            ReturnPolicy::Offer | ReturnPolicy::Never => ReturnIntent::Asked,
+        };
+        let return_offer = testing::return_offer(Some(application), move |intent, _cancel| {
+            assert_eq!(intent, decided);
             counted.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
@@ -2541,7 +2546,7 @@ mod tests {
     ) -> (ReturnOffer, Arc<AtomicUsize>) {
         let pressed = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&pressed);
-        let return_offer = testing::return_offer(None, move |cancel| {
+        let return_offer = testing::return_offer(None, move |_, cancel| {
             before_the_key();
             if cancel.is_cancelled() {
                 return Err(aria_platform::delivery::DeliveryError::Cancelled);

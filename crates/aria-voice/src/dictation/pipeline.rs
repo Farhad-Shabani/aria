@@ -4291,7 +4291,10 @@ mod tests {
         executed
             .return_offer
             .expect("typed text offers a Return")
-            .press(&CancelToken::new())
+            .press(
+                aria_platform::delivery::ReturnIntent::Asked,
+                &CancelToken::new(),
+            )
             .expect("the field still holds the text");
         assert_eq!(log.entries().last().map(String::as_str), Some("return"));
     }
@@ -7736,6 +7739,7 @@ mod tests {
         fn press_return(
             &self,
             _prepared: &Self::Prepared,
+            _intent: aria_platform::delivery::ReturnIntent,
             _should_cancel: impl Fn() -> bool,
         ) -> Result<(), DeliveryError> {
             // Names no target process, so it never takes a Return.
@@ -7867,6 +7871,7 @@ mod tests {
         fn press_return(
             &self,
             _prepared: &Self::Prepared,
+            _intent: aria_platform::delivery::ReturnIntent,
             _should_cancel: impl Fn() -> bool,
         ) -> Result<(), DeliveryError> {
             // Names no target process, so it never takes a Return.
@@ -8203,6 +8208,7 @@ mod tests {
         fn press_return(
             &self,
             _prepared: &Self::Prepared,
+            _intent: aria_platform::delivery::ReturnIntent,
             _should_cancel: impl Fn() -> bool,
         ) -> Result<(), DeliveryError> {
             // Names no target process, so it never takes a Return.

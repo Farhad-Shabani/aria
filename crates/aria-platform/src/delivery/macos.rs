@@ -15,7 +15,7 @@ use objc2_foundation::NSString;
 
 use super::{
     Application, Caret, CaretSample, CaretUpdate, CaretWatch, DeliveryError, DeliveryOutcome,
-    Finished, Input, OutputMode, Placement, ReturnSupport, TargetFocus, TextDelivery,
+    Finished, Input, OutputMode, Placement, ReturnIntent, ReturnSupport, TargetFocus, TextDelivery,
     validate_text, validate_timeout,
 };
 use crate::accessibility::Trust;
@@ -141,17 +141,19 @@ impl MacOsDeliveryTarget {
 }
 
 impl PreparedInsertion {
-    fn reserve_return(&self, taken: bool) -> Result<Post, DeliveryError> {
+    fn reserve_return(&self, intent: ReturnIntent) -> Result<Post, DeliveryError> {
         if let Some(undo) = &self.destination.undo
             && !undo.reserve_return()
         {
             return Err(DeliveryError::SubmissionSpent);
         }
-        Ok(if taken && self.anchoring.borrow().can_replay() {
-            Post::Replay
-        } else {
-            Post::Return
-        })
+        Ok(
+            if intent == ReturnIntent::Asked && self.anchoring.borrow().can_replay() {
+                Post::Replay
+            } else {
+                Post::Return
+            },
+        )
     }
 
     fn check_return(
@@ -687,7 +689,7 @@ impl TextDelivery for MacOsTextDelivery {
             }
             // A refusal posts nothing, so the Return stays owed.
             Submission::Owed => autoreleasepool(|_| {
-                let post = target.reserve_return(false)?;
+                let post = target.reserve_return(ReturnIntent::Automatic)?;
                 target
                     .anchoring
                     .borrow()
@@ -702,6 +704,7 @@ impl TextDelivery for MacOsTextDelivery {
     fn press_return(
         &self,
         prepared: &Self::Prepared,
+        intent: ReturnIntent,
         should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
         let target = prepared
@@ -714,7 +717,7 @@ impl TextDelivery for MacOsTextDelivery {
             {
                 return Err(DeliveryError::SubmissionSpent);
             }
-            let post = target.reserve_return(true)?;
+            let post = target.reserve_return(intent)?;
             target.check_return(post, &should_cancel)?;
             if let InsertionMode::Submit(submission) = &target.mode {
                 submission.set(Submission::Spent);
@@ -1524,7 +1527,7 @@ mod tests {
     fn a_taken_return_before_typing_requires_the_original_bare_caret() {
         let target = prepared(OutputMode::Insert, text_field(1), PREPARED_TARGET);
         let insertion = target.0.as_ref().unwrap();
-        let post = insertion.reserve_return(true).unwrap();
+        let post = insertion.reserve_return(ReturnIntent::Asked).unwrap();
         let look = |shown| {
             insertion.destination.check_focus_with(
                 (&insertion.anchoring.borrow(), post),
@@ -1702,7 +1705,7 @@ mod tests {
         assert_eq!(undo.undo(), crate::delivery::UndoOutcome::Removed);
         assert_eq!(&*field.lock().unwrap(), "Draft: ");
         assert!(matches!(
-            delivery.press_return(&prepared, || false),
+            delivery.press_return(&prepared, ReturnIntent::Asked, || false),
             Err(DeliveryError::SubmissionSpent)
         ));
     }

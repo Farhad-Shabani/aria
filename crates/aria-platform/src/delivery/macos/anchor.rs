@@ -1781,7 +1781,9 @@ mod tests {
                 .unwrap()
                 .before_passing()
         );
-        let post = insertion.reserve_return(true).unwrap();
+        let post = insertion
+            .reserve_return(crate::delivery::ReturnIntent::Asked)
+            .unwrap();
         let mut press = insertion.anchoring.into_inner();
         assert!(matches!(
             press.check(Post::Replay),

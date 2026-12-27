@@ -8,7 +8,7 @@ use super::{DictationError, DictationSettings, ExecutionControl};
 use crate::speaker::Label;
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{Caret, Spacing};
-use aria_platform::delivery::{Application, DeliveryError, Placement};
+use aria_platform::delivery::{Application, DeliveryError, Placement, ReturnIntent};
 
 /// `at` gives the audio start even without word timings. Speaker attribution
 /// requires `span`.
@@ -149,12 +149,12 @@ pub struct ReturnOffer {
     press: Box<Press>,
 }
 
-type Press = dyn FnOnce(&CancelToken) -> Result<(), DeliveryError> + Send;
+type Press = dyn FnOnce(ReturnIntent, &CancelToken) -> Result<(), DeliveryError> + Send;
 
 impl ReturnOffer {
     pub(super) fn new(
         application: Option<Application>,
-        press: impl FnOnce(&CancelToken) -> Result<(), DeliveryError> + Send + 'static,
+        press: impl FnOnce(ReturnIntent, &CancelToken) -> Result<(), DeliveryError> + Send + 'static,
     ) -> Self {
         Self {
             application,
@@ -169,8 +169,8 @@ impl ReturnOffer {
     /// Presses Return after the text. Refused once its app left the front,
     /// or, where the field can be read, once that field lost focus or its
     /// caret left the text.
-    pub fn press(self, cancel: &CancelToken) -> Result<(), DictationError> {
-        (self.press)(cancel).map_err(DictationError::from)
+    pub fn press(self, intent: ReturnIntent, cancel: &CancelToken) -> Result<(), DictationError> {
+        (self.press)(intent, cancel).map_err(DictationError::from)
     }
 }
 

@@ -12,7 +12,8 @@ use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{Attachment, Caret, OperationSource, TimedWord};
 use aria_kit::voice_activity::{VoiceActivityDetector, VoiceActivityError};
 use aria_platform::delivery::{
-    DeliveryError, DeliveryOutcome, Finished, OutputMode, Placement, Rect, TextDelivery,
+    DeliveryError, DeliveryOutcome, Finished, OutputMode, Placement, Rect, ReturnIntent,
+    TextDelivery,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -133,6 +134,7 @@ impl TextDelivery for FieldWithText {
     fn press_return(
         &self,
         _prepared: &Self::Prepared,
+        _intent: ReturnIntent,
         _should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
         // Names no target process, so it never takes a Return.
@@ -231,12 +233,19 @@ impl TextDelivery for RecordingDelivery {
     fn press_return(
         &self,
         _prepared: &Self::Prepared,
+        intent: ReturnIntent,
         should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
         if should_cancel() {
             return Err(DeliveryError::Cancelled);
         }
-        self.log.push("return".to_owned());
+        self.log.push(
+            match intent {
+                ReturnIntent::Asked => "return",
+                ReturnIntent::Automatic => "automatic return",
+            }
+            .to_owned(),
+        );
         Ok(())
     }
 
@@ -368,6 +377,7 @@ impl TextDelivery for PlacedDelivery {
     fn press_return(
         &self,
         _prepared: &Self::Prepared,
+        _intent: ReturnIntent,
         _should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
         // Names no target process, so it never takes a Return.
@@ -468,6 +478,7 @@ impl TextDelivery for PacedDelivery {
     fn press_return(
         &self,
         _prepared: &Self::Prepared,
+        _intent: ReturnIntent,
         _should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError> {
         Err(DeliveryError::TargetUnavailable)
@@ -635,7 +646,7 @@ pub fn settings(delivery_mode: DeliveryMode, output_mode: OutputMode) -> Dictati
 /// cursor's checked one.
 pub fn return_offer(
     application: Option<aria_platform::delivery::Application>,
-    press: impl FnOnce(&CancelToken) -> Result<(), DeliveryError> + Send + 'static,
+    press: impl FnOnce(ReturnIntent, &CancelToken) -> Result<(), DeliveryError> + Send + 'static,
 ) -> ReturnOffer {
     ReturnOffer::new(application, press)
 }

@@ -121,6 +121,13 @@ pub enum ReturnSupport {
     OfferAndIntercept,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnIntent {
+    Asked,
+    /// The output mode presses it once the text lands.
+    Automatic,
+}
+
 /// Where a delivery ended up. A request may allow either; a delivery did one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryOutcome {
@@ -175,11 +182,13 @@ pub trait TextDelivery: Send + Sync + 'static {
         should_cancel: impl Fn() -> bool,
     ) -> Result<Finished, DeliveryError>;
 
-    /// Presses the person's Return after the text, or at the unchanged
-    /// starting caret when the recording held no speech.
+    /// Presses Return after the text. Refused once the caret leaves the text.
+    /// An asked Return also goes out at the unmoved starting caret when the
+    /// recording held no speech.
     fn press_return(
         &self,
         prepared: &Self::Prepared,
+        intent: ReturnIntent,
         should_cancel: impl Fn() -> bool,
     ) -> Result<(), DeliveryError>;
 
