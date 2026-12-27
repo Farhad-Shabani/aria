@@ -25,7 +25,7 @@ use crate::project::ProjectRoot;
 use crate::scan::Coverage;
 use crate::status::Failure;
 
-const SLOW_SCAN_MS: u64 = 250;
+const SLOW_SCAN: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy)]
 enum Room {
@@ -536,7 +536,7 @@ impl<C: Collector> Worker<C> {
                     return Err(error.into());
                 }
             };
-        let scan_ms = u64::try_from(scan_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let scan_elapsed = scan_started.elapsed();
         tracing::debug!(
             entries = coverage.entries,
             hidden = coverage.hidden,
@@ -553,8 +553,8 @@ impl<C: Collector> Worker<C> {
         // Names go in only under the rules the table was built with.
         self.rebuild_stale_table();
         let plan = self.runtime.registry().plan(root, &names)?;
-        let (built, build_ms) = match &plan.base {
-            None => (None, 0),
+        let (built, build_elapsed) = match &plan.base {
+            None => (None, Duration::ZERO),
             Some(base) => {
                 let build_started = Instant::now();
                 let mut table = base.clone();
@@ -562,9 +562,7 @@ impl<C: Collector> Worker<C> {
                     table = table.cleared(slot, plan.room, token)?;
                 }
                 let built = names.added_to(&table, plan.slot, plan.room, token)?;
-                let build_ms =
-                    u64::try_from(build_started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                (Some(built), build_ms)
+                (Some(built), build_started.elapsed())
             }
         };
         let found = names.found();
@@ -574,8 +572,8 @@ impl<C: Collector> Worker<C> {
         let Published { evicted, stats } =
             self.runtime.publish(root, names, built, plan, cancel)?;
         ScanSummary {
-            scan_ms,
-            build_ms,
+            scan_elapsed,
+            build_elapsed,
             coverage: &coverage,
             found,
             terms,
@@ -682,8 +680,8 @@ impl<C: Collector> Worker<C> {
 }
 
 struct ScanSummary<'a> {
-    scan_ms: u64,
-    build_ms: u64,
+    scan_elapsed: Duration,
+    build_elapsed: Duration,
     coverage: &'a Coverage,
     found: usize,
     terms: usize,
@@ -698,8 +696,8 @@ impl ScanSummary<'_> {
             ($level:expr) => {
                 tracing::event!(
                     $level,
-                    scan_ms = self.scan_ms,
-                    build_ms = self.build_ms,
+                    scan_ms = self.scan_elapsed.as_millis(),
+                    build_ms = self.build_elapsed.as_millis(),
                     entries = self.coverage.entries,
                     content_files = self.coverage.content_files,
                     content_bytes = self.coverage.content_bytes,
@@ -719,7 +717,7 @@ impl ScanSummary<'_> {
         let notable = self.rebuilt
             || self.stats.evictions > 0
             || self.coverage.completeness.is_partial()
-            || self.scan_ms >= SLOW_SCAN_MS;
+            || self.scan_elapsed >= SLOW_SCAN;
         if notable {
             emit!(tracing::Level::INFO);
         } else {
