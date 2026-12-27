@@ -96,7 +96,7 @@ struct MarkdownFormatter {
         var remaining = blocks[...]
         while let block = remaining.first {
             followsBareMarker = false
-            if case .tableCell? = block.intents.first?.kind, let table = block.tableIntent {
+            if let table = block.tableIntent {
                 let cells = remaining.prefix { $0.tableIntent?.identity == table.identity }
                 openList = nil
                 markItems(around: block)
@@ -117,7 +117,7 @@ struct MarkdownFormatter {
     private mutating func append(_ block: Block) {
         let list = listPlace(of: block.intents)
         let outermost = block.intents.last { $0.kind.isList }?.identity
-        let gap = list.marker != nil && outermost != nil && outermost == openList ? Metrics.itemGap : Metrics.blockGap
+        let gap = list.marker != nil && outermost == openList ? Metrics.itemGap : Metrics.blockGap
         openList = outermost
         switch block.intents.first?.kind {
         case .codeBlock(let language):
@@ -175,7 +175,7 @@ struct MarkdownFormatter {
         paragraph.textBlocks = blocks
         paragraph.headIndent = list.indent
         paragraph.firstLineHeadIndent = list.indent + Self.chipIndent(of: block.runs)
-        paragraph.paragraphSpacingBefore = startsBlock(blocks) ? 0 : top(gap)
+        paragraph.paragraphSpacingBefore = top(gap, in: blocks)
 
         var runs = block.runs
         if let item = list.marker {
@@ -216,7 +216,7 @@ struct MarkdownFormatter {
             var font = font
             var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color, .paragraphStyle: paragraph]
             if run.intent.contains(.code) {
-                font = .monospacedSystemFont(ofSize: font.pointSize - 1, weight: .regular)
+                font = font.monospaced
                 attributes[.backgroundColor] = style.chip
             }
             if run.intent.contains(.stronglyEmphasized) { font = font.adding(.bold) }
@@ -249,8 +249,8 @@ struct MarkdownFormatter {
                 string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]))
     }
 
-    private func top(_ gap: CGFloat) -> CGFloat {
-        if output.length == 0 { return 0 }
+    private func top(_ gap: CGFloat, in blocks: [NSTextBlock] = []) -> CGFloat {
+        if output.length == 0 || startsBlock(blocks) { return 0 }
         return followsBareMarker ? Metrics.itemGap : gap
     }
 
@@ -271,7 +271,7 @@ struct MarkdownFormatter {
 
     // The block margin already separates its first paragraph from the preceding text.
     private func startsBlock(_ blocks: [NSTextBlock]) -> Bool {
-        guard let block = blocks.last, output.length > 0 else { return false }
+        guard let block = blocks.last else { return false }
         let paragraph = output.attribute(.paragraphStyle, at: output.length - 1, effectiveRange: nil)
         return !((paragraph as? NSParagraphStyle)?.textBlocks.contains { $0 === block } ?? false)
     }
@@ -283,7 +283,7 @@ struct MarkdownFormatter {
         let label = ["text", "txt", "plaintext", "plain"].contains(language?.lowercased()) ? nil : language
         let card = CodeCard(
             code: code, language: label,
-            color: style.hairline, top: startsBlock(outer) ? 0 : top(Metrics.blockGap), indent: indent)
+            color: style.hairline, top: top(Metrics.blockGap, in: outer), indent: indent)
         let advance = ("0" as NSString).size(withAttributes: [.font: style.code]).width
         let blocks = outer + [card]
         let start = output.length
@@ -344,7 +344,7 @@ struct MarkdownFormatter {
         }
 
         let enclosing = enclosing(outer)
-        let gap = startsBlock(enclosing) ? 0 : top(Metrics.blockGap)
+        let gap = top(Metrics.blockGap, in: enclosing)
         let indent = listPlace(of: outer).indent
         let table = NSTextTable()
         table.numberOfColumns = columns.count

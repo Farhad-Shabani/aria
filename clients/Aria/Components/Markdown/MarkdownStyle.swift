@@ -34,7 +34,7 @@ struct MarkdownStyle: Equatable {
         keyword = tinted(.purple, light: 0.5, dark: 0.73)
         string = tinted(.orange, light: 0.7, dark: 0.45)
         literal = tinted(.blue, light: 0.55, dark: 0.64)
-        code = .monospacedSystemFont(ofSize: body.pointSize - 1, weight: .regular)
+        code = body.monospaced
     }
 
     func heading(_ level: Int) -> NSFont {
@@ -47,6 +47,8 @@ struct MarkdownStyle: Equatable {
 }
 
 extension NSFont {
+    var monospaced: NSFont { .monospacedSystemFont(ofSize: pointSize - 1, weight: .regular) }
+
     func adding(_ traits: NSFontDescriptor.SymbolicTraits) -> NSFont {
         let descriptor = fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.union(traits))
         return NSFont(descriptor: descriptor, size: pointSize) ?? self

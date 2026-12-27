@@ -19,12 +19,8 @@ class MarkdownTextView: NSTextView {
         storage.addLayoutManager(manager)
         super.init(frame: .zero, textContainer: container)
         isEditable = false
-        isSelectable = true
         drawsBackground = false
         linkTextAttributes = [.foregroundColor: NSColor.controlAccentColor, .cursor: NSCursor.pointingHand]
-        textContainerInset = .zero
-        isVerticallyResizable = false
-        isHorizontallyResizable = false
     }
 
     @available(*, unavailable)
@@ -65,7 +61,7 @@ class MarkdownTextView: NSTextView {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         dirtyRect.clip()
-        super.draw(dirtyRect.insetBy(dx: 0, dy: -CodeCard.tallestPadding))
+        super.draw(dirtyRect.insetBy(dx: 0, dy: -CodeCard.labelBarHeight))
     }
 
     // This override keeps AppKit tracking the drag until the selection is final.

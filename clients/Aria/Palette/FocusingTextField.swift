@@ -87,7 +87,8 @@ final class FocusingTextField: NSTextField {
 
     // Taking focus would make ⌘C miss the selection on the page.
     func restoreFocus() {
-        if window?.pageText?.selectedRange().length ?? 0 == 0 { takeFocus() }
+        if let text = window?.pageText, text.selectedRange().length > 0 { return }
+        takeFocus()
     }
 
     func takeFocus() {

@@ -4,7 +4,6 @@ final class CodeCard: DrawnBlock {
     static let padding: CGFloat = 12
     static let labelBarHeight: CGFloat = 30
     static let buttonSide: CGFloat = 24
-    static let tallestPadding = labelBarHeight + padding
 
     let language: String?
     let code: String
