@@ -38,8 +38,6 @@ use aria_segmentation::pyannote::Pyannote;
 use aria_settings::StreamingSupport;
 use aria_speaker::wespeaker::WeSpeaker;
 
-#[cfg(test)]
-use super::VocabularyLookupSummary;
 use super::preview::{Ghost, Preview, caption_suffix};
 use super::primary_speaker::QuieterSpans;
 use super::rewrites::{self, CorrectedTranscript, CorrectionSettings, KeptText};
@@ -48,9 +46,11 @@ use super::{
     Backlog, CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
     DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, HeardSpeaker,
     Held, HistoryRecord, Paced, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer,
-    StopMode, Transcribed, TranscriptSink, Utterance, VocabularyLookup, VocabularyReadiness,
+    StopMode, Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
+#[cfg(test)]
+use super::{VocabularyLookup, VocabularyOutcome};
 
 /// Records a press, hears it, and publishes each segment to its sinks.
 /// Where the text goes — history, the cursor — is the sinks' business.
@@ -785,7 +785,8 @@ where
         } else {
             result
         };
-        sinks.set_project(names.press.project().as_deref());
+        let outcome = names.press.finish();
+        sinks.set_project(outcome.project.as_deref());
         let target = sinks.target_application().cloned();
         let typed = result
             .is_ok()
@@ -811,22 +812,25 @@ where
                 events,
             );
         }
-        let lookup = names.press.lookup();
-        let readiness = matches!(
-            lookup.outcome,
-            VocabularyLookup::Preset | VocabularyLookup::Found | VocabularyLookup::Fallback
-        )
-        .then(|| names.press.readiness())
-        .flatten();
+        let delivery = match settings.delivery_mode {
+            DeliveryMode::Streaming => "streaming",
+            DeliveryMode::Complete => "complete",
+        };
         tracing::info!(
             stage = "vocabulary",
-            lookup = lookup.outcome.as_str(),
-            lookup_ms = lookup.elapsed_ms,
-            readiness = readiness.map_or("none", VocabularyReadiness::as_str),
-            ready_at_start = names.telemetry.ready_at_start,
+            delivery,
+            lookup = outcome.lookup.as_str(),
+            lookup_ms = outcome
+                .lookup
+                .elapsed()
+                .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
+            readiness = outcome
+                .readiness
+                .map_or("none", VocabularyReadiness::as_str),
+            ready_at_start = outcome.readiness.and(names.telemetry.ready_at_start),
             project_terms = names.telemetry.project_terms,
             boost_phrases = names.telemetry.boost_phrases,
-            favored_updates = names.telemetry.favored_updates,
+            boost_refreshes = names.telemetry.boost_refreshes,
             correction_passes = names.telemetry.correction_passes,
             correction_us = names.telemetry.correction_us,
             "dictation vocabulary summary"
@@ -905,7 +909,7 @@ where
         self.transcription
             .favor(&applied_favored, &cancel)
             .map_err(started)?;
-        names.telemetry.record_favored(&applied_favored);
+        names.telemetry.record_initial_favored(&applied_favored);
         let operation = match settings.delivery_mode {
             DeliveryMode::Streaming => self
                 .transcription
@@ -1018,7 +1022,11 @@ where
                         self.transcription
                             .favor(&next_favored, &cancel)
                             .map_err(started)?;
-                        published.ends.names.telemetry.record_favored(&next_favored);
+                        published
+                            .ends
+                            .names
+                            .telemetry
+                            .record_favored_refresh(&next_favored);
                         applied_favored = next_favored;
                     }
                 }
@@ -1090,7 +1098,11 @@ where
                         return Err(started(TranscriptionError::NoSpeech));
                     }
                     self.recover_unvoiced(whole, settings, favored, control, |applied| {
-                        published.ends.names.telemetry.record_favored(applied);
+                        published
+                            .ends
+                            .names
+                            .telemetry
+                            .record_favored_refresh(applied);
                     })
                     .map_err(|error| log_budgeted_decode_error(error, control, started_at))?
                     .into()
@@ -1099,7 +1111,11 @@ where
                     let streamed = preview.map(|text| (text, released_segments));
                     let (transcript, segments) =
                         match self.with_full_context(whole, settings, favored, control, |applied| {
-                            published.ends.names.telemetry.record_favored(applied);
+                            published
+                                .ends
+                                .names
+                                .telemetry
+                                .record_favored_refresh(applied);
                         }) {
                             Ok(Some(decoded)) => Ok(decoded),
                             Ok(None) => streamed,
@@ -1232,7 +1248,11 @@ where
             self.transcription
                 .favor(&next_favored, cancel)
                 .map_err(started)?;
-            published.ends.names.telemetry.record_favored(&next_favored);
+            published
+                .ends
+                .names
+                .telemetry
+                .record_favored_refresh(&next_favored);
         }
         let decoded = self
             .filtered_complete(
@@ -1293,20 +1313,26 @@ struct VocabularyTelemetry {
     ready_at_start: Option<bool>,
     project_terms: usize,
     boost_phrases: usize,
-    favored_updates: u32,
+    boost_refreshes: u32,
     correction_passes: u32,
     correction_us: u64,
 }
 
 impl VocabularyTelemetry {
-    fn record_favored(&mut self, favored: &FavoredWords) {
-        self.favored_updates = self.favored_updates.saturating_add(1);
+    fn record_initial_favored(&mut self, favored: &FavoredWords) {
+        self.boost_phrases = favored.project_iter().count();
+    }
+
+    fn record_favored_refresh(&mut self, favored: &FavoredWords) {
+        self.boost_refreshes = self.boost_refreshes.saturating_add(1);
         self.boost_phrases = favored.project_iter().count();
     }
 
     fn record_readiness(&mut self, readiness: VocabularyReadiness) {
-        self.ready_at_start
-            .get_or_insert(readiness == VocabularyReadiness::Ready);
+        self.ready_at_start.get_or_insert(matches!(
+            readiness,
+            VocabularyReadiness::Ready | VocabularyReadiness::Empty
+        ));
     }
 
     fn record_vocabulary_read(
@@ -1314,8 +1340,10 @@ impl VocabularyTelemetry {
         readiness: Option<VocabularyReadiness>,
         term_count: usize,
     ) {
-        self.ready_at_start
-            .get_or_insert(readiness == Some(VocabularyReadiness::Ready));
+        self.ready_at_start.get_or_insert(matches!(
+            readiness,
+            Some(VocabularyReadiness::Ready | VocabularyReadiness::Empty)
+        ));
         self.project_terms = term_count;
     }
 
@@ -4777,10 +4805,6 @@ mod tests {
             Arc::clone(names)
         }
 
-        fn project(&self) -> Option<std::path::PathBuf> {
-            Some("/projects/aria".into())
-        }
-
         /// Ready from the read that switches to the project's names.
         fn readiness(&self) -> Option<VocabularyReadiness> {
             Some(if self.reads < self.switch_at {
@@ -4790,10 +4814,11 @@ mod tests {
             })
         }
 
-        fn lookup(&self) -> VocabularyLookupSummary {
-            VocabularyLookupSummary {
-                outcome: VocabularyLookup::Found,
-                elapsed_ms: Some(12),
+        fn finish(&mut self) -> VocabularyOutcome {
+            VocabularyOutcome {
+                project: Some("/projects/aria".into()),
+                lookup: VocabularyLookup::Found(Duration::from_millis(12)),
+                readiness: self.readiness(),
             }
         }
     }
@@ -4847,18 +4872,15 @@ mod tests {
             (self.0)()
         }
 
-        fn project(&self) -> Option<std::path::PathBuf> {
-            None
-        }
-
         fn readiness(&self) -> Option<VocabularyReadiness> {
             None
         }
 
-        fn lookup(&self) -> VocabularyLookupSummary {
-            VocabularyLookupSummary {
-                outcome: VocabularyLookup::Off,
-                elapsed_ms: None,
+        fn finish(&mut self) -> VocabularyOutcome {
+            VocabularyOutcome {
+                project: None,
+                lookup: VocabularyLookup::Off,
+                readiness: None,
             }
         }
     }
@@ -5063,18 +5085,15 @@ mod tests {
             }
         }
 
-        fn project(&self) -> Option<std::path::PathBuf> {
-            None
-        }
-
         fn readiness(&self) -> Option<VocabularyReadiness> {
             None
         }
 
-        fn lookup(&self) -> VocabularyLookupSummary {
-            VocabularyLookupSummary {
-                outcome: VocabularyLookup::Off,
-                elapsed_ms: None,
+        fn finish(&mut self) -> VocabularyOutcome {
+            VocabularyOutcome {
+                project: None,
+                lookup: VocabularyLookup::Off,
+                readiness: None,
             }
         }
     }
@@ -5317,13 +5336,14 @@ mod tests {
         assert_eq!(summaries.len(), 1, "{log}");
         for field in [
             "stage=\"vocabulary\"",
+            "delivery=\"streaming\"",
             "lookup=\"found\"",
             "lookup_ms=12",
             "readiness=\"ready\"",
             "ready_at_start=false",
             "project_terms=1",
             "boost_phrases=0",
-            "favored_updates=1",
+            "boost_refreshes=0",
             "correction_passes=",
             "correction_us=",
         ] {
@@ -5372,13 +5392,14 @@ mod tests {
         assert_eq!(summaries.len(), 1, "{log}");
         for field in [
             "stage=\"vocabulary\"",
+            "delivery=\"complete\"",
             "lookup=\"found\"",
             "lookup_ms=12",
             "readiness=\"ready\"",
             "ready_at_start=true",
             "project_terms=1",
             "boost_phrases=0",
-            "favored_updates=1",
+            "boost_refreshes=0",
             "correction_passes=3",
             "correction_us=",
         ] {
@@ -5398,7 +5419,7 @@ mod tests {
     }
 
     #[test]
-    fn silent_press_logs_zero_correction_passes() {
+    fn silent_and_off_presses_log_clean_vocabulary_summaries() {
         let (_directory, capture) = judged_capture();
         let pipeline = DictationPipeline::new(
             capture,
@@ -5430,6 +5451,37 @@ mod tests {
             summaries[0].contains("correction_passes=0"),
             "{}",
             summaries[0]
+        );
+
+        let (_directory, capture) = judged_capture();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::stream(Stream::Native, Parts(&["plain words"])),
+            CallLog::default().history(),
+        );
+        let mut off = FixedNames(Arc::default());
+        let captured = CapturedLogs::start(tracing::Level::INFO);
+        pipeline
+            .execute(
+                streaming(),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(),
+                &events,
+                &mut off,
+            )
+            .unwrap();
+        let off_log = captured.text();
+        let off_summaries: Vec<_> = off_log
+            .lines()
+            .filter(|line| line.contains("dictation vocabulary summary"))
+            .collect();
+        assert_eq!(off_summaries.len(), 1, "{off_log}");
+        assert!(off_summaries[0].contains("lookup=\"off\""), "{off_log}");
+        assert!(off_summaries[0].contains("boost_refreshes=0"), "{off_log}");
+        assert!(
+            !off_summaries[0].contains("ready_at_start="),
+            "non-project press must omit ready_at_start: {}",
+            off_summaries[0]
         );
     }
 

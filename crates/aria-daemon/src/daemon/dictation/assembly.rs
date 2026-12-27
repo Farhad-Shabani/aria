@@ -15,7 +15,7 @@ use super::super::hosted::Hosting;
 use super::super::inference::client::RemoteRecognizer;
 use super::DictationSetup;
 use aria_indexer::Runtime as VocabularyRuntime;
-use aria_indexer::{LookupOutcome, PressVocabulary, Readiness};
+use aria_indexer::{Lookup, PressVocabulary, Readiness};
 use aria_kit::audio::{CaptureError, RecordingReader, WakeWordControl, WakeWordMonitor};
 use aria_kit::transcription::FavoredWords;
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
@@ -28,7 +28,7 @@ use aria_voice::dictation::{
     Cleanup, Cursor, DictationCoordinator, DictationError, DictationEventEmitter,
     DictationExecutor, DictationPipeline, DictationPolicy, DictationPolicyError, DictationSettings,
     Executed, ExecutionControl, PressAudio, PressNames, ProjectLookup, Rewrites, SoundMuting,
-    Transcribed, VocabularyLookup, VocabularyLookupSummary, VocabularyReadiness,
+    Transcribed, VocabularyLookup, VocabularyOutcome, VocabularyReadiness,
 };
 use aria_voice::stt::{
     Language, Mode, Recognizer, Stream, Streaming, Transcription, TranscriptionError, Whole,
@@ -106,34 +106,37 @@ impl PressNames for IndexedNames {
         self.0.favored()
     }
 
-    fn project(&self) -> Option<PathBuf> {
-        self.0.project()
-    }
-
     fn readiness(&self) -> Option<VocabularyReadiness> {
-        Some(match self.0.readiness()? {
-            Readiness::Loading => VocabularyReadiness::Loading,
-            Readiness::Ready => VocabularyReadiness::Ready,
-            Readiness::Empty => VocabularyReadiness::Empty,
-        })
+        self.0.readiness().map(vocabulary_readiness)
     }
 
-    fn lookup(&self) -> VocabularyLookupSummary {
-        let summary = self.0.lookup();
-        let outcome = match summary.outcome {
-            LookupOutcome::Off => VocabularyLookup::Off,
-            LookupOutcome::Preset => VocabularyLookup::Preset,
-            LookupOutcome::Pending => VocabularyLookup::Pending,
-            LookupOutcome::Found => VocabularyLookup::Found,
-            LookupOutcome::Fallback => VocabularyLookup::Fallback,
-            LookupOutcome::None => VocabularyLookup::None,
-            LookupOutcome::Timeout => VocabularyLookup::Timeout,
-            LookupOutcome::Cancelled => VocabularyLookup::Cancelled,
+    fn finish(&mut self) -> VocabularyOutcome {
+        let outcome = self.0.finish();
+        let lookup = match outcome.lookup {
+            Lookup::Off => VocabularyLookup::Off,
+            Lookup::Preset => VocabularyLookup::Preset,
+            Lookup::Pending => VocabularyLookup::Pending,
+            Lookup::Found(elapsed) => VocabularyLookup::Found(elapsed),
+            Lookup::Fallback(elapsed) => VocabularyLookup::Fallback(elapsed),
+            Lookup::NoProject(elapsed) => VocabularyLookup::NoProject(elapsed),
+            Lookup::TimedOut(elapsed) => VocabularyLookup::TimedOut(elapsed),
+            Lookup::Cancelled(elapsed) => VocabularyLookup::Cancelled(elapsed),
+            Lookup::Superseded => VocabularyLookup::Superseded,
+            Lookup::Failed(elapsed) => VocabularyLookup::Failed(elapsed),
         };
-        VocabularyLookupSummary {
-            outcome,
-            elapsed_ms: summary.elapsed_ms,
+        VocabularyOutcome {
+            project: outcome.project,
+            lookup,
+            readiness: outcome.readiness.map(vocabulary_readiness),
         }
+    }
+}
+
+fn vocabulary_readiness(readiness: Readiness) -> VocabularyReadiness {
+    match readiness {
+        Readiness::Loading => VocabularyReadiness::Loading,
+        Readiness::Ready => VocabularyReadiness::Ready,
+        Readiness::Empty => VocabularyReadiness::Empty,
     }
 }
 

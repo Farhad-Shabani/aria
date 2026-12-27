@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use aria_kit::transcription::FavoredWords;
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
@@ -12,11 +13,13 @@ pub enum VocabularyLookup {
     Off,
     Preset,
     Pending,
-    Found,
-    Fallback,
-    None,
-    Timeout,
-    Cancelled,
+    Found(Duration),
+    Fallback(Duration),
+    NoProject(Duration),
+    TimedOut(Duration),
+    Cancelled(Duration),
+    Superseded,
+    Failed(Duration),
 }
 
 impl VocabularyLookup {
@@ -25,19 +28,35 @@ impl VocabularyLookup {
             Self::Off => "off",
             Self::Preset => "preset",
             Self::Pending => "pending",
-            Self::Found => "found",
-            Self::Fallback => "fallback",
-            Self::None => "none",
-            Self::Timeout => "timeout",
-            Self::Cancelled => "cancelled",
+            Self::Found(_) => "found",
+            Self::Fallback(_) => "fallback",
+            Self::NoProject(_) => "none",
+            Self::TimedOut(_) => "timeout",
+            Self::Cancelled(_) => "cancelled",
+            Self::Superseded => "superseded",
+            Self::Failed(_) => "failed",
+        }
+    }
+
+    pub fn elapsed(self) -> Option<Duration> {
+        match self {
+            Self::Found(elapsed)
+            | Self::Fallback(elapsed)
+            | Self::NoProject(elapsed)
+            | Self::TimedOut(elapsed)
+            | Self::Cancelled(elapsed)
+            | Self::Failed(elapsed) => Some(elapsed),
+            Self::Off | Self::Preset | Self::Pending | Self::Superseded => None,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VocabularyLookupSummary {
-    pub outcome: VocabularyLookup,
-    pub elapsed_ms: Option<u64>,
+/// Settled vocabulary state at the end of a press.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VocabularyOutcome {
+    pub project: Option<PathBuf>,
+    pub lookup: VocabularyLookup,
+    pub readiness: Option<VocabularyReadiness>,
 }
 
 /// One press's names, which corrections read as the press goes. Nothing
@@ -58,15 +77,13 @@ pub trait PressNames {
         FavoredWords::default()
     }
 
-    /// The press's project root, once known.
-    fn project(&self) -> Option<PathBuf>;
-
     /// Where the project's names stand, once the project is known. Unlike
     /// `names`, a read queues no scan.
     fn readiness(&self) -> Option<VocabularyReadiness>;
 
-    /// How the press's project lookup ended, without queueing a scan.
-    fn lookup(&self) -> VocabularyLookupSummary;
+    /// Settles lookup for this press and returns its project, lookup outcome,
+    /// and final readiness atomically without queueing a scan.
+    fn finish(&mut self) -> VocabularyOutcome;
 }
 
 /// Names known before the press starts, with no project.
@@ -83,22 +100,19 @@ impl PressNames for FixedNames {
         self.0.favored()
     }
 
-    fn project(&self) -> Option<PathBuf> {
-        None
-    }
-
     fn readiness(&self) -> Option<VocabularyReadiness> {
         None
     }
 
-    fn lookup(&self) -> VocabularyLookupSummary {
-        VocabularyLookupSummary {
-            outcome: if self.0.term_count() > 0 {
+    fn finish(&mut self) -> VocabularyOutcome {
+        VocabularyOutcome {
+            project: None,
+            lookup: if self.0.term_count() > 0 {
                 VocabularyLookup::Preset
             } else {
                 VocabularyLookup::Off
             },
-            elapsed_ms: None,
+            readiness: None,
         }
     }
 }

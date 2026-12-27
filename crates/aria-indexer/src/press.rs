@@ -8,10 +8,18 @@ use aria_kit::transcription::FavoredWords;
 use aria_platform::delivery::Destination;
 use aria_settings::Directory;
 
-use crate::finder::{Job, LOOKUP_BUDGET, LookupOutcome, LookupSummary, Reply, Wanted};
+use crate::finder::{Job, LOOKUP_BUDGET, Lookup, Reply, Wanted};
 use crate::project::Project;
 use crate::registry::{PressState, Runtime};
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
+
+/// Settled project vocabulary state at the end of a press.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PressOutcome {
+    pub project: Option<PathBuf>,
+    pub lookup: Lookup,
+    pub readiness: Option<Readiness>,
+}
 
 /// One press's project and the names it corrects with. Nothing here waits:
 /// a press reads personal words until its project's names are ready.
@@ -40,10 +48,7 @@ impl Answer {
             Ok(reply) => reply,
             Err(mpsc::TryRecvError::Disconnected) => Reply {
                 project: None,
-                summary: LookupSummary {
-                    outcome: LookupOutcome::Cancelled,
-                    elapsed_ms: None,
-                },
+                lookup: Lookup::Superseded,
             },
             Err(mpsc::TryRecvError::Empty) => return None,
         };
@@ -59,16 +64,6 @@ impl Answer {
             runtime.queue_due(project);
         }
         Some(project)
-    }
-
-    fn summary(&self) -> LookupSummary {
-        match self.poll() {
-            Some(reply) => reply.summary,
-            None => LookupSummary {
-                outcome: LookupOutcome::Pending,
-                elapsed_ms: None,
-            },
-        }
     }
 }
 
@@ -108,10 +103,7 @@ impl PressVocabulary {
         press.answer.queued.set(true);
         press.answer.settled = OnceCell::from(Reply {
             project: Some(project),
-            summary: LookupSummary {
-                outcome: LookupOutcome::Preset,
-                elapsed_ms: None,
-            },
+            lookup: Lookup::Preset,
         });
         press
     }
@@ -121,10 +113,7 @@ impl PressVocabulary {
         let mut press = Self::asking(runtime, None);
         press.answer.settled = OnceCell::from(Reply {
             project: None,
-            summary: LookupSummary {
-                outcome: LookupOutcome::Off,
-                elapsed_ms: None,
-            },
+            lookup: Lookup::Off,
         });
         press
     }
@@ -163,8 +152,25 @@ impl PressVocabulary {
         });
     }
 
-    pub fn lookup(&self) -> LookupSummary {
-        self.answer.summary()
+    /// Ends lookup for this press and reads its project, lookup outcome, and
+    /// readiness atomically without queueing a scan.
+    pub fn finish(&mut self) -> PressOutcome {
+        self.cancel.cancel();
+        match self.answer.poll() {
+            Some(reply) => {
+                let project = reply.project.as_ref();
+                PressOutcome {
+                    project: project.map(|project| project.root().as_path().to_path_buf()),
+                    lookup: reply.lookup,
+                    readiness: project.map(|project| self.runtime.readiness(project, &self.state)),
+                }
+            }
+            None => PressOutcome {
+                project: None,
+                lookup: Lookup::Pending,
+                readiness: None,
+            },
+        }
     }
 
     pub fn favored(&self) -> FavoredWords {
@@ -291,25 +297,20 @@ mod tests {
 
         let started = Instant::now();
         press.find(None);
-        assert_eq!(
-            press.lookup(),
-            LookupSummary {
-                outcome: LookupOutcome::Pending,
-                elapsed_ms: None,
-            }
-        );
         let before = press.names();
         assert!(started.elapsed() < Duration::from_millis(100));
         assert!(Arc::ptr_eq(&before, &personal));
 
         open.send(()).unwrap();
         assert_eq!(settled(&press), Some(canonical(&aria)));
-        assert_eq!(press.lookup().outcome, LookupOutcome::Found);
-        assert!(press.lookup().elapsed_ms.is_some());
         let after = press.names();
         assert!(!Arc::ptr_eq(&after, &personal));
         refresh_once(&runtime, &mut worker, &aria).unwrap();
         assert!(Arc::ptr_eq(&press.names(), &after));
+        let outcome = press.finish();
+        assert_eq!(outcome.project, Some(canonical(&aria)));
+        assert!(matches!(outcome.lookup, Lookup::Found(_)));
+        assert_eq!(outcome.readiness, Some(Readiness::Ready));
     }
 
     #[test]
@@ -410,13 +411,6 @@ mod tests {
 
         let mut press = PressVocabulary::for_project(Arc::clone(&runtime), resolved);
 
-        assert_eq!(
-            press.lookup(),
-            LookupSummary {
-                outcome: LookupOutcome::Preset,
-                elapsed_ms: None,
-            }
-        );
         assert!(was_woken(&worker));
         assert_eq!(press.project(), Some(canonical(&aria)));
         assert_eq!(press.readiness(), Some(Readiness::Loading));
@@ -424,6 +418,14 @@ mod tests {
         refresh_once(&runtime, &mut worker, &aria).unwrap();
         assert_eq!(press.readiness(), Some(Readiness::Ready));
         assert!(!Arc::ptr_eq(&press.names(), &runtime.names(None)));
+        assert_eq!(
+            press.finish(),
+            PressOutcome {
+                project: Some(canonical(&aria)),
+                lookup: Lookup::Preset,
+                readiness: Some(Readiness::Ready),
+            }
+        );
     }
 
     #[test]
@@ -477,8 +479,10 @@ mod tests {
         press.find(None);
 
         assert_eq!(settled(&press), None);
-        assert_eq!(press.lookup().outcome, LookupOutcome::Timeout);
-        assert!(press.lookup().elapsed_ms.is_some());
+        let outcome = press.finish();
+        assert_eq!(outcome.project, None);
+        assert!(matches!(outcome.lookup, Lookup::TimedOut(_)));
+        assert_eq!(outcome.readiness, None);
     }
 
     #[test]
@@ -493,8 +497,10 @@ mod tests {
         press.find(None);
 
         assert_eq!(settled(&press), Some(canonical(&fallback)));
-        assert_eq!(press.lookup().outcome, LookupOutcome::Fallback);
-        assert!(press.lookup().elapsed_ms.is_some());
+        let outcome = press.finish();
+        assert_eq!(outcome.project, Some(canonical(&fallback)));
+        assert!(matches!(outcome.lookup, Lookup::Fallback(_)));
+        assert_eq!(outcome.readiness, Some(Readiness::Loading));
     }
 
     #[test]
@@ -510,8 +516,10 @@ mod tests {
         press.find(None);
 
         assert_eq!(settled(&press), None);
-        assert_eq!(press.lookup().outcome, LookupOutcome::None);
-        assert!(press.lookup().elapsed_ms.is_some());
+        let outcome = press.finish();
+        assert_eq!(outcome.project, None);
+        assert!(matches!(outcome.lookup, Lookup::NoProject(_)));
+        assert_eq!(outcome.readiness, None);
     }
 
     #[test]
@@ -533,14 +541,15 @@ mod tests {
 
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         assert_eq!(press.project(), None);
+        assert!(Arc::ptr_eq(&press.names(), &runtime.names(None)));
         assert_eq!(
-            press.lookup(),
-            LookupSummary {
-                outcome: LookupOutcome::Off,
-                elapsed_ms: None,
+            press.finish(),
+            PressOutcome {
+                project: None,
+                lookup: Lookup::Off,
+                readiness: None,
             }
         );
-        assert!(Arc::ptr_eq(&press.names(), &runtime.names(None)));
         assert!(!was_woken(&worker));
     }
 
@@ -551,11 +560,13 @@ mod tests {
         let (runtime, _worker) = local_runtime(base.path());
         let _thread = runtime.spawn_finder_with(found(None));
 
-        let press = PressVocabulary::in_folder_within(Arc::clone(&runtime), aria.clone(), PLENTY);
+        let mut press =
+            PressVocabulary::in_folder_within(Arc::clone(&runtime), aria.clone(), PLENTY);
 
         assert_eq!(settled(&press), Some(canonical(&aria)));
-        assert_eq!(press.lookup().outcome, LookupOutcome::Found);
-        assert!(press.lookup().elapsed_ms.is_some());
+        let outcome = press.finish();
+        assert_eq!(outcome.project, Some(canonical(&aria)));
+        assert!(matches!(outcome.lookup, Lookup::Found(_)));
     }
 
     #[test]
@@ -632,10 +643,11 @@ mod tests {
 
         assert_eq!(settled(&queued), None);
         assert_eq!(
-            queued.lookup(),
-            LookupSummary {
-                outcome: LookupOutcome::Cancelled,
-                elapsed_ms: None,
+            queued.finish(),
+            PressOutcome {
+                project: None,
+                lookup: Lookup::Superseded,
+                readiness: None,
             }
         );
         open.send(()).unwrap();
@@ -671,5 +683,37 @@ mod tests {
         assert!(!phrases.is_empty());
         assert!(phrases.contains(&"cargo dot toml"), "{phrases:?}");
         assert!(phrases.contains(&"kokoro"), "{phrases:?}");
+    }
+
+    #[test]
+    fn finish_reports_panicked_lookup_as_failed_and_never_queues_a_late_scan() {
+        let base = tempfile::tempdir().unwrap();
+        let aria = project(base.path(), "aria");
+        let (runtime, worker) = local_runtime(base.path());
+        let _thread = runtime.spawn_finder_with(|_, _, _| panic!("boom"));
+        let mut failed = PressVocabulary::in_front_within(Arc::clone(&runtime), None, PLENTY);
+        failed.find(None);
+        assert_eq!(settled(&failed), None);
+        let outcome = failed.finish();
+        assert_eq!(outcome.project, None);
+        assert!(matches!(outcome.lookup, Lookup::Failed(_)), "{outcome:?}");
+        assert_eq!(outcome.readiness, None);
+
+        let (runtime, worker_cold) = local_runtime(base.path());
+        let _thread = runtime.spawn_finder_with(found(Some(aria.as_path())));
+        let mut press = PressVocabulary::in_front_within(Arc::clone(&runtime), None, PLENTY);
+        press.find(None);
+        let _ = was_woken(&worker);
+        let _ = was_woken(&worker_cold);
+        let started = Instant::now();
+        while press.answer.poll().is_none() {
+            assert!(started.elapsed() < PLENTY, "the finder never answered");
+            std::thread::yield_now();
+        }
+        let outcome = press.finish();
+        assert_eq!(outcome.project, Some(canonical(&aria)));
+        assert!(matches!(outcome.lookup, Lookup::Found(_)), "{outcome:?}");
+        assert_eq!(outcome.readiness, Some(Readiness::Loading));
+        assert!(!was_woken(&worker_cold));
     }
 }

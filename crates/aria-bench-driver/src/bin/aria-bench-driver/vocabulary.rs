@@ -14,9 +14,7 @@ use aria_kit::cancel::{CancelToken, Deadline};
 use aria_kit::transcription::{FavoredWords, VocabularyMatcher};
 use aria_platform::delivery::Destination;
 use aria_settings::{Directory, SettingsCache, SettingsStore};
-use aria_voice::dictation::{
-    PressNames, VocabularyLookup, VocabularyLookupSummary, VocabularyReadiness,
-};
+use aria_voice::dictation::{PressNames, VocabularyLookup, VocabularyOutcome, VocabularyReadiness};
 
 const READY_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(10);
@@ -157,22 +155,19 @@ impl PressNames for Vocabulary {
         self.favored.clone()
     }
 
-    fn project(&self) -> Option<PathBuf> {
-        self.project.clone()
-    }
-
     fn readiness(&self) -> Option<VocabularyReadiness> {
         self.project.as_ref().map(|_| VocabularyReadiness::Ready)
     }
 
-    fn lookup(&self) -> VocabularyLookupSummary {
-        VocabularyLookupSummary {
-            outcome: if self.project.is_some() {
+    fn finish(&mut self) -> VocabularyOutcome {
+        VocabularyOutcome {
+            project: self.project.clone(),
+            lookup: if self.project.is_some() {
                 VocabularyLookup::Preset
             } else {
                 VocabularyLookup::Off
             },
-            elapsed_ms: None,
+            readiness: self.readiness(),
         }
     }
 }
