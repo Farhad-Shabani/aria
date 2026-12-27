@@ -125,7 +125,7 @@ entry's text, such as a whole transcript.
 
 ## Updates
 
-About once a day, the Mac app checks GitHub for a release. GitHub sees what any
+About twice a day, the Mac app checks GitHub for a release. GitHub sees what any
 download shows, such as your IP address and app version. To stop it, turn off
 **Automatically check for updates** in **Settings → About**.
 

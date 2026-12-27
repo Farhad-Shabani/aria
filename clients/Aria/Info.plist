@@ -38,6 +38,8 @@
 	<string>https://github.com/Farhad-Shabani/aria/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>ukMb+DsoVYqB20cGSoJrlcdDLsAVB5cO8q5Je4hCiWg=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>43200</integer>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SURequireSignedFeed</key>

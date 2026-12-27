@@ -12,17 +12,21 @@ final class UpdateController: ObservableObject {
     @Published private(set) var installsAutomatically = false
     @Published private(set) var availableVersion: String?
 
-    private let updaterDelegate = AbortLoggingDelegate()
-    private let driverDelegate = ReminderDriverDelegate()
+    private let updaterDelegate: OfferingDelegate
+    private let driverDelegate: ReminderDriverDelegate
     private let controller: SPUStandardUpdaterController
 
     init() {
+        let available = AvailableUpdate()
         // Debug builds are version 0.0.0 and would replace themselves.
         #if DEBUG
             let starting = false
         #else
             let starting = true
+            if let installed = Bundle.main.shortVersion { available.restore(installed: installed) }
         #endif
+        updaterDelegate = OfferingDelegate(available: available)
+        driverDelegate = ReminderDriverDelegate(available: available)
         controller = SPUStandardUpdaterController(
             startingUpdater: starting,
             updaterDelegate: updaterDelegate,
@@ -31,7 +35,7 @@ final class UpdateController: ObservableObject {
         controller.updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheck)
         controller.updater.publisher(for: \.automaticallyChecksForUpdates).assign(to: &$checksAutomatically)
         controller.updater.publisher(for: \.automaticallyDownloadsUpdates).assign(to: &$installsAutomatically)
-        driverDelegate.setAvailableVersion = { [weak self] version in self?.availableVersion = version }
+        available.$version.assign(to: &$availableVersion)
     }
 
     var isUpdateAvailable: Bool { availableVersion != nil }
@@ -53,14 +57,73 @@ final class UpdateController: ObservableObject {
     }
 }
 
+private struct WaitsInMenu: LocalizedError {
+    var errorDescription: String? { "The update waits in Aria’s menu." }
+}
+
+private final class OfferingDelegate: NSObject, SPUUpdaterDelegate {
+    private let available: AvailableUpdate
+    private let launch = ContinuousClock.now
+
+    init(available: AvailableUpdate) {
+        self.available = available
+    }
+
+    // Sparkle checks for nothing newer while it holds an update.
+    // Declining the update keeps the checks going.
+    func updater(
+        _ updater: SPUUpdater,
+        shouldProceedWithUpdate update: SUAppcastItem,
+        updateCheck: SPUUpdateCheck
+    ) throws {
+        let isScheduled = updateCheck == .updatesInBackground
+        let installsQuietly = isScheduled && updater.automaticallyDownloadsUpdates
+        available.set(installsQuietly ? nil : update.displayVersionString)
+        let offer = UpdateOffer(
+            isScheduled: isScheduled,
+            isCritical: update.isCriticalUpdate,
+            installsAutomatically: updater.automaticallyDownloadsUpdates,
+            sinceLaunch: launch.duration(to: .now)
+        )
+        if offer == .menu { throw WaitsInMenu() }
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: any Error) {
+        available.set(nil)
+    }
+
+    func updater(
+        _ updater: SPUUpdater,
+        userDidMake choice: SPUUserUpdateChoice,
+        forUpdate update: SUAppcastItem,
+        state: SPUUserUpdateState
+    ) {
+        if choice == .skip { available.set(nil) }
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
+        guard !(error is WaitsInMenu) else { return }
+        let error = error as NSError
+        // Sparkle reports a check that found nothing as an abort too.
+        let foundNothing = error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue)
+        guard !foundNothing else { return }
+        log.error(
+            "Update aborted: code \(error.code, privacy: .public), \(error.localizedDescription, privacy: .private)"
+        )
+    }
+}
+
 // Sparkle calls its user driver's delegate on the main thread.
 private final class ReminderDriverDelegate: NSObject, SPUStandardUserDriverDelegate {
-    var setAvailableVersion: @MainActor (String?) -> Void = { _ in }
+    private let available: AvailableUpdate
+
+    init(available: AvailableUpdate) {
+        self.available = available
+    }
 
     var supportsGentleScheduledUpdateReminders: Bool { true }
 
-    // A routine update waits behind the menu's update item.
-    // A critical one interrupts, but only near launch, where Sparkle brings it to the front.
+    // An automatic install that needs approval waits in the menu.
     func standardUserDriverShouldHandleShowingScheduledUpdate(
         _ update: SUAppcastItem,
         andInImmediateFocus immediateFocus: Bool
@@ -74,28 +137,8 @@ private final class ReminderDriverDelegate: NSObject, SPUStandardUserDriverDeleg
         state: SPUUserUpdateState
     ) {
         guard !handleShowingUpdate else { return }
-        publishAvailableVersion(update.displayVersionString)
-    }
-
-    // The menu's update item is the only way back to a hidden update, so it stays until the session ends.
-    func standardUserDriverWillFinishUpdateSession() {
-        publishAvailableVersion(nil)
-    }
-
-    private func publishAvailableVersion(_ version: String?) {
-        let setAvailableVersion = setAvailableVersion
-        MainActor.assumeIsolated { setAvailableVersion(version) }
-    }
-}
-
-private final class AbortLoggingDelegate: NSObject, SPUUpdaterDelegate {
-    func updater(_ updater: SPUUpdater, didAbortWithError error: any Error) {
-        let error = error as NSError
-        // Sparkle reports a check that found nothing as an abort too.
-        let foundNothing = error.domain == SUSparkleErrorDomain && error.code == Int(SUError.noUpdateError.rawValue)
-        guard !foundNothing else { return }
-        log.error(
-            "Update aborted: code \(error.code, privacy: .public), \(error.localizedDescription, privacy: .private)"
-        )
+        let available = available
+        let version = update.displayVersionString
+        MainActor.assumeIsolated { available.set(version) }
     }
 }

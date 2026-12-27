@@ -17,6 +17,7 @@ mount=$(mktemp -d)
 hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" >/dev/null
 trap 'hdiutil detach "$mount" >/dev/null' EXIT
 app_info="$mount/Aria.app/Contents/Info.plist"
+bundle_id=$(plutil -extract CFBundleIdentifier raw "$app_info")
 minimum_macos=$(plutil -extract LSMinimumSystemVersion raw "$app_info")
 app_public_key=$(plutil -extract SUPublicEDKey raw "$app_info")
 
@@ -41,6 +42,7 @@ cat > dist/appcast.xml <<EOF
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
     <title>Aria</title>
+    <sparkle:bundleIdentifier>$bundle_id</sparkle:bundleIdentifier>
     <item>
       <title>Aria $version</title>
       <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
