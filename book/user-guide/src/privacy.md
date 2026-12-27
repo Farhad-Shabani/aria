@@ -117,8 +117,7 @@ entry's text, such as a whole transcript.
 [Memory](./memory.md) is off by default.
 
 - **What it sends:** When on, Memory saves requests you speak in your own voice
-  and sends that text to Claude, even from **Local Provider** chats. Aria asks
-  Claude not to save those runs locally, though earlier versions didn't.
+  and sends that text to Claude, even from **Local Provider** chats.
 - **Storage and deletion:** Memory lives in `~/.aria/memory/` (or `memory.dir`),
   readable only by you and administrators. Aria deletes a saved request once
   it's both 30 days old and checked for facts. Facts and learned words stay
