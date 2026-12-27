@@ -2,7 +2,6 @@ import Combine
 import Foundation
 import Sparkle
 
-/// The newer version Aria found, kept until the person installs or skips it.
 @MainActor
 final class AvailableUpdate: ObservableObject {
     static let versionKey = "availableUpdateVersion"
@@ -14,7 +13,6 @@ final class AvailableUpdate: ObservableObject {
         self.defaults = defaults
     }
 
-    /// Brings back the version found before Aria quit, unless `installed` has caught up with it.
     func restore(installed: String) {
         guard let saved = defaults.string(forKey: Self.versionKey) else { return }
         let isNewer =
@@ -28,14 +26,12 @@ final class AvailableUpdate: ObservableObject {
     }
 }
 
-/// Who offers an update that a check found.
 enum UpdateOffer {
-    /// Sparkle, in its own window or by installing it quietly.
     case sparkle
-    /// The menu's update item. A click on it checks again.
     case menu
 
-    /// Sparkle takes an alert this soon after launch as one that may come to the front. It allows 3 seconds.
+    /// Must stay below the time after launch in which Sparkle brings an alert to the front.
+    /// Sparkle holds a later one, and checks for nothing newer meanwhile.
     private static let launchWindow = Duration.milliseconds(2500)
 
     init(isScheduled: Bool, isCritical: Bool, installsAutomatically: Bool, sinceLaunch: Duration) {

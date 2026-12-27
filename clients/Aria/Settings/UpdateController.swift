@@ -57,7 +57,6 @@ final class UpdateController: ObservableObject {
     }
 }
 
-/// Ends a check whose update waits in the menu.
 private struct WaitsInMenu: LocalizedError {
     var errorDescription: String? { "The update waits in Aria’s menu." }
 }
@@ -70,8 +69,8 @@ private final class OfferingDelegate: NSObject, SPUUpdaterDelegate {
         self.available = available
     }
 
-    // Sparkle checks for nothing newer while it holds an update, so a held one goes stale.
-    // Declining it keeps the scheduled checks going, and a click offers the latest release.
+    // Sparkle checks for nothing newer while it holds an update.
+    // Declining the update keeps the checks going.
     func updater(
         _ updater: SPUUpdater,
         shouldProceedWithUpdate update: SUAppcastItem,
@@ -124,8 +123,7 @@ private final class ReminderDriverDelegate: NSObject, SPUStandardUserDriverDeleg
 
     var supportsGentleScheduledUpdateReminders: Bool { true }
 
-    // An automatic install that needs the person waits behind the menu's update item.
-    // A critical update interrupts, but only near launch, where Sparkle brings it to the front.
+    // An automatic install that needs approval waits in the menu.
     func standardUserDriverShouldHandleShowingScheduledUpdate(
         _ update: SUAppcastItem,
         andInImmediateFocus immediateFocus: Bool
