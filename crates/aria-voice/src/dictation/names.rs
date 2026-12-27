@@ -12,6 +12,7 @@ use super::event::VocabularyReadiness;
 pub enum VocabularyLookup {
     Off,
     Preset,
+    NotStarted,
     Pending,
     Found(Duration),
     Fallback(Duration),
@@ -27,6 +28,7 @@ impl VocabularyLookup {
         match self {
             Self::Off => "off",
             Self::Preset => "preset",
+            Self::NotStarted => "not_started",
             Self::Pending => "pending",
             Self::Found(_) => "found",
             Self::Fallback(_) => "fallback",
@@ -46,7 +48,7 @@ impl VocabularyLookup {
             | Self::TimedOut(elapsed)
             | Self::Cancelled(elapsed)
             | Self::Failed(elapsed) => Some(elapsed),
-            Self::Off | Self::Preset | Self::Pending | Self::Superseded => None,
+            Self::Off | Self::Preset | Self::NotStarted | Self::Pending | Self::Superseded => None,
         }
     }
 }

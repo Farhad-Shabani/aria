@@ -115,6 +115,7 @@ impl PressNames for IndexedNames {
         let lookup = match outcome.lookup {
             Lookup::Off => VocabularyLookup::Off,
             Lookup::Preset => VocabularyLookup::Preset,
+            Lookup::NotStarted => VocabularyLookup::NotStarted,
             Lookup::Pending => VocabularyLookup::Pending,
             Lookup::Found(elapsed) => VocabularyLookup::Found(elapsed),
             Lookup::Fallback(elapsed) => VocabularyLookup::Fallback(elapsed),

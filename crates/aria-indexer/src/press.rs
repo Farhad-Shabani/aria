@@ -155,21 +155,24 @@ impl PressVocabulary {
     /// Ends lookup for this press and reads its project, lookup outcome, and
     /// readiness atomically without queueing a scan.
     pub fn finish(&mut self) -> PressOutcome {
-        self.cancel.cancel();
-        match self.answer.poll() {
-            Some(reply) => {
-                let project = reply.project.as_ref();
-                PressOutcome {
-                    project: project.map(|project| project.root().as_path().to_path_buf()),
-                    lookup: reply.lookup,
-                    readiness: project.map(|project| self.runtime.readiness(project, &self.state)),
-                }
-            }
-            None => PressOutcome {
+        // Freeze the reply before cancellation can turn a pending lookup
+        // into a different outcome.
+        let reply = self.answer.poll().unwrap_or_else(|| {
+            self.answer.settled.get_or_init(|| Reply {
                 project: None,
-                lookup: Lookup::Pending,
-                readiness: None,
-            },
+                lookup: if self.request.is_some() {
+                    Lookup::NotStarted
+                } else {
+                    Lookup::Pending
+                },
+            })
+        });
+        self.cancel.cancel();
+        let project = reply.project.as_ref();
+        PressOutcome {
+            project: project.map(|project| project.root().as_path().to_path_buf()),
+            lookup: reply.lookup,
+            readiness: project.map(|project| self.runtime.readiness(project, &self.state)),
         }
     }
 
@@ -437,6 +440,26 @@ mod tests {
 
         assert_eq!(settled(&press), None);
         assert_eq!(press.readiness(), None);
+        assert!(matches!(press.finish().lookup, Lookup::NoProject(_)));
+    }
+
+    #[test]
+    fn finishing_distinguishes_an_unstarted_lookup_from_one_still_running() {
+        let base = tempfile::tempdir().unwrap();
+        let aria = project(base.path(), "aria");
+        let (runtime, _worker) = local_runtime(base.path());
+        let (open, gate) = mpsc::channel();
+        let thread = runtime.spawn_finder_with(gated(gate, &aria));
+        let press = || PressVocabulary::in_front_within(Arc::clone(&runtime), None, PLENTY);
+        assert_eq!(press().finish().lookup, Lookup::NotStarted);
+
+        let mut running = press();
+        running.find(None);
+        let outcome = running.finish();
+        assert_eq!(outcome.lookup, Lookup::Pending);
+        open.send(()).unwrap();
+        drop(thread);
+        assert_eq!(running.finish(), outcome);
     }
 
     #[test]
@@ -520,6 +543,40 @@ mod tests {
         assert_eq!(outcome.project, None);
         assert!(matches!(outcome.lookup, Lookup::NoProject(_)));
         assert_eq!(outcome.readiness, None);
+    }
+
+    #[test]
+    fn a_missing_folder_fails_resolution_without_using_the_fallback() {
+        let base = tempfile::tempdir().unwrap();
+        let fallback = project(base.path(), "fallback");
+        let (runtime, _worker) = local_runtime(base.path());
+        let _thread = runtime.spawn_finder_with(found(Some(&base.path().join("missing"))));
+        let mut press =
+            PressVocabulary::in_front_within(Arc::clone(&runtime), Some(fallback), PLENTY);
+        press.find(None);
+
+        assert_eq!(settled(&press), None);
+        let outcome = press.finish();
+        assert!(matches!(outcome.lookup, Lookup::Failed(_)), "{outcome:?}");
+        assert_eq!(outcome.readiness, None);
+        assert!(Arc::ptr_eq(&press.names(), &runtime.names(None)));
+    }
+
+    #[test]
+    fn a_cancelled_lookup_never_resolves_the_fallback() {
+        let base = tempfile::tempdir().unwrap();
+        let fallback = project(base.path(), "fallback");
+        let (runtime, _worker) = local_runtime(base.path());
+        let _thread = runtime.spawn_finder_with(|_, _, cancel| {
+            cancel.cancel();
+            None
+        });
+        let mut press =
+            PressVocabulary::in_front_within(Arc::clone(&runtime), Some(fallback), PLENTY);
+        press.find(None);
+
+        assert_eq!(settled(&press), None);
+        assert!(matches!(press.finish().lookup, Lookup::Cancelled(_)));
     }
 
     #[test]

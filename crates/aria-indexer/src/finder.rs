@@ -1,5 +1,5 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -9,7 +9,7 @@ use aria_platform::delivery::Destination;
 use aria_primitives::error_chain;
 use aria_settings::Directory;
 
-use crate::project::{Project, ProjectResolver};
+use crate::project::{Error, Project, ProjectResolver};
 
 /// How long a press's whole lookup may take: the folder finder, root
 /// resolution and the fallback.
@@ -19,6 +19,7 @@ pub(crate) const LOOKUP_BUDGET: Duration = Duration::from_millis(300);
 pub enum Lookup {
     Off,
     Preset,
+    NotStarted,
     Pending,
     Found(Duration),
     Fallback(Duration),
@@ -179,73 +180,68 @@ impl Shared {
     }
 }
 
-/// The press's project, if it resolves by its deadline. The fallback
-/// stands in only when no folder was found.
-fn find(resolver: &ProjectResolver, lookup: &Finder, job: &Job) -> Reply {
-    let check_stop = || {
-        if job.cancel.is_cancelled() {
-            Some(Lookup::Cancelled(job.captured.elapsed()))
-        } else if Instant::now() >= job.deadline {
-            Some(Lookup::TimedOut(job.captured.elapsed()))
-        } else {
-            None
+impl Job {
+    fn remaining(&self) -> Result<Duration, Error> {
+        if self.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
         }
-    };
-    if let Some(stopped) = check_stop() {
-        return Reply {
-            project: None,
-            lookup: stopped,
-        };
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(Error::OutOfTime)
     }
-    let resolve = |folder: &Path| {
-        let left = job.deadline.checked_duration_since(Instant::now())?;
-        resolver
-            .resolve(folder, Deadline::after(left), &job.cancel)
-            .inspect_err(|error| {
-                tracing::debug!(error = %error_chain(error), "press project not resolved");
-            })
-            .ok()
-            .flatten()
-    };
-    let (project, from_fallback) = match &job.wanted {
-        Wanted::InFront { fallback } => {
-            match lookup(job.destination.as_ref(), job.deadline, &job.cancel) {
-                Some(folder) => (resolve(&folder), false),
-                None => {
-                    if let Some(stopped) = check_stop() {
-                        return Reply {
-                            project: None,
-                            lookup: stopped,
-                        };
-                    }
-                    let project = fallback
-                        .as_ref()
-                        .and_then(|fallback| resolve(fallback.as_path()));
-                    (project, true)
+
+    fn resolve(
+        &self,
+        resolver: &ProjectResolver,
+        lookup: &Finder,
+    ) -> Result<Option<(Project, bool)>, Error> {
+        self.remaining()?;
+        let found;
+        let (folder, from_fallback) = match &self.wanted {
+            Wanted::InFront { fallback } => {
+                found = lookup(self.destination.as_ref(), self.deadline, &self.cancel);
+                match found.as_deref() {
+                    Some(folder) => (Some(folder), false),
+                    None => (fallback.as_ref().map(Directory::as_path), true),
                 }
             }
-        }
-        Wanted::Folder(folder) => (resolve(folder.as_path()), false),
-    };
-    if let Some(stopped) = check_stop() {
-        return Reply {
-            project: None,
-            lookup: stopped,
+            Wanted::Folder(folder) => (Some(folder.as_path()), false),
         };
+        let left = self.remaining()?;
+        let Some(folder) = folder else {
+            return Ok(None);
+        };
+        let result = resolver.resolve(folder, Deadline::after(left), &self.cancel);
+        self.remaining()?;
+        Ok(result?.map(|project| (project, from_fallback)))
     }
+}
+
+fn find(resolver: &ProjectResolver, lookup: &Finder, job: &Job) -> Reply {
+    let result = job.resolve(resolver, lookup);
     let elapsed = job.captured.elapsed();
-    match project {
-        Some(project) => Reply {
-            project: Some(project),
-            lookup: if from_fallback {
-                Lookup::Fallback(elapsed)
-            } else {
-                Lookup::Found(elapsed)
-            },
-        },
-        None => Reply {
-            project: None,
-            lookup: Lookup::NoProject(elapsed),
-        },
+    let lookup = match result {
+        Ok(Some((project, from_fallback))) => {
+            return Reply {
+                project: Some(project),
+                lookup: if from_fallback {
+                    Lookup::Fallback(elapsed)
+                } else {
+                    Lookup::Found(elapsed)
+                },
+            };
+        }
+        Ok(None) => Lookup::NoProject(elapsed),
+        Err(Error::Cancelled) => Lookup::Cancelled(elapsed),
+        Err(Error::OutOfTime) => Lookup::TimedOut(elapsed),
+        Err(error) => {
+            tracing::debug!(error = %error_chain(&error), "press project not resolved");
+            Lookup::Failed(elapsed)
+        }
+    };
+    Reply {
+        project: None,
+        lookup,
     }
 }
