@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use cidre::{arc, ax, cf};
 
 use super::super::{Caret, DeliveryError};
+use super::Surface;
 use super::element::{self, Confirmation, Selection};
 
 /// The whole read's budget. Past it, the text goes in without context.
@@ -23,6 +24,7 @@ const TERMINAL_INPUT_CLASS: &str = "xterm-helper-textarea";
 
 /// Where typed keys would land in an app: its focused element, when that
 /// element takes text.
+#[derive(Clone)]
 pub(super) struct Focus {
     pub(super) application: arc::R<ax::UiElement>,
     pub(super) element: arc::R<ax::UiElement>,
@@ -36,12 +38,22 @@ pub(super) enum ShownCaret {
     /// xterm.js rewrites its hidden input, so its selection can't confirm typing.
     /// Its frame tracks the cursor but can drift after scrolling or a right-click.
     Element,
+    /// The app reports a caret that isn't where keys go. Only focus counts.
+    Ignored,
     Unknown,
 }
 
 /// Refuses a focus that takes no text: a password field, a control, or
 /// anything in a web page or a list short of a text field.
 pub(super) fn read_focus(process: u32, deadline: Instant) -> Result<Focus, Refusal> {
+    read_focus_on(Surface::Field, process, deadline)
+}
+
+pub(super) fn read_focus_on(
+    surface: Surface,
+    process: u32,
+    deadline: Instant,
+) -> Result<Focus, Refusal> {
     use Refusal::{NoText, Unreadable};
     // `prepare` checked this before recording; it may have turned on since.
     if super::secure_input_enabled() {
@@ -66,13 +78,15 @@ pub(super) fn read_focus(process: u32, deadline: Instant) -> Result<Focus, Refus
             false
         }
     };
-    let shown = shown_caret(
-        element::shown_selection(&element, deadline).map_err(Unreadable)?,
-        text_field,
-        || element::dom_classes(&element, deadline),
-        || element::can_replace_selection(&element, &application, deadline),
-        |range| element::confirm_selection(&element, range, deadline),
-    )?;
+    let shown = shown_on(surface, &role, || {
+        shown_caret(
+            element::shown_selection(&element, deadline).map_err(Unreadable)?,
+            text_field,
+            || element::dom_classes(&element, deadline),
+            || element::can_replace_selection(&element, &application, deadline),
+            |range| element::confirm_selection(&element, range, deadline),
+        )
+    })?;
     let focus = Focus {
         application,
         element,
@@ -86,7 +100,10 @@ impl Focus {
     pub(super) fn selection(&self) -> Option<cf::Range> {
         match self.shown {
             ShownCaret::Selection(selection) => Some(selection),
-            ShownCaret::Blocked | ShownCaret::Element | ShownCaret::Unknown => None,
+            ShownCaret::Blocked
+            | ShownCaret::Element
+            | ShownCaret::Ignored
+            | ShownCaret::Unknown => None,
         }
     }
 
@@ -199,6 +216,17 @@ fn takes_keys_only_in_text(container: &str) -> bool {
     )
 }
 
+fn shown_on(
+    surface: Surface,
+    role: &str,
+    read: impl FnOnce() -> Result<ShownCaret, Refusal>,
+) -> Result<ShownCaret, Refusal> {
+    if surface.ignores_caret(role) {
+        return Ok(ShownCaret::Ignored);
+    }
+    read()
+}
+
 fn shown_caret(
     selection: Selection,
     text_field: bool,
@@ -286,6 +314,26 @@ fn shows_placeholder(field: &ax::UiElement, deadline: Instant) -> Result<bool, &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_ghosttys_screen_ignores_its_caret_highlight_or_failed_read() {
+        let reads = [
+            Ok(ShownCaret::Selection(cf::Range { loc: 0, len: 0 })),
+            Ok(ShownCaret::Blocked),
+            Err(Refusal::Unreadable("selection unreadable")),
+        ];
+        for read in reads {
+            for (surface, role, expected) in [
+                (Surface::Ghostty, "AXTextArea", Ok(ShownCaret::Ignored)),
+                (Surface::Ghostty, "AXTextField", read),
+                (Surface::Terminal, "AXTextArea", read),
+                (Surface::Paste, "AXTextArea", read),
+                (Surface::Field, "AXTextArea", read),
+            ] {
+                assert_eq!(shown_on(surface, role, || read), expected);
+            }
+        }
+    }
 
     #[test]
     fn each_role_gets_its_kind() {

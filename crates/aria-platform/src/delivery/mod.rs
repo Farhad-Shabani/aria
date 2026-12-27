@@ -118,7 +118,19 @@ pub enum ReturnSupport {
     // A requested Return can check landing at press time. Swallowing a real
     // key cannot wait for that check.
     OfferOnly,
+    // Someone tapping a phone can't see where Return goes.
+    InterceptOnly,
     OfferAndIntercept,
+}
+
+impl ReturnSupport {
+    pub fn offers(self) -> bool {
+        matches!(self, Self::OfferOnly | Self::OfferAndIntercept)
+    }
+
+    pub fn intercepts(self) -> bool {
+        matches!(self, Self::InterceptOnly | Self::OfferAndIntercept)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,7 +241,8 @@ pub trait TextDelivery: Send + Sync + 'static {
     }
 
     /// A closing space requires a bare caret immediately after the typed text.
-    /// Extending active marked text skips that check.
+    /// Extending active marked text skips that check. So does a terminal that
+    /// never reports its cursor.
     fn deliver_closing_space(
         &self,
         prepared: &Self::Prepared,

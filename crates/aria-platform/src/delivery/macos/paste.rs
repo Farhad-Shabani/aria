@@ -34,6 +34,10 @@ impl BackspaceError {
     }
 }
 
+pub(super) fn is_ghostty(bundle_id: &str) -> bool {
+    bundle_id == ghostty::BUNDLE_ID
+}
+
 pub(super) fn is_terminal(bundle_id: &str) -> bool {
     tmux::Host::of(bundle_id).is_some()
         || matches!(
@@ -372,7 +376,7 @@ impl Front {
                 "the terminal takes typed keys, which Vim modes may run as commands"
             );
         };
-        if bundle_id == ghostty::BUNDLE_ID {
+        if is_ghostty(bundle_id) {
             return match ghostty::Terminal::focused(process) {
                 Ok(terminal) => {
                     let deadline = Instant::now() + Duration::from_millis(100);
@@ -409,6 +413,7 @@ impl Paste {
         &self,
         process: u32,
         field: Arc<RecordingField>,
+        surface: Surface,
     ) -> impl FnMut(&dyn Fn() -> bool, &CancelToken, CaretWatch) -> Option<CaretSample> + use<>
     {
         let mut cursor = Some(match self {
@@ -420,7 +425,7 @@ impl Paste {
                 cursor = None;
                 return None;
             }
-            let field_focus = || field.look(process, Surface::Paste, false, in_front).focus;
+            let field_focus = || field.look(process, surface, false, in_front).focus;
             let sample = match cursor.as_mut()? {
                 Cursor::Tmux(tmux) => tmux.step(&in_front, field_focus, watch, cancel),
                 Cursor::Ghostty(process, terminal) => {

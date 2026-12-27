@@ -13,8 +13,10 @@
 //! or one that just took marked text, can keep typing at that offset without
 //! proof the caret moved.
 //!
-//! Return needs a bare caret after the typed text. A closing space does too,
-//! unless it extends active marked text.
+//! Return needs a bare caret after the typed text, or at its start if nothing
+//! was typed. A closing space needs one after the text, unless it extends
+//! active marked text. Where the caret is ignored, focus is enough for both,
+//! but an automatic Return is refused.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -126,28 +128,29 @@ impl RecordingField {
             };
         }
         let deadline = Instant::now() + placement::READ_BUDGET;
-        let focus =
-            match caret::read_focus(process, deadline).and_then(|focus| surface.check(focus)) {
-                Ok(focus) => focus,
-                Err(refusal @ (Refusal::NoText(_) | Refusal::Changed(_))) => {
-                    let target_focus = if in_front() {
-                        self.selection.revoke();
-                        TargetFocus::Blocked
-                    } else {
-                        TargetFocus::Unknown
-                    };
-                    return FieldLook {
-                        position: Err(refusal),
-                        focus: target_focus,
-                    };
-                }
-                Err(refusal @ Refusal::Unreadable(_)) => {
-                    return FieldLook {
-                        position: Err(refusal),
-                        focus: TargetFocus::Unknown,
-                    };
-                }
-            };
+        let focus = match caret::read_focus_on(surface, process, deadline)
+            .and_then(|focus| surface.check(focus))
+        {
+            Ok(focus) => focus,
+            Err(refusal @ (Refusal::NoText(_) | Refusal::Changed(_))) => {
+                let target_focus = if in_front() {
+                    self.selection.revoke();
+                    TargetFocus::Blocked
+                } else {
+                    TargetFocus::Unknown
+                };
+                return FieldLook {
+                    position: Err(refusal),
+                    focus: target_focus,
+                };
+            }
+            Err(refusal @ Refusal::Unreadable(_)) => {
+                return FieldLook {
+                    position: Err(refusal),
+                    focus: TargetFocus::Unknown,
+                };
+            }
+        };
         if !measure_overlay {
             let target_focus = self.target_focus(&focus, in_front());
             return FieldLook {
@@ -234,7 +237,10 @@ impl RecordingField {
             ShownCaret::Selection(selection) if selection.len == 0 => {
                 Some(Spot::Offset(selection.loc))
             }
-            ShownCaret::Selection(_) | ShownCaret::Blocked | ShownCaret::Unknown => None,
+            ShownCaret::Selection(_)
+            | ShownCaret::Blocked
+            | ShownCaret::Ignored
+            | ShownCaret::Unknown => None,
         }
     }
 }
@@ -293,10 +299,17 @@ impl Anchoring {
         }
     }
 
+    pub(super) fn is_bound(&self) -> bool {
+        matches!(self, Self::Anchored(_))
+    }
+
     pub(super) fn return_support(&self, terminal: bool) -> ReturnSupport {
         let Self::Anchored(anchor) = self else {
             return ReturnSupport::Unavailable;
         };
+        if anchor.ignores_caret {
+            return ReturnSupport::InterceptOnly;
+        }
         match anchor.caret.as_ref().map(|track| &track.tracking) {
             None | Some(Tracking::Field) => ReturnSupport::Unavailable,
             Some(tracking) if terminal && *tracking != Tracking::Caret => ReturnSupport::OfferOnly,
@@ -304,11 +317,14 @@ impl Anchoring {
         }
     }
 
-    pub(super) fn can_replay(&self) -> bool {
-        matches!(self, Self::Anchored(anchor) if anchor.can_replay())
+    pub(super) fn ignores_caret(&self) -> bool {
+        matches!(self, Self::Anchored(anchor) if anchor.ignores_caret)
     }
 
-    /// A segment can proceed without a caret offset. Return cannot.
+    pub(super) fn can_replay(&self) -> bool {
+        self.ignores_caret() || matches!(self, Self::Anchored(anchor) if anchor.is_at_start())
+    }
+
     pub(super) fn check(&mut self, post: Post) -> Result<(), DeliveryError> {
         match self {
             Self::Anchored(anchor) => anchor.check(post),
@@ -316,6 +332,8 @@ impl Anchoring {
                 *self = Self::Unavailable;
                 Ok(())
             }
+            // Nothing is bound to check yet, so `look` decides.
+            Self::Pending | Self::Away | Self::Unavailable if post == Post::Replay => Ok(()),
             Self::Pending | Self::Away | Self::Unavailable => Err(DeliveryError::TargetUnverified),
         }
     }
@@ -324,13 +342,14 @@ impl Anchoring {
     /// next segment types.
     pub(super) fn resting_caret(
         &self,
+        surface: super::Surface,
         process: u32,
         deadline: Instant,
     ) -> Option<(arc::R<ax::UiElement>, cf::Index)> {
         match self {
             Self::Anchored(anchor) => anchor.resting_caret(deadline),
             Self::Pending | Self::Away => {
-                let focus = caret::read_focus(process, deadline).ok()?;
+                let focus = caret::read_focus_on(surface, process, deadline).ok()?;
                 let selection = focus.selection().filter(|selection| selection.len == 0)?;
                 Some((focus.element, selection.loc))
             }
@@ -370,7 +389,8 @@ impl Anchoring {
     /// The last look before text or a Return posts. A bound element must
     /// still hold focus and meet the caret rule its earlier check applied.
     /// An unbound press is offered the element read here, so one that
-    /// answered only now still keeps later text. Its Return refuses.
+    /// answered only now still keeps later text. Its Return refuses, unless the
+    /// caret is ignored.
     pub(super) fn look(
         &self,
         focus: Result<Focus, Refusal>,
@@ -380,7 +400,12 @@ impl Anchoring {
         match (self, focus) {
             (Self::Anchored(anchor), Ok(focus)) => anchor.look(&focus, post, deadline),
             (Self::Anchored(anchor), Err(refusal)) => Err(anchor.refuse(refusal)),
-            // A Return lands only where the press typed, so it never binds.
+            (Self::Pending | Self::Away | Self::Unavailable, Ok(focus))
+                if post == Post::Replay && focus.shown == ShownCaret::Ignored =>
+            {
+                Ok(None)
+            }
+            // A Return must not choose the field it lands in.
             (Self::Pending | Self::Away | Self::Unavailable, _) if post != Post::Segment => {
                 Err(DeliveryError::TargetUnverified)
             }
@@ -487,6 +512,7 @@ pub(super) enum LastLook {
 }
 
 pub(super) struct Anchor {
+    ignores_caret: bool,
     application: arc::R<ax::UiElement>,
     element: arc::R<ax::UiElement>,
     watch: Option<Watch>,
@@ -511,14 +537,20 @@ pub(super) enum FocusLoss {
 pub(super) enum Post {
     Segment,
     ClosingSpace,
-    /// The person's Return, owed after the text.
+    /// A Return that needs the caret right after the typed text.
     Return,
+    /// A Return the person asked for, where the caret still rests at its start
+    /// or is ignored.
     Replay,
 }
 
 impl Post {
     fn continues(self) -> bool {
         matches!(self, Self::Segment | Self::Return)
+    }
+
+    pub(super) fn is_return(self) -> bool {
+        matches!(self, Self::Return | Self::Replay)
     }
 }
 
@@ -773,6 +805,7 @@ impl Anchor {
         let caret = CaretTrack::shown_by(&focus);
         field.selection.observe(&focus);
         Self {
+            ignores_caret: focus.shown == ShownCaret::Ignored,
             application: focus.application,
             element: focus.element,
             watch: None,
@@ -784,7 +817,7 @@ impl Anchor {
     /// The user may have typed or clicked between the press and its first
     /// segment, so the caret is read again then.
     fn refresh(&mut self, focus: &Focus) {
-        if self.can_replay() {
+        if self.is_at_start() {
             self.selection.revoke();
         }
         if !self.element.equal(&focus.element) {
@@ -865,9 +898,12 @@ impl Anchor {
         deadline: Instant,
         mut read: impl FnMut(&Self, Instant) -> Result<cf::Range, Settled>,
     ) -> Result<(), DeliveryError> {
+        if self.needs_only_focus(insertion) {
+            return self.check_element(deadline);
+        }
         if insertion == Post::Replay {
             return self
-                .can_replay()
+                .is_at_start()
                 .then_some(())
                 .ok_or(DeliveryError::TargetUnverified);
         }
@@ -973,9 +1009,12 @@ impl Anchor {
             }
             return Err(text_selected());
         }
+        if self.needs_only_focus(insertion) {
+            return Ok(None);
+        }
         if insertion == Post::Replay {
             return self
-                .can_replay()
+                .is_at_start()
                 .then_some(Some(LastLook::Initial))
                 .ok_or(DeliveryError::TargetUnverified);
         }
@@ -1016,7 +1055,11 @@ impl Anchor {
         }
     }
 
-    fn can_replay(&self) -> bool {
+    fn needs_only_focus(&self, post: Post) -> bool {
+        self.ignores_caret && matches!(post, Post::ClosingSpace | Post::Replay)
+    }
+
+    fn is_at_start(&self) -> bool {
         self.selection
             .initial
             .get()
@@ -1982,6 +2025,19 @@ mod tests {
     }
 
     #[test]
+    fn an_ignored_caret_never_blocks_the_field_it_was_bound_with() {
+        let field = RecordingField::default();
+        let screen = || focus_shown(ShownCaret::Ignored);
+        Anchoring::Pending.start(Ok(screen()), &field);
+
+        assert_eq!(field.target_focus(&screen(), true), TargetFocus::Ready);
+        assert_eq!(
+            field.target_focus(&focus(2, caret(0)), true),
+            TargetFocus::Blocked
+        );
+    }
+
+    #[test]
     fn the_field_that_passes_the_last_look_binds_an_unbound_press() {
         for mut anchoring in [Anchoring::Pending, Anchoring::Unavailable] {
             let looked = anchoring.look(Ok(focus(1, caret(4))), Post::Segment, soon());
@@ -2173,6 +2229,7 @@ mod tests {
 
     pub(super) fn anchor_with(track: CaretTrack) -> Anchor {
         Anchor {
+            ignores_caret: false,
             application: ax::UiElement::with_app_pid(1),
             element: ax::UiElement::with_app_pid(1),
             watch: None,
