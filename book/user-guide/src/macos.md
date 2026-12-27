@@ -89,12 +89,16 @@ Click **+**, choose the app, then choose its settings.
 
 <aria-settings pane="apps"></aria-settings>
 
-An app's settings apply when it's in front as dictation starts. A flag such as
-`aria dictate --mode copy` still wins.
+Dictation settings apply to the app in front when you start dictating. A flag
+such as `aria dictate --mode copy` still wins.
 
-To keep Aria out of an app, turn off the switch at the top of its page. While
-that app is in front, dictation won't start, type, or copy, even from your
-iPhone.
+To stop dictation in an app, turn off the switch at the top of its page.
+While that app is in front, dictation won't start, type, or copy, even from
+your iPhone.
+
+That switch doesn't affect [call offers](./transcribe-calls.md#settings).
+Use **Offer to transcribe calls** to control them even when the app is in
+the background.
 
 ## On Linux
 

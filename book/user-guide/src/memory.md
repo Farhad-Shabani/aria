@@ -69,4 +69,4 @@ Clearing keeps your dictionary and your assistant's own records. Turning
 still correct your dictations, and everything stays until you clear it. Deletion
 isn't secure erasure and can't remove backups.
 
-Next, [transcribe what your Mac plays](./transcribe-system-audio.md).
+Next, [transcribe a call](./transcribe-calls.md).

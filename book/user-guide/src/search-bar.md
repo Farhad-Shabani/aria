@@ -31,7 +31,7 @@ To show one kind of history, click its button under the search field:
 |---|---|
 | **All** | Everything |
 | Microphone | Dictations |
-| Waveform | Transcriptions |
+| Waveform | [Call](./transcribe-calls.md) and [video](./transcribe-system-audio.md) transcripts |
 | Speech bubble | Chats |
 
 Press **⌃⇥** for the next button, or **⌃⇧⇥** for the one before.

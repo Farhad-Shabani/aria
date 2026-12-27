@@ -123,12 +123,14 @@
   const ICON = {
     mac: `<rect ${P} x="1.4" y="2.5" width="13.2" height="9" rx="1.2"/><path ${P} d="M1.4 9.5h13.2M8 11.5V14M5.8 14h4.4"/>`,
     checkmark: `<g transform="scale(1.333)">${GLYPH.checkmark}</g>`,
+    alignLeft: `<g transform="scale(1.333)">${GLYPH.alignLeft}</g>`,
     sparkles: `<g transform="scale(1.333)">${GLYPH.sparkles}</g>`,
     newPrompt: `<path ${P} d="M8 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8M6 10l.5-2L13 1.5l1.5 1.5L8 9.5z"/>`,
     doc: `<path ${P} d="M4 1.8h5l3 3v9.4H4zM9 1.8v3h3M6 8h4M6 10.6h4"/>`,
     gear: `<circle ${P} cx="8" cy="8" r="2.2"/><path ${P} d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/>`,
     search: `<circle ${P} cx="7" cy="7" r="4.6"/><path ${P} d="M10.4 10.4 14 14"/>`,
     send: `<path ${P} d="M8 14V2M2.5 7.5 8 2l5.5 5.5"/>`,
+    chevron: `<path ${P} stroke-width="2.2" d="M3.4 6 8 10.6l4.6-4.6"/>`,
     stop: `<rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/>`,
     mic: `<rect ${P} x="5.6" y="1.6" width="4.8" height="8" rx="2.4"/><path ${P} d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.2"/>`,
     waveform: `<path ${P} d="M2 8h.01M4.6 5.6v4.8M7.2 3v10M9.8 5v6M12.4 6.6v2.8M14.8 8h.01"/>`,
@@ -196,11 +198,20 @@
     "return-dropped": { tint: TINT.quiet, mark: "return", detail: (a) => `${words(a.words)} · return not sent` },
     asking: { tint: TINT.working, mark: "sparkles", detail: (a) => a.step || "thinking" },
     replied: { tint: TINT.done, mark: "checkmark", detail: () => "replied" },
+    // Calls/CallSurface.swift
+    "call-offer": { tint: TINT.recording, mark: "dot", detail: () => "Zoom call", ends: [["Transcribe", "chevron"]] },
+    call: { tint: TINT.recording, mark: "ribbon", detail: () => null, ends: ["stop"] },
+    "call-finishing": { tint: TINT.working, mark: "ribbon", detail: () => "transcribing", ends: [] },
+    "call-writing": { tint: TINT.working, mark: "ribbon", detail: () => "Claude · writing", ends: ["stop"] },
+    "call-ready": { tint: TINT.done, mark: "checkmark", detail: () => "note ready", ends: ["Open"] },
+    "call-empty": { tint: TINT.quiet, mark: "silence", detail: () => "no transcript text", ends: [] },
     "no-speech": { tint: TINT.quiet, mark: "silence", detail: () => "no speech" },
     "no-reply": { tint: TINT.quiet, mark: "bubble", detail: () => "no reply" },
     failed: { tint: TINT.ink, mark: "exclamation", detail: (a) => a.message || "couldn't type" },
   };
-  const TIMED = new Set(["recording", "asking"]);
+  const TIMED = new Set(["recording", "asking", "call"]);
+  const LISTENING = new Set(["recording", "call"]);
+  const WORKING = new Set(["transcribing", "call-finishing", "call-writing"]);
 
   const PILL_CSS = `
     :host { display: inline-block; zoom: var(--pill-zoom, 1.4); vertical-align: middle; line-height: 0; }
@@ -250,6 +261,18 @@
     .pill.app .mark { height: 20px; }
     .label { gap: 4px; padding-right: 4px; white-space: nowrap; }
     .label .dim { color: rgba(236,235,231,.5); }
+    /* CallMetrics.swift and CallStatusView.swift: the call pill and its quiet buttons. */
+    .pill:has(.button) { padding: 0 6px 0 13px; }
+    .pill:has(.button):has(canvas) { padding-left: 9px; }
+    .pill:has(.button) .label { padding-right: 2px; }
+    .button { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 18px; height: 18px;
+      border-radius: 9px; font-size: 11px; background: color-mix(in srgb, currentColor 13%, transparent); }
+    .button.named { padding: 0 8px; }
+    .button.split { padding: 0 7px 0 8px; }
+    .button.split i { width: .75px; height: 10px; margin: 0 5px 0 6px; background: color-mix(in srgb, currentColor 24%, transparent); }
+    .button .icon { width: 10px; height: 10px; }
+    .button.split .icon { width: 7px; height: 7px; }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
     canvas { width: 38px; height: 24px; margin: -6px; }
     .glyph { width: 12px; height: 12px; }
     .breathe { animation: breathe 1.4s ease-in-out infinite alternate; }
@@ -309,6 +332,7 @@
         if (a.state === "recording" && a.device) mark += glyph(a.device, "rgba(236,235,231,.5)");
         mark += "<canvas></canvas>";
       } else if (spec.mark === "sweep") mark = `<span class="sweep" style="color:${spec.tint}"></span>`;
+      else if (spec.mark === "dot") mark = `<span class="dot" style="color:${spec.tint}"></span>`;
       else mark = glyph(spec.mark, spec.tint).replace('class="glyph"', `class="glyph${a.state === "asking" ? " breathe" : ""}"`);
 
       const label = [a.prompt, spec.detail(a)].filter(Boolean).join(" · ");
@@ -325,7 +349,11 @@
       this.pill.innerHTML =
         `<span class="lens"></span><span class="core"></span>` +
         `<span class="floor"><span class="glow${a.glow ? " lit" : ""}"></span>${rim ? `<svg class="rim"><path pathLength="1"/></svg>` : ""}</span>` +
-        `<span class="mark">${mark}</span>${text ? `<span class="label">${text}</span>` : ""}`;
+        `<span class="mark">${mark}</span>${text ? `<span class="label">${text}</span>` : ""}` +
+        (spec.ends ?? []).map((end) => {
+          if (Array.isArray(end)) return `<span class="button split">${end[0]}<i></i>${icon(end[1])}</span>`;
+          return ICON[end] ? `<span class="button">${icon(end)}</span>` : `<span class="button named">${end}</span>`;
+        }).join("");
       this.canvas = this.pill.querySelector("canvas");
       this.clockEl = this.pill.querySelector(".clock");
       this.rimPath = this.pill.querySelector(".rim path");
@@ -334,7 +362,9 @@
       this.quiet = quiet;
       if (this.rimPath) this.drawRim(a.names);
       this.setAttribute("role", "img");
-      this.setAttribute("aria-label", `Status pill: ${[label, quiet && "too quiet"].filter(Boolean).join(" · ") || a.state}`);
+      const spoken = [label, quiet && "too quiet"].filter(Boolean).join(" · ") || a.state;
+      const buttons = (spec.ends ?? []).flat().map((end) => ({ chevron: "More Choices", stop: "Stop" })[end] ?? end);
+      this.setAttribute("aria-label", `${spec.ends ? "Call pill" : "Status pill"}: ${[spoken, ...buttons].join(", ")}`);
       this.paint();
     }
 
@@ -364,8 +394,8 @@
       this.t += dt;
       if (this.clockEl) this.clockEl.textContent = timer(this.t - this.clockStart);
       if (reduceMotion.matches) return;
-      if (this.state === "recording") this.motion.listen(this.quiet ? 0.2 * speech(this.t) : speech(this.t), dt);
-      else if (this.state === "transcribing") this.motion.transcribe(dt);
+      if (LISTENING.has(this.state)) this.motion.listen(this.quiet ? 0.2 * speech(this.t) : speech(this.t), dt);
+      else if (WORKING.has(this.state)) this.motion.transcribe(dt);
       this.paint();
     }
 
@@ -378,7 +408,7 @@
       g.setTransform(scale, 0, 0, scale, 6 * scale, 6 * scale);
       g.clearRect(-6, -6, 38, 24);
       // Ribbon.swift: the wave fades to 30% while too quiet.
-      g.globalAlpha = this.quiet ? 0.3 : this.state === "recording" ? 0.85 : 1;
+      g.globalAlpha = this.quiet ? 0.3 : LISTENING.has(this.state) ? 0.85 : 1;
       g.beginPath();
       this.motion.outline().forEach(([x, y], k) => (k ? g.lineTo(x, y) : g.moveTo(x, y)));
       g.closePath();
@@ -798,12 +828,20 @@
     .working { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--secondary); }
     .spin { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid rgba(var(--ink),.18); border-top-color: rgba(var(--ink),.65); box-sizing: border-box; }
     .when { margin-top: 6px; font-size: 10px; color: var(--secondary); }
-    .lines { flex: 1; min-height: 0; overflow: hidden; padding: 12px 28px; }
-    .line { display: flex; gap: 12px; align-items: baseline; }
-    .line + .line.new { margin-top: 12px; }
-    .stamp { flex: none; width: 52px; font-size: 12px; color: var(--secondary); font-variant-numeric: tabular-nums; }
-    .who { font-size: 12px; font-weight: 600; color: var(--secondary); margin-bottom: 2px; }
-    .said { font-size: 15px; line-height: 1.45; }
+    /* CallOpenView.swift: the opened pill is a smaller search bar. */
+    .panel.view-call { max-width: 360px; height: 460px; gap: 6px; }
+    .panel.view-call :is(.head, .page) { border-radius: 19px; }
+    .panel.view-call .head { height: 38px; padding: 0 16px 0 8px; gap: 8px; }
+    .panel.view-call .back { width: 22px; height: 22px; padding-bottom: 2px; font-size: 14px; }
+    .panel.view-call .name { font-size: 12px; font-weight: 600; }
+    .panel.view-call .when { margin: 0; font-size: 11px; font-weight: 500; }
+    .panel.view-call .pills { margin: 0 14px; padding: 10px 0 0; overflow-x: auto; scrollbar-width: none; }
+    .panel.view-call .pills span { flex: none; max-width: 100%; white-space: nowrap; }
+    .panel.view-call .footer { gap: 12px; height: 30px; padding: 0 14px 8px; }
+    .panel.view-call .footer .cap { min-width: 15px; height: 15px; }
+    .note-text { flex: 1; min-height: 0; overflow: hidden; padding: 16px 16px 0; line-height: 1.45; }
+    .note-text h4 { margin: 0 0 3px; font-size: 13px; }
+    .note-text ul { margin: 0 0 12px; padding-left: 17px; }
     .footer .note { margin-right: auto; display: inline-flex; gap: 3px; min-width: 0; white-space: nowrap; }
     .footer .note a { color: rgb(var(--ink)); text-decoration: none; overflow: hidden; text-overflow: ellipsis; }
   `;
@@ -838,17 +876,10 @@
   const SETTING_ICONS = [...SETTINGS_GROUPS.flat().filter(([, , holds]) => holds !== "list").map(([, symbol]) => symbol), "doc"];
   const pills = (labels) => `<div class="pills"><span class="on">All</span>${labels.map((label) => `<span>${label}</span>`).join("")}</div>`;
   const assistantMark = (name) => `<i class="assistant" aria-hidden="true" style="--mark:url(assets/assistants/${name}.svg)"></i>`;
-  // A dictation row's actions: the order from PaletteActions, the keys from PaletteKey.
+  // A dictation row's actions: the order from PaletteActions, the keys from PanelKey.
   const ROW_ACTIONS = [["Copy", "⌘C"], ["Run Prompt", "⇥"], ["Rename", "⌘E"], ["Delete…", "⌘⌫"], ["Open", "⌘↩"]];
   const QUESTION = "What changed since the last release?";
   const ANSWER = "Two fixes: <code>aria-stt</code> no longer drops words after a long pause, and models load faster.";
-  // SystemTranscriptView: a stamp column, the label where a speaker starts, the words in title3.
-  const LIVE = [
-    ["0:04", "Speaker 1", "Morning. Let's go through the release checklist."],
-    ["0:11", "", "The model download fix is in. It needs one more test."],
-    ["0:19", "Speaker 2", "I can run that today, after lunch."],
-    ["0:24", "Speaker 1", "Great. Then we tag it on Thursday."],
-  ];
   const cap = (key) => `<b class="cap">${key}</b>`;
   const RULE = "rule";
   const footer = (items, note = "") =>
@@ -893,7 +924,7 @@
       return `
       <div class="search">${icon("search")}<span>/</span><i class="caret"></i><span class="placeholder">Search commands, prompts, and skills</span></div>
       <div class="list">
-        ${row("waveform", "Transcribe System Audio", "", true)}
+        ${row("waveform", "Transcribe", "", true)}
         ${row("mic", "New Dictation", "")}
         ${row("bubble", "Ask Claude Code", "")}
         ${row("textBubble", "Polish", "Prompt")}
@@ -946,10 +977,14 @@
       ${step
         ? footer([["Stop", "⌘."], ["Actions", "⌘K"]])
         : footer([["Copy", "⌘C"], ["Actions", "⌘K"], RULE, [`Type into ${esc(app)}`, "↩"]])}`,
-    live: () => `
-      <div class="head"><span class="back">‹</span><span class="name">Live Transcript</span><span class="clock">12:48</span></div>
-      <div class="lines">${LIVE.map(([t, who, text]) => `<div class="line${who ? " new" : ""}"><span class="stamp">${t}</span><div>${who ? `<div class="who">${who}</div>` : ""}<div class="said">${esc(text)}</div></div></div>`).join("")}</div>
-      ${footer([["Copy", "⌘C"], ["Stop", "⌘."]], '<span class="note">Saving to <a>2026-12-10T09-00-00Z-1a2b3c4d.txt</a></span>')}`,
+    call: () => `
+      <div class="head"><span class="back">×</span><span class="name">Zoom call</span><span class="when">4:14 PM</span></div>
+      <div class="pills"><span class="on">${icon("alignLeft")}&nbsp;Note</span><span>${icon("waveform")}</span><span>${icon("bubble")}</span></div>
+      <div class="note-text">
+        <h4>Decided</h4><ul><li>Ship on Monday with the download fix.</li></ul>
+        <h4>Who does what</h4><ul><li>You: send Maya the signing key today.</li><li>You: write the release notes before the weekend.</li></ul>
+        <h4>Still open</h4><ul><li>Should we switch to the new site design?</li></ul></div>
+      ${footer([["Ask", "↩"], ["Copy", "⌘C"], ["Actions", "⌘K"]], '<span class="note">11 min, 40 sec</span>')}`,
   };
 
   class AriaWindow extends HTMLElement {
@@ -962,7 +997,7 @@
       const state = { query: this.getAttribute("query") || "", app: this.getAttribute("app") || "Notes", menu: this.hasAttribute("menu"), step: this.getAttribute("step") || "" };
       const root = this.shadowRoot || this.attachShadow({ mode: "open" });
       const previous = root.querySelector(".control > span");
-      root.innerHTML = `<style>${WINDOW_CSS}</style><div class="backdrop${bare}"><div class="panel" role="img" aria-label="${esc(this.getAttribute("label") || "The search bar")}">${view(state)}</div></div>`;
+      root.innerHTML = `<style>${WINDOW_CSS}</style><div class="backdrop${bare}"><div class="panel view-${esc(this.getAttribute("view") || "home")}" role="img" aria-label="${esc(this.getAttribute("label") || "The search bar")}">${view(state)}</div></div>`;
       const panel = root.querySelector(".panel");
       const page = document.createElement("div");
       page.className = "page";
@@ -1088,7 +1123,7 @@
         `<div class="item"><div>${title}${sub ? `<div class="sub">${sub}</div>` : ""}</div><span class="switch${on ? " on" : ""}"></span></div>`;
       this.attachShadow({ mode: "open" }).innerHTML = `<style>${SETTINGS_CSS}</style>
       <div class="win" role="img" aria-label="${apps
-        ? "The Settings window with Terminal open under Apps. Aria in Terminal is on. Output is Insert, then press Return. Deliver is While speaking, the default."
+        ? "The Settings window with Terminal open under Apps. Aria in Terminal is on. Output is Insert, then press Return. Deliver is While speaking, the default. Offer to transcribe calls is on."
         : "The Settings window. The sidebar has Search, then General, Dictation, Recognition, Shortcuts, Prompts, Apps, Privacy, Phone, and About. General is open."}">
         <div class="side">
           ${LIGHTS}
@@ -1103,7 +1138,8 @@
           <div class="form">
             <div class="item"><div>Output</div><span class="pick">Insert, then press Return${picker}</span></div>
             <div class="item"><div>Deliver</div><span class="pick">While speaking (Default)${picker}</span></div>
-          </div>` : `
+          </div>
+          <div class="form">${toggle("Offer to transcribe calls", true)}</div>` : `
           <h4>Startup</h4>
           <div class="form">${toggle("Open at login", true)}</div>
           <div class="form" style="margin-top:10px"><div class="item"><div>Assistant</div><span class="value">Claude Code ›</span></div></div>

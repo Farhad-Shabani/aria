@@ -24,7 +24,7 @@ so “AirPods” finds **Microphone**. You can also
 | **Shortcuts** | The Aria key, **Open Aria** (the search bar), and **Ask** |
 | **Prompts** | Your [prompts](./prompts.md) and their shortcuts |
 | **Apps** | [Per-app settings](./macos.md#per-app-settings) |
-| **Privacy** | History, kept audio, the transcripts folder, memory |
+| **Privacy** | History, kept audio, the transcripts folder, [calls](./transcribe-calls.md#settings), memory |
 | **Phone** | Pairing your [iPhone](./connect-devices.md), and whether it can press Return |
 | **About** | Your version and updates |
 

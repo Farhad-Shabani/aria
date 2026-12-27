@@ -20,7 +20,8 @@ Start with the [Quickstart](./quick-start.md) to install Aria, or see
 | Find a past dictation, transcript, or chat | [History](./history.md), [Search bar](./search-bar.md) (Mac) |
 | Turn speech into finished text with a prompt | [Prompts](./prompts.md) |
 | Ask an assistant a question | [Chat](./chat.md) |
-| Transcribe audio your Mac plays | [Mac Audio](./transcribe-system-audio.md) (Mac) |
+| Get a call transcript and a note | [Calls](./transcribe-calls.md) (Mac) |
+| Transcribe audio your Mac plays | [Videos and other audio](./transcribe-system-audio.md) (Mac) |
 | Hear text read aloud | [Read aloud](./tts.md) |
 
 ## Your data
@@ -30,10 +31,12 @@ Start with the [Quickstart](./quick-start.md) to install Aria, or see
 - **Assistants and downloads:** Downloading models needs network access.
   Your assistant may send your request to a cloud service. In chats, it may
   also send project files and skill instructions.
+- **Calls:** By default, your assistant receives the transcript to write a
+  [call note](./transcribe-calls.md#settings).
 - **History:** Aria saves your dictations on your computer by default.
 
-See [Privacy](./privacy.md) for what Aria keeps, where it goes, and how to
-delete it.
+See [Privacy](./privacy.md) for what stays on your device, what leaves it,
+and how to delete your data.
 
 ## References and libraries
 

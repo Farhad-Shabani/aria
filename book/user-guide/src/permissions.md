@@ -8,11 +8,11 @@ Aria asks for these permissions as you set up and use it.
 
 | Permission | Lets Aria |
 |---|---|
-| **Microphone** | Hear what you dictate |
-| **Device Control and Data Access** | Hear the Aria key and type for you |
+| **Microphone** | Hear your dictation or your side of a [call](./transcribe-calls.md) |
+| **Device Control and Data Access** | Hear the Aria key, type for you, and read the [call website's address](./privacy.md#calls) |
 | **Input Monitoring** | Hear the Aria key, on Macs that need it |
 | **Automation** | Paste into [Ghostty and tmux](./terminal-dictation.md#ghostty-and-tmux) |
-| **Screen & System Audio Recording** | [Transcribe audio your Mac plays](./transcribe-system-audio.md) |
+| **Screen & System Audio Recording** | [Transcribe audio your Mac plays](./transcribe-system-audio.md), such as a call |
 
 Before macOS 27, **Device Control and Data Access** is called **Accessibility**.
 macOS asks for **Automation** the first time you dictate into Ghostty or tmux.

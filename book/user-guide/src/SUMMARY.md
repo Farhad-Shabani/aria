@@ -39,7 +39,8 @@
 
 # Transcribe
 
-- [Mac Audio](./transcribe-system-audio.md)
+- [Calls](./transcribe-calls.md)
+- [Videos and other audio](./transcribe-system-audio.md)
 
 # Speak
 

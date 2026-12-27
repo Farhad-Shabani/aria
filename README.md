@@ -39,7 +39,7 @@ On Linux, [install Aria](https://docs.ariavoice.dev/user-guide/quick-start.html#
 - **Ask Claude Code, Codex, Antigravity, or a local model** a question by voice, then ask a follow-up.
 - **Rewrite** or translate your words with your own prompts.
 - **Open a saved dictation** and ask your assistant to summarize or rewrite it.
-- **Transcribe Mac audio** and see who said what.
+- **Transcribe calls and videos** and see who said what.
 - **Read** text aloud.
 
 Prompt shortcuts, app rules, phone pairing, and the voice filter need the Mac
