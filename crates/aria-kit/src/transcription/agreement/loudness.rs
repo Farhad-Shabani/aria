@@ -233,7 +233,7 @@ impl Loudness {
         let until = self.squares.len();
         let end = word.end.min(until);
         let Some(last_sound) = (word.start..end).rfind(|&frame| self.is_speech(frame)) else {
-            return false;
+            return self.trailing_pause().is_some();
         };
         let mut start = last_sound + 1;
         let limit = (word.end + HEARD_MARGIN_FRAMES).min(until);

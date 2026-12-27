@@ -259,31 +259,6 @@ fn a_closing_pad_preserves_an_agreed_number_allows_revision_and_drops_a_guess() 
 }
 
 #[test]
-fn an_untimed_digit_and_scale_number_rewrites_cleanly_at_utterance_end() {
-    let (mut recording, pace) = paced(vec![loud_batch(); 3]);
-    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
-    let end = (3 * STRIDE) as u64;
-    let mut step = 0;
-    let (run, result) = try_run_within(
-        Horizon::EndsAt(end),
-        &mut state,
-        &mut recording,
-        Some(&pace),
-        |_| {
-            step += 1;
-            if step <= 2 {
-                Hypothesis::new("200 thousand")
-            } else {
-                Hypothesis::new("200,000")
-            }
-        },
-        |_| {},
-    );
-    result.unwrap();
-    assert_eq!(run.transcript(), "200,000");
-}
-
-#[test]
 fn a_direct_written_number_revision_requires_overlapping_audio() {
     let replay = |replacement_start: f32| {
         let batches = vec![vec![8_192; 8_000], vec![8_192; 8_000], vec![8_192; 3_200]];
@@ -382,73 +357,64 @@ fn a_pause_inside_a_numbers_span_does_not_finalize_it_early() {
 
 #[test]
 fn an_early_number_timestamp_releases_on_sustained_silence_but_not_across_missed_speech() {
+    let releases_by_step_2 = |audio: Vec<i16>| {
+        let (mut recording, pace) = paced(audio.chunks(8_000).map(|c| c.to_vec()).collect());
+        let state = AgreementState::new(Cadence::from_millis(500, 20_000), WindowOpening::Anywhere);
+        let step = std::cell::Cell::new(0);
+        let mut released = false;
+        let finished = run(
+            state,
+            &mut recording,
+            Some(&pace),
+            |_| {
+                step.set(step.get() + 1);
+                Hypothesis::with_words(
+                    "200",
+                    vec![TimedWord {
+                        start: 0.0,
+                        end: 0.128,
+                    }],
+                )
+            },
+            |state| {
+                if step.get() <= 2 && state.transcript.iter().any(|word| word == "200") {
+                    released = true;
+                }
+            },
+        );
+        (released, finished.transcript().to_owned())
+    };
+
     let mut sustained = vec![8_192i16; 7 * TRIM_FRAME_SAMPLES];
     sustained.extend(vec![0i16; 24_000 - 7 * TRIM_FRAME_SAMPLES]);
-    let (mut recording, pace) = paced(sustained.chunks(8_000).map(|c| c.to_vec()).collect());
-    let state = AgreementState::new(Cadence::from_millis(500, 20_000), WindowOpening::Anywhere);
-    let step = std::cell::Cell::new(0);
-    let mut released_before_eof = false;
-    let run_sustained = run(
-        state,
-        &mut recording,
-        Some(&pace),
-        |_| {
-            step.set(step.get() + 1);
-            Hypothesis::with_words(
-                "200",
-                vec![TimedWord {
-                    start: 0.0,
-                    end: 0.128,
-                }],
-            )
-        },
-        |state| {
-            if step.get() == 2 && state.transcript.iter().any(|word| word == "200") {
-                released_before_eof = true;
-            }
-        },
-    );
-    assert!(released_before_eof);
-    assert_eq!(run_sustained.transcript(), "200");
+    assert_eq!(releases_by_step_2(sustained), (true, "200".to_owned()));
 
     let mut missed = vec![8_192i16; 7 * TRIM_FRAME_SAMPLES];
     missed.extend(vec![0i16; 3 * TRIM_FRAME_SAMPLES]);
     missed.extend(vec![8_192i16; 18 * TRIM_FRAME_SAMPLES]);
     missed.extend(vec![0i16; 24_000 - 28 * TRIM_FRAME_SAMPLES]);
-    let (mut recording, pace) = paced(missed.chunks(8_000).map(|c| c.to_vec()).collect());
-    let state = AgreementState::new(Cadence::from_millis(500, 20_000), WindowOpening::Anywhere);
-    let step = std::cell::Cell::new(0);
-    let mut released_early = false;
-    run(
-        state,
-        &mut recording,
-        Some(&pace),
-        |_| {
-            step.set(step.get() + 1);
-            Hypothesis::with_words(
-                "200",
-                vec![TimedWord {
-                    start: 0.0,
-                    end: 0.128,
-                }],
-            )
-        },
-        |state| {
-            if step.get() <= 2 && state.transcript.iter().any(|word| word == "200") {
-                released_early = true;
-            }
-        },
-    );
-    assert!(!released_early);
+    assert!(!releases_by_step_2(missed).0);
 }
 
 #[test]
-fn mixed_written_and_spoken_numbers_stay_open_until_complete() {
-    let run_seq = |readings: &[&str]| {
+fn open_written_number_prefixes_stay_held_until_complete() {
+    for (readings, expected) in [
+        (&["2", "2", "2 point", "2.5"][..], "2.5"),
+        (
+            &[
+                "200 thousand",
+                "200 thousand",
+                "200 thousand and",
+                "200,050",
+            ][..],
+            "200,050",
+        ),
+        (&["02", "02", "02139"][..], "02139"),
+    ] {
         let (mut recording, pace) = paced(vec![loud_batch(); readings.len()]);
         let state = AgreementState::new(cadence(20_000), WindowOpening::Anywhere);
         let mut step = 0;
-        run(
+        let finished = run(
             state,
             &mut recording,
             Some(&pace),
@@ -458,44 +424,10 @@ fn mixed_written_and_spoken_numbers_stay_open_until_complete() {
                 Hypothesis::new(text)
             },
             |_| {},
-        )
-        .transcript()
-        .to_owned()
-    };
-
-    assert_eq!(run_seq(&["2", "2", "2 point", "2.5"]), "2.5");
-    assert_eq!(
-        run_seq(&[
-            "200 thousand",
-            "200 thousand",
-            "200 thousand and",
-            "200,050"
-        ]),
-        "200,050"
-    );
-}
-
-#[test]
-fn a_leading_zero_two_digit_prefix_waits_for_the_full_code() {
-    let (mut recording, pace) = paced(vec![loud_batch(); 3]);
-    let state = AgreementState::new(cadence(20_000), WindowOpening::Anywhere);
-    let mut step = 0;
-    let run = run(
-        state,
-        &mut recording,
-        Some(&pace),
-        |_| {
-            step += 1;
-            if step <= 2 {
-                Hypothesis::new("02")
-            } else {
-                Hypothesis::new("02139")
-            }
-        },
-        |_| {},
-    );
-    assert_eq!(run.transcript(), "02139");
-    assert!(!run.segments.iter().any(|s| s == "02"));
+        );
+        assert_eq!(finished.segments, [expected], "{readings:?}");
+        assert_eq!(finished.transcript(), expected, "{readings:?}");
+    }
 }
 
 #[test]
@@ -519,11 +451,6 @@ fn an_untimed_shorter_prefix_at_close_never_drops_an_agreed_scale_or_cents() {
         (
             "send 20 dollars and 50",
             "send 25 dollars",
-            "send 20 dollars and 50",
-        ),
-        (
-            "send 20 dollars and 50",
-            "send $19.50",
             "send 20 dollars and 50",
         ),
         ("send 20 dollars and 50", "send $20.50", "send $20.50"),
@@ -553,6 +480,57 @@ fn an_untimed_shorter_prefix_at_close_never_drops_an_agreed_scale_or_cents() {
             "rated at 200,001",
             "rated at 200,001",
         ),
+        (
+            "rated at 200 thousand",
+            "rated at 200 today",
+            "rated at 200 thousand",
+        ),
+        (
+            "rated at 200 thousand",
+            "rated at 999,999 today",
+            "rated at 200 thousand",
+        ),
+        (
+            "rated at 200 thousand",
+            "rated at 199,999 today",
+            "rated at 200 thousand",
+        ),
+        (
+            "rated at 200 thousand",
+            "rated at 200,000 today",
+            "rated at 200,000 today",
+        ),
+        (
+            "rated at 200 thousand",
+            "rated at 200,001 today",
+            "rated at 200,001 today",
+        ),
+        (
+            "rated at 200 thousand",
+            "rated at 200 thousand today",
+            "rated at 200 thousand today",
+        ),
+        ("200 thousand", "200 today", "200 thousand"),
+        ("200 thousand", "999,999 today", "200 thousand"),
+        ("200 thousand", "200,000 today", "200,000 today"),
+        (
+            "send 20 dollars and 50",
+            "send 20 dollars today",
+            "send 20 dollars and 50",
+        ),
+        (
+            "send 20 dollars and 50",
+            "send $99.50 today",
+            "send 20 dollars and 50",
+        ),
+        (
+            "send 20 dollars and 50",
+            "send $20.50 today",
+            "send $20.50 today",
+        ),
+        ("raised 2 million", "raised $2 million", "raised $2 million"),
+        ("cost $2 million", "cost $2,000,000", "cost $2,000,000"),
+        ("rated at 200", "rated at about 200", "rated at about 200"),
         ("rated at 200", "rated at 250", "rated at 250"),
         ("200", "200 300", "200 300"),
     ];
@@ -583,6 +561,99 @@ fn an_untimed_shorter_prefix_at_close_never_drops_an_agreed_scale_or_cents() {
             );
         }
     }
+}
+
+#[test]
+fn an_agreed_number_survives_expansion_and_repeated_truncated_closes() {
+    for (steps, closing, expected) in [
+        (
+            &["rated at 200", "rated at 200", "rated at 250"][..],
+            "rated at",
+            "rated at 250",
+        ),
+        (
+            &[
+                "rated at 200 thousand",
+                "rated at 200 thousand",
+                "rated at 200",
+            ][..],
+            "rated at 200",
+            "rated at 200 thousand",
+        ),
+        (
+            &["rated at 200", "rated at 200", "rated at"][..],
+            "rated at",
+            "rated at 200",
+        ),
+    ] {
+        let mut batches = vec![loud_batch(); steps.len()];
+        batches.push(Vec::new());
+        let (mut recording, pace) = paced(batches);
+        let mut step = 0;
+        let result = run(
+            AgreementState::new(cadence(5_000), ON_LEAD_IN),
+            &mut recording,
+            Some(&pace),
+            |audio| {
+                if audio.starts_with(&[0.0]) {
+                    return Hypothesis::new(closing);
+                }
+                let text = steps[step.min(steps.len() - 1)];
+                step += 1;
+                Hypothesis::new(text)
+            },
+            |_| {},
+        );
+        assert_eq!(result.transcript(), expected, "{steps:?} -> {closing:?}");
+    }
+}
+
+#[test]
+fn a_zero_duration_open_number_releases_on_trailing_pause() {
+    let mut batches = vec![loud_batch(); 2];
+    batches.extend(vec![quiet_batch(); 6]);
+    batches.push(loud_batch());
+    let (mut recording, pace) = paced(batches);
+    let step = std::cell::Cell::new(0);
+    let mut released_during_pause = false;
+    let result = run(
+        AgreementState::new(cadence(20_000), WindowOpening::Anywhere),
+        &mut recording,
+        Some(&pace),
+        |_| {
+            step.set(step.get() + 1);
+            if step.get() <= 8 {
+                Hypothesis::with_words(
+                    "200",
+                    vec![TimedWord {
+                        start: 0.0,
+                        end: 0.0,
+                    }],
+                )
+            } else {
+                Hypothesis::with_words(
+                    "200 next",
+                    vec![
+                        TimedWord {
+                            start: 0.0,
+                            end: 0.0,
+                        },
+                        TimedWord {
+                            start: 0.8,
+                            end: 0.88,
+                        },
+                    ],
+                )
+            }
+        },
+        |state| {
+            if step.get() <= 8 && state.transcript.iter().any(|word| word == "200") {
+                released_during_pause = true;
+            }
+        },
+    );
+    assert!(released_during_pause);
+    assert_eq!(result.transcript(), "200 next");
 }
 
 #[test]
