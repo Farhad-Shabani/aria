@@ -1840,8 +1840,7 @@ impl Delivery<'_> {
         let utterance = utterance.with_piece(self.next_piece(typed));
         let typing = Instant::now();
         if let Err(error) = outputs.segment(utterance) {
-            let error = stopped_partway(map_delivery_error(error, self.control), &outputs.delivery);
-            return Err(log_delivery_error(self.started_at.elapsed(), error));
+            return Err(self.delivery_failed(error, &outputs.delivery));
         }
         let typed_at = Instant::now();
         let held = outputs.delivery.held();
@@ -1867,6 +1866,16 @@ impl Delivery<'_> {
             );
         }
         Ok(())
+    }
+
+    /// The error a failed delivery ends the press with, logged.
+    fn delivery_failed<D: DictationDelivery>(
+        &self,
+        error: D::Error,
+        delivery: &D,
+    ) -> DictationError {
+        let error = stopped_partway(map_delivery_error(error, self.control), delivery);
+        log_delivery_error(self.started_at.elapsed(), error)
     }
 
     /// Stops listening, then drains without typing, so history keeps
@@ -1915,8 +1924,8 @@ impl Delivery<'_> {
         let paced = match delivery.advance(now) {
             Ok(paced) => paced,
             Err(error) => {
-                let error = stopped_partway(map_delivery_error(error, self.control), delivery);
-                self.give_up(log_delivery_error(self.started_at.elapsed(), error));
+                let error = self.delivery_failed(error, delivery);
+                self.give_up(error);
                 return;
             }
         };
@@ -1973,9 +1982,7 @@ impl Delivery<'_> {
         let words_waited = outputs.delivery.held() != Held::Nothing;
         if let Err(error) = outputs.close_sentence(utterance) {
             if words_waited {
-                let error =
-                    stopped_partway(map_delivery_error(error, self.control), &outputs.delivery);
-                self.failure = Some(log_delivery_error(self.started_at.elapsed(), error));
+                self.failure = Some(self.delivery_failed(error, &outputs.delivery));
                 return;
             }
             let error: DictationError = error.into();
@@ -2069,12 +2076,7 @@ impl Delivery<'_> {
         }
         outputs
             .completed(utterance, &mut |paced, held| self.progress(paced, held))
-            .map_err(|error| {
-                log_delivery_error(
-                    self.started_at.elapsed(),
-                    stopped_partway(map_delivery_error(error, self.control), &outputs.delivery),
-                )
-            })?;
+            .map_err(|error| self.delivery_failed(error, &outputs.delivery))?;
         if self.pending_segments != 0
             && outputs
                 .delivery
