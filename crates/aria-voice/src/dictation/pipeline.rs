@@ -38,6 +38,8 @@ use aria_segmentation::pyannote::Pyannote;
 use aria_settings::StreamingSupport;
 use aria_speaker::wespeaker::WeSpeaker;
 
+#[cfg(test)]
+use super::VocabularyLookupSummary;
 use super::preview::{Ghost, Preview, caption_suffix};
 use super::primary_speaker::QuieterSpans;
 use super::rewrites::{self, CorrectedTranscript, CorrectionSettings, KeptText};
@@ -46,11 +48,9 @@ use super::{
     Backlog, CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
     DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, HeardSpeaker,
     Held, HistoryRecord, Paced, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer,
-    StopMode, Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
+    StopMode, Transcribed, TranscriptSink, Utterance, VocabularyLookup, VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
-#[cfg(test)]
-use super::{VocabularyLookup, VocabularyLookupSummary};
 
 /// Records a press, hears it, and publishes each segment to its sinks.
 /// Where the text goes — history, the cursor — is the sinks' business.
@@ -813,7 +813,12 @@ where
             );
         }
         let lookup = names.lookup();
-        let readiness = names.readiness();
+        let readiness = matches!(
+            lookup.outcome,
+            VocabularyLookup::Preset | VocabularyLookup::Found | VocabularyLookup::Fallback
+        )
+        .then(|| names.readiness())
+        .flatten();
         tracing::info!(
             stage = "vocabulary",
             lookup = lookup.outcome.as_str(),
@@ -1082,22 +1087,23 @@ where
             };
             let favored = Some(published.ends.names.press.favored())
                 .filter(|newest| *newest != applied_favored);
-            if let Some(newest) = &favored {
-                published.ends.names.record_favored(newest);
-            }
             let kept = match preview {
                 Err(TranscriptionError::NoSpeech) => {
                     if !has_unvoiced_speech(whole.samples()) {
                         return Err(started(TranscriptionError::NoSpeech));
                     }
-                    self.recover_unvoiced(whole, settings, favored, control)
-                        .map_err(|error| log_budgeted_decode_error(error, control, started_at))?
-                        .into()
+                    self.recover_unvoiced(whole, settings, favored, control, |applied| {
+                        published.ends.names.record_favored(applied);
+                    })
+                    .map_err(|error| log_budgeted_decode_error(error, control, started_at))?
+                    .into()
                 }
                 preview => {
                     let streamed = preview.map(|text| (text, released_segments));
                     let (transcript, segments) =
-                        match self.with_full_context(whole, settings, favored, control) {
+                        match self.with_full_context(whole, settings, favored, control, |applied| {
+                            published.ends.names.record_favored(applied);
+                        }) {
                             Ok(Some(decoded)) => Ok(decoded),
                             Ok(None) => streamed,
                             Err(BudgetedDecodeError::Transcription(error))
@@ -1145,6 +1151,7 @@ where
         settings: &DictationSettings,
         favored: Option<FavoredWords>,
         control: &Arc<ExecutionControl>,
+        on_favored: impl FnOnce(&FavoredWords),
     ) -> Result<Option<(Transcript, Vec<TranscriptSegment>)>, BudgetedDecodeError> {
         decode_within(control, half_budget(control), |cancel| {
             let Some(mut operation) = self
@@ -1155,6 +1162,7 @@ where
             };
             if let Some(favored) = favored {
                 self.transcription.favor(&favored, cancel)?;
+                on_favored(&favored);
             }
             let mut segments = Vec::new();
             while let Some(segment) = operation.next_finalized(whole)? {
@@ -1171,6 +1179,7 @@ where
         settings: &DictationSettings,
         favored: Option<FavoredWords>,
         control: &Arc<ExecutionControl>,
+        on_favored: impl FnOnce(&FavoredWords),
     ) -> Result<Transcript, BudgetedDecodeError> {
         decode_within(control, half_budget(control), |cancel| {
             let mut operation = self
@@ -1178,6 +1187,7 @@ where
                 .start_whole(&settings.stt_language, cancel)?;
             if let Some(favored) = favored {
                 self.transcription.favor(&favored, cancel)?;
+                on_favored(&favored);
             }
             operation.finish(whole)
         })
@@ -1295,6 +1305,11 @@ impl VocabularyTelemetry {
         self.boost_phrases = favored.project_iter().count();
     }
 
+    fn record_readiness(&mut self, readiness: VocabularyReadiness) {
+        self.ready_at_start
+            .get_or_insert(readiness == VocabularyReadiness::Ready);
+    }
+
     fn record_vocabulary_read(
         &mut self,
         readiness: Option<VocabularyReadiness>,
@@ -1370,6 +1385,9 @@ impl<'a, N: PressNames> Names<'a, N> {
         }
         self.announced = readiness;
         if let Some(readiness) = readiness {
+            if let Some(telemetry) = &mut self.telemetry {
+                telemetry.record_readiness(readiness);
+            }
             self.events.emit(DictationStage::Vocabulary {
                 id: self.recording,
                 readiness,
@@ -1426,10 +1444,13 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
         }
         let started = holding.then(Instant::now);
         let released = self.corrector.release_paused_sourced();
-        if let Some(started) = started {
+        let still_holding = self.corrector.is_holding();
+        if let Some(started) = started
+            && !still_holding
+        {
             self.names.record_correction(started.elapsed());
         }
-        self.deferred_since = self.corrector.is_holding().then(Instant::now);
+        self.deferred_since = still_holding.then(Instant::now);
         released
     }
 
@@ -1449,10 +1470,15 @@ impl<'a, N: PressNames> SegmentEnds<'a, N> {
     /// What the last segment still owes, corrected with the best names
     /// ready now.
     fn finish(mut self) -> SourcedEnd {
-        self.vocabulary();
-        let started = Instant::now();
+        let holding = self.corrector.is_holding();
+        if holding {
+            self.vocabulary();
+        }
+        let started = holding.then(Instant::now);
         let ended = self.corrector.finish_sourced();
-        self.names.record_correction(started.elapsed());
+        if let Some(started) = started {
+            self.names.record_correction(started.elapsed());
+        }
         ended
     }
 
@@ -5217,6 +5243,7 @@ mod tests {
                 &settings(DeliveryMode::Complete, OutputMode::Insert),
                 Some(personal(&["Qwen"]).favored()),
                 &ExecutionControl::for_test(),
+                |_| {},
             )
             .unwrap();
 
@@ -5384,7 +5411,7 @@ mod tests {
             "project_terms=1",
             "boost_phrases=0",
             "favored_updates=1",
-            "correction_passes=",
+            "correction_passes=3",
             "correction_us=",
         ] {
             assert!(
@@ -5400,6 +5427,42 @@ mod tests {
                 summaries[0]
             );
         }
+    }
+
+    #[test]
+    fn silent_press_logs_zero_correction_passes() {
+        let (_directory, capture) = judged_capture();
+        let pipeline = DictationPipeline::new(
+            capture,
+            Transcription::stream(Stream::Native, Parts(&[])),
+            Bracketed(Arc::default()),
+        );
+        let mut names = ScriptedNames::new(1, "Aria-STT", "aria-stt");
+        let events = DictationEventEmitter::unsubscribed();
+        let captured = CapturedLogs::start(tracing::Level::INFO);
+
+        assert!(matches!(
+            pipeline.execute(
+                streaming(),
+                PressAudio::Captured,
+                &ExecutionControl::for_test(),
+                &events,
+                &mut names,
+            ),
+            Err(DictationError::NoSpeech)
+        ));
+
+        let log = captured.text();
+        let summaries: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("dictation vocabulary summary"))
+            .collect();
+        assert_eq!(summaries.len(), 1, "{log}");
+        assert!(
+            summaries[0].contains("correction_passes=0"),
+            "{}",
+            summaries[0]
+        );
     }
 
     fn announced(stages: &std::sync::mpsc::Receiver<DictationStage>) -> Vec<VocabularyReadiness> {

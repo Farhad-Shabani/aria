@@ -1256,7 +1256,7 @@ impl Runtime {
         root: &ProjectRoot,
         names: ProjectNames,
         built: Option<NameTable>,
-        plan: &Plan,
+        plan: Plan,
         cancel: &AtomicBool,
     ) -> Result<Published, Error> {
         let mut removed = Removed::default();
@@ -1285,9 +1285,11 @@ impl Runtime {
             .collect();
         let (mut evicted, made_room) = registry.make_room_for(bytes, releasing, &protected)?;
         // The build already cleared the victim's names from its slot.
-        if let Some(victim) = &plan.victim {
-            registry.drop_project(victim, &mut removed);
-        }
+        let victim_evicted = plan
+            .victim
+            .as_ref()
+            .and_then(|victim| registry.drop_project(victim, &mut removed))
+            .is_some();
         evicted.extend(registry.make_room(root, &mut removed));
         let mut built = built.map(|table| registry.rebased(table, Some(plan.slot)));
         if let Some(table) = built.take() {
@@ -1312,21 +1314,30 @@ impl Runtime {
                 used,
             },
         );
-        let stats = PublishStats {
-            table_bytes: registry.table.estimated_bytes(),
-            live_bytes: registry.used(),
-            projects: registry
-                .entries
-                .values()
-                .filter(|entry| entry.live.is_some())
-                .count(),
-            evictions: evicted.len() + usize::from(plan.victim.is_some()),
-        };
+        let table_bytes = registry.table.estimated_bytes();
+        let projects = registry
+            .entries
+            .values()
+            .filter(|entry| entry.live.is_some())
+            .count();
+        let evictions = evicted.len() + usize::from(victim_evicted);
         drop(registry);
+        drop(plan);
         drop(replaced);
         drop(removed);
         drop(made_room);
-        Ok(Published { evicted, stats })
+        // Sample after releasing outgoing tables and lists so live_bytes
+        // excludes allocations that only lived until publish returned.
+        let live_bytes = self.registry().used();
+        Ok(Published {
+            evicted,
+            stats: PublishStats {
+                table_bytes,
+                live_bytes,
+                projects,
+                evictions,
+            },
+        })
     }
 
     /// The registry, while `cancel` is still `root`'s queued scan and the
@@ -2850,7 +2861,7 @@ pub(crate) mod tests {
         cancel: &AtomicBool,
     ) -> Result<(), Error> {
         let (plan, built) = built(runtime, root, &names)?;
-        runtime.publish(root, names, built, &plan, cancel).map(drop)
+        runtime.publish(root, names, built, plan, cancel).map(drop)
     }
 
     fn built(
@@ -3005,7 +3016,7 @@ pub(crate) mod tests {
         let (plan, built) = built(&runtime, &root, &names).unwrap();
 
         let retired = runtime
-            .publish(&root, names, built, &plan, &cancel)
+            .publish(&root, names, built, plan, &cancel)
             .unwrap()
             .evicted;
 
@@ -3749,6 +3760,7 @@ pub(crate) mod tests {
         let logs = CapturedLogs::start_at(tracing::Level::INFO);
 
         refresh_once(&runtime, &mut worker, &selected).unwrap();
+        let expected_live = runtime.registry().used();
         let first = logs.text();
         assert_eq!(
             first.matches("vocabulary scan completed").count(),
@@ -3764,7 +3776,7 @@ pub(crate) mod tests {
             "completeness=\"whole\"",
             "rebuilt=true",
             "table_bytes=",
-            "live_bytes=",
+            &format!("live_bytes={expected_live}"),
             "projects=1",
             "evictions=0",
         ] {
@@ -4496,7 +4508,7 @@ pub(crate) mod tests {
             .forget(Some(fixture.beta.clone()), &CancelToken::never())
             .unwrap();
         runtime
-            .publish(&alpha, names, built, &plan, &cancel)
+            .publish(&alpha, names, built, plan, &cancel)
             .unwrap();
 
         assert!(!runtime.registry().table.live().contains(beta));
@@ -4530,7 +4542,7 @@ pub(crate) mod tests {
 
         cancel.store(true, Ordering::Release);
         let published = runtime
-            .publish(&newest, names, built, &plan, &cancel)
+            .publish(&newest, names, built, plan, &cancel)
             .map(|published| published.evicted);
 
         assert!(matches!(published, Err(Error::Cancelled)), "{published:?}");
@@ -4566,7 +4578,7 @@ pub(crate) mod tests {
         let _filler = leave_room(&runtime, 0);
 
         let published = runtime
-            .publish(newest.root(), names, built, &plan, &cancel)
+            .publish(newest.root(), names, built, plan, &cancel)
             .map(drop);
         worker.finished(Some(newest.root()), &cancel, &published);
 

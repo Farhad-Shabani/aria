@@ -572,7 +572,7 @@ impl<C: Collector> Worker<C> {
         let boost_phrases = names.boost_phrases().len();
         let rebuilt = built.is_some();
         let Published { evicted, stats } =
-            self.runtime.publish(root, names, built, &plan, cancel)?;
+            self.runtime.publish(root, names, built, plan, cancel)?;
         log_scan_completed(
             scan_ms,
             build_ms,
