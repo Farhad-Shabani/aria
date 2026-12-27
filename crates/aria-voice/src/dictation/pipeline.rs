@@ -43,11 +43,10 @@ use super::primary_speaker::QuieterSpans;
 use super::rewrites::{self, CorrectedTranscript, CorrectionSettings, KeptText};
 use super::unvoiced::has_unvoiced_speech;
 use super::{
-    Backlog, CaptionSnapshot, Delivered, DeliveryMode, DeliveryOutcome, DictationError,
-    DictationEventEmitter, DictationResult, DictationSettings, DictationStage, Executed,
-    ExecutionControl, HeardSpeaker, Held, HistoryRecord, Paced, PressAudio, PressNames,
-    RecordingId, RecordingOrigin, ReturnOffer, StopMode, Transcribed, TranscriptSink, Utterance,
-    VocabularyReadiness,
+    Backlog, CaptionSnapshot, Delivered, DeliveryMode, DictationError, DictationEventEmitter,
+    DictationResult, DictationSettings, DictationStage, Executed, ExecutionControl, HeardSpeaker,
+    Held, HistoryRecord, Paced, PressAudio, PressNames, RecordingId, RecordingOrigin, ReturnOffer,
+    StopMode, Transcribed, TranscriptSink, Utterance, VocabularyReadiness,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
 
@@ -800,16 +799,9 @@ where
             sinks.typed_into(&typed);
         }
         let history_record = sinks.recording_finished(&mut whole, result.as_ref().map(|_| ()));
-        let delivered =
-            sinks
-                .delivered()
-                .map(|delivered| match (delivered.outcome, history_record) {
-                    (DeliveryOutcome::NotTyped, HistoryRecord::Saved) => Delivered {
-                        outcome: DeliveryOutcome::InHistory,
-                        ..delivered
-                    },
-                    _ => delivered,
-                });
+        let delivered = sinks
+            .delivered()
+            .map(|delivered| delivered.with_history(history_record));
         if let Ok(transcript) = &result {
             control.announce_terminal_stage(
                 DictationStage::delivered(delivered, &transcript.text),

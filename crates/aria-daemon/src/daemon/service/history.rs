@@ -16,7 +16,7 @@ use aria_voice::history::{
 };
 
 use super::super::dictation::DictationRuntime;
-use super::super::history::HistoryStore;
+use super::super::history::{HistoryHealth, HistoryStore};
 use super::super::operation::{Pending, Reply, call, cancellable_call, operation_cancellation};
 use super::super::server::ActivityGuard;
 use super::super::tasks::Supervised;
@@ -32,7 +32,7 @@ pub(in crate::daemon) struct HistoryWorker {
     store: Arc<HistoryStore>,
     runtime: Arc<DictationRuntime>,
     health: HealthReporter,
-    health_rx: watch::Receiver<bool>,
+    health_rx: watch::Receiver<HistoryHealth>,
 }
 
 enum Command {
@@ -122,15 +122,14 @@ impl HistoryRpc {
 
 impl HistoryWorker {
     pub(in crate::daemon) async fn announce(&self) {
-        let healthy = *self.health_rx.borrow();
-        self.publish_health(healthy).await;
+        let health = *self.health_rx.borrow();
+        self.publish_health(health).await;
     }
 
-    async fn publish_health(&self, healthy: bool) {
-        let status = if healthy {
-            ServingStatus::Serving
-        } else {
-            ServingStatus::NotServing
+    async fn publish_health(&self, health: HistoryHealth) {
+        let status = match health {
+            HistoryHealth::Healthy => ServingStatus::Serving,
+            HistoryHealth::Unavailable => ServingStatus::NotServing,
         };
         self.health
             .set_service_status(HISTORY_HEALTH_SERVICE, status)
@@ -148,8 +147,8 @@ impl Supervised for HistoryWorker {
                 biased;
                 () = shutdown.cancelled() => break,
                 Ok(()) = self.health_rx.changed() => {
-                    let healthy = *self.health_rx.borrow_and_update();
-                    self.publish_health(healthy).await;
+                    let health = *self.health_rx.borrow_and_update();
+                    self.publish_health(health).await;
                 }
                 Some(result) = jobs.join_next(), if !jobs.is_empty() => {
                     if result.is_err() {

@@ -16,12 +16,23 @@ use aria_voice::dictation::{
 use aria_voice::history::{
     AskSlot, AudioAvailability, ChatPage, ChatQuery, ClearHistoryResult, DictationContent,
     HistoryContent, HistoryEntry, HistoryError, HistoryPage, HistoryQuery, HistorySection,
-    HistoryStatus, MAX_ENTRY_BYTES, NewAsk, PromptResult, RetryLease, Store, Title,
+    HistoryStatus, MAX_ENTRY_BYTES, MaintenanceOutcome, NewAsk, PromptResult, RetryLease, Store,
+    Title,
+};
+use aria_voice::system_transcription::unsaved::{UnsavedError, UnsavedFolder};
+use aria_voice::system_transcription::{
+    Kept, SaveHistory, StartError, TranscriptFile, TranscriptFolders, TranscriptSaving,
 };
 
 use super::storage::StorageKey;
 
 const MAC_APP_BUNDLE_ID: &str = "io.github.farhad-shabani.aria.mac";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::daemon) enum HistoryHealth {
+    Healthy,
+    Unavailable,
+}
 
 pub(super) struct HistoryStore {
     directory: PathBuf,
@@ -30,7 +41,7 @@ pub(super) struct HistoryStore {
     /// Held across an open, so two callers never race for `history.lock`.
     opening: Mutex<()>,
     warning: Mutex<Option<String>>,
-    health: watch::Sender<bool>,
+    health: watch::Sender<HistoryHealth>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -45,7 +56,7 @@ impl HistoryStore {
     /// Opens the store now if it can, so maintenance runs at startup.
     /// Until it opens, every use tries again.
     pub(super) fn open(directory: &Path, key: Arc<StorageKey>) -> Self {
-        let (health, _receiver) = watch::channel(false);
+        let (health, _receiver) = watch::channel(HistoryHealth::Unavailable);
         let history = Self {
             directory: directory.to_path_buf(),
             key,
@@ -59,19 +70,25 @@ impl HistoryStore {
         history
     }
 
-    pub(super) fn subscribe_health(&self) -> watch::Receiver<bool> {
+    pub(super) fn subscribe_health(&self) -> watch::Receiver<HistoryHealth> {
         self.health.subscribe()
     }
 
-    fn set_healthy(&self, healthy: bool) {
+    fn set_health(&self, health: HistoryHealth) {
         self.health.send_if_modified(|current| {
-            if *current == healthy {
+            if *current == health {
                 false
             } else {
-                *current = healthy;
+                *current = health;
                 true
             }
         });
+    }
+
+    fn observe_error(&self, error: &HistoryError) {
+        if matches!(error, HistoryError::Unavailable | HistoryError::Storage(_)) {
+            self.set_health(HistoryHealth::Unavailable);
+        }
     }
 
     fn read_store<T>(
@@ -79,11 +96,8 @@ impl HistoryStore {
         op: impl FnOnce(&Store) -> Result<T, HistoryError>,
     ) -> Result<T, HistoryError> {
         let result = self.storage().and_then(|store| op(&store));
-        if matches!(
-            result,
-            Err(HistoryError::Unavailable | HistoryError::Storage(_))
-        ) {
-            self.set_healthy(false);
+        if let Err(error) = &result {
+            self.observe_error(error);
         }
         result
     }
@@ -94,9 +108,8 @@ impl HistoryStore {
     ) -> Result<T, HistoryError> {
         let result = self.storage().and_then(|store| op(&store));
         match &result {
-            Ok(_) => self.set_healthy(true),
-            Err(HistoryError::Unavailable | HistoryError::Storage(_)) => self.set_healthy(false),
-            Err(_) => {}
+            Ok(_) => self.set_health(HistoryHealth::Healthy),
+            Err(error) => self.observe_error(error),
         }
         result
     }
@@ -118,7 +131,7 @@ impl HistoryStore {
     }
 
     pub(super) fn reserve_ask(&self) -> Option<AskSlot> {
-        self.opened().map(|store| store.reserve_ask())
+        self.storage().ok().map(|store| store.reserve_ask())
     }
 
     pub(super) fn begin_retry(&self, id: u64) -> Result<RetryLease, HistoryError> {
@@ -140,27 +153,28 @@ impl HistoryStore {
         self.write_store(|store| store.attempt_failed(id, error))
     }
 
-    pub(super) fn with_optional_store<T>(&self, op: impl FnOnce(Option<&Store>) -> T) -> T {
-        op(self.storage().ok().as_deref())
+    pub(super) fn open_unsaved_folder(&self, home: &Path) -> Result<UnsavedFolder, UnsavedError> {
+        let store = self.storage().ok();
+        let result = UnsavedFolder::open(home, store.as_deref());
+        if let Err(UnsavedError::History(error)) = &result {
+            self.observe_error(error);
+        }
+        result
     }
 
-    pub(super) fn write_optional_store<T, E>(
+    pub(super) fn start_transcript(
         &self,
-        op: impl FnOnce(Option<Arc<Store>>) -> Result<T, E>,
-        wrote: impl FnOnce(&T) -> bool,
-        history_error: impl FnOnce(&E) -> Option<&HistoryError>,
-    ) -> Result<T, E> {
-        let result = op(self.storage().ok());
+        home: &Path,
+        output: Option<PathBuf>,
+        save: SaveHistory,
+    ) -> Result<(TranscriptFile, Kept), StartError> {
+        let store = self.storage().ok();
+        let result = TranscriptFolders::at(home).start(output, store, save);
         match &result {
-            Ok(value) if wrote(value) => self.set_healthy(true),
-            Err(error)
-                if matches!(
-                    history_error(error),
-                    Some(HistoryError::Unavailable | HistoryError::Storage(_))
-                ) =>
-            {
-                self.set_healthy(false);
+            Ok((_, kept)) if kept.saving() == TranscriptSaving::History => {
+                self.set_health(HistoryHealth::Healthy);
             }
+            Err(StartError::History(error)) => self.observe_error(error),
             _ => {}
         }
         result
@@ -177,14 +191,14 @@ impl HistoryStore {
         match self.open_store() {
             Ok(store) => {
                 // Publish health before exposing `store` via `self.storage` so a
-                // concurrent write failure cannot be overwritten back to true.
-                self.set_healthy(true);
+                // concurrent write failure cannot be overwritten back to healthy.
+                self.set_health(HistoryHealth::Healthy);
                 *self.storage.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some(Arc::clone(&store));
                 Ok(store)
             }
             Err(error) => {
-                self.set_healthy(false);
+                self.set_health(HistoryHealth::Unavailable);
                 tracing::warn!(error = %error_chain(&error), "dictation history could not be opened");
                 self.warn(error.to_string());
                 Err(HistoryError::Unavailable)
@@ -301,8 +315,14 @@ impl HistoryStore {
         }
     }
 
-    pub(super) fn maintenance(&self) -> Result<(), HistoryError> {
-        self.read_store(Store::maintenance)
+    pub(super) fn maintenance(&self) -> Result<MaintenanceOutcome, HistoryError> {
+        let result = self.storage().and_then(|store| store.maintenance());
+        match &result {
+            Ok(MaintenanceOutcome::Mutated) => self.set_health(HistoryHealth::Healthy),
+            Ok(MaintenanceOutcome::Idle) => {}
+            Err(error) => self.observe_error(error),
+        }
+        result
     }
 
     /// Like `save`, a failure is logged and kept as a warning, never returned
@@ -626,13 +646,13 @@ mod tests {
         let history =
             HistoryStore::open(&blocker.join("history"), Arc::new(StorageKey::for_tests()));
         let health = history.subscribe_health();
-        assert!(!*health.borrow());
+        assert_eq!(*health.borrow(), HistoryHealth::Unavailable);
         assert!(matches!(history.storage(), Err(HistoryError::Unavailable)));
 
         std::fs::remove_file(&blocker).unwrap();
 
         assert!(history.storage().is_ok());
-        assert!(*health.borrow());
+        assert_eq!(*health.borrow(), HistoryHealth::Healthy);
     }
 
     #[test]
@@ -1099,7 +1119,10 @@ mod tests {
             HistoryRecord::NotSaved
         );
         sink.dictation_finished(Ok(()));
-        assert!(!*saved.subscribe_health().borrow());
+        assert_eq!(
+            *saved.subscribe_health().borrow(),
+            HistoryHealth::Unavailable
+        );
         assert!(saved.warning.lock().unwrap().is_some());
         assert!(matches!(
             saved.list(HistoryQuery {
@@ -1137,14 +1160,14 @@ mod tests {
             .unwrap();
         assert!(page.entries.is_empty());
         assert!(page.warning.is_some());
-        assert!(*saved.subscribe_health().borrow());
+        assert_eq!(*saved.subscribe_health().borrow(), HistoryHealth::Healthy);
     }
 
     #[test]
     fn recording_finished_reports_whether_history_persisted_the_entry() {
         let directory = tempfile::tempdir().unwrap();
         let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
-        assert!(*saved.subscribe_health().borrow());
+        assert_eq!(*saved.subscribe_health().borrow(), HistoryHealth::Healthy);
 
         sink.dictation_started(&settings(), &ExecutionControl::for_test())
             .unwrap();
@@ -1176,7 +1199,7 @@ mod tests {
         let (saved, mut sink, mut recording) = sink(directory.path(), "test", 1_600);
         let history_dir = directory.path().join(".aria/history");
         let health = saved.subscribe_health();
-        assert!(*health.borrow());
+        assert_eq!(*health.borrow(), HistoryHealth::Healthy);
 
         // Block journal creation in DELETE journal mode so SQLite INSERT fails.
         std::fs::set_permissions(&history_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -1190,7 +1213,7 @@ mod tests {
 
         // Read-only queries and no-op maintenance sweeps on the unwritable store
         // must not flip health back to Serving while writes still fail.
-        let _ = saved.maintenance();
+        let maintenance = saved.maintenance().unwrap();
         let _ = saved.list(HistoryQuery {
             section: None,
             query: String::new(),
@@ -1203,7 +1226,8 @@ mod tests {
         std::fs::set_permissions(&history_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(record, HistoryRecord::NotSaved);
-        assert!(!health_after_reads);
+        assert_eq!(maintenance, MaintenanceOutcome::Idle);
+        assert_eq!(health_after_reads, HistoryHealth::Unavailable);
         assert!(warning_recorded);
 
         sink.dictation_started(&settings(), &ExecutionControl::for_test())
@@ -1214,6 +1238,6 @@ mod tests {
             HistoryRecord::Saved
         );
         sink.dictation_finished(Ok(()));
-        assert!(*health.borrow());
+        assert_eq!(*health.borrow(), HistoryHealth::Healthy);
     }
 }

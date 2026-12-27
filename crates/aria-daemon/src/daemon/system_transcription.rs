@@ -314,7 +314,7 @@ impl SystemTranscriptionState {
 
     fn unsaved_folder(&self) -> Result<UnsavedFolder, RpcFailure> {
         self.history
-            .with_optional_store(|store| UnsavedFolder::open(&self.home, store))
+            .open_unsaved_folder(&self.home)
             .map_err(|error| RpcFailure::from(&error))
     }
 
@@ -369,14 +369,7 @@ fn open_transcript(
     save: SaveHistory,
 ) -> Result<(TranscriptFile, KeptTranscript), RpcFailure> {
     let (sink, kept) = history
-        .write_optional_store(
-            |store| TranscriptFolders::at(home).start(output, store, save),
-            |(_, kept)| kept.saving() == TranscriptSaving::History,
-            |error| match error {
-                aria_voice::system_transcription::StartError::History(error) => Some(error),
-                _ => None,
-            },
-        )
+        .start_transcript(home, output, save)
         .map_err(|error| RpcFailure::from(&error))?;
     Ok((sink, KeptTranscript::new(kept, Arc::clone(history))))
 }

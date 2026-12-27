@@ -133,6 +133,18 @@ pub struct Delivered {
     pub words: Option<u32>,
 }
 
+impl Delivered {
+    pub fn with_history(self, record: HistoryRecord) -> Self {
+        match (self.outcome, record) {
+            (DeliveryOutcome::NotTyped, HistoryRecord::Saved) => Self {
+                outcome: DeliveryOutcome::InHistory,
+                ..self
+            },
+            _ => self,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryRecord {
     NotSaved,
