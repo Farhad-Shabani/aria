@@ -544,6 +544,7 @@ fn short(sha256: &str) -> &str {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Comparison {
     measurement: Measurement,
+    resolved_baseline_failures: usize,
     pub decision: Decision,
     pub changes: Vec<Change>,
 }
@@ -594,6 +595,18 @@ impl fmt::Display for Comparison {
             )?,
             Measurement::Written(delta) => write!(f, "{delta}")?,
         }
+        if self.resolved_baseline_failures > 0 {
+            let noun = if self.resolved_baseline_failures == 1 {
+                "failure"
+            } else {
+                "failures"
+            };
+            write!(
+                f,
+                "; {} baseline {noun} fixed",
+                self.resolved_baseline_failures
+            )?;
+        }
         write!(f, "; {}", self.decision.label())
     }
 }
@@ -607,15 +620,23 @@ struct WrittenDelta {
 }
 
 impl WrittenDelta {
-    fn paired<'a>(pairs: impl Iterator<Item = (&'a Row, &'a Row)>) -> Result<Self, CompareError> {
+    fn paired<'a>(
+        pairs: impl Iterator<Item = (&'a Row, &'a Row)>,
+        drop_failed_baseline: bool,
+    ) -> Result<(Self, usize), CompareError> {
         let difference = |before: usize, after: usize| after as i128 - before as i128;
         let mut delta = Self::default();
+        let mut compared = 0usize;
         for (base, candidate) in pairs {
             let (Some(_), Some(a), Some(b)) =
                 (&base.written, base.written_errors, candidate.written_errors)
             else {
                 return Err(CompareError::MissingWritten(base.id.clone()));
             };
+            if drop_failed_baseline && is_failed(base) {
+                continue;
+            }
+            compared += 1;
             delta.words += difference(a.words.total(), b.words.total());
             delta.punctuation += difference(a.punctuation.total(), b.punctuation.total());
             delta.case += difference(a.case, b.case);
@@ -623,7 +644,7 @@ impl WrittenDelta {
                 *delta.name_hits.get_or_insert(0) += difference(a.found, b.found);
             }
         }
-        Ok(delta)
+        Ok((delta, compared))
     }
 
     fn regressed(self) -> bool {
@@ -675,6 +696,11 @@ pub fn check(
 ) -> Result<Comparison, CompareError> {
     validate_comparable(baseline, candidate)?;
     let pairs = paired_rows(baseline, candidate)?;
+    let candidate_failed = candidate.failures() > 0;
+    let baseline_failures = baseline.failures();
+    // Drop baseline-failed rows when the candidate has no failures so fixing them
+    // cannot mask regressions on healthy recordings.
+    let drop_failed_baseline = !candidate_failed;
     let (measurement, decision) = match gate {
         Gate::Spoken {
             max_wer_increase: margin,
@@ -682,21 +708,24 @@ pub fn check(
             if !(0.0..1.0).contains(&margin) {
                 return Err(CompareError::Margin(margin));
             }
-            let interval = paired_interval(pairs.clone());
+            let compared: Vec<_> = pairs
+                .clone()
+                .filter(|(base, _)| !drop_failed_baseline || !is_failed(base))
+                .collect();
+            let interval = drop_failed_baseline
+                .then(|| paired_interval(compared.iter().copied()))
+                .flatten();
             let spoken = Measurement::Spoken {
-                baseline_wer: rate(pairs.clone().map(|(baseline, _)| Counts::from(baseline))),
-                candidate_wer: rate(pairs.clone().map(|(_, candidate)| Counts::from(candidate))),
+                baseline_wer: rate(compared.iter().map(|(base, _)| Counts::from(*base))),
+                candidate_wer: rate(compared.iter().map(|(_, cand)| Counts::from(*cand))),
                 interval,
                 margin,
             };
             (spoken, Decision::of(interval, margin))
         }
         Gate::Written => {
-            let delta = WrittenDelta::paired(pairs.clone())?;
-            let decision = if baseline.rows().is_empty()
-                || baseline.failures() > 0
-                || candidate.failures() > 0
-            {
+            let (delta, compared) = WrittenDelta::paired(pairs.clone(), drop_failed_baseline)?;
+            let decision = if candidate_failed || compared == 0 {
                 Decision::Inconclusive
             } else if delta.regressed() {
                 Decision::Regressed
@@ -708,6 +737,11 @@ pub fn check(
     };
     Ok(Comparison {
         measurement,
+        resolved_baseline_failures: if candidate_failed {
+            0
+        } else {
+            baseline_failures
+        },
         decision,
         changes: pairs
             .filter(|(baseline, candidate)| candidate.text != baseline.text)
@@ -798,7 +832,7 @@ pub enum CompareError {
     Incomparable(Vec<&'static str>),
     #[error("the model's files are unknown, so the comparison is inconclusive")]
     UnknownModel,
-    #[error("{0} entries failed; every check against them would be inconclusive")]
+    #[error("{0} entries failed; a saved baseline must have no failed entries")]
     Failed(usize),
     #[error(
         "the results were scored by another scorer than this build's; rescore them first with `aria-bench stt score <run folder>`"
@@ -974,6 +1008,93 @@ mod tests {
         };
         assert_eq!(failed.failures, 1);
         assert_eq!(failed.interval, None);
+    }
+
+    #[test]
+    fn resolved_baseline_failures_gate_healthy_pairs_without_masking_regressions() {
+        let baseline = first_failed(results(
+            "v0.13.0",
+            "whisper",
+            [10, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        ));
+        let fixed = results("HEAD", "whisper", [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+        let regressed = results("HEAD", "whisper", [0, 3, 3, 3, 3, 3, 3, 3, 3, 3]);
+        let still_failed = first_failed(fixed.clone());
+
+        let accepted = check(&baseline, &fixed, spoken(0.0)).unwrap();
+        assert_eq!(accepted.decision, Decision::Accepted);
+        assert!(accepted.to_string().contains("1 baseline failure fixed"));
+
+        let masked = check(&baseline, &regressed, spoken(0.0)).unwrap();
+        assert_eq!(masked.decision, Decision::Regressed);
+
+        let inconclusive = check(&baseline, &still_failed, spoken(0.0)).unwrap();
+        assert_eq!(inconclusive.decision, Decision::Inconclusive);
+        assert!(!inconclusive.to_string().contains("baseline failure"));
+
+        let too_few = check(
+            &first_failed(fixture("v0.13.0", "whisper", &[("a", 10), ("b", 1)])),
+            &fixture("HEAD", "whisper", &[("a", 0), ("b", 1)]),
+            spoken(0.0),
+        )
+        .unwrap();
+        assert_eq!(too_few.decision, Decision::Inconclusive);
+    }
+
+    #[test]
+    fn resolved_written_baseline_failures_gate_remaining_pairs_and_fail_closed_when_empty() {
+        let with_written = |label, errors: [usize; 2]| {
+            edited(
+                fixture(label, "whisper", &[("a", errors[0]), ("b", errors[1])]),
+                |_, rows| {
+                    for (row, err) in rows.iter_mut().zip(errors) {
+                        row.written = Some("Hello world.".into());
+                        row.written_errors = Some(WrittenScore {
+                            words: crate::speech::results::Edits {
+                                deletions: err,
+                                ..Default::default()
+                            },
+                            reference_words: 2,
+                            reference_marks: 1,
+                            ..Default::default()
+                        });
+                    }
+                },
+            )
+        };
+        let baseline = first_failed(with_written("base", [2, 0]));
+        let fixed = with_written("HEAD", [0, 0]);
+        let regressed = with_written("HEAD", [0, 1]);
+
+        let accepted = check(&baseline, &fixed, Gate::Written).unwrap();
+        assert_eq!(accepted.decision, Decision::Accepted);
+        assert!(accepted.to_string().contains("1 baseline failure fixed"));
+
+        assert_eq!(
+            check(&baseline, &regressed, Gate::Written)
+                .unwrap()
+                .decision,
+            Decision::Regressed
+        );
+        let both_failed = check(&baseline, &first_failed(fixed.clone()), Gate::Written).unwrap();
+        assert_eq!(both_failed.decision, Decision::Inconclusive);
+        assert!(both_failed.to_string().contains("words -2"));
+        assert!(!both_failed.to_string().contains("baseline failure"));
+
+        let all_failed = edited(baseline.clone(), |_, rows| {
+            rows[1].outcome = Outcome::Failed("decode".into());
+        });
+        assert_eq!(
+            check(&all_failed, &fixed, Gate::Written).unwrap().decision,
+            Decision::Inconclusive
+        );
+
+        let missing_base = edited(baseline, |_, rows| rows[0].written = None);
+        let missing_cand = edited(fixed, |_, rows| rows[0].written = None);
+        assert!(matches!(
+            check(&missing_base, &missing_cand, Gate::Written),
+            Err(CompareError::MissingWritten(id)) if id == "a"
+        ));
     }
 
     #[test]

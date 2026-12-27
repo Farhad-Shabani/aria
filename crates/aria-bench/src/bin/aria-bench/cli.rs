@@ -52,6 +52,7 @@ pub(crate) enum Exit {
     Failed,
     Usage,
     Measured,
+    Incomplete,
     Interrupted,
 }
 
@@ -62,6 +63,7 @@ impl Exit {
             Self::Failed => 1,
             Self::Usage => 2,
             Self::Measured => 3,
+            Self::Incomplete => 4,
             Self::Interrupted => 130,
         }
     }

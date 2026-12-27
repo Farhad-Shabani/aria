@@ -65,29 +65,41 @@ select_groups() {
     done
 }
 
+run_bench() {
+    local allow_incomplete=$1 status=0
+    shift
+    "$bench" "$@" || status=$?
+    # Exit 4 means all jobs completed with failed recordings.
+    # Allow it for Base so Candidate still runs and `stt check` decides.
+    if [ "$status" -eq 0 ] || { [ "$allow_incomplete" = true ] && [ "$status" -eq 4 ]; }; then
+        return 0
+    fi
+    return "$status"
+}
+
 measure() {
-    local role=$1 label driver start=$SECONDS
+    local role=$1 label driver allow_incomplete start=$SECONDS
     local out="${2:-$run}/$role"
     case "$role" in
-        candidate) label=Candidate; driver=HEAD ;;
-        measured) label=Base; driver="$run/driver/HEAD/aria-bench-driver" ;;
+        candidate) label=Candidate; driver=HEAD; allow_incomplete=false ;;
+        measured) label=Base; driver="$run/driver/HEAD/aria-bench-driver"; allow_incomplete=true ;;
         *) echo "unknown accuracy role: $role" >&2; exit 1 ;;
     esac
     local -a args=(stt run --driver "$driver" --backend parakeet --model "$model" --device cpu --progress-label "$label")
     local IFS=,
     if [ "${#corpora[@]}" -gt 0 ]; then
-        "$bench" "${args[@]}" --depth model,pipeline --corpus "${corpora[*]}" --out "$out"
+        run_bench "$allow_incomplete" "${args[@]}" --depth model,pipeline --corpus "${corpora[*]}" --out "$out"
     fi
     if [ "${#phrases[@]}" -gt 0 ]; then
-        "$bench" "${args[@]}" --depth pipeline --corpus "${phrases[*]}" --out "$out/short"
+        run_bench "$allow_incomplete" "${args[@]}" --depth pipeline --corpus "${phrases[*]}" --out "$out/short"
     fi
     if [ "${#long_corpora[@]}" -gt 0 ]; then
-        "$bench" "${args[@]}" --depth pipeline --corpus "${long_corpora[*]}" --out "$out/long"
+        run_bench "$allow_incomplete" "${args[@]}" --depth pipeline --corpus "${long_corpora[*]}" --out "$out/long"
     fi
     if [ "$include_written" = true ]; then
-        "$bench" "${args[@]}" --depth pipeline,vocabulary,cleaned --delivery streaming,complete --corpus "$run/dictation" --out "$out/dictation"
+        run_bench "$allow_incomplete" "${args[@]}" --depth pipeline,vocabulary,cleaned --delivery streaming,complete --corpus "$run/dictation" --out "$out/dictation"
         if [ "$role" = candidate ]; then
-            "$bench" "${args[@]}" --depth pipeline --application com.apple.Notes --corpus "$run/prose" --out "$out/prose"
+            run_bench false "${args[@]}" --depth pipeline --application com.apple.Notes --corpus "$run/prose" --out "$out/prose"
         fi
     fi
     record_time "$label benchmark" "$start"
@@ -96,18 +108,18 @@ measure() {
 score_base() {
     local IFS=,
     if [ "${#corpora[@]}" -gt 0 ]; then
-        "$bench" stt score "$1" --corpus "${corpora[*]}" --out "$run/base"
+        run_bench true stt score "$1" --corpus "${corpora[*]}" --out "$run/base"
     else
         mkdir -p "$run/base"
     fi
     if [ "${#phrases[@]}" -gt 0 ]; then
-        "$bench" stt score "$1/short" --corpus "${phrases[*]}" --out "$run/base/short"
+        run_bench true stt score "$1/short" --corpus "${phrases[*]}" --out "$run/base/short"
     fi
     if [ "${#long_corpora[@]}" -gt 0 ]; then
-        "$bench" stt score "$1/long" --corpus "${long_corpora[*]}" --out "$run/base/long"
+        run_bench true stt score "$1/long" --corpus "${long_corpora[*]}" --out "$run/base/long"
     fi
     if [ "$include_written" = true ]; then
-        "$bench" stt score "$1/dictation" --corpus "$run/dictation" --out "$run/base/dictation"
+        run_bench true stt score "$1/dictation" --corpus "$run/dictation" --out "$run/base/dictation"
     fi
 }
 

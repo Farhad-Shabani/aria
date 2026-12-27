@@ -583,6 +583,8 @@ fn truncate_reason(reason: &str) -> String {
 fn run_exit(summary: &Summary) -> Exit {
     if summary.is_clean() {
         Exit::Clean
+    } else if summary.all_jobs_completed() {
+        Exit::Incomplete
     } else {
         Exit::Failed
     }
@@ -685,7 +687,7 @@ fn score_exit(rescored: &[Rescored]) -> Exit {
     if rescored.iter().all(|file| file.failures == 0) {
         Exit::Clean
     } else {
-        Exit::Failed
+        Exit::Incomplete
     }
 }
 
@@ -1035,7 +1037,27 @@ mod tests {
         assert_eq!(run_exit(&summary(scored(0), Selection::Named)), Exit::Clean);
         assert_eq!(
             run_exit(&summary(scored(1), Selection::Named)),
-            Exit::Failed
+            Exit::Incomplete
+        );
+        assert_eq!(
+            run_exit(&Summary {
+                jobs: vec![
+                    JobSummary {
+                        name: "HEAD-model-short-parakeet".to_owned(),
+                        selection: Selection::Named,
+                        engine: parakeet(),
+                        outcome: scored(1),
+                    },
+                    JobSummary {
+                        name: "HEAD-pipeline-short-parakeet".to_owned(),
+                        selection: Selection::Named,
+                        engine: parakeet(),
+                        outcome: JobOutcome::Failed("driver crashed".to_owned()),
+                    },
+                ],
+            }),
+            Exit::Failed,
+            "a crashed job overrides entry-only failures"
         );
         assert_eq!(
             run_exit(&summary(unsupported(), Selection::All)),
@@ -1070,12 +1092,19 @@ mod tests {
             failures,
         };
         assert_eq!(score_exit(&[rescored(0), rescored(0)]), Exit::Clean);
-        assert_eq!(score_exit(&[rescored(0), rescored(2)]), Exit::Failed);
-        let codes: Vec<u8> = [Exit::Clean, Exit::Failed, Exit::Usage, Exit::Interrupted]
-            .into_iter()
-            .map(Exit::code)
-            .collect();
-        assert_eq!(codes, [0, 1, 2, 130]);
+        assert_eq!(score_exit(&[rescored(0), rescored(2)]), Exit::Incomplete);
+        let codes: Vec<u8> = [
+            Exit::Clean,
+            Exit::Failed,
+            Exit::Usage,
+            Exit::Measured,
+            Exit::Incomplete,
+            Exit::Interrupted,
+        ]
+        .into_iter()
+        .map(Exit::code)
+        .collect();
+        assert_eq!(codes, [0, 1, 2, 3, 4, 130]);
     }
 
     #[test]
@@ -1097,7 +1126,7 @@ mod tests {
     }
 
     #[test]
-    fn run_and_score_report_failed_entries_cap_reasons_and_exit_failed() {
+    fn run_and_score_report_failed_entries_cap_reasons_and_exit_incomplete() {
         use aria_bench::speech::results::{
             Edits, Header, Row, ScoredJob, ScoredModel, ScoredReadout, SpokenScore,
         };
@@ -1218,7 +1247,7 @@ mod tests {
         };
 
         let mut run_out = Vec::new();
-        assert_eq!(report_to(&summary, &mut run_out), Exit::Failed);
+        assert_eq!(report_to(&summary, &mut run_out), Exit::Incomplete);
         let run_text = String::from_utf8(run_out).unwrap();
         assert!(run_text.contains(
             "HEAD-pipeline-missing-parakeet failed: 1 recordings failed (could not read"
@@ -1242,7 +1271,10 @@ mod tests {
             results: path,
             failures: MAX_REPORTED_FAILURES + 1,
         }];
-        assert_eq!(report_rescored_to(&rescored, &mut score_out), Exit::Failed);
+        assert_eq!(
+            report_rescored_to(&rescored, &mut score_out),
+            Exit::Incomplete
+        );
         let score_text = String::from_utf8(score_out).unwrap();
         assert!(
             score_text.contains(

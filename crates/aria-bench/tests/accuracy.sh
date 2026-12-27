@@ -141,6 +141,7 @@ case "$2" in
             done
         done
         if [[ "$driver" == "${FAIL_DRIVER:-}" && "$depths" == model,pipeline ]]; then exit 1; fi
+        if [[ "$driver" == "${INCOMPLETE_DRIVER:-}" ]]; then exit 4; fi
         ;;
     score)
         [[ ! -d ${7%/base*}/candidate || $3 == */measured || $3 == */measured/* ]] || exit 1
@@ -148,6 +149,7 @@ case "$2" in
         if [[ $3 == */short ]]; then [[ $5 == "$(cat phrases)" ]] || exit 1; fi
         mkdir "$7"
         cp "$3"/*.jsonl "$7/"
+        if [ -n "${INCOMPLETE_SCORE:-}" ]; then exit 4; fi
         ;;
     check)
         [[ "$(cat "$3")" == candidate ]] || exit 1
@@ -351,6 +353,14 @@ grep -qFx 'pipeline-short.jsonl accepted' regressed/verdicts.txt
 EXPECTED=measured bash "$script" "" revision long --report "$fixture/long-only"
 [[ -f long-only/candidate/long/pipeline-long.jsonl && -f long-only/candidate/long/pipeline-pause.jsonl ]] || exit 1
 [[ ! -d long-only/candidate/dictation && ! -d long-only/candidate/prose ]] || exit 1
+INCOMPLETE_DRIVER=measured INCOMPLETE_SCORE=1 EXPECTED=measured bash "$script" "" revision long --report "$fixture/base-incomplete"
+[[ -f base-incomplete/candidate/long/pipeline-long.jsonl ]] || exit 1
+status=0
+INCOMPLETE_DRIVER=candidate EXPECTED=measured bash "$script" "" revision long --report "$fixture/candidate-incomplete" > failure.log 2>&1 || status=$?
+if [ "$status" -ne 4 ]; then
+    echo "expected exit 4 for an incomplete candidate run, got $status" >&2
+    exit 1
+fi
 
 mkdir -p build/streaming-only/dictation
 cp build/accuracy/model-librispeech-small.jsonl build/accuracy/pipeline-librispeech-small.jsonl build/streaming-only/
