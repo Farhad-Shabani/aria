@@ -6,8 +6,8 @@ use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
 use super::layer::{
-    SpokenParts, SpokenWords, WrittenNumber, hyphenated_letters, is_capital, split_number_start,
-    trailing_number_start,
+    SpokenParts, SpokenWords, WrittenNumber, continues_written_number, hyphenated_letters,
+    is_capital, is_number_prefix, open_number_start, split_number_start, trailing_number_start,
 };
 use super::sentences::{HeardBoundary, ends_sentence, without_closing_mark};
 use super::{
@@ -673,24 +673,33 @@ impl AgreementState {
         } else {
             DecodeWindow::Stride
         };
-        let (confirmed, standing) =
-            self.buffer
-                .agreement
-                .agree_in(heard, decode_window, |through, undelivered| {
-                    skipped = (!untimed)
-                        .then(|| {
-                            skipped_past(
-                                &loudness,
-                                buffer_start,
-                                through,
-                                opening,
-                                reheard,
-                                undelivered,
-                            )
-                        })
-                        .flatten();
-                    skipped
-                });
+        let trailing_pause = |last: &Word| match &last.span {
+            Some(span) if !untimed => {
+                let frames = FrameGrid::new(buffer_start);
+                loudness.has_pause_after(frames.index(span.start)..frames.past(span.end))
+            }
+            _ => loudness.trailing_pause().is_some(),
+        };
+        let (confirmed, standing) = self.buffer.agreement.agree_in(
+            heard,
+            decode_window,
+            trailing_pause,
+            |through, undelivered| {
+                skipped = (!untimed)
+                    .then(|| {
+                        skipped_past(
+                            &loudness,
+                            buffer_start,
+                            through,
+                            opening,
+                            reheard,
+                            undelivered,
+                        )
+                    })
+                    .flatten();
+                skipped
+            },
+        );
         if heard_count == 0 && !untimed {
             skipped = skipped_past(
                 &loudness,
@@ -1407,6 +1416,8 @@ struct Agreement {
     lookback: Option<Lookback>,
     /// The last decode ignored for dropping part of its window.
     dropped: Option<Vec<Word>>,
+    /// Ready waiting words held back as an open or split number phrase.
+    agreed_waiting: usize,
     /// What the last decode made of the words waiting.
     waiting_words: WaitingWords,
 }
@@ -1569,6 +1580,7 @@ impl Agreement {
         Self {
             kept_waiting,
             candidate: waiting,
+            agreed_waiting: std::mem::take(&mut self.agreed_waiting),
             waiting_words: std::mem::take(&mut self.waiting_words),
             ..self.next_buffer(start, lookback)
         }
@@ -1615,6 +1627,7 @@ impl Agreement {
                 })
             {
                 self.candidate.truncate(self.words_out);
+                self.agreed_waiting = 0;
             }
             self.delivered.retime(&again.retiming, decoded.words());
         }
@@ -1720,6 +1733,7 @@ impl Agreement {
         &mut self,
         current: Decoded,
         decode_window: DecodeWindow,
+        trailing_pause: impl FnOnce(&Word) -> bool,
         find_skipped: impl FnOnce(Option<u64>, &[Word]) -> Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
         let empty = current.words().is_empty();
@@ -1728,8 +1742,13 @@ impl Agreement {
             .map(|at| lcp(waiting, &current.words()[at..]))
             .max()
             .unwrap_or(0);
-        let (confirmed, standing) =
-            self.take_decode(current, decode_window, &mut said_again, find_skipped);
+        let (confirmed, standing) = self.take_decode(
+            current,
+            decode_window,
+            &mut said_again,
+            trailing_pause,
+            find_skipped,
+        );
         self.waiting_words = match standing {
             Standing::Ignored if self.conflict().is_some() => return (confirmed, standing),
             Standing::Ignored if empty => WaitingWords::Empty,
@@ -1810,7 +1829,7 @@ impl Agreement {
         current: Decoded,
         skipped: Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
-        self.agree_in(current, DecodeWindow::Stride, |_, _| skipped)
+        self.agree_in(current, DecodeWindow::Stride, |_| true, |_, _| skipped)
     }
 
     fn confirms_dropped(&self, said: &[Word], shared: usize) -> Option<DroppedMatch> {
@@ -1828,6 +1847,7 @@ impl Agreement {
         current: Decoded,
         decode_window: DecodeWindow,
         said_again: &mut usize,
+        trailing_pause: impl FnOnce(&Word) -> bool,
         find_skipped: impl FnOnce(Option<u64>, &[Word]) -> Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
         let Some(Prepared {
@@ -1877,13 +1897,22 @@ impl Agreement {
         let unresolved = self
             .conflict()
             .is_some_and(|conflict| !conflict.addressed_by(said));
+        let preserved = if self.agreed_waiting == 0 {
+            Some(0)
+        } else if shared >= self.agreed_waiting {
+            Some(self.agreed_waiting)
+        } else {
+            preserves_agreed(&self.waiting()[..self.agreed_waiting], said)
+        };
         let repeated = self.confirms_dropped(said, shared);
         if unresolved
+            || preserved.is_none()
             || (repeated.is_none()
                 && self.dropped_window(words, first_new, decode_window, opening.as_ref()))
         {
             // An omission elsewhere cannot undo a correction on this word's audio.
             if (first_new == 0 || prefix_confirmed)
+                && shared >= self.agreed_waiting
                 && let Some((old, new)) = self.waiting().get(shared).zip(said.get(shared))
                 && old.covers(new)
                 && new.covers(old)
@@ -1899,7 +1928,7 @@ impl Agreement {
                     .expect("the replacement covers the old audio");
                 self.dispute(span, shared, &said[shared..]);
             }
-            self.dropped = (!unresolved).then(|| said.to_vec());
+            self.dropped = (!unresolved && preserved.is_some()).then(|| said.to_vec());
             return (None, Standing::Ignored);
         }
         // A discarded reading may break agreement, never supply a new word boundary.
@@ -1951,21 +1980,29 @@ impl Agreement {
         let before_provisional = current
             .provisional_from
             .map_or(agreed, |from| from.clamp(first_new, agreed));
-        let deliverable = before_split_number(
-            words,
-            first_new,
-            agreed.min(before_skipped).min(before_provisional),
-        );
+        let ready = agreed.min(before_skipped).min(before_provisional);
+        let mut deliverable = before_split_number(words, first_new, ready);
+        if deliverable == words.len()
+            && deliverable > first_new
+            && let Some(phrase) = before_open_number(words, first_new)
+            && !trailing_pause(&words[words.len() - 1])
+        {
+            deliverable = phrase;
+        }
         // A decode placed by timing alone has not agreed with anything yet.
         let settled = by_text
             && agreed == words.len()
             && (repeated.is_some() || words.len() == self.candidate.words.len())
             && skipped.is_none()
-            && before_provisional == agreed;
+            && deliverable == agreed;
         self.candidate = current;
         self.words_out = first_new;
         self.kept_waiting = false;
         let confirmed = self.deliver(first_new..deliverable);
+        let carried_agreed = preserved
+            .unwrap_or(0)
+            .saturating_sub(deliverable - first_new);
+        self.agreed_waiting = ready.saturating_sub(deliverable).max(carried_agreed);
         let standing = match skipped {
             _ if settled => Standing::Settled,
             Some(skipped) if matched > before_skipped => Standing::PastSkipped(skipped),
@@ -2300,11 +2337,10 @@ impl Agreement {
         {
             // An unfinished token ("example dot") can be a prefix of the
             // new word ("example.com"), even though no whole words match.
-            for (index, joined) in said
-                .iter()
-                .enumerate()
-                .filter(|(_, word)| word.covers(last))
-            {
+            for (index, joined) in said.iter().enumerate().filter(|(_, word)| {
+                word.covers(last) || (word.span.is_none() && last.span.is_none())
+            }) {
+                let untimed_join = joined.span.is_none() && last.span.is_none();
                 let max_tail = joined.trailing_touched(waiting);
                 if let Some(from) = (1..=max_tail).rev().find_map(|len| {
                     let from = waiting.len() - len;
@@ -2313,15 +2349,21 @@ impl Agreement {
                         .iter()
                         .map(|word| SpokenParts::of(&word.text))
                         .collect();
+                    let matches_number = if untimed_join {
+                        let texts: Vec<&str> = tail.iter().map(|word| word.text.as_str()).collect();
+                        is_number_prefix(&texts, &joined.text)
+                    } else {
+                        WrittenNumber::parse(&joined.text).is_some()
+                            && trailing_number_start(tail.len(), |i| tail[i].text.as_str())
+                                == Some(0)
+                    };
                     let matches_prefix = SpokenParts::of(&joined.text).rest_after(&parts).is_some()
                         || super::layer::remaining_digits(
                             &joined.text,
                             tail.iter().map(|word| word.text.as_str()),
                         )
                         .is_some()
-                        || WrittenNumber::parse(&joined.text).is_some()
-                            && trailing_number_start(tail.len(), |i| tail[i].text.as_str())
-                                == Some(0);
+                        || matches_number;
                     (matches_prefix && Word::runs_match_audio(tail, std::slice::from_ref(joined)))
                         .then_some(from)
                 }) {
@@ -2359,7 +2401,9 @@ impl Agreement {
     }
 
     fn deliver(&mut self, range: std::ops::Range<usize>) -> Option<TranscriptSegment> {
-        self.confirmation.released(range.end - self.words_out);
+        let released = range.end - self.words_out;
+        self.confirmation.released(released);
+        self.agreed_waiting = self.agreed_waiting.saturating_sub(released);
         self.words_out = range.end;
         if range.is_empty() {
             return None;
@@ -2392,6 +2436,7 @@ impl Agreement {
         let segment = segment_of(words)?;
         self.delivered.push(words, &before);
         self.words_out = self.candidate.words.len();
+        self.agreed_waiting = 0;
         Some(segment.with_boundary_before(before))
     }
 
@@ -2513,12 +2558,114 @@ impl Agreement {
 
     fn take_end(&mut self, at: u64) -> Option<TranscriptSegment> {
         match self.waiting_words {
-            WaitingWords::Empty => self.candidate.truncate(self.words_out),
-            WaitingWords::SaidAgain(count) => self.candidate.truncate(self.words_out + count),
+            WaitingWords::Empty => self
+                .candidate
+                .truncate(self.words_out + self.agreed_waiting),
+            WaitingWords::SaidAgain(count) => {
+                self.candidate
+                    .truncate(self.words_out + count.max(self.agreed_waiting));
+            }
             WaitingWords::Heard | WaitingWords::Conflict(_) => {}
         }
         self.take_tail(Some(at))
     }
+}
+
+fn preserves_agreed(held: &[Word], said: &[Word]) -> Option<usize> {
+    if held.is_empty() {
+        return Some(0);
+    }
+    if said.is_empty() {
+        return None;
+    }
+    let held_parts: Vec<_> = held
+        .iter()
+        .map(|word| SpokenParts::of(&word.text))
+        .collect();
+    let said_parts: Vec<_> = said
+        .iter()
+        .map(|word| SpokenParts::of(&word.text))
+        .collect();
+    let held_spoken = std::cell::LazyCell::new(|| {
+        SpokenWords::from_words(held.iter().map(|word| word.text.as_str()))
+    });
+    let said_spoken = std::cell::LazyCell::new(|| {
+        SpokenWords::from_words(said.iter().map(|word| word.text.as_str()))
+    });
+
+    for start in 0..said.len() {
+        let mut visited = vec![vec![false; said.len() + 1]; held.len() + 1];
+        let mut stack = vec![(0usize, start)];
+        visited[0][start] = true;
+        let mut best: Option<usize> = None;
+        while let Some((h, s)) = stack.pop() {
+            if h == held.len() {
+                best = Some(best.map_or(s, |prev| prev.min(s)));
+                continue;
+            }
+            if s == said.len() {
+                continue;
+            }
+            let mut push = |nh: usize, ns: usize| {
+                if !visited[nh][ns] {
+                    visited[nh][ns] = true;
+                    stack.push((nh, ns));
+                }
+            };
+            if held[h].says_same(&said[s])
+                && Word::runs_match_audio(&held[h..h + 1], &said[s..s + 1])
+            {
+                push(h + 1, s + 1);
+            }
+            if let Some(count @ 2..) =
+                said[s].spelling_in(&said_parts[s], &held[h..], &held_parts[h..])
+                && Word::runs_match_audio(&held[h..h + count], &said[s..s + 1])
+            {
+                push(h + count, s + 1);
+            }
+            if let Some(count @ 2..) =
+                held[h].spelling_in(&held_parts[h], &said[s..], &said_parts[s..])
+                && Word::runs_match_audio(&held[h..h + 1], &said[s..s + count])
+            {
+                push(h + 1, s + count);
+            }
+            if let Some(count) =
+                WrittenNumber::parse(&said[s].text).and_then(|n| n.said_in(&held_spoken, h))
+                && Word::runs_match_audio(&held[h..h + count], &said[s..s + 1])
+            {
+                push(h + count, s + 1);
+            }
+            if let Some(count) =
+                WrittenNumber::parse(&held[h].text).and_then(|n| n.said_in(&said_spoken, s))
+                && Word::runs_match_audio(&held[h..h + 1], &said[s..s + count])
+            {
+                push(h + 1, s + count);
+            }
+            for end in h + 1..=held.len() {
+                let slice = &held[h..end];
+                if !Word::runs_match_audio(slice, &said[s..s + 1]) {
+                    continue;
+                }
+                let continues = if slice.len() == 1 {
+                    said[s].continues_word(&slice[0])
+                        || is_number_prefix(&[slice[0].text.as_str()], &said[s].text)
+                } else {
+                    let texts: Vec<&str> = slice.iter().map(|word| word.text.as_str()).collect();
+                    said_parts[s].rest_after(&held_parts[h..end]).is_some()
+                        || super::layer::remaining_digits(&said[s].text, texts.iter().copied())
+                            .is_some()
+                        || is_number_prefix(&texts, &said[s].text)
+                };
+                if continues {
+                    push(end, s + 1);
+                }
+            }
+        }
+        if let Some(end) = best {
+            return Some(if start == 0 { end } else { 0 });
+        }
+    }
+    None
 }
 
 fn reaches_end(waiting: &[Word], said: &[Word]) -> bool {
@@ -2656,6 +2803,7 @@ impl Word {
                 std::iter::once(earlier.text.as_str()),
             )
             .is_some()
+            || continues_written_number(&earlier.text, &self.text)
     }
 
     fn includes_fragments(&self, words: &[Self]) -> usize {
@@ -2765,6 +2913,14 @@ impl Word {
     }
 }
 
+fn has_pause_gap(before: &Word, after: &Word) -> bool {
+    let pause_gap = (loudness::TRIM_SILENCE_FRAMES * TRIM_FRAME_SAMPLES) as u64;
+    matches!(
+        (&before.span, &after.span),
+        (Some(before), Some(after)) if after.start.saturating_sub(before.end) >= pause_gap
+    )
+}
+
 /// Pulls a delivery boundary back out of a spoken number phrase that straddles
 /// `split` in `current`, never moving before `start` or across a trim-length
 /// pause.
@@ -2772,14 +2928,21 @@ fn before_split_number(current: &[Word], start: usize, split: usize) -> usize {
     if split <= start || split >= current.len() {
         return split;
     }
-    let pause_gap = (loudness::TRIM_SILENCE_FRAMES * TRIM_FRAME_SAMPLES) as u64;
-    if let (Some(before), Some(after)) = (&current[split - 1].span, &current[split].span)
-        && after.start.saturating_sub(before.end) >= pause_gap
-    {
+    if has_pause_gap(&current[split - 1], &current[split]) {
         return split;
     }
     split_number_start(current.len(), split, |i| current[i].text.as_str())
         .map_or(split, |phrase| phrase.max(start))
+}
+
+fn before_open_number(current: &[Word], start: usize) -> Option<usize> {
+    let from = (1..current.len())
+        .rfind(|&index| has_pause_gap(&current[index - 1], &current[index]))
+        .unwrap_or(0);
+    let tail = &current[from..];
+    let phrase = from + open_number_start(tail.len(), |i| tail[i].text.as_str())?;
+    let held = phrase.max(start);
+    (held < current.len()).then_some(held)
 }
 
 /// One segment for a run of words. Its span is `None` when either end

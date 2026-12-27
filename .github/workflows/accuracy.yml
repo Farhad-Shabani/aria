@@ -297,6 +297,13 @@ jobs:
           path: ${{ env.RUN_DIR }}/pairs
           retention-days: 1
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: accuracy-pairs-${{ env.GROUP }}
+          path: ${{ env.RUN_DIR }}/pairs
+          retention-days: 1
+          if-no-files-found: ignore
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: env.GROUP == 'sample' && steps.model.outputs.cache-hit != 'true'
         with: *model-cache

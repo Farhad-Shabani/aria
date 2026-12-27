@@ -5,7 +5,8 @@ mod spoken;
 mod unit;
 
 pub(in crate::transcription) use spoken::{
-    SpokenWords, WrittenNumber, split_number_start, trailing_number_start,
+    SpokenWords, WrittenNumber, continues_written_number, is_number_prefix, open_number_start,
+    split_number_start, trailing_number_start,
 };
 
 use std::borrow::Cow;
