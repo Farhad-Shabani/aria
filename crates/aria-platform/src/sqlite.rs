@@ -60,7 +60,6 @@ pub enum DriftedMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatabasePresence {
-    /// The database directory or file does not exist yet.
     Missing,
     Present,
 }

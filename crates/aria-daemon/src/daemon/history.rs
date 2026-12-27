@@ -1186,8 +1186,6 @@ mod tests {
         sink.dictation_finished(Ok(()));
         let warning_recorded = saved.warning.lock().unwrap().is_some();
 
-        // Read-only queries and no-op maintenance sweeps on the unwritable store
-        // must not flip health back to Serving while writes still fail.
         let maintenance = saved.maintenance().unwrap();
         let _ = saved.list(HistoryQuery {
             section: None,
