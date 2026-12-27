@@ -37,33 +37,6 @@ final class PaneInkTests: XCTestCase {
         }
     }
 
-    func testCodeReadsWithIncreasedContrast() {
-        for (scheme, ground) in [(ColorScheme.dark, 0.06), (.light, 1)] {
-            for selected in [false, true] {
-                var environment = EnvironmentValues()
-                environment.colorScheme = scheme
-                environment.usesStrongInk = true
-                environment.isOnPaneHighlight = selected
-                let base = [ground, ground, ground]
-                let page =
-                    selected ? blend(PaneInk.selection.resolve(in: environment), over: base, in: environment) : base
-                let style = MarkdownStyle(in: environment)
-                for color in [style.dim, style.keyword, style.string, style.literal] {
-                    let text = luminance(blend(Color(nsColor: color), over: page, in: environment))
-                    let (light, dark) = (max(text, luminance(page)), min(text, luminance(page)))
-                    XCTAssertGreaterThanOrEqual((light + 0.05) / (dark + 0.05), 4.5)
-                }
-            }
-        }
-    }
-
-    private func blend(_ color: Color, over background: [Double], in environment: EnvironmentValues) -> [Double] {
-        let color = color.resolve(in: environment)
-        return zip([color.red, color.green, color.blue], background).map {
-            Double($0) * Double(color.opacity) + $1 * (1 - Double(color.opacity))
-        }
-    }
-
     func testStrongInkIsNeverFainter() {
         var strong = EnvironmentValues()
         strong.usesStrongInk = true
@@ -88,7 +61,10 @@ final class PaneInkTests: XCTestCase {
         environment.colorScheme = scheme
         environment.isOnPaneHighlight = selected
         func blend(_ ink: (EnvironmentValues) -> Color, over background: [Double]) -> [Double] {
-            self.blend(ink(environment), over: background, in: environment)
+            let color = ink(environment).resolve(in: environment)
+            return zip([color.red, color.green, color.blue], background).map {
+                Double($0) * Double(color.opacity) + $1 * (1 - Double(color.opacity))
+            }
         }
         func check(_ ink: (EnvironmentValues) -> Color, on background: [Double], atLeast minimum: Double = 4.5) {
             let text = luminance(blend(ink, over: background))

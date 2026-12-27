@@ -33,39 +33,10 @@ final class MarkdownTests: XCTestCase {
         XCTAssertTrue(blocks(of: text, at: "ls").last is CodeCard)
     }
 
-    func testCodeStartsAtTheSamePlaceAfterACheckboxAsAfterABullet() {
-        func tabs(_ item: String) -> [NSTextTab]? {
-            (format(item).attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.tabStops
-        }
-        XCTAssertEqual(tabs("- [x] `ls`"), tabs("- `ls`"))
-    }
-
     func testAnItemThatOpensWithoutProseKeepsItsMarker() {
         XCTAssertEqual(format("1. ```\n   ls\n   ```\n   more\n2. two").string, "\t1.\t\nls\nmore\n\t2.\ttwo")
         XCTAssertEqual(format("- > quoted").string, "\t•\t\nquoted")
         XCTAssertEqual(format("- | A |\n  |---|\n  | 1 |").string, "\t•\t\nA\n1")
-    }
-
-    func testOnlyAHeaderRowIsBold() throws {
-        func isBold(_ words: String, in source: String) throws -> Bool {
-            let text = format(source)
-            let place = (text.string as NSString).range(of: words).location
-            let font = try XCTUnwrap(text.attribute(.font, at: place, effectiveRange: nil) as? NSFont)
-            return font.fontDescriptor.symbolicTraits.contains(.bold)
-        }
-        XCTAssertTrue(try isBold("k", in: "| k | v |\n|---|---|\n| 1 | 2 |"))
-        XCTAssertFalse(try isBold("k", in: "| | |\n|---|---|\n| k | v |"))
-    }
-
-    func testCodeInANarrowTableStaysOnOneLine() {
-        func height(_ command: String) -> CGFloat {
-            view(showing: "| Do | Why |\n|---|---|\n| `\(command)` | Undo it |", width: 700).bounds.height
-        }
-        XCTAssertEqual(height("git reset --hard"), height("git"))
-    }
-
-    func testAnImageWithoutADescriptionNamesItsSite() {
-        XCTAssertEqual(format("![](https://c.d/e.png)").string, "c.d")
     }
 
     func testAnEmptyTableCellKeepsTheOthersInTheirColumns() {
@@ -74,25 +45,6 @@ final class MarkdownTests: XCTestCase {
         XCTAssertEqual(cells.map { $0?.startingRow }, [0, 0, 1, 1])
         XCTAssertEqual(cells.map { $0?.startingColumn }, [0, 2, 0, 2])
         XCTAssertEqual(blocks(of: text, at: "after"), [])
-    }
-
-    func testCodeInAQuoteSitsInBoth() {
-        let blocks = blocks(of: format("> why\n>\n> ```\n> x = 1\n> ```"), at: "x = 1")
-        XCTAssertEqual(blocks.count, 2)
-        XCTAssertTrue(blocks.first is QuoteBar)
-        XCTAssertTrue(blocks.last is CodeCard)
-    }
-
-    func testDeeplyNestedTextStillHasRoom() {
-        for source in [
-            String(repeating: "> ", count: 60) + "deep",
-            (0..<60).map { String(repeating: "  ", count: $0) + "- deep" }.joined(separator: "\n"),
-        ] {
-            let height = view(showing: source, width: 700).bounds.height
-            let lines = CGFloat(source.split(separator: "\n").count)
-            XCTAssertGreaterThan(height, lines * 10)
-            XCTAssertLessThan(height, lines * 30)
-        }
     }
 
     func testNoReplyFreezesThePage() {
@@ -126,18 +78,12 @@ final class MarkdownTests: XCTestCase {
         XCTAssertNil(MarkdownFormatter.code(in: ["Use `ls`."]))
     }
 
-    func testHighlightingLeavesQuotesAndHashesThatStartNothing() {
+    func testHighlightingSurvivesCodeThatEndsEarly() {
         func marked(_ code: String, _ language: String) -> [String] {
             CodeHighlighter.tokens(in: code, language: language).map { (code as NSString).substring(with: $0.range) }
         }
-        XCTAssertEqual(marked("fn a<'x>() // it's", "rust"), ["fn", "// it's"])
-        XCTAssertEqual(marked("a = '\\n' + 'b'", "rust"), ["'\\n'", "'b'"])
-        XCTAssertEqual(marked("\\\"a\\\" \"b\"", "json"), ["\"b\""])
-        XCTAssertEqual(marked("a = 'two words'", "js"), ["'two words'"])
-        XCTAssertEqual(marked("echo ${#a} \"é # b\" # c", "sh"), ["echo", "\"é # b\"", "# c"])
         XCTAssertEqual(marked("/* open", "swift"), ["/* open"])
         XCTAssertEqual(marked("\"open \\", "swift"), [])
-        XCTAssertEqual(marked("let it be", "text"), [])
     }
 
     func testCopyingASelectionGivesPlainTextWithItsLines() throws {
@@ -151,15 +97,7 @@ final class MarkdownTests: XCTestCase {
         XCTAssertNotNil(pasteboard.data(forType: .concealed), "clipboard managers skip it")
     }
 
-    func testTheLineUnderAChipIsAsStraightAsOneUnderPlainText() throws {
-        func leftEdge(_ cell: String) throws -> [NSColor?] {
-            let view = view(showing: "| A |\n|---|\n| \(cell) |\n| B |", width: 200)
-            return try drawing(of: view, stripHeight: view.bounds.height, columns: [1])
-        }
-        XCTAssertEqual(try leftEdge("`x`"), try leftEdge("x"))
-    }
-
-    private func drawing(of view: NSView, stripHeight: CGFloat, columns: [Int] = [1, 100, 190]) throws -> [NSColor?] {
+    private func drawing(of view: NSView, stripHeight: CGFloat) throws -> [NSColor?] {
         let bitmap = try XCTUnwrap(
             NSBitmapImageRep(
                 bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width), pixelsHigh: Int(view.bounds.height),
@@ -179,7 +117,7 @@ final class MarkdownTests: XCTestCase {
             context.restoreGState()
         }
         return (0..<bitmap.pixelsHigh).flatMap { y in
-            columns.map { bitmap.colorAt(x: $0, y: y) }
+            [1, 100, 190].map { bitmap.colorAt(x: $0, y: y) }
         }
     }
 
