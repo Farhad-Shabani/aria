@@ -102,6 +102,14 @@ For other settings, **Return** shows choices, lets you type a value, or opens
 the **Settings** window. Click the file icon to see settings the window doesn't
 show.
 
+## Check your word count
+
+Type `/stats` and press **Return**. If stats are off, press **⌘↩** to turn
+them on.
+
+Point at a day to see how many words you dictated that day. Press **⌘,** to
+see all your [usage stats](./privacy.md#usage-stats) in **Settings**.
+
 ## Choose an assistant model
 
 To change the model for new chats and prompts:

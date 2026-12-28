@@ -3,7 +3,8 @@
 # Privacy
 
 By default, your audio and history stay on your computer. Speech recognition
-and reading aloud run there too. Aria has no built-in analytics.
+and reading aloud run there too. Aria never sends your
+[usage stats](#usage-stats) off your computer.
 
 These features send data elsewhere:
 
@@ -157,6 +158,19 @@ entry's text, such as a whole transcript.
   it's both 30 days old and checked for facts. Facts and learned words stay
   until you run `aria memory clear`, even with Memory off.
 
+## Usage stats
+
+Aria counts the words you dictate and the questions your assistant answers.
+It also tracks how long you dictate and how much audio you transcribe.
+Your stats contain only daily totals, never text, audio, or app names.
+
+- **Turning stats off:** In **Settings → Privacy → Stats**, turn off
+  **Keep usage stats** to stop counting and hide your totals. Until you
+  change **Keep usage stats**, it follows **Save history**.
+- **Deletion:** Your totals stay until you reset them, even if you clear
+  history. Click **Reset…** in **Settings → Privacy → Stats** or run
+  `aria stats reset`. Your history stays.
+
 ## Updates
 
 About twice a day, the Mac app checks GitHub for a release. GitHub sees what any
@@ -168,6 +182,7 @@ download shows, such as your IP address and app version. To stop it, turn off
 | Data | On a Mac | On Linux |
 |---|---|---|
 | Aria history, with its audio | Encrypted | Not encrypted |
+| Usage stats | Encrypted | Not encrypted |
 | Memory | Encrypted, except `profile.md` | Not encrypted |
 | Transcript files | Not encrypted | Not encrypted |
 | Call and video recordings | Encrypted | Not on Linux |
