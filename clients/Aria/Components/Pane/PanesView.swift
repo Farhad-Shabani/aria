@@ -7,7 +7,9 @@ final class PanesView: NSView {
     var ground = PaneGround.current {
         didSet { if ground != oldValue { makePanes() } }
     }
-    private let paneLayout: PaneLayout
+    var paneLayout: PaneLayout {
+        didSet { if paneLayout != oldValue { makePanes() } }
+    }
     private var field = NSView()
     private var page = NSView()
     private let rims = [CALayer(), CALayer()]
@@ -19,7 +21,6 @@ final class PanesView: NSView {
         for rim in rims {
             rim.borderWidth = 1
             rim.borderColor = NSColor.white.withAlphaComponent(0.1).cgColor
-            rim.cornerRadius = layout.radius
             rim.zPosition = 1
             layer?.addSublayer(rim)
         }
@@ -43,6 +44,7 @@ final class PanesView: NSView {
     }
 
     private func makePanes() {
+        for rim in rims { rim.cornerRadius = paneLayout.radius }
         for pane in subviews { pane.removeFromSuperview() }
         let scheme = effectiveAppearance.paneScheme
         if ground == .glass {

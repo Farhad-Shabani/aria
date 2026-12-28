@@ -58,6 +58,25 @@ struct PanelKey: Equatable {
             && event.charactersIgnoringModifiers?.lowercased().first == character
     }
 
+    static func step(for event: NSEvent) -> Int? {
+        if next.matches(event) { return 1 }
+        if previous.matches(event) { return -1 }
+        return nil
+    }
+
+    static func arrowStep(for event: NSEvent) -> Int? { arrowStep(for: event, modifiers: []) }
+
+    static func extendStep(for event: NSEvent) -> Int? { arrowStep(for: event, modifiers: .shift) }
+
+    private static func arrowStep(for event: NSEvent, modifiers: NSEvent.ModifierFlags) -> Int? {
+        guard event.modifierFlags.intersection(chordModifiers) == modifiers else { return nil }
+        switch Int(event.keyCode) {
+        case kVK_DownArrow: return 1
+        case kVK_UpArrow: return -1
+        default: return nil
+        }
+    }
+
     // Aria sends dictated digits with the A key's code.
     static func digit(of event: NSEvent) -> Int? {
         guard Int(event.keyCode) != kVK_ANSI_A, let character = event.charactersIgnoringModifiers?.first,

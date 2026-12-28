@@ -5,11 +5,6 @@ import SwiftUI
 @MainActor
 final class PalettePanel {
     static let size = PaneLayout.palette.size
-    /// How far above the screen's middle the panel sits, as a share of the space above it when
-    /// centered, as Spotlight does.
-    private static let lift: CGFloat = 0.35
-    private static let settleDuration: TimeInterval = 0.26
-    private static let settleRise: CGFloat = 6
 
     private let panel: KeyPanel
     private let shadow = PaneShadow()
@@ -69,25 +64,7 @@ final class PalettePanel {
     }
 
     private func settle() {
-        guard panes.ground == .glass, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        for case let view? in [surface, shadow.contentView] {
-            view.layer?.add(entrance(of: view), forKey: "settle")
-        }
-    }
-
-    private func entrance(of view: NSView) -> CAAnimation {
-        let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        let rise = CABasicAnimation(keyPath: "sublayerTransform")
-        var start = CATransform3DMakeTranslation(middle.x, middle.y - Self.settleRise, 0)
-        start = CATransform3DScale(start, 0.975, 0.975, 1)
-        rise.fromValue = CATransform3DTranslate(start, -middle.x, -middle.y, 0)
-        let appear = CABasicAnimation(keyPath: "opacity")
-        appear.fromValue = 0
-        let entrance = CAAnimationGroup()
-        entrance.animations = [rise, appear]
-        entrance.duration = Self.settleDuration
-        entrance.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
-        return entrance
+        if panes.ground == .glass { PaneEntrance.settle.play(on: [surface, shadow.contentView]) }
     }
 
     /// Shows an open or save panel as a sheet, so the palette stays open while the user chooses.
@@ -134,13 +111,7 @@ final class PalettePanel {
 
     private func position() {
         guard let screen = NSScreen.main else { return }
-        let frame = screen.visibleFrame
-        let spare = frame.height - Self.size.height
-        let origin = NSPoint(
-            x: frame.midX - Self.size.width / 2,
-            y: frame.minY + spare / 2 + spare * Self.lift / 2
-        )
-        panel.setFrame(NSRect(origin: origin, size: Self.size), display: true)
+        panel.setFrame(PaneLayout.palette.centered(in: screen.visibleFrame), display: true)
         shadow.follow(panel.frame)
     }
 }

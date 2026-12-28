@@ -1237,11 +1237,11 @@ final class PaletteController: ObservableObject {
         // While a name is edited, the keys go to its field.
         if model.page == .chat, !model.isRenaming {
             let asks = chats.shown?.asks ?? []
-            if let step = Self.step(for: event) ?? Self.arrowStep(for: event) {
+            if let step = PanelKey.step(for: event) ?? PanelKey.arrowStep(for: event) {
                 model.messageSelection.move(by: step, extending: false, in: asks)
                 return true
             }
-            if let step = Self.extendStep(for: event) {
+            if let step = PanelKey.extendStep(for: event) {
                 model.messageSelection.move(by: step, extending: true, in: asks)
                 return true
             }
@@ -1253,11 +1253,11 @@ final class PaletteController: ObservableObject {
         }
         if model.page == .liveTranscript {
             let lines = systemTranscription.transcript.lineIDs
-            if let step = Self.step(for: event) ?? Self.arrowStep(for: event) {
+            if let step = PanelKey.step(for: event) ?? PanelKey.arrowStep(for: event) {
                 model.lineSelection.markNewestOrMove(by: step, extending: false, in: lines)
                 return true
             }
-            if let step = Self.extendStep(for: event) {
+            if let step = PanelKey.extendStep(for: event) {
                 model.lineSelection.markNewestOrMove(by: step, extending: true, in: lines)
                 return true
             }
@@ -1270,13 +1270,13 @@ final class PaletteController: ObservableObject {
             return true
         }
         if model.page == .entry, tabs == nil, let entry = history.detail?.id,
-            let step = Self.step(for: event) ?? Self.arrowStep(for: event)
+            let step = PanelKey.step(for: event) ?? PanelKey.arrowStep(for: event)
         {
             // The ends of the thread still take the keys, so they don't beep.
             model.moveDetailFocus(by: step, on: entry)
             return !model.isRenaming
         }
-        if let step = Self.step(for: event) {
+        if let step = PanelKey.step(for: event) {
             guard model.page == .commands else { return false }
             model.moveSelection(by: step)
             return true
@@ -1314,7 +1314,7 @@ final class PaletteController: ObservableObject {
 
     private func pressMenu(_ event: NSEvent, at index: Int) -> Bool {
         let count = actions.count
-        if let step = Self.step(for: event) {
+        if let step = PanelKey.step(for: event) {
             model.moveMenu(by: step, count: count)
             return true
         }
@@ -1350,31 +1350,6 @@ final class PaletteController: ObservableObject {
             return false
         }
         return true
-    }
-
-    /// ↓ and ↑ with no modifier, where no field takes them.
-    private static func arrowStep(for event: NSEvent) -> Int? {
-        guard event.modifierFlags.intersection(PanelKey.chordModifiers).isEmpty else { return nil }
-        switch Int(event.keyCode) {
-        case kVK_DownArrow: return 1
-        case kVK_UpArrow: return -1
-        default: return nil
-        }
-    }
-
-    private static func extendStep(for event: NSEvent) -> Int? {
-        guard event.modifierFlags.intersection(PanelKey.chordModifiers) == .shift else { return nil }
-        switch Int(event.keyCode) {
-        case kVK_DownArrow: return 1
-        case kVK_UpArrow: return -1
-        default: return nil
-        }
-    }
-
-    private static func step(for event: NSEvent) -> Int? {
-        if PanelKey.next.matches(event) { return 1 }
-        if PanelKey.previous.matches(event) { return -1 }
-        return nil
     }
 
     func shows(ticket: UInt64) -> Bool {
