@@ -828,7 +828,7 @@ pub(super) mod tests {
     }
 
     const VIDEO: &str = "com.apple.Safari";
-    const FILTER: &str = "ai.krisp.krispMac";
+    const FILTER: &str = "test.audio-filter";
     const LOOK: Duration = Duration::from_millis(200);
 
     /// A session that the person started without naming a call.
@@ -1109,7 +1109,7 @@ pub(super) mod tests {
         let question = session.flow.snapshot(&"s".into(), &gate).question;
         assert_eq!(question.unwrap().kind, QuestionKind::AnotherCall);
 
-        let settings = "[application_overrides.\"ai.krisp.krispMac\"]\ncall_alerts = false\n";
+        let settings = "[application_overrides.\"test.audio-filter\"]\ncall_alerts = false\n";
         let filter = in_call(FILTER);
         let mut session = Following::after(Fixture::new(settings), &[], 0);
         session
