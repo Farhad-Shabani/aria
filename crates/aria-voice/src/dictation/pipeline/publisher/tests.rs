@@ -35,15 +35,7 @@ fn provisional_captions_replace_and_clear_without_being_typed_or_saved() {
     let log = CallLog::default();
     let mut outputs = logged(&log);
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     publisher.provisional("turn lift at the light");
     publisher.provisional("turn left");
     publisher.provisional("");
@@ -65,21 +57,11 @@ fn a_published_segment_clears_the_provisional_caption() {
     let log = CallLog::default();
     let mut outputs = logged(&log);
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     let heard = heard("turn left");
 
     publisher.provisional("uncommitted guess");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard);
 
     assert_eq!(log.entries(), ["prepare:Insert", "segment:turn left"]);
     drop(publisher);
@@ -97,15 +79,7 @@ fn caption_fields_keep_a_bounded_unicode_suffix() {
     let control = ExecutionControl::for_test();
     let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
     let mut outputs = unsaved(ScriptedDelivery::default());
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     publisher.provisional(&text);
     drop(publisher);
     drop(events);
@@ -115,19 +89,42 @@ fn caption_fields_keep_a_bounded_unicode_suffix() {
     );
 }
 
-fn finished(transcript: Transcript) -> super::CorrectedTranscript {
-    super::CorrectedTranscript {
-        transcript,
+fn finished(text: &str) -> CorrectedTranscript {
+    CorrectedTranscript {
+        transcript: Transcript::new(text).unwrap(),
         attachment: Attachment::default(),
     }
 }
 
-fn no_terms() -> &'static mut Names<'static, FixedNames> {
-    Box::leak(Box::new(Names::new(
+fn publisher<'a, D: DictationDelivery, H: DictationHistory>(
+    settings: &DictationSettings,
+    outputs: &'a mut Outputs<D, H>,
+    control: &'a ExecutionControl,
+    events: &'a DictationEventEmitter,
+) -> Publisher<'a, 'static, FixedNames, D, H> {
+    let names = Box::leak(Box::new(Names::new(
         Box::leak(Box::new(FixedNames(Arc::default()))),
         RecordingId(0),
         Box::leak(Box::new(DictationEventEmitter::unsubscribed())),
-    )))
+    )));
+    Publisher::new(
+        settings,
+        names,
+        outputs,
+        None,
+        control,
+        events,
+        Instant::now(),
+    )
+}
+
+fn publish<D: DictationDelivery, H: DictationHistory>(
+    publisher: &mut Publisher<'_, '_, FixedNames, D, H>,
+    heard: Heard,
+) {
+    publisher
+        .publish(heard, None, &CancelToken::never())
+        .unwrap();
 }
 
 fn switching<'a, 'b, F: FnMut() -> Arc<VocabularyMatcher>>(
@@ -192,26 +189,15 @@ fn streaming_completion_keeps_segment_corrections_across_the_final_drain() {
             history: log.history(),
         };
         outputs.delivery.start(&settings, &control).unwrap();
-        let mut publisher = Publisher::new(
-            &settings,
-            no_terms(),
-            &mut outputs,
-            None,
-            &control,
-            &events,
-            Instant::now(),
-        );
+        let mut publisher = publisher(&settings, &mut outputs, &control, &events);
         let capture = control
             .start_recording(settings.delivery_mode, settings.route, &events)
             .unwrap();
-        let whole = Transcript::new("db2 run db2").unwrap();
         for text in ["d b", "two", "run db2"] {
-            publisher
-                .publish(heard(text), None, &CancelToken::never())
-                .unwrap();
+            publish(&mut publisher, heard(text));
         }
         assert_eq!(capture.should_stop(), fail);
-        let result = publisher.finish(finished(whole), false);
+        let result = publisher.finish(finished("db2 run db2"), false);
         if fail {
             assert!(matches!(result, Err(DictationError::Delivery(_))));
         } else {
@@ -248,10 +234,7 @@ fn streaming_ghosts_preview_at_the_caret_and_clear_once_typed() {
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
     publisher.provisional("turn lift");
 
-    let heard = heard("turn left");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("turn left"));
     publisher.provisional("");
     drop(publisher);
     drop(events);
@@ -277,9 +260,7 @@ fn streaming_ghost_spaces_after_typed_or_existing_words() {
         let mut publisher = start_stream(output, &mut outputs, &control, &events);
 
         publisher.provisional("world");
-        publisher
-            .publish(heard("world"), None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard("world"));
         publisher.provisional("");
         run_paced(&mut publisher);
 
@@ -306,16 +287,12 @@ fn deferred_words_stay_in_the_ghost_until_they_are_typed() {
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
     let first = heard("open user underscore");
-    publisher
-        .publish(first, None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, first);
     // A gate that hides its part leaves the deferred words showing.
     publisher.provisional("");
     publisher.provisional("id");
     let next = heard("id");
-    publisher
-        .publish(next, None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, next);
     drop(publisher);
     drop(events);
 
@@ -334,20 +311,10 @@ fn a_filler_only_segment_clears_the_provisional_caption() {
     );
     let mut outputs = unsaved(Cursor::new(PlacedDelivery));
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
 
     publisher.provisional("um");
-    publisher
-        .publish(heard("um"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("um"));
     drop(publisher);
     drop(events);
 
@@ -368,9 +335,7 @@ fn deferred_words_do_not_flicker_the_ghost_or_duplicate_in_captions() {
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &emitter);
 
     publisher.provisional("open user underscore");
-    publisher
-        .publish(heard("open user underscore"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("open user underscore"));
     publisher
         .publish_after_pause(Pause::Heard, Instant::now())
         .unwrap();
@@ -407,10 +372,7 @@ fn deferred_words_leave_the_ghost_when_a_pause_types_them() {
     let mut outputs = unsaved(Cursor::new(PlacedDelivery));
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
-    let heard = heard("twenty");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("twenty"));
     publisher
         .publish_after_pause(Pause::Heard, Instant::now())
         .unwrap();
@@ -428,10 +390,7 @@ fn the_caption_shows_deferred_words_as_provisional() {
     let mut outputs = unsaved(Cursor::new(PlacedDelivery));
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
-    let heard = heard("open user underscore");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("open user underscore"));
     drop(publisher);
     drop(events);
 
@@ -491,20 +450,9 @@ fn paced_letters_solidify_in_the_ghost_where_it_was_placed() {
     };
     let mut outputs = paced_outputs(PacedDelivery::new);
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
 
-    let heard = heard("hello world");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("hello world"));
     run_paced(&mut publisher);
     drop(publisher);
     drop(events);
@@ -543,13 +491,9 @@ fn finish_with_ghosts(elapsed: Duration) -> Vec<String> {
     let start = Instant::now();
     publisher.outputs.delivery.set_post_time(start);
     let text = "red green blue yellow";
-    publisher
-        .publish(heard(text), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard(text));
     publisher.outputs.delivery.set_post_time(start + elapsed);
-    publisher
-        .finish(finished(Transcript::new(text).unwrap()), false)
-        .unwrap();
+    publisher.finish(finished(text), false).unwrap();
     log.entries()
         .into_iter()
         .filter(|entry| entry.starts_with("ghost:") || entry.starts_with("deliver:"))
@@ -600,27 +544,15 @@ fn a_lagging_transition_recovers_ghost_placement_before_pacing_the_next_segment(
     let pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut outputs = paced_outputs(|log| PacedDelivery::lagging(log, Arc::clone(&pending)));
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
 
-    publisher
-        .publish(heard("red"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("red"));
     let mut now = Instant::now() + Duration::from_secs(1);
     publisher.advance(now);
     assert!(publisher.outputs.delivery.backlog().unwrap().keep_placement);
 
     // Segment 2 arrives while segment 1's final keystroke still lags.
-    publisher
-        .publish(heard("blue green"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("blue green"));
     pending.store(false, std::sync::atomic::Ordering::Relaxed);
     now += Duration::from_millis(60);
     publisher.advance(now);
@@ -647,9 +579,7 @@ fn the_next_pacing_wake_clears_a_placed_ghost_when_the_app_loses_focus() {
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
     let start = Instant::now();
-    publisher
-        .publish(heard("red green"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("red green"));
     publisher.provisional("blue");
     let first = publisher.next_due(start).unwrap();
     publisher.advance(first);
@@ -683,12 +613,8 @@ fn segments_while_waiting_on_the_person_emit_no_ghost() {
     }));
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
-    publisher
-        .publish(heard("hello"), None, &CancelToken::never())
-        .unwrap();
-    publisher
-        .publish(heard("world"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("hello"));
+    publish(&mut publisher, heard("world"));
     publisher.provisional("again");
     drop(publisher);
     drop(events);
@@ -703,12 +629,8 @@ fn a_paced_segment_counts_as_delivered_once_its_last_letter_types() {
     let mut outputs = paced_outputs(PacedDelivery::new);
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
 
-    publisher
-        .publish(heard("red"), None, &CancelToken::never())
-        .unwrap();
-    publisher
-        .publish(heard("green"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("red"));
+    publish(&mut publisher, heard("green"));
     assert!(delivery_stages(stages.try_iter()).is_empty());
 
     run_paced(&mut publisher);
@@ -731,10 +653,7 @@ fn a_segment_that_fails_to_type_clears_its_ghost_for_good() {
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
     publisher.provisional("red");
 
-    let heard = heard("red");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("red"));
     // The recording drains after the failure, so previews keep arriving.
     publisher.provisional("red green");
     drop(publisher);
@@ -755,15 +674,7 @@ where
 {
     let settings = settings(DeliveryMode::Streaming, output);
     outputs.delivery.start(&settings, control).unwrap();
-    Publisher::new(
-        &settings,
-        no_terms(),
-        outputs,
-        None,
-        control,
-        events,
-        Instant::now(),
-    )
+    publisher(&settings, outputs, control, events)
 }
 
 #[test]
@@ -781,10 +692,7 @@ fn a_segment_decoded_while_focus_is_away_is_queued_and_recording_goes_on() {
     };
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
     for text in ["red", "green"] {
-        let heard = heard(text);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
     }
 
     assert!(publisher.progress.failure.is_none());
@@ -822,10 +730,7 @@ fn queued_text_types_on_a_silent_return_at_most_once_per_interval() {
     let (mut outputs, _) = away_for(&[1, 2]);
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
     for text in ["red", "green"] {
-        let heard = heard(text);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
     }
 
     // The first retry is still refused. A second one within the interval
@@ -856,13 +761,9 @@ fn a_segment_held_for_confirmation_is_not_reported_waiting() {
     let (events, stages) = stage_events();
     let (mut outputs, pending) = away_for(&[]);
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
-    publisher
-        .publish(heard("red"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("red"));
     pending.store(true, std::sync::atomic::Ordering::Relaxed);
-    publisher
-        .publish(heard("green"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("green"));
     let now = Instant::now();
     publisher.advance(now);
     assert_eq!(publisher.outputs.delivery.held(), Held::OnField);
@@ -886,9 +787,7 @@ fn a_single_wait_ends_with_one_delivery_per_queued_segment() {
     let (mut outputs, _) = away_for(&[0, 1]);
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
     for text in ["red", "green"] {
-        publisher
-            .publish(heard(text), None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
     }
     publisher.advance(Instant::now());
     assert_eq!(publisher.outputs.delivery.held(), Held::Nothing);
@@ -911,19 +810,13 @@ fn completion_reports_each_pending_segment_only_if_it_typed() {
         let (events, stages) = stage_events();
         let (mut outputs, pending) = away_for(away);
         let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
-        publisher
-            .publish(heard("red"), None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard("red"));
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
         for text in ["green", "blue"] {
-            publisher
-                .publish(heard(text), None, &CancelToken::never())
-                .unwrap();
+            publish(&mut publisher, heard(text));
         }
         assert_eq!(publisher.outputs.delivery.held(), Held::OnField);
-        publisher
-            .finish(finished(Transcript::new("red green blue").unwrap()), false)
-            .unwrap();
+        publisher.finish(finished("red green blue"), false).unwrap();
         drop(events);
         assert_eq!(
             delivery_stages(stages),
@@ -948,23 +841,12 @@ fn a_press_ending_away_from_its_field_reports_not_typed_before_history() {
             history: log.history(),
         };
         outputs.delivery.start(&settings, &control).unwrap();
-        let mut publisher = Publisher::new(
-            &settings,
-            no_terms(),
-            &mut outputs,
-            None,
-            &control,
-            &events,
-            Instant::now(),
-        );
+        let mut publisher = publisher(&settings, &mut outputs, &control, &events);
         for text in ["red", "green"] {
-            let heard = heard(text);
-            publisher
-                .publish(heard, None, &CancelToken::never())
-                .unwrap();
+            publish(&mut publisher, heard(text));
         }
 
-        let result = publisher.finish(finished(Transcript::new("red green").unwrap()), false);
+        let result = publisher.finish(finished("red green"), false);
 
         assert!(result.is_ok());
         assert_eq!(
@@ -1074,16 +956,12 @@ fn a_refused_closing_mark_behind_a_pending_post_fails_only_with_unsent_words() {
         let mut publisher =
             start_stream(OutputMode::InsertAndSubmit, &mut outputs, &control, &events);
         let first = if unsent { "hello" } else { "hello." };
-        publisher
-            .publish(heard(first), None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(first));
         pending.store(true, std::sync::atomic::Ordering::Relaxed);
         if unsent {
-            publisher
-                .publish(heard("world."), None, &CancelToken::never())
-                .unwrap();
+            publish(&mut publisher, heard("world."));
         }
-        let result = publisher.finish(finished(Transcript::new("unused").unwrap()), false);
+        let result = publisher.finish(finished("unused"), false);
         if unsent {
             assert!(matches!(result, Err(DictationError::DeliveryInterrupted)));
         } else {
@@ -1105,10 +983,7 @@ fn a_closing_mark_behind_a_pending_post_reaches_history_once_and_types_before_co
         history: log.history(),
     };
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
-    let heard = heard("we should.");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("we should."));
     pending.store(true, std::sync::atomic::Ordering::Relaxed);
 
     publisher.publish_ends().unwrap();
@@ -1133,13 +1008,9 @@ fn a_refused_paced_mark_neither_retries_alone_nor_counts_as_delivered() {
         let mut outputs = unsaved(Cursor::new(field));
         let mut publisher =
             start_stream(OutputMode::InsertAndSubmit, &mut outputs, &control, &events);
-        publisher
-            .publish(heard("hello."), None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard("hello."));
         run_paced(&mut publisher);
-        publisher
-            .finish(finished(Transcript::new("hello.").unwrap()), false)
-            .unwrap();
+        publisher.finish(finished("hello."), false).unwrap();
         assert_eq!(
             delivery_stages(stages.try_iter()),
             [DictationStage::SegmentDelivered]
@@ -1158,13 +1029,9 @@ fn a_mark_left_at_the_old_caret_is_not_announced_as_delivered() {
         history: log.history(),
     };
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
-    publisher
-        .publish(heard("hello."), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("hello."));
 
-    let result = publisher
-        .finish(finished(Transcript::new("unused").unwrap()), false)
-        .unwrap();
+    let result = publisher.finish(finished("unused"), false).unwrap();
 
     assert_eq!(result.finished.transcript.as_str(), "hello.");
     assert_eq!(segments(&log), ["segment:hello", "segment:."]);
@@ -1184,13 +1051,9 @@ fn a_refused_period_is_not_retried_as_words_at_completion() {
         Some(|| DeliveryError::TargetChanged),
     ])));
     let mut publisher = start_stream(OutputMode::InsertAndSubmit, &mut outputs, &control, &events);
-    publisher
-        .publish(heard("hello."), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("hello."));
 
-    let result = publisher
-        .finish(finished(Transcript::new("unused").unwrap()), false)
-        .unwrap();
+    let result = publisher.finish(finished("unused"), false).unwrap();
     assert_eq!(result.finished.transcript.as_str(), "hello.");
 }
 
@@ -1206,14 +1069,11 @@ fn queued_words_lost_with_the_closing_mark_fail_the_press() {
     let mut outputs = unsaved(Cursor::new(field));
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
     for text in ["red", "green."] {
-        let heard = heard(text);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
     }
     assert_eq!(publisher.outputs.delivery.held(), Held::OnPerson);
 
-    let result = publisher.finish(finished(Transcript::new("red green.").unwrap()), false);
+    let result = publisher.finish(finished("red green."), false);
 
     assert!(matches!(result, Err(DictationError::DeliveryInterrupted)));
 }
@@ -1229,23 +1089,12 @@ fn no_text_field_after_typed_text_reads_as_stopped_partway() {
         delivered: std::sync::atomic::AtomicUsize::new(0),
     }));
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     for text in ["red", "green"] {
-        let heard = heard(text);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
     }
 
-    let result = publisher.finish(finished(Transcript::new("red green").unwrap()), false);
+    let result = publisher.finish(finished("red green"), false);
 
     assert!(matches!(result, Err(DictationError::DeliveryInterrupted)));
 }
@@ -1258,13 +1107,10 @@ fn a_caret_moved_by_hand_keeps_the_press_going() {
     let mut outputs = unsaved(Cursor::new(field));
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
     for text in ["red.", "green."] {
-        let heard = heard(text);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
     }
 
-    let result = publisher.finish(finished(Transcript::new("red. green.").unwrap()), false);
+    let result = publisher.finish(finished("red. green."), false);
     assert!(result.is_ok());
 }
 
@@ -1275,14 +1121,10 @@ fn words_needing_the_person_again_are_reported_waiting_again() {
     let (mut outputs, pending) = away_for(&[1, 3]);
     let mut publisher = start_stream(OutputMode::Insert, &mut outputs, &control, &events);
     for text in ["red", "green", "blue"] {
-        publisher
-            .publish(heard(text), None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
     }
     pending.store(true, std::sync::atomic::Ordering::Relaxed);
-    publisher
-        .publish(heard("gold"), None, &CancelToken::never())
-        .unwrap();
+    publish(&mut publisher, heard("gold"));
     pending.store(false, std::sync::atomic::Ordering::Relaxed);
     let start = Instant::now();
     publisher.advance(start);
@@ -1317,23 +1159,12 @@ fn a_streamed_segment_of_only_fillers_is_neither_typed_nor_kept() {
     let log = CallLog::default();
     let mut outputs = logged(&log);
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     for text in ["um", "run"] {
-        publisher
-            .publish(heard(text), None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
     }
-    let whole = Transcript::new("um run").unwrap();
 
-    let result = publisher.finish(finished(whole), false).unwrap();
+    let result = publisher.finish(finished("um run"), false).unwrap();
 
     assert_eq!(result.finished.transcript.as_str(), "run");
     assert_eq!(delivered(&log.entries()), "run");
@@ -1351,15 +1182,7 @@ fn a_mark_read_on_a_filler_cleanup_took_out_is_not_typed() {
     let log = CallLog::default();
     let mut outputs = logged(&log);
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     let late = |word| HeardBoundary::Marked(MarkedWord::new(word, ClosingMark::Question));
     // Each "?" was decoded on a filler that cleanup took out: a whole
     // segment while "twenty" was held, a segment's last word, and an
@@ -1375,13 +1198,15 @@ fn a_mark_read_on_a_filler_cleanup_took_out_is_not_typed() {
     ] {
         let mut heard = heard(text);
         heard.segment = heard.segment.with_boundary_before(before);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard);
     }
-    let whole = Transcript::new("we need twenty copies of the file for H&M stores").unwrap();
 
-    publisher.finish(finished(whole), false).unwrap();
+    publisher
+        .finish(
+            finished("we need twenty copies of the file for H&M stores"),
+            false,
+        )
+        .unwrap();
 
     assert_eq!(
         delivered(&log.entries()),
@@ -1398,22 +1223,12 @@ fn each_streamed_segment_logs_where_its_words_end() {
     let log = CallLog::default();
     let mut outputs = logged(&log);
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
 
     for (text, end) in [("first part", 1_600), ("second part", 16_000)] {
         let mut heard = heard(text);
         heard.span = Some(0..end);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard);
     }
 
     let log = captured.text();
@@ -1440,15 +1255,7 @@ fn a_short_silence_does_not_end_a_streamed_sentence() {
     let log = CallLog::default();
     let mut outputs = logged(&log);
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     // Each segment after the first was decoded with the audio before
     // its cut, so the model heard the sentence so far.
     for (text, ended_before) in [
@@ -1458,13 +1265,10 @@ fn a_short_silence_does_not_end_a_streamed_sentence() {
     ] {
         let mut heard = heard(text);
         heard.segment = heard.segment.with_boundary_before(ended_before);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard);
     }
-    let whole = Transcript::new("unused").unwrap();
 
-    let result = publisher.finish(finished(whole), false).unwrap();
+    let result = publisher.finish(finished("unused"), false).unwrap();
 
     let said = "with the capital character while it shouldn't. Ship it.";
     assert_eq!(result.finished.transcript.as_str(), said);
@@ -1497,24 +1301,11 @@ fn a_cancelled_press_owes_no_closing_period() {
         delivery: ScriptedDelivery::default(),
         history: log.history(),
     };
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
-    let heard = heard("we should.");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
+    publish(&mut publisher, heard("we should."));
     assert!(control.cancel());
 
-    publisher
-        .finish(finished(Transcript::new("unused").unwrap()), false)
-        .unwrap();
+    publisher.finish(finished("unused"), false).unwrap();
 
     assert_eq!(segments(&log), ["segment:we should"]);
 }
@@ -1541,22 +1332,10 @@ fn a_closing_period_that_fails_to_type_does_not_fail_the_press() {
         },
         history: (),
     };
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
-    let heard = heard("we should.");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
-    let whole = Transcript::new("unused").unwrap();
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
+    publish(&mut publisher, heard("we should."));
 
-    let result = publisher.finish(finished(whole), false).unwrap();
+    let result = publisher.finish(finished("unused"), false).unwrap();
 
     assert_eq!(refused.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert_eq!(result.finished.transcript.as_str(), "we should.");
@@ -1569,19 +1348,8 @@ fn holding_twenty<'a, D: DictationDelivery, H: DictationHistory>(
     events: &'a DictationEventEmitter,
     outputs: &'a mut Outputs<D, H>,
 ) -> Publisher<'a, 'static, FixedNames, D, H> {
-    let mut publisher = Publisher::new(
-        settings,
-        no_terms(),
-        outputs,
-        None,
-        control,
-        events,
-        Instant::now(),
-    );
-    let heard = heard("it is twenty");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
+    let mut publisher = publisher(settings, outputs, control, events);
+    publish(&mut publisher, heard("it is twenty"));
     publisher
 }
 
@@ -1622,25 +1390,12 @@ fn a_path_split_anywhere_types_whole_before_the_text_after_the_caret() {
             history: log.history(),
         };
         outputs.delivery.start(&settings, &control).unwrap();
-        let mut publisher = Publisher::new(
-            &settings,
-            no_terms(),
-            &mut outputs,
-            None,
-            &control,
-            &events,
-            Instant::now(),
-        );
+        let mut publisher = publisher(&settings, &mut outputs, &control, &events);
         for text in segments {
-            let heard = heard(text);
-            publisher
-                .publish(heard, None, &CancelToken::never())
-                .unwrap();
+            publish(&mut publisher, heard(text));
         }
         assert_eq!(delivered(&log.entries()), "open src/main", "{segments:?}");
-        publisher
-            .finish(finished(Transcript::new("unused").unwrap()), false)
-            .unwrap();
+        publisher.finish(finished("unused"), false).unwrap();
         let typed: Vec<String> = log
             .entries()
             .into_iter()
@@ -1666,22 +1421,10 @@ fn the_closing_mark_leaves_the_space_before_the_text_after_the_caret_to_the_end(
         history: log.history(),
     };
     outputs.delivery.start(&settings, &control).unwrap();
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
 
-    publisher
-        .publish(heard("we ship."), None, &CancelToken::never())
-        .unwrap();
-    publisher
-        .finish(finished(Transcript::new("unused").unwrap()), false)
-        .unwrap();
+    publish(&mut publisher, heard("we ship."));
+    publisher.finish(finished("unused"), false).unwrap();
 
     let delivered: Vec<String> = log
         .entries()
@@ -1698,20 +1441,9 @@ fn a_pause_leaves_a_slash_waiting_for_its_word() {
     let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
     let log = CallLog::default();
     let mut outputs = logged(&log);
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     for text in ["open src forward slash", "main"] {
-        let heard = heard(text);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
         publisher
             .publish_after_pause(Pause::Heard, Instant::now())
             .unwrap();
@@ -1778,24 +1510,14 @@ fn complete_delivery_keeps_a_held_mark_whatever_the_next_reading() {
     let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
     let log = CallLog::default();
     let mut outputs = logged(&log);
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     for (text, sentence_ended_before) in [
         ("I have twenty.", HeardBoundary::Unknown),
         ("one apple.", HeardBoundary::GoesOn),
     ] {
         let mut heard = heard(text);
         heard.segment = heard.segment.with_boundary_before(sentence_ended_before);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard);
     }
 
     // The whole transcript, "I have twenty. one apple.", types the same.
@@ -1818,22 +1540,10 @@ fn held_words_that_fail_to_type_fail_the_press() {
         },
         history: (),
     };
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
-    let heard = heard("it is twenty one");
-    publisher
-        .publish(heard, None, &CancelToken::never())
-        .unwrap();
-    let whole = Transcript::new("unused").unwrap();
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
+    publish(&mut publisher, heard("it is twenty one"));
 
-    let result = publisher.finish(finished(whole), false);
+    let result = publisher.finish(finished("unused"), false);
 
     assert!(matches!(result, Err(DictationError::DeliveryTargetChanged)));
 }
@@ -1845,20 +1555,9 @@ fn complete_delivery_publishes_segments_unjoined() {
     let settings = settings(DeliveryMode::Complete, OutputMode::Insert);
     let log = CallLog::default();
     let mut outputs = logged(&log);
-    let mut publisher = Publisher::new(
-        &settings,
-        no_terms(),
-        &mut outputs,
-        None,
-        &control,
-        &events,
-        Instant::now(),
-    );
+    let mut publisher = publisher(&settings, &mut outputs, &control, &events);
     for text in ["we should.", "And ship it."] {
-        let heard = heard(text);
-        publisher
-            .publish(heard, None, &CancelToken::never())
-            .unwrap();
+        publish(&mut publisher, heard(text));
     }
 
     assert_eq!(
@@ -1882,21 +1581,11 @@ fn a_piece_marks_its_sources_per_word_only_while_cleanup_keeps_each_word() {
         );
         let log = CallLog::default();
         let mut outputs = logged(&log);
-        let mut publisher = Publisher::new(
-            &settings,
-            no_terms(),
-            &mut outputs,
-            None,
-            &control,
-            &events,
-            Instant::now(),
-        );
+        let mut publisher = publisher(&settings, &mut outputs, &control, &events);
         let heard = heard(text);
 
         let seen = marks_of(|| {
-            publisher
-                .publish(heard, None, &CancelToken::never())
-                .unwrap();
+            publish(&mut publisher, heard);
         });
 
         let pieces: Vec<&Mark> = seen
