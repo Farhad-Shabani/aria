@@ -6,7 +6,7 @@ use aria_settings::{ChatKey, ChatName, Quote};
 use clap::{Args, Subcommand};
 
 use super::runtime_paths;
-use super::{answer, assistant_parser};
+use super::{answer, assistant_parser, confirm};
 
 #[derive(Subcommand)]
 pub(super) enum HistoryCommand {
@@ -446,26 +446,6 @@ fn confirm_delete(
         ),
         read_answer,
     )
-}
-
-/// `--yes`, else a terminal's answer. Without a terminal, `action` is
-/// refused rather than taken.
-fn confirm(
-    yes: bool,
-    interactive: bool,
-    action: &str,
-    question: &str,
-    read_answer: impl FnOnce(&str) -> anyhow::Result<String>,
-) -> anyhow::Result<bool> {
-    if yes {
-        return Ok(true);
-    }
-    anyhow::ensure!(
-        interactive,
-        "{action} requires confirmation; pass --yes for noninteractive use"
-    );
-    let answer = read_answer(question)?;
-    Ok(matches!(answer.as_str(), "y" | "yes"))
 }
 
 fn clear_message(result: aria_voice::history::ClearHistoryResult) -> anyhow::Result<String> {

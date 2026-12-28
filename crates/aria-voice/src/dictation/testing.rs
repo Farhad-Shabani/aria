@@ -694,6 +694,7 @@ pub fn settings(delivery_mode: DeliveryMode, output_mode: OutputMode) -> Dictati
         source: HistorySource::Local,
         history_enabled: true,
         history_keep_audio: false,
+        stats_enabled: false,
         mute_sound: false,
         return_sends: true,
         stt_language: Language::ENGLISH,

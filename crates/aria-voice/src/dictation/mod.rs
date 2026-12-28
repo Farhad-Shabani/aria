@@ -1,6 +1,7 @@
 //! Domain types for push-to-talk operations.
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::stt::Language;
 use aria_kit::audio::{AutoStop, Inputs, SilenceDuration};
@@ -54,7 +55,7 @@ pub use rewrites::{Cleanup, Rewrites};
 pub use transcripts::{
     Backlog, Delivered, DeliveryOutcome, DictationDelivery, DictationHistory, FinishedPress, Held,
     HistoryRecord, Paced, PressOutcome, ReturnOffer, TargetApplication, Typed, TypingOutcome,
-    Utterance, word_count,
+    Utterance, delivered_words, word_count,
 };
 pub use undo::Undo;
 
@@ -181,6 +182,7 @@ use crate::history::HistorySource;
 pub struct DictationSettings {
     pub history_enabled: bool,
     pub history_keep_audio: bool,
+    pub stats_enabled: bool,
     pub mute_sound: bool,
     /// Return in the app the text goes to ends recording, then sends.
     pub return_sends: bool,
@@ -231,6 +233,14 @@ pub struct DictationResult {
     pub text: String,
     /// The speaker model matched the recording to an enrolled owner.
     pub own_voice: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DictationTally {
+    /// Words in the whole final text.
+    pub words: u32,
+    /// The recording's length, pauses included.
+    pub recorded: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

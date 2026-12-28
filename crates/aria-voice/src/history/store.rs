@@ -2019,6 +2019,7 @@ fn stored_code(code: RpcErrorCode) -> i32 {
         RpcErrorCode::HistoryTranscriptUnreadable => 905,
         RpcErrorCode::HistoryFull => 906,
         RpcErrorCode::HistoryChanged => 907,
+        RpcErrorCode::StatsUnavailable => 1_000,
         RpcErrorCode::Unknown(value) => value,
     }
 }
@@ -2084,6 +2085,7 @@ fn code_from_stored(number: i32) -> Option<RpcErrorCode> {
         905 => RpcErrorCode::HistoryTranscriptUnreadable,
         906 => RpcErrorCode::HistoryFull,
         907 => RpcErrorCode::HistoryChanged,
+        1_000 => RpcErrorCode::StatsUnavailable,
         other => RpcErrorCode::Unknown(other),
     })
 }
@@ -3786,6 +3788,7 @@ mod tests {
             (RpcErrorCode::HistoryTranscriptUnreadable, 905),
             (RpcErrorCode::HistoryFull, 906),
             (RpcErrorCode::HistoryChanged, 907),
+            (RpcErrorCode::StatsUnavailable, 1_000),
             (RpcErrorCode::Unknown(9_999), 9_999),
         ] {
             assert_eq!(stored_code(code), number);

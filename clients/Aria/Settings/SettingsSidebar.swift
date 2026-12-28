@@ -4,6 +4,7 @@ struct SettingsSidebar: View {
     @Binding var selection: SettingsPane
     let daemon: DaemonState
     let items: [SetupItem]
+    let showsStats: Bool
     let reveal: (SettingsRow) -> Void
     @Binding var focusRequest: SettingsRow?
     @State private var query = ""
@@ -11,7 +12,9 @@ struct SettingsSidebar: View {
 
     var body: some View {
         Group {
-            if let results = SettingsSearch.results(for: query, in: store.list) {
+            if let results = SettingsSearch.results(
+                for: query, in: store.list + (showsStats ? [Setting(.stats)] : []))
+            {
                 SettingsSearchResults(
                     query: query, results: results, selection: $selection, reveal: reveal,
                     focusRequest: $focusRequest)
@@ -28,7 +31,12 @@ struct SettingsSidebar: View {
     private var panes: some View {
         List(selection: listSelection) {
             Section {
-                SidebarHeader { DaemonStatusLabel(state: daemon) }
+                if showsStats {
+                    StatsCard(daemon: daemon, isSelected: selection == .stats, open: { selection = .stats })
+                        .selectionDisabled()
+                } else {
+                    SidebarHeader { DaemonStatusLabel(state: daemon) }
+                }
             }
             if !items.isEmpty {
                 Section {

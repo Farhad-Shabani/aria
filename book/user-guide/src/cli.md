@@ -123,6 +123,15 @@ Browse, search, retry, and delete [history](./history.md). Pass `--section` as
 | `aria history chat rename NAME NEW` | Rename a chat (`--assistant`) |
 | `aria history chat delete NAME` | Delete a chat and results (`--assistant`, `--yes`) |
 
+## Stats
+
+Resetting your [usage stats](./privacy.md#usage-stats) doesn't delete history.
+
+| Command | Does |
+|---|---|
+| `aria stats` | Show your totals (`--json`) |
+| `aria stats reset` | Delete all stats (`--yes` to skip confirmation) |
+
 ## Assistants, prompts, and memory
 
 Ask an assistant in [Chat](./chat.md), manage [Prompts](./prompts.md), and

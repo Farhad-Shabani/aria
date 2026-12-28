@@ -63,6 +63,7 @@ struct PaletteModel: Equatable {
     var transcriptFile: URL?
     /// While off, no saved entry or history command shows.
     var keepsHistory = false
+    private(set) var offersStats = false
     /// Pinned at the top of the commands page, under a running session's row, whether or not
     /// history is on. Oldest first.
     private(set) var unsaved: [UnsavedTranscript] = []
@@ -377,6 +378,11 @@ struct PaletteModel: Equatable {
         let selectedID = selected?.id
         upgradeCommand = command
         reselect(selectedID)
+    }
+
+    mutating func replace(offersStats: Bool) {
+        self.offersStats = offersStats
+        if !offersStats, page == .stats { show(.commands) }
     }
 
     /// Follows the settings while the palette lists them. The selection stays on its row.
@@ -813,8 +819,9 @@ struct PaletteModel: Equatable {
             [isSystemTranscriptionRunning ? .liveTranscript : .newTranscription, .newDictation, .ask(assistantName)]
             + promptRows
             + (canAddPrompt ? [.newPrompt] : []) + [
-                .chooseMicrophone, .chooseAssistantModel, .dictionary, .pairPhone, .settings, .setUp,
+                .chooseMicrophone, .chooseAssistantModel, .dictionary, .pairPhone, .settings,
             ]
+            + (offersStats ? [.stats] : []) + [.setUp]
             + (setupSteps > 0 ? [.finishSetup] : [])
             + (keepsHistory ? HistorySection.allCases.map(PaletteCommand.history) : [])
             // The daemon clears nothing while it records.

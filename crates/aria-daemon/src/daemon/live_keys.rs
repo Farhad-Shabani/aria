@@ -148,6 +148,7 @@ impl LiveHarness {
             | Key::DictationVocabularyDir
             | Key::HistoryEnabled
             | Key::HistoryKeepAudio
+            | Key::StatsEnabled
             | Key::ApplicationOverrides
             | Key::DictationCleanupLlmModel => self.next_press(),
             // The app and a chat read these from the settings.
@@ -290,6 +291,7 @@ fn change(key: Key) -> Patch {
         Key::SystemTranscriptionCallAlerts
         | Key::DictationReturnSends
         | Key::DictationHoldMicrophone
+        | Key::StatsEnabled
         | Key::PhoneSubmits
         | Key::DictationCleanupEnabled
         | Key::DictationCleanupFillers

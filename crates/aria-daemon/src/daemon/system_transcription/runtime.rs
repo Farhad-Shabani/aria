@@ -22,6 +22,7 @@ use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_voice::config::{SpeakerConfig, SystemTranscriptionConfig};
 use aria_voice::history::TRANSCRIPTION_INTERRUPTED;
 use aria_voice::microphone::Gate;
+use aria_voice::stats::Usage;
 use aria_voice::system_transcription::sessions::{
     self, AudioSaving, Decoder, Explanation, ExplanationError, RecordedSession, SavedSession,
     SavingWatch, SessionEnd, SessionError, SessionId, SessionTranscript, SessionsFolder, YourAudio,
@@ -42,6 +43,8 @@ use aria_voice::system_transcription::{
 use super::super::history::HistoryStore;
 use super::super::host::DaemonLifetime;
 use super::super::microphone::input;
+use super::super::records::Records;
+use super::super::stats::StatsRecorder;
 use super::alerts::{self, CallAlerts};
 use super::events::{SessionEventEmitter, SessionEvents};
 use super::final_pass;
@@ -81,6 +84,7 @@ pub(in crate::daemon) struct SystemTranscriptionState {
     events: SessionEventEmitter,
     vocabulary: Arc<aria_indexer::Runtime>,
     history: Arc<HistoryStore>,
+    stats: StatsRecorder,
     sessions: Arc<Sessions>,
     notes: Arc<CallNotes>,
     explanation: Explanation,
@@ -274,7 +278,7 @@ impl SystemTranscriptionState {
         settings: Arc<aria_settings::SettingsStore>,
         events: SessionEventEmitter,
         vocabulary: Arc<aria_indexer::Runtime>,
-        history: Arc<HistoryStore>,
+        records: Records,
         sessions: Arc<Sessions>,
         microphone: Arc<Gate>,
         reserved: ReservedAudio,
@@ -293,7 +297,8 @@ impl SystemTranscriptionState {
             settings,
             events,
             vocabulary,
-            history,
+            history: records.history,
+            stats: records.stats,
             sessions,
             notes,
             active: Mutex::new(Active {
@@ -429,6 +434,7 @@ impl SystemTranscriptionState {
             SaveHistory::Off
         };
         let (sink, mut kept) = open_transcript(&self.home, &self.history, output, save)?;
+        kept.stats = settings.is_stats_enabled().then(|| self.stats.clone());
         let text_only = if is_noticed {
             self.keep_audio(&mut kept, &settings).err()
         } else {
@@ -1274,6 +1280,8 @@ struct KeptTranscript {
     wrote: Wrote,
     /// `None` when the session keeps only text.
     audio: Option<RecordedSession>,
+    /// `None` when stats were off as it started.
+    stats: Option<StatsRecorder>,
 }
 
 impl KeptTranscript {
@@ -1288,6 +1296,7 @@ impl KeptTranscript {
             kept: Some(kept),
             wrote,
             audio: None,
+            stats: None,
         })
     }
 
@@ -1368,8 +1377,8 @@ fn run(
     }
 }
 
-/// Saves the session and marks it ended before announcing its end, so whoever reacts to the
-/// last stage finds it in history and no longer running.
+/// Listeners can read history and stats as soon as they receive the final event.
+/// Finish the history entry, queue any stats, and mark the session ended first.
 fn finish(
     result: Result<Transcribed, RpcFailure>,
     kept: KeptTranscript,
@@ -1392,6 +1401,9 @@ fn finish(
     });
     let has_words = kept.wrote.words();
     let transcript_empty = !has_words && result.as_ref().is_ok_and(|heard| !heard.left_out_words());
+    if let (Some(stats), Ok(_), true) = (&kept.stats, &result, has_words) {
+        stats.record(Usage::transcription(kept.length.get()));
+    }
     // Record the request before saving the end so a crash can't lose the note.
     let is_owed = result.is_ok()
         && kept.audio.is_some()
@@ -1761,7 +1773,7 @@ pub(super) mod tests {
             settings,
             SessionEventEmitter::unsubscribed(),
             vocabulary,
-            history,
+            Records::without_stats(history),
             sessions,
             Gate::new(),
             ReservedAudio::default(),
@@ -2438,6 +2450,46 @@ pub(super) mod tests {
             Some(vec![(true, "Standup notes.".to_owned())]),
             "it names its entry"
         );
+    }
+
+    #[test]
+    fn only_a_session_with_words_counts_its_length_before_its_end_is_announced() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let history = history(directory.path());
+        let notes = notes(directory.path(), &history);
+        let length = Duration::from_secs(90);
+        let counted = |wrote, result| {
+            let (_sink, mut kept) =
+                open_transcript(directory.path(), &history, None, SaveHistory::Off)
+                    .expect("the session opens");
+            let (stats, mut recorded) = StatsRecorder::recorded();
+            kept.stats = Some(stats);
+            kept.length = RecordedLength::lasting(length);
+            kept.wrote = wrote;
+            let (send, at_stop) = mpsc::channel();
+            let recorded = Mutex::new(move || recorded.usage());
+            let forward = SessionEventEmitter::forwarded_by(move |_| {
+                let _ = send.send((recorded.lock().unwrap())());
+            });
+            let events = SessionEvents::new(Arc::clone(&kept.session_id), forward);
+            finish(
+                result,
+                kept,
+                &OnceLock::new(),
+                &events,
+                &everything(),
+                &notes,
+            );
+            at_stop.recv().expect("the end is announced")
+        };
+        let ended = || Ok(ended_for(StopReason::Asked));
+
+        assert_eq!(
+            counted(Wrote::words_for_tests(), ended()),
+            [Usage::transcription(length)]
+        );
+        assert_eq!(counted(Wrote::default(), ended()), []);
+        assert_eq!(counted(Wrote::words_for_tests(), Err(panicked())), []);
     }
 
     #[test]

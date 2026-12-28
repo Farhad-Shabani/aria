@@ -23,7 +23,8 @@ message SettingsPosition {
 
 // One flat vocabulary, ranges per capability: 1-99 generic, 100-199
 // dictation/delivery, 200-299 speech, 300-399 chat, 500-599 speaker,
-// 800-899 system transcription, 900-999 history. Shared operations may use other ranges.
+// 800-899 system transcription, 900-999 history, 1000-1099 stats. Shared
+// operations may use other ranges.
 // Keep an unknown code and report it; never fail the connection over one.
 enum ErrorCode {
   // No error on non-failure events. Invalid in RpcError or a FAILED event.
@@ -121,4 +122,6 @@ enum ErrorCode {
   // The entry lost words while a prompt ran on it, so nothing was saved.
   // Another try reads the text as it is now.
   ERROR_CODE_HISTORY_CHANGED = 907;
+  // Aria couldn't read or save stats, or determine the local date.
+  ERROR_CODE_STATS_UNAVAILABLE = 1000;
 }

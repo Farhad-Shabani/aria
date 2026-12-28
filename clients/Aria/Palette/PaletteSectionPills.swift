@@ -5,8 +5,8 @@ extension PaletteSection {
 
     var icon: Image? {
         switch self {
-        case .history(let section): Image(systemName: section.symbol)
-        case .settings(let section): Image(systemName: section.symbol)
+        case .history(let section): Image(section.symbol)
+        case .settings(let section): Image(section.symbol)
         case .models(.claudeCode, _): Image(.claudeMark)
         case .models(.codex, _): Image(.codexMark)
         case .models(.localModel, _): Image(systemName: "desktopcomputer")

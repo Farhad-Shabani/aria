@@ -34,13 +34,14 @@ use super::memory::MemoryBacklog;
 use super::service::InputMethodRpc;
 use super::service::{
     ChatRpc, DaemonRpc, DictationRpc, EventsService, HistoryRpc, HistoryWorker, HotkeyRpc,
-    MicrophoneRpc, PairingAdminRpc, SettingsRpc, SpeakerRpc, SpeechRpc, SystemTranscriptionRpc,
-    VocabularyRpc,
+    MicrophoneRpc, PairingAdminRpc, SettingsRpc, SpeakerRpc, SpeechRpc, StatsRpc,
+    SystemTranscriptionRpc, VocabularyRpc,
 };
 use super::settings::SettingsActor;
 use super::shutdown::ShutdownSignal;
 use super::speaker::SpeakerActor;
 use super::speech::SpeechActor;
+use super::stats::StatsActor;
 use super::subscriptions::Subscriptions;
 use super::system_transcription::{CallAlertFollower, CallNoteFollower, SystemTranscriptionState};
 use super::tasks::RuntimeTasks;
@@ -83,6 +84,8 @@ pub(super) struct Actors {
     pub(super) dictation: DictationActor,
     pub(super) speech: SpeechActor,
     pub(super) chat: ChatActor,
+    /// Other actors can queue stats until they stop, so this actor stops last.
+    pub(super) stats: StatsActor,
     pub(super) settings: SettingsActor,
     pub(super) settings_status: super::settings::StatusBroadcast,
     pub(super) speaker: SpeakerActor,
@@ -177,6 +180,8 @@ impl Server {
         if let Some(backlog) = actors.memory {
             tasks.supervise(backlog);
         }
+        let stats = RuntimeTasks::new();
+        stats.supervise(actors.stats);
         // Announced before it runs, so its first report isn't overwritten.
         if let Some(engine) = actors.engine {
             engine.announce().await;
@@ -230,6 +235,7 @@ impl Server {
             reason,
             &subscriptions,
             &tasks,
+            &stats,
             &activity,
             system_transcription,
         )
@@ -296,6 +302,7 @@ type ActivityRouter = tonic::transport::server::Router<
 /// health reporter shared with the triggers.
 pub(super) struct Services {
     pub(super) history: HistoryRpc,
+    pub(super) stats: StatsRpc,
     pub(super) dictation: DictationRpc,
     pub(super) speech: SpeechRpc,
     pub(super) chat: ChatRpc,
@@ -364,6 +371,9 @@ async fn build_router(
     health_reporter
         .set_serving::<wire::history_service_server::HistoryServiceServer<HistoryRpc>>()
         .await;
+    health_reporter
+        .set_serving::<wire::stats_service_server::StatsServiceServer<StatsRpc>>()
+        .await;
     if admin.is_some() {
         health_reporter
             .set_serving::<wire::pairing_admin_service_server::PairingAdminServiceServer<PairingAdminRpc>>()
@@ -424,6 +434,9 @@ async fn build_router(
         .add_service(wire::history_service_server::HistoryServiceServer::new(
             services.history,
         ))
+        .add_service(wire::stats_service_server::StatsServiceServer::new(
+            services.stats,
+        ))
         .add_optional_service(
             admin.map(wire::pairing_admin_service_server::PairingAdminServiceServer::new),
         )
@@ -442,6 +455,7 @@ async fn drain(
     reason: StopReason,
     subscriptions: &Subscriptions,
     tasks: &RuntimeTasks,
+    stats: &RuntimeTasks,
     activity: &Activity,
     system_transcription: Arc<SystemTranscriptionState>,
 ) -> Result<()> {
@@ -472,6 +486,8 @@ async fn drain(
             ),
             Err(_join) => tracing::error!("the system transcription stop task panicked"),
         }
+        stats.request_stop();
+        stats.wait().await;
         grpc_result
     };
     let (result, timed_out_active_requests) =

@@ -60,7 +60,7 @@ app.
 - **Memory:** If enabled, Memory sends chats matched to your voice, saved facts, and dictionary words to Claude Code.
 - **History:** Aria saves history locally by default and encrypts it on Mac. Turning off history doesn't stop [assistants from keeping their own records](https://docs.ariavoice.dev/user-guide/privacy.html#chats).
 
-Aria has no built-in analytics. [Read the privacy guide](https://docs.ariavoice.dev/user-guide/privacy.html).
+Aria keeps usage stats on your computer. [Read the privacy guide](https://docs.ariavoice.dev/user-guide/privacy.html).
 
 ## Other ways to install
 

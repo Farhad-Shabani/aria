@@ -33,13 +33,14 @@ use super::hosted::Hosting;
 use super::hotkey::HotkeyTrigger;
 use super::memory::{self, MemoryBacklog};
 use super::phone::{AdmitsPhone, PhoneMicrophone};
+use super::records::Records;
 use super::server::{Actors, Relay, Server, ServerError, Services};
 #[cfg(target_os = "macos")]
 use super::service::InputMethodRpc;
 use super::service::{
     ChatRpc, DaemonRpc, DictationRpc, EventsService, HistoryRpc, HotkeyRpc, MicrophoneRpc,
-    PhoneMicrophoneRpc, RelayRpc, SettingsRpc, SpeakerRpc, SpeechRpc, SystemTranscriptionRpc,
-    VocabularyRpc,
+    PhoneMicrophoneRpc, RelayRpc, SettingsRpc, SpeakerRpc, SpeechRpc, StatsRpc,
+    SystemTranscriptionRpc, VocabularyRpc,
 };
 use super::settings;
 use super::shutdown::ShutdownError;
@@ -47,6 +48,7 @@ use super::speaker;
 use super::speaker::SpeakerRuntime;
 use super::speech;
 use super::speech::SpeechRuntime;
+use super::stats;
 use super::storage::StorageKey;
 use super::subscriptions::Subscriptions;
 use super::system_transcription::{
@@ -182,16 +184,24 @@ fn compose(
         );
     }
     let key = Arc::new(StorageKey::new(context.home.clone(), memory.clone()));
-    let history_store = Arc::new(HistoryStore::open(
-        &context.home.join(aria_voice::history::DIRECTORY),
+    let (stats, stats_handle, stats_actor) = stats::channel(
+        context.home.join(aria_voice::stats::DIRECTORY),
         Arc::clone(&key),
-    ));
+        Arc::clone(&settings),
+    );
+    let records = Records {
+        history: Arc::new(HistoryStore::open(
+            &context.home.join(aria_voice::history::DIRECTORY),
+            Arc::clone(&key),
+        )),
+        stats,
+    };
     let chat_records = Arc::new(ChatRecords::open(&context.settings_path));
     let session_events = session_event_emitter(Arc::clone(&subscriptions));
     let sessions = Arc::new(Sessions::new(
         context.home.clone(),
         Arc::clone(&key),
-        Arc::clone(&history_store),
+        Arc::clone(&records.history),
         Arc::clone(&settings),
         Arc::clone(&chat_records),
         session_events.clone(),
@@ -226,7 +236,7 @@ fn compose(
             settings: &settings,
             cache: &cache,
             startup: &startup,
-            history_store: &history_store,
+            records: &records,
             chat_records: &chat_records,
             session_events: &session_events,
             key: &key,
@@ -289,7 +299,7 @@ fn compose(
         HotkeyConfig::Disabled => None,
     };
     let (history, history_actor) = HistoryRpc::new(
-        Arc::clone(&history_store),
+        Arc::clone(&records.history),
         Arc::clone(&sessions),
         Arc::clone(&dictation_runtime),
         health.clone(),
@@ -335,7 +345,7 @@ fn compose(
         Arc::clone(&settings),
         session_events,
         Arc::clone(&vocabulary),
-        Arc::clone(&history_store),
+        records,
         sessions,
         pass_microphone,
         reserved,
@@ -348,6 +358,7 @@ fn compose(
         .settings_follower(cache.status());
     let services = Services {
         history,
+        stats: StatsRpc::new(stats_handle),
         dictation: DictationRpc::new(dictation, dictation_runtime),
         speech: SpeechRpc::new(speech),
         chat: ChatRpc::new(
@@ -381,6 +392,7 @@ fn compose(
         dictation: dictation_actor,
         speech: speech_actor,
         chat: chat_actor,
+        stats: stats_actor,
         settings: settings_actor,
         settings_status: settings::StatusBroadcast::new(cache.status(), Arc::clone(&subscriptions)),
         speaker: speaker_actor,
@@ -418,7 +430,7 @@ struct Dependencies<'a> {
     cache: &'a Arc<SettingsCache>,
     /// The settings as the daemon started with them.
     startup: &'a CheckedSettings,
-    history_store: &'a Arc<HistoryStore>,
+    records: &'a Records,
     chat_records: &'a Arc<ChatRecords>,
     session_events: &'a SessionEventEmitter,
     key: &'a Arc<StorageKey>,
@@ -528,7 +540,7 @@ fn eager_workers(
         settings,
         cache,
         startup,
-        history_store,
+        records,
         chat_records,
         session_events,
         key,
@@ -564,7 +576,7 @@ fn eager_workers(
         Arc::clone(subscriptions),
         health.clone(),
         Arc::clone(cache),
-        Arc::clone(history_store),
+        records.clone(),
         DictationSetup {
             dictation: dictation_config,
             wake,
@@ -599,7 +611,7 @@ fn eager_workers(
                 Arc::clone(subscriptions),
                 Arc::clone(settings),
                 Arc::clone(cache),
-                Arc::clone(history_store),
+                records.clone(),
                 Arc::clone(key),
                 Arc::clone(chat_records),
                 session_events.clone(),
@@ -634,7 +646,7 @@ fn deferred_workers(
         settings,
         cache,
         startup,
-        history_store,
+        records,
         chat_records,
         session_events,
         key,
@@ -653,7 +665,7 @@ fn deferred_workers(
             Arc::clone(subscriptions),
             Arc::clone(settings),
             Arc::clone(cache),
-            Arc::clone(history_store),
+            records.clone(),
             microphone,
             vocabulary,
         )),
@@ -669,7 +681,7 @@ fn deferred_workers(
             Arc::clone(subscriptions),
             Arc::clone(settings),
             Arc::clone(cache),
-            Arc::clone(history_store),
+            records.clone(),
             Arc::clone(key),
             Arc::clone(chat_records),
             session_events.clone(),

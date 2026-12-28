@@ -48,6 +48,8 @@ pub struct Settings {
     /// otherwise.
     pub transcription_call_alerts: bool,
     pub transcription_after_call: AfterCall,
+    /// `None` follows `history_enabled`.
+    pub stats_enabled: Option<bool>,
     pub assistant_id: Option<AssistantId>,
     pub assistant_models: BTreeMap<AssistantId, String>,
     /// Questions you speak are sent to Claude to remember facts.
@@ -88,6 +90,10 @@ impl Settings {
 
     pub fn resolve_assistant_id(&self) -> AssistantId {
         self.assistant_id.unwrap_or(AssistantId::DEFAULT)
+    }
+
+    pub fn is_stats_enabled(&self) -> bool {
+        self.stats_enabled.unwrap_or(self.history_enabled)
     }
 
     /// One shortcut can run only one thing: a chat, the prompt list, or a
@@ -157,6 +163,7 @@ impl Default for Settings {
             transcription_audio_retention: AudioRetention::default(),
             transcription_call_alerts: true,
             transcription_after_call: AfterCall::default(),
+            stats_enabled: None,
             assistant_id: None,
             assistant_models: BTreeMap::new(),
             memory_enabled: false,

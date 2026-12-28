@@ -22,6 +22,7 @@ impl Settings {
             dictation,
             history,
             system_transcription,
+            stats,
             stt,
             assistant,
             shortcuts,
@@ -133,6 +134,7 @@ impl Settings {
                 })?,
                 None => defaults.transcription_after_call,
             },
+            stats_enabled: stats.enabled,
             assistant_id: assistant
                 .id
                 .as_deref()
@@ -219,6 +221,7 @@ pub(super) fn patch(current: &Settings, next: &Settings) -> Result<Patch, Settin
         transcription_audio_retention,
         transcription_call_alerts,
         transcription_after_call,
+        stats_enabled,
         assistant_id,
         assistant_models,
         memory_enabled,
@@ -326,6 +329,12 @@ pub(super) fn patch(current: &Settings, next: &Settings) -> Result<Patch, Settin
             Key::SystemTranscriptionAfterCall,
             transcription_after_call.to_string(),
         );
+    }
+    if *stats_enabled != current.stats_enabled {
+        match stats_enabled {
+            Some(enabled) => patch.set(Key::StatsEnabled, *enabled),
+            None => patch.reset(Key::StatsEnabled),
+        };
     }
     if *assistant_id != current.assistant_id {
         match assistant_id {
@@ -555,6 +564,7 @@ mod tests {
             transcription_audio_retention: crate::AudioRetention::WithTranscript,
             transcription_call_alerts: false,
             transcription_after_call: crate::AfterCall::Prompt(PromptId::new("reply").expect("id")),
+            stats_enabled: Some(true),
             memory_enabled: true,
             cleanup_backtrack: false,
             cleanup_fillers: false,
@@ -637,6 +647,7 @@ mod tests {
             transcription_audio_retention,
             transcription_call_alerts,
             transcription_after_call,
+            stats_enabled,
             assistant_id,
             assistant_models,
             memory_enabled,

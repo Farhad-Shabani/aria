@@ -69,6 +69,10 @@ enabled = true
 # Keeps audio for saved dictations for up to 24 hours.
 keep_audio = false
 
+[stats]
+# Keeps daily usage totals on this device. Follows history.enabled unless set.
+# enabled = true
+
 [transcription]
 # Transcribes your Mac's audio with an engine that streams. Absent uses the speech model,
 # or parakeet when that one can't stream.

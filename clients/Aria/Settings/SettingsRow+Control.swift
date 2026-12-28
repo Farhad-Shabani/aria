@@ -23,6 +23,7 @@ struct SettingValues {
     var isPhonePairingBusy = false
     /// The speech model a running change ends with.
     var changingSpeechModel: String?
+    var offersStats = false
 }
 
 extension SettingsRow {
@@ -70,7 +71,7 @@ extension SettingsRow {
         case .speakingRate, .deliver, .output, .cleanUpText, .microphone, .muteWhileRecording, .keepMicrophoneOpen,
             .returnSends, .autoStop, .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder, .ariaKey,
             .openAria, .ask, .saveHistory, .keepAudio, .transcriptsFolder, .callAlerts, .afterCall, .memory,
-            .phoneReturn:
+            .keepUsageStats, .phoneReturn:
             nil
         }
     }
@@ -153,6 +154,8 @@ extension SettingsRow {
             return .toggle(\.transcriptionCallAlerts, isOn: settings.transcriptionCallAlerts)
         case .afterCall: return Self.afterCall(settings, in: values)
         case .memory: return .toggle(\.memoryEnabled, isOn: settings.memoryEnabled)
+        case .keepUsageStats:
+            return values.offersStats ? .toggle(\.statsEnabled, isOn: settings.statsEnabled) : nil
         case .phoneReturn:
             return .toggle(
                 \.phoneSubmits, isOn: settings.phoneSubmits, note: help,

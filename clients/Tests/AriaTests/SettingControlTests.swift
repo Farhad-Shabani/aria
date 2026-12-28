@@ -174,8 +174,8 @@ final class SettingControlTests: XCTestCase {
             "dictation.mute_sound", "dictation.hold_microphone", "dictation.return_sends", "dictation.auto_stop_ms",
             "stt.language", "dictation.own_voice_only", "dictation.vocabulary.enabled", "dictation.vocabulary.dir",
             "stt.runs_on", "shortcuts.aria_key", "shortcuts.prompt_list", "shortcuts.ask", "history.enabled",
-            "history.keep_audio", "transcription.call_alerts", "transcription.after_call", "memory.enabled",
-            SettingsKey.phoneEnabled, "phone.submits", "prompts", "application_overrides",
+            "history.keep_audio", "stats.enabled", "transcription.call_alerts", "transcription.after_call",
+            "memory.enabled", SettingsKey.phoneEnabled, "phone.submits", "prompts", "application_overrides",
         ]
         XCTAssertEqual(offered.sorted(), (FileSetting.allCases.map(\.rawValue) + shownOnAPage).sorted())
     }

@@ -172,12 +172,15 @@ pub enum HistoryRecord {
     Saved,
 }
 
-/// How many words a press delivered. Without a count from the press, the
-/// count covers the whole text: "see you soon" with no count is 3.
-pub fn word_count(delivered: Option<Delivered>, text: &str) -> u32 {
+/// Count the full text only when delivery didn't report its own word count.
+pub fn delivered_words(delivered: Option<Delivered>, whole: impl FnOnce() -> u32) -> u32 {
     delivered
         .and_then(|delivered| delivered.words)
-        .unwrap_or_else(|| text.split_whitespace().count() as u32)
+        .unwrap_or_else(whole)
+}
+
+pub fn word_count(text: &str) -> u32 {
+    text.split_whitespace().count() as u32
 }
 
 /// The Return a dictation offers once its text landed whole: pressed at

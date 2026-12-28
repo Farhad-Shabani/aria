@@ -34,6 +34,7 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
     case callAlerts
     case afterCall
     case memory
+    case keepUsageStats
     case phonePairing
     case phoneReturn
     case checkForUpdates
@@ -75,6 +76,7 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         case .callAlerts: "Offer to transcribe calls"
         case .afterCall: "After a call, run"
         case .memory: "Memory"
+        case .keepUsageStats: "Keep usage stats"
         case .phonePairing: "Phone pairing"
         case .phoneReturn: "Allow your iPhone to press Return"
         case .checkForUpdates: "Automatically check for updates"
@@ -120,6 +122,7 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         case .callAlerts: ["meeting", "transcription", "detect", "Zoom", "FaceTime"]
         case .afterCall: ["Calls", "meeting", "Note", "short note", "summary", "prompt"]
         case .memory: ["Claude", "facts", "remember"]
+        case .keepUsageStats: SettingsPane.stats.keywords
         case .phonePairing: ["iPhone", "Apple Watch", "pair", "code"]
         case .phoneReturn: ["iPhone", "Return", "Enter", "send", "hold"]
         case .checkForUpdates: ["updates", "version"]
@@ -148,8 +151,8 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         case .phoneReturn: "Your Mac presses Return only where your iPhone’s text went."
         case .openAtLogin, .assistant, .showStatusPill, .speakingRate, .storage, .ariaSetup, .speechModel, .deliver,
             .output, .microphone, .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder,
-            .serverRecognition, .ariaKey, .openAria, .ask, .transcriptsFolder, .callAlerts, .afterCall, .memory,
-            .phonePairing, .checkForUpdates, .installUpdates:
+            .serverRecognition, .ariaKey, .openAria, .ask, .transcriptsFolder, .callAlerts, .afterCall,
+            .memory, .keepUsageStats, .phonePairing, .checkForUpdates, .installUpdates:
             nil
         }
     }
@@ -173,7 +176,7 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
             .dictation
         case .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder, .serverRecognition: .recognition
         case .ariaKey, .openAria, .ask: .shortcuts
-        case .saveHistory, .keepAudio, .transcriptsFolder, .callAlerts, .afterCall, .memory: .privacy
+        case .saveHistory, .keepAudio, .transcriptsFolder, .callAlerts, .afterCall, .memory, .keepUsageStats: .privacy
         case .phonePairing, .phoneReturn: .phone
         case .checkForUpdates, .installUpdates: .about
         }

@@ -1,4 +1,4 @@
-name: an idle daemon reports nothing transcribing, playing, or in its vocabulary
+name: an idle daemon reports nothing transcribing, playing, in its vocabulary, or counted
 settings: |
   [stt]
   backend = "whisper"
@@ -20,3 +20,9 @@ expect:
     - run: [say, --stop]
       stdout_contains:
         - "nothing was playing"
+    - run: [stats]
+      stdout_contains:
+        - "no stats yet"
+    - run: [stats, reset, --yes]
+      stdout_contains:
+        - "Stats reset."

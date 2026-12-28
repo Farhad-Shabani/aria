@@ -1116,7 +1116,7 @@ pub(super) mod tests {
         assert_eq!(shown.followed(), None, "but may not be all there is");
     }
 
-    const HOLDER: &str = "ai.krisp.krispMac";
+    const HOLDER: &str = "test.audio-filter";
 
     #[test]
     fn chimes_add_up_to_nothing() {

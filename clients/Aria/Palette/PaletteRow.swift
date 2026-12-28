@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct PaletteRow<Content: View, Accessory: View>: View {
-    let symbol: String
+    let symbol: Symbol
     let isSelected: Bool
     /// How far a row nested under another sits in, such as a prompt result.
     var indent: CGFloat = 0
@@ -35,7 +35,7 @@ struct PaletteRow<Content: View, Accessory: View>: View {
 
     private var label: some View {
         HStack(spacing: PaletteRowMetrics.columnSpacing) {
-            Image(systemName: symbol)
+            Image(symbol)
                 .symbolEffect(
                     .variableColor.iterative, options: .repeating, isActive: isSymbolAnimating && !reduceMotion
                 )
@@ -51,7 +51,7 @@ struct PaletteRow<Content: View, Accessory: View>: View {
 
 extension PaletteRow where Accessory == EmptyView {
     init(
-        symbol: String, isSelected: Bool, indent: CGFloat = 0, action: (() -> Void)?,
+        symbol: Symbol, isSelected: Bool, indent: CGFloat = 0, action: (() -> Void)?,
         @ViewBuilder content: () -> Content
     ) {
         self.init(

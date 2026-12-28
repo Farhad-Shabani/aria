@@ -2,6 +2,7 @@
 
 use super::super::context::Context;
 use super::super::history::HistoryStore;
+use super::super::records::Records;
 use super::super::subscriptions::Subscriptions;
 use super::assembly::{
     BuiltDictation, DictationInitializationError, EngineSlot, ModelFiles, RetryTarget,
@@ -136,7 +137,7 @@ impl DictationRuntime {
         subscriptions: Arc<Subscriptions>,
         settings: Arc<SettingsStore>,
         cache: Arc<SettingsCache>,
-        history: Arc<HistoryStore>,
+        records: Records,
         microphone: Arc<Gate>,
         vocabulary: Arc<VocabularyRuntime>,
     ) -> Self {
@@ -163,7 +164,7 @@ impl DictationRuntime {
                 })
             }),
             emitter: event_emitter(context, &cache, subscriptions),
-            history: Arc::clone(&history),
+            history: Arc::clone(&records.history),
             microphone: Arc::clone(&microphone),
             settings,
             coordinator: CoordinatorState::Deferred(Box::new(DeferredCoordinator::new(
@@ -196,7 +197,7 @@ impl DictationRuntime {
                             reserved: ReservedAudio::default(),
                         },
                         &home,
-                        Arc::clone(&history),
+                        records.clone(),
                         ModelFiles::Unchecked,
                         Arc::clone(&microphone),
                         sound_muting,
@@ -272,7 +273,7 @@ impl DictationRuntime {
         subscriptions: Arc<Subscriptions>,
         health: HealthReporter,
         cache: Arc<SettingsCache>,
-        history: Arc<HistoryStore>,
+        records: Records,
         setup: DictationSetup,
         microphone: Arc<Gate>,
     ) -> Result<
@@ -293,7 +294,7 @@ impl DictationRuntime {
         } = build_dictation(
             setup,
             &context.home,
-            Arc::clone(&history),
+            records.clone(),
             ModelFiles::Checked,
             Arc::clone(&microphone),
             context.sound_muting(),
@@ -314,7 +315,7 @@ impl DictationRuntime {
                     home: retry_home.clone(),
                 })
             }),
-            history,
+            history: records.history,
             microphone: Arc::clone(&microphone),
             undo_removals: TaskTracker::new(),
         };
@@ -1623,7 +1624,7 @@ mod history_tests {
                     reserved: ReservedAudio::default(),
                 },
                 &home,
-                Arc::clone(&fixture.runtime.history),
+                Records::without_stats(Arc::clone(&fixture.runtime.history)),
                 ModelFiles::Checked,
                 Arc::clone(&fixture.runtime.microphone),
                 aria_voice::dictation::SoundMuting::Never,

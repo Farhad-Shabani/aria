@@ -185,6 +185,13 @@ message Settings {
   // "note", "prompt:<id>", or "none". Empty for a paired phone.
   string transcription_after_call = 33;
 
+  // Stats
+
+  // Whether Aria keeps daily usage totals. Follows `history_enabled` until
+  // the person chooses. Absent from an older daemon, which has no stats, and
+  // for a paired phone.
+  optional bool stats_enabled = 34;
+
   // Assistant
 
   optional AssistantId assistant_id = 7;
@@ -279,6 +286,11 @@ message SettingsPatch {
   optional AudioRetention transcription_audio_retention = 30;
   optional bool transcription_call_alerts = 32;
   optional string transcription_after_call = 33;
+
+  // Stats
+
+  // Paired phones can't set this field.
+  optional bool stats_enabled = 34;
 
   // Assistant
 

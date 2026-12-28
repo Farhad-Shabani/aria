@@ -38,6 +38,15 @@ final class SettingsSearchTests: XCTestCase {
             SettingsSearch.Result(pane: .prompts, rows: []))
     }
 
+    func testStatsIsFoundWhileItHasAPage() {
+        for query in ["stats", "insights"] {
+            XCTAssertEqual(
+                SettingsSearch.results(for: query, in: settings + [Setting(.stats)])?.first,
+                SettingsSearch.Result(pane: .stats, rows: []))
+            XCTAssertNotEqual(SettingsSearch.results(for: query, in: settings)?.first?.pane, .stats)
+        }
+    }
+
     func testAKeyOnlyTheFileHoldsIsNotOnAPage() {
         XCTAssertEqual(SettingsSearch.results(for: "wake.enabled", in: settings), [])
     }

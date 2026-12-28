@@ -1,12 +1,12 @@
 import SwiftUI
 
 struct SettingsIcon: View {
-    let symbol: String
+    let symbol: Symbol
     var isWarning = false
     var side = IconMetrics.rowSide
 
     var body: some View {
-        Image(systemName: symbol)
+        Image(symbol)
             .font(.system(size: side * SettingsMetrics.glyphRatio))
             .foregroundStyle(isWarning ? AnyShapeStyle(.attention) : AnyShapeStyle(.secondary))
             .frame(width: side, height: side)

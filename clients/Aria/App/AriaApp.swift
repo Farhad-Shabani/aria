@@ -107,8 +107,10 @@ struct AriaApp: App {
                 CheckForUpdatesCommand(updates: appDelegate.updates)
             }
             CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { appDelegate.settings.request() }
-                    .keyboardShortcut(",")
+                Button("Settings…") {
+                    if !appDelegate.palette.takesMenuKey(NSApp.currentEvent) { appDelegate.settings.request() }
+                }
+                .keyboardShortcut(",")
             }
             CommandGroup(replacing: .newItem) {
                 Button("Open Settings File", action: openSettingsFile)
@@ -141,6 +143,7 @@ struct AriaApp: App {
                 setupState: appDelegate.setupState,
                 voices: appDelegate.voices,
                 serverStt: appDelegate.serverStt,
+                stats: appDelegate.stats,
                 settingsHealth: appDelegate.settingsHealth,
                 paneRequest: appDelegate.settingsPaneRequest
             )

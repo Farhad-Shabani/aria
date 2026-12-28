@@ -1,4 +1,6 @@
 enum SettingsPane: String, CaseIterable, Identifiable {
+    /// The sidebar header opens Stats, so it doesn't belong in `sidebarGroups`.
+    case stats
     /// Listed above the others only while something is left to set up.
     case finishSetup
     case general
@@ -25,6 +27,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .stats: "Stats"
         case .finishSetup: "Finish Setting Up Aria"
         case .general: "General"
         case .dictation: "Dictation"
@@ -38,8 +41,13 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbol: String {
+    var keywords: [String] {
+        self == .stats ? ["usage", "words", "streak", "activity", "insights"] : []
+    }
+
+    var symbol: Symbol {
         switch self {
+        case .stats: .stats
         case .finishSetup: "checklist"
         case .general: "gearshape.fill"
         case .dictation: "mic.fill"

@@ -141,6 +141,7 @@ fn without_mac_choices(snapshot: &mut wire::SettingsSnapshot) {
         tts_rate: _,
         microphone,
         vocabulary_dir,
+        stats_enabled,
         assistant_id,
         assistant_models,
         prompts,
@@ -158,6 +159,7 @@ fn without_mac_choices(snapshot: &mut wire::SettingsSnapshot) {
         if vocabulary_dir.is_some() {
             *vocabulary_dir = Some(String::new());
         }
+        *stats_enabled = None;
         *prompts = Some(wire::Prompts::default());
         *application_overrides = Some(wire::ApplicationOverrides::default());
         *provider_endpoint = None;
@@ -196,6 +198,7 @@ pub(super) fn scoped(patch: wire::SettingsPatch) -> Result<wire::SettingsPatch, 
         transcription_audio_retention,
         transcription_call_alerts,
         transcription_after_call,
+        stats_enabled,
         assistant_id,
         assistant_models,
         memory_enabled,
@@ -252,6 +255,7 @@ pub(super) fn scoped(patch: wire::SettingsPatch) -> Result<wire::SettingsPatch, 
             Key::SystemTranscriptionAfterCall,
             transcription_after_call.is_some(),
         ),
+        (Key::StatsEnabled, stats_enabled.is_some()),
         (Key::AssistantId, assistant_id.is_some()),
         (Key::AssistantModels, !assistant_models.is_empty()),
         (Key::MemoryEnabled, memory_enabled.is_some()),
@@ -579,6 +583,7 @@ mod tests {
                     }],
                 }),
                 vocabulary_dir: Some("/Users/you/project".to_owned()),
+                stats_enabled: Some(true),
                 microphone: "coreaudio:00-11-22-33-44-55:input".to_owned(),
                 phone_submits: true,
                 provider_endpoint: Some("http://127.0.0.1:11434/v1/chat/completions".to_owned()),
@@ -601,6 +606,7 @@ mod tests {
 
         assert_eq!(settings.prompts, Some(wire::Prompts::default()));
         assert_eq!(settings.vocabulary_dir.as_deref(), Some(""));
+        assert_eq!(settings.stats_enabled, None);
         assert_eq!(
             settings.application_overrides,
             Some(wire::ApplicationOverrides::default())
@@ -648,6 +654,10 @@ mod tests {
     #[test]
     fn mac_only_fields_are_refused() {
         let cases = [
+            wire::SettingsPatch {
+                stats_enabled: Some(true),
+                ..Default::default()
+            },
             wire::SettingsPatch {
                 assistant_id: Some(wire::AssistantId::Codex as i32),
                 ..Default::default()

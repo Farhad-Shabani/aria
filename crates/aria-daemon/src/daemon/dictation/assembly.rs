@@ -35,7 +35,9 @@ use aria_voice::stt::{
     behind_speech_gate,
 };
 
-use super::super::history::{History, HistoryStore};
+use super::super::history::History;
+use super::super::records::Records;
+use super::super::stats::StatsRecorder;
 use super::model_load::{LoadOutcome, LoadState, ModelLoad, ModelLoader, UnloadOutcome};
 
 use aria_segmentation::pyannote::Pyannote;
@@ -44,6 +46,7 @@ use aria_stt::EngineConfig;
 
 use aria_voice::microphone::{Claim, Gate};
 use aria_voice::speaker;
+use aria_voice::stats::Usage;
 
 pub(super) type RuntimeExecutor = Box<dyn DictationExecutor>;
 
@@ -67,6 +70,7 @@ struct EngineExecution<T: Recognizer, M: Mode> {
     /// must be recognized without restarting it.
     speaker: SpeakerConfig,
     vocabulary: Arc<VocabularyRuntime>,
+    stats: StatsRecorder,
 }
 
 impl<T, M> EngineExecution<T, M>
@@ -158,9 +162,15 @@ where
             ProjectLookup::Folder(folder) => PressVocabulary::in_folder(runtime, folder),
             ProjectLookup::Off => PressVocabulary::off(runtime),
         });
+        let counts = settings.stats_enabled && settings.route.saves();
         self.suspended(|| {
             self.pipeline
-                .execute(settings, audio, control, events, &mut names)
+                .execute_with(settings, audio, control, events, &mut names, |tally| {
+                    if counts {
+                        self.stats
+                            .record(Usage::dictation(tally.words, tally.recorded));
+                    }
+                })
         })
     }
 
@@ -361,7 +371,7 @@ struct ExecutionParts {
     capture: Arc<CaptureBackend>,
     delivery: PlatformTextDelivery,
     hosting: Hosting,
-    transcripts: Arc<HistoryStore>,
+    records: Records,
     wake: Option<WakeWordControl>,
     speaker: SpeakerConfig,
     voices_loaded: Arc<AtomicBool>,
@@ -389,7 +399,7 @@ impl ExecutionParts {
         Box::new(EngineExecution::<T, M> {
             engine,
             pipeline: DictationPipeline::new(self.capture, transcription, cursor)
-                .saving_history(History::new(self.transcripts, engine))
+                .saving_history(History::new(self.records.history, engine))
                 .hearing_speech(speech_gate.map(LeveledVad::new))
                 .tracking_voices_on_first_use(
                     move || {
@@ -411,6 +421,7 @@ impl ExecutionParts {
             wake: self.wake,
             speaker: self.speaker,
             vocabulary: self.vocabulary,
+            stats: self.records.stats,
         })
     }
 }
@@ -841,7 +852,7 @@ pub(super) struct EngineParts {
     delivery: DeliveryFactory,
     hosting: Hosting,
     delivery_timeout: Duration,
-    transcripts: Arc<HistoryStore>,
+    records: Records,
     wake: Option<WakeWordControl>,
     speaker: SpeakerConfig,
     vocabulary: Arc<VocabularyRuntime>,
@@ -857,7 +868,7 @@ impl EngineParts {
             capture: Arc::clone(&self.capture),
             delivery: self.delivery.create(self.delivery_timeout)?,
             hosting: self.hosting.clone(),
-            transcripts: Arc::clone(&self.transcripts),
+            records: self.records.clone(),
             wake: self.wake.clone(),
             speaker: self.speaker.clone(),
             voices_loaded: Arc::clone(&voices_loaded),
@@ -888,7 +899,7 @@ pub(super) struct BuiltDictation {
 pub(super) fn build_dictation(
     setup: DictationSetup,
     home: &Path,
-    transcripts: Arc<HistoryStore>,
+    records: Records,
     files: ModelFiles,
     microphone: Arc<Gate>,
     sound_muting: SoundMuting,
@@ -938,7 +949,7 @@ pub(super) fn build_dictation(
         delivery: factory,
         hosting,
         delivery_timeout: timeouts.delivery(),
-        transcripts: Arc::clone(&transcripts),
+        records: records.clone(),
         wake: wake_control.clone(),
         speaker: speaker.clone(),
         vocabulary: Arc::clone(&vocabulary),
@@ -953,7 +964,7 @@ pub(super) fn build_dictation(
                 capture: Arc::clone(&capture),
                 delivery,
                 hosting: parts.hosting.clone(),
-                transcripts,
+                records,
                 wake: wake_control.clone(),
                 speaker,
                 voices_loaded: Arc::clone(&voices_loaded),
@@ -1078,12 +1089,13 @@ pub(in crate::daemon::dictation) mod tests {
     use aria_settings::Settings;
     use aria_voice::dictation::{
         Cleanup, DictationCoordinator, DictationError, DictationEventEmitter, DictationExecutor,
-        DictationOutcome, DictationPolicy, DictationRequest, DictationResult, DictationSettings,
-        Executed, ExecutionControl, PressAudio, StopMode, Transcribed,
+        DictationOutcome, DictationPolicy, DictationRequest, DictationResult, DictationRoute,
+        DictationSettings, Executed, ExecutionControl, PressAudio, StopMode, Transcribed,
     };
     use aria_voice::stt::{Language, TranscriptionError};
 
     use super::*;
+    use crate::daemon::history::HistoryStore;
     use aria_voice::system_transcription::ReservedAudio;
 
     struct Named {
@@ -1424,6 +1436,7 @@ pub(in crate::daemon::dictation) mod tests {
 
     #[tokio::test]
     async fn one_server_build_dictates_and_fails_only_the_press_the_server_misses() {
+        let (stats, mut recorded) = StatsRecorder::recorded();
         let server = crate::daemon::inference::host::tests::Fixture::start().await;
         let home = tempfile::tempdir().unwrap();
         server.pair_home(home.path().to_owned()).await;
@@ -1461,7 +1474,10 @@ pub(in crate::daemon::dictation) mod tests {
                     reserved: ReservedAudio::default(),
                 },
                 &root,
-                Arc::new(HistoryStore::new()),
+                Records {
+                    history: Arc::new(HistoryStore::new()),
+                    stats,
+                },
                 ModelFiles::Checked,
                 Gate::new(),
                 SoundMuting::Never,
@@ -1474,11 +1490,11 @@ pub(in crate::daemon::dictation) mod tests {
         let engine = built.slot.current();
         assert_eq!(engine.name(), aria_settings::config::backend::SERVER);
         let coordinator = Arc::new(built.coordinator);
-        let dictate = move || {
+        let dictate = move |route| {
             let mut settings = DictationSettings::resolve(
                 aria_settings::Settings::default(),
                 aria_voice::dictation::DictationRequest {
-                    route: aria_voice::dictation::DictationRoute::TranscriptOnly,
+                    route,
                     ..aria_voice::dictation::DictationRequest::new(
                         aria_voice::dictation::StopMode::Manual,
                     )
@@ -1496,7 +1512,10 @@ pub(in crate::daemon::dictation) mod tests {
                 )
             })
         };
-        let outcome = dictate().await.unwrap().unwrap();
+        let outcome = dictate(DictationRoute::TranscriptOnly)
+            .await
+            .unwrap()
+            .unwrap();
         let aria_voice::dictation::DictationOutcome::Completed(result) = outcome else {
             panic!("{outcome:?}");
         };
@@ -1507,13 +1526,17 @@ pub(in crate::daemon::dictation) mod tests {
                 .split_whitespace()
                 .all(|word| matches!(word, "native" | "words"))
         );
+        assert_eq!(recorded.usage(), [], "nothing keeps this transcript");
+        dictate(DictationRoute::HistoryOnly).await.unwrap().unwrap();
+        assert_eq!(recorded.usage().len(), 1);
         assert!(!home.path().join(".aria/models").exists());
         server.stop().await;
-        let missed = dictate().await.unwrap();
+        let missed = dictate(DictationRoute::HistoryOnly).await.unwrap();
         assert!(
             matches!(missed, Err(DictationError::Transcription(_))),
             "{missed:?}"
         );
+        assert_eq!(recorded.usage(), []);
     }
 
     #[test]
@@ -1548,7 +1571,7 @@ pub(in crate::daemon::dictation) mod tests {
         let outcome = build_dictation(
             setup,
             home.path(),
-            Arc::new(HistoryStore::new()),
+            Records::without_stats(Arc::new(HistoryStore::new())),
             ModelFiles::Checked,
             Gate::new(),
             SoundMuting::Never,

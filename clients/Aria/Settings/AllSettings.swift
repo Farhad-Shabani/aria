@@ -116,7 +116,8 @@ final class AllSettings: ObservableObject {
             ownVoiceSummary: voices.ownVoiceSummary,
             isPhonePairingOn: isPhonePairingOn,
             isPhonePairingBusy: pairing?.isBusy ?? false,
-            changingSpeechModel: engineChange.runningEngine)
+            changingSpeechModel: engineChange.runningEngine,
+            offersStats: offersStats)
     }
 
     /// The file answers only while nothing asks the daemon, since it may have been read long ago.
@@ -138,6 +139,8 @@ final class AllSettings: ObservableObject {
     }
 
     var isSaving: Bool { !writes.isEmpty }
+
+    var offersStats: Bool { daemon?.offersStats ?? false }
 
     var failure: String? { refusal?.message ?? (isFileUnreadable ? Self.keysFailure : nil) }
 

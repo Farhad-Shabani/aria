@@ -111,6 +111,7 @@ fn message(code: RpcErrorCode) -> &'static str {
         | RpcErrorCode::HistoryTranscriptUnreadable
         | RpcErrorCode::HistoryFull
         | RpcErrorCode::HistoryChanged
+        | RpcErrorCode::StatsUnavailable
         | RpcErrorCode::Unknown(_) => "Something went wrong. See the daemon log.",
     }
 }

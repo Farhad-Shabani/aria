@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PrivacySettings: View {
     let settings: DaemonSettings
+    let stats: StatsState
     @EnvironmentObject private var store: AllSettings
 
     var body: some View {
@@ -22,6 +23,7 @@ struct PrivacySettings: View {
             } footer: {
                 Text("Aria sends the requests you speak to Claude to remember facts.")
             }
+            if store.offersStats { UsageStatsSection(stats: stats) }
         }
     }
 }

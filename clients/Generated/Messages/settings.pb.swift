@@ -675,6 +675,18 @@ public nonisolated struct Aria_Daemon_V1_Settings: @unchecked Sendable {
     set {_uniqueStorage()._transcriptionAfterCall = newValue}
   }
 
+  /// Whether Aria keeps daily usage totals. Follows `history_enabled` until
+  /// the person chooses. Absent from an older daemon, which has no stats, and
+  /// for a paired phone.
+  public var statsEnabled: Bool {
+    get {_storage._statsEnabled ?? false}
+    set {_uniqueStorage()._statsEnabled = newValue}
+  }
+  /// Returns true if `statsEnabled` has been explicitly set.
+  public var hasStatsEnabled: Bool {_storage._statsEnabled != nil}
+  /// Clears the value of `statsEnabled`. Subsequent reads from it will return its default value.
+  public mutating func clearStatsEnabled() {_uniqueStorage()._statsEnabled = nil}
+
   public var assistantID: Aria_Daemon_V1_AssistantId {
     get {_storage._assistantID ?? .unspecified}
     set {_uniqueStorage()._assistantID = newValue}
@@ -983,6 +995,16 @@ public nonisolated struct Aria_Daemon_V1_SettingsPatch: @unchecked Sendable {
   public var hasTranscriptionAfterCall: Bool {_storage._transcriptionAfterCall != nil}
   /// Clears the value of `transcriptionAfterCall`. Subsequent reads from it will return its default value.
   public mutating func clearTranscriptionAfterCall() {_uniqueStorage()._transcriptionAfterCall = nil}
+
+  /// Paired phones can't set this field.
+  public var statsEnabled: Bool {
+    get {_storage._statsEnabled ?? false}
+    set {_uniqueStorage()._statsEnabled = newValue}
+  }
+  /// Returns true if `statsEnabled` has been explicitly set.
+  public var hasStatsEnabled: Bool {_storage._statsEnabled != nil}
+  /// Clears the value of `statsEnabled`. Subsequent reads from it will return its default value.
+  public mutating func clearStatsEnabled() {_uniqueStorage()._statsEnabled = nil}
 
   public var assistantID: Aria_Daemon_V1_AssistantId {
     get {_storage._assistantID ?? .unspecified}
@@ -1800,7 +1822,7 @@ nonisolated extension Aria_Daemon_V1_AssistantModelSetting: SwiftProtobuf.Messag
 
 nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Settings"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}silence_duration_ms\0\u{3}mute_sound\0\u{3}stt_language\0\u{3}own_voice_only\0\u{3}vocabulary_enabled\0\u{3}vocabulary_dir\0\u{3}assistant_id\0\u{3}assistant_models\0\u{3}output_mode\0\u{3}delivery_mode\0\u{3}aria_key\0\u{3}ask_shortcut\0\u{3}prompt_list_shortcut\0\u{1}prompts\0\u{3}application_overrides\0\u{3}history_enabled\0\u{3}history_keep_audio\0\u{3}auto_stop_ms\0\u{3}memory_enabled\0\u{3}cleanup_backtrack\0\u{3}tts_rate\0\u{3}cleanup_enabled\0\u{3}cleanup_fillers\0\u{3}cleanup_llm_enabled\0\u{3}return_sends\0\u{1}microphone\0\u{3}phone_submits\0\u{3}hold_microphone\0\u{3}provider_endpoint\0\u{3}transcription_audio_retention\0\u{3}transcription_language\0\u{3}transcription_call_alerts\0\u{3}transcription_after_call\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}silence_duration_ms\0\u{3}mute_sound\0\u{3}stt_language\0\u{3}own_voice_only\0\u{3}vocabulary_enabled\0\u{3}vocabulary_dir\0\u{3}assistant_id\0\u{3}assistant_models\0\u{3}output_mode\0\u{3}delivery_mode\0\u{3}aria_key\0\u{3}ask_shortcut\0\u{3}prompt_list_shortcut\0\u{1}prompts\0\u{3}application_overrides\0\u{3}history_enabled\0\u{3}history_keep_audio\0\u{3}auto_stop_ms\0\u{3}memory_enabled\0\u{3}cleanup_backtrack\0\u{3}tts_rate\0\u{3}cleanup_enabled\0\u{3}cleanup_fillers\0\u{3}cleanup_llm_enabled\0\u{3}return_sends\0\u{1}microphone\0\u{3}phone_submits\0\u{3}hold_microphone\0\u{3}provider_endpoint\0\u{3}transcription_audio_retention\0\u{3}transcription_language\0\u{3}transcription_call_alerts\0\u{3}transcription_after_call\0\u{3}stats_enabled\0")
 
   fileprivate class _StorageClass {
     var _outputMode: Aria_Daemon_V1_OutputMode = .unspecified
@@ -1824,6 +1846,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
     var _transcriptionAudioRetention: Aria_Daemon_V1_AudioRetention = .unspecified
     var _transcriptionCallAlerts: Bool = false
     var _transcriptionAfterCall: String = String()
+    var _statsEnabled: Bool? = nil
     var _assistantID: Aria_Daemon_V1_AssistantId? = nil
     var _assistantModels: [Aria_Daemon_V1_AssistantModelSetting] = []
     var _memoryEnabled: Bool = false
@@ -1867,6 +1890,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
       _transcriptionAudioRetention = source._transcriptionAudioRetention
       _transcriptionCallAlerts = source._transcriptionCallAlerts
       _transcriptionAfterCall = source._transcriptionAfterCall
+      _statsEnabled = source._statsEnabled
       _assistantID = source._assistantID
       _assistantModels = source._assistantModels
       _memoryEnabled = source._memoryEnabled
@@ -1930,6 +1954,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
         case 31: try { try decoder.decodeSingularStringField(value: &_storage._transcriptionLanguage) }()
         case 32: try { try decoder.decodeSingularBoolField(value: &_storage._transcriptionCallAlerts) }()
         case 33: try { try decoder.decodeSingularStringField(value: &_storage._transcriptionAfterCall) }()
+        case 34: try { try decoder.decodeSingularBoolField(value: &_storage._statsEnabled) }()
         default: break
         }
       }
@@ -2041,6 +2066,9 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
       if !_storage._transcriptionAfterCall.isEmpty {
         try visitor.visitSingularStringField(value: _storage._transcriptionAfterCall, fieldNumber: 33)
       }
+      try { if let v = _storage._statsEnabled {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 34)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2071,6 +2099,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
         if _storage._transcriptionAudioRetention != rhs_storage._transcriptionAudioRetention {return false}
         if _storage._transcriptionCallAlerts != rhs_storage._transcriptionCallAlerts {return false}
         if _storage._transcriptionAfterCall != rhs_storage._transcriptionAfterCall {return false}
+        if _storage._statsEnabled != rhs_storage._statsEnabled {return false}
         if _storage._assistantID != rhs_storage._assistantID {return false}
         if _storage._assistantModels != rhs_storage._assistantModels {return false}
         if _storage._memoryEnabled != rhs_storage._memoryEnabled {return false}
@@ -2094,7 +2123,7 @@ nonisolated extension Aria_Daemon_V1_Settings: SwiftProtobuf.Message, SwiftProto
 
 nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SettingsPatch"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}silence_duration_ms\0\u{3}mute_sound\0\u{3}stt_language\0\u{3}own_voice_only\0\u{3}vocabulary_enabled\0\u{3}vocabulary_dir\0\u{3}assistant_id\0\u{3}assistant_models\0\u{3}output_mode\0\u{3}delivery_mode\0\u{3}aria_key\0\u{3}ask_shortcut\0\u{3}prompt_list_shortcut\0\u{1}prompts\0\u{3}application_overrides\0\u{3}history_enabled\0\u{3}history_keep_audio\0\u{3}auto_stop_ms\0\u{3}memory_enabled\0\u{3}cleanup_backtrack\0\u{3}tts_rate\0\u{3}cleanup_enabled\0\u{3}cleanup_fillers\0\u{3}cleanup_llm_enabled\0\u{3}return_sends\0\u{1}microphone\0\u{3}phone_submits\0\u{3}hold_microphone\0\u{3}provider_endpoint\0\u{3}transcription_audio_retention\0\u{3}transcription_language\0\u{3}transcription_call_alerts\0\u{3}transcription_after_call\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}silence_duration_ms\0\u{3}mute_sound\0\u{3}stt_language\0\u{3}own_voice_only\0\u{3}vocabulary_enabled\0\u{3}vocabulary_dir\0\u{3}assistant_id\0\u{3}assistant_models\0\u{3}output_mode\0\u{3}delivery_mode\0\u{3}aria_key\0\u{3}ask_shortcut\0\u{3}prompt_list_shortcut\0\u{1}prompts\0\u{3}application_overrides\0\u{3}history_enabled\0\u{3}history_keep_audio\0\u{3}auto_stop_ms\0\u{3}memory_enabled\0\u{3}cleanup_backtrack\0\u{3}tts_rate\0\u{3}cleanup_enabled\0\u{3}cleanup_fillers\0\u{3}cleanup_llm_enabled\0\u{3}return_sends\0\u{1}microphone\0\u{3}phone_submits\0\u{3}hold_microphone\0\u{3}provider_endpoint\0\u{3}transcription_audio_retention\0\u{3}transcription_language\0\u{3}transcription_call_alerts\0\u{3}transcription_after_call\0\u{3}stats_enabled\0")
 
   fileprivate class _StorageClass {
     var _outputMode: Aria_Daemon_V1_OutputMode? = nil
@@ -2118,6 +2147,7 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
     var _transcriptionAudioRetention: Aria_Daemon_V1_AudioRetention? = nil
     var _transcriptionCallAlerts: Bool? = nil
     var _transcriptionAfterCall: String? = nil
+    var _statsEnabled: Bool? = nil
     var _assistantID: Aria_Daemon_V1_AssistantId? = nil
     var _assistantModels: [Aria_Daemon_V1_AssistantModelSetting] = []
     var _memoryEnabled: Bool? = nil
@@ -2161,6 +2191,7 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
       _transcriptionAudioRetention = source._transcriptionAudioRetention
       _transcriptionCallAlerts = source._transcriptionCallAlerts
       _transcriptionAfterCall = source._transcriptionAfterCall
+      _statsEnabled = source._statsEnabled
       _assistantID = source._assistantID
       _assistantModels = source._assistantModels
       _memoryEnabled = source._memoryEnabled
@@ -2224,6 +2255,7 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
         case 31: try { try decoder.decodeSingularStringField(value: &_storage._transcriptionLanguage) }()
         case 32: try { try decoder.decodeSingularBoolField(value: &_storage._transcriptionCallAlerts) }()
         case 33: try { try decoder.decodeSingularStringField(value: &_storage._transcriptionAfterCall) }()
+        case 34: try { try decoder.decodeSingularBoolField(value: &_storage._statsEnabled) }()
         default: break
         }
       }
@@ -2335,6 +2367,9 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
       try { if let v = _storage._transcriptionAfterCall {
         try visitor.visitSingularStringField(value: v, fieldNumber: 33)
       } }()
+      try { if let v = _storage._statsEnabled {
+        try visitor.visitSingularBoolField(value: v, fieldNumber: 34)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2365,6 +2400,7 @@ nonisolated extension Aria_Daemon_V1_SettingsPatch: SwiftProtobuf.Message, Swift
         if _storage._transcriptionAudioRetention != rhs_storage._transcriptionAudioRetention {return false}
         if _storage._transcriptionCallAlerts != rhs_storage._transcriptionCallAlerts {return false}
         if _storage._transcriptionAfterCall != rhs_storage._transcriptionAfterCall {return false}
+        if _storage._statsEnabled != rhs_storage._statsEnabled {return false}
         if _storage._assistantID != rhs_storage._assistantID {return false}
         if _storage._assistantModels != rhs_storage._assistantModels {return false}
         if _storage._memoryEnabled != rhs_storage._memoryEnabled {return false}

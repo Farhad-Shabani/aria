@@ -7,6 +7,7 @@ mod level;
 pub mod microphone;
 pub mod speaker;
 pub mod speech;
+pub mod stats;
 pub mod stt;
 pub mod system_transcription;
 mod transcript_file;

@@ -393,7 +393,9 @@ mod tests {
                 )
                 .expect("the settings store should open"),
             ),
-            Arc::new(crate::daemon::history::HistoryStore::new()),
+            crate::daemon::records::Records::without_stats(Arc::new(
+                crate::daemon::history::HistoryStore::new(),
+            )),
             Arc::new(crate::daemon::storage::StorageKey::for_tests()),
             Arc::new(crate::daemon::chat::ChatRecords::open(
                 &context.settings_path,

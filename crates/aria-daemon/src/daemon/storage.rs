@@ -4,22 +4,25 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use aria_platform::sqlite::{AtRest, AtRestError};
-#[cfg(not(test))]
-use aria_voice::history;
-#[cfg(not(test))]
 use aria_voice::system_transcription::sessions::SessionsFolder;
+use aria_voice::{history, stats};
 
 /// Every loader checks every database, so none replaces a lost key that
 /// another one's data still needs. `memory` is the configured memory
 /// directory.
-#[cfg(not(test))]
-pub fn load_storage_key(home: &Path, memory: &Path) -> Result<AtRest, AtRestError> {
+fn protected_databases(home: &Path, memory: &Path) -> Vec<PathBuf> {
     let mut databases = vec![
         home.join(history::DIRECTORY).join(history::DB_FILE),
+        home.join(stats::DIRECTORY).join(stats::DB_FILE),
         memory.join(aria_assistant::memory::DB_FILE),
     ];
     databases.extend(SessionsFolder::databases(home));
-    AtRest::load(&databases)
+    databases
+}
+
+#[cfg(not(test))]
+pub fn load_storage_key(home: &Path, memory: &Path) -> Result<AtRest, AtRestError> {
+    AtRest::load(&protected_databases(home, memory))
 }
 
 /// A unit-test daemon must never touch the developer's Keychain.
@@ -69,14 +72,32 @@ impl StorageKey {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::*;
 
     #[test]
+    fn a_lost_key_is_never_replaced_while_any_database_needs_it() {
+        let home = Path::new("/home");
+        let mut expected = [
+            "/home/.aria/history/history.db",
+            "/home/.aria/stats/stats.db",
+            "/memory/memory.db",
+        ]
+        .map(PathBuf::from)
+        .to_vec();
+        let sessions = SessionsFolder::databases(home);
+        assert!(!sessions.is_empty());
+        expected.extend(sessions);
+
+        assert_eq!(protected_databases(home, Path::new("/memory")), expected);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn a_failed_key_load_is_tried_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         let key = StorageKey::for_tests();
         let calls = AtomicUsize::new(0);
         let load = || {

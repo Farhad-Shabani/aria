@@ -18,6 +18,7 @@ const PROTOS: &[&str] = &[
     "../../proto/aria/daemon/v1/settings.proto",
     "../../proto/aria/daemon/v1/speaker.proto",
     "../../proto/aria/daemon/v1/speech.proto",
+    "../../proto/aria/daemon/v1/stats.proto",
     "../../proto/aria/daemon/v1/transcription.proto",
     "../../proto/aria/daemon/v1/vocabulary.proto",
 ];

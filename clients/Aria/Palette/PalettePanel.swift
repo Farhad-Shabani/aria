@@ -44,6 +44,9 @@ final class PalettePanel {
 
     var isVisible: Bool { panel.isVisible }
 
+    /// The Settings shortcut can reach the menu without reaching the panel's `sendEvent`.
+    func takesMenuKey(_ event: NSEvent) -> Bool { panel.isKeyWindow && panel.takes(event) }
+
     var isEditingField: Bool {
         panel.isKeyWindow && (panel.firstResponder as? NSText)?.delegate is FocusingTextField
     }
@@ -173,8 +176,8 @@ private final class KeyPanel: NSPanel {
         case .keyDown, .leftMouseDown, .rightMouseDown: followsPointer(false)
         default: break
         }
+        if takes(event) { return }
         if event.type == .keyDown, !isComposing {
-            if pressed(event) { return }
             if Self.edits(event) { returnKeysToField() }
             if takesEditKey(event) { return }
         }
@@ -182,6 +185,10 @@ private final class KeyPanel: NSPanel {
         if [.leftMouseDown, .keyDown].contains(event.type), pageText?.selectedRange().length == 0 {
             returnKeysToField()
         }
+    }
+
+    func takes(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && !isComposing && pressed(event)
     }
 
     func returnKeysToField() {

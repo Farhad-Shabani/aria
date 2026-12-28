@@ -7,6 +7,7 @@ enum PalettePage: Equatable {
     case liveTranscript
     /// Pairs your iPhone.
     case phonePairing
+    case stats
     /// The history entry selected.
     case entry
     /// A prompt's result on a history entry.

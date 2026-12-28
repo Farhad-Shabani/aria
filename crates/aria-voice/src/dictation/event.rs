@@ -10,7 +10,7 @@ use aria_settings::DeliveryMode;
 use aria_settings::event::EventEmitter;
 use aria_settings::rpc::RpcErrorCode;
 
-use super::transcripts::{Delivered, DeliveryOutcome};
+use super::transcripts::{Delivered, DeliveryOutcome, delivered_words};
 use super::{RecordingId, TranscriptRoute};
 
 /// Where a press has got to. A failure names its category from the same
@@ -160,10 +160,11 @@ pub enum HeardSpeaker {
 }
 
 impl DictationStage {
-    pub fn delivered(delivered: Option<Delivered>, text: &str) -> Self {
+    /// `words` counts the whole text, for a delivery that kept no count.
+    pub fn delivered(delivered: Option<Delivered>, words: u32) -> Self {
         Self::Delivered {
             outcome: delivered.map(|delivered| delivered.outcome),
-            words: super::word_count(delivered, text),
+            words: delivered_words(delivered, || words),
         }
     }
 

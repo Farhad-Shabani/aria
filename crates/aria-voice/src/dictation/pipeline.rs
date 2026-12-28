@@ -46,10 +46,10 @@ use super::rewrites::{self, CorrectedTranscript, CorrectionSettings, Corrections
 use super::unvoiced::has_unvoiced_speech;
 use super::{
     CaptionSnapshot, DeliveryMode, DictationDelivery, DictationError, DictationEventEmitter,
-    DictationHistory, DictationResult, DictationSettings, DictationStage, Executed,
+    DictationHistory, DictationResult, DictationSettings, DictationStage, DictationTally, Executed,
     ExecutionControl, FinishedPress, HeardSpeaker, Held, Paced, PressAudio, PressNames,
     PressOutcome, RecordingId, RecordingOrigin, StopMode, TargetApplication, Transcribed,
-    TypingOutcome, Utterance, VocabularyReadiness,
+    TypingOutcome, Utterance, VocabularyReadiness, word_count,
 };
 use super::{CapturedMicrophone, Cleanup, Rewrites, meter};
 
@@ -709,13 +709,35 @@ where
         events: &DictationEventEmitter,
         names: &mut N,
     ) -> Result<Executed, DictationError> {
+        self.execute_with(settings, audio, control, events, names, |_| {})
+    }
+
+    /// `on_completed` runs once for a press that succeeds, before its
+    /// delivered stage. That stage waits for it, so it must not block.
+    pub fn execute_with<N: PressNames>(
+        &self,
+        settings: DictationSettings,
+        audio: PressAudio,
+        control: &Arc<ExecutionControl>,
+        events: &DictationEventEmitter,
+        names: &mut N,
+        on_completed: impl FnOnce(DictationTally),
+    ) -> Result<Executed, DictationError> {
         let captions = settings.route.delivers();
         let remote = control.origin() != RecordingOrigin::Local;
         if captions {
             events.emit(CaptionSnapshot::empty(control.recording_id(), false));
         }
         let mut outputs = self.outputs();
-        let result = self.execute_stages(settings, audio, control, events, &mut outputs, names);
+        let result = self.execute_stages(
+            settings,
+            audio,
+            control,
+            events,
+            &mut outputs,
+            names,
+            on_completed,
+        );
         if captions {
             events.emit(CaptionSnapshot::empty(control.recording_id(), true));
         }
@@ -738,6 +760,7 @@ where
     /// while streaming transcription takes chunks as they arrive. Both stages
     /// are therefore logged once transcription returns,
     /// which is the first moment the recording's end is known here.
+    #[allow(clippy::too_many_arguments)]
     fn execute_stages<N: PressNames>(
         &self,
         mut settings: DictationSettings,
@@ -746,6 +769,7 @@ where
         events: &DictationEventEmitter,
         outputs: &mut Outputs<D, H>,
         names: &mut N,
+        on_completed: impl FnOnce(DictationTally),
     ) -> Result<Executed, DictationError> {
         check_execution(control)?;
 
@@ -826,10 +850,12 @@ where
                 events.emit(DictationStage::Delivering);
                 deliver_transcript(&finished, &recording, control, outputs)?;
             }
-            Ok(DictationResult {
-                text: finished.transcript.into_text(),
-                own_voice,
-            })
+            let text = finished.transcript.into_text();
+            let tally = DictationTally {
+                words: word_count(&text),
+                recorded: recording.duration(),
+            };
+            Ok((DictationResult { text, own_voice }, tally))
         });
         // Settle cancellation before history can save audio from a failed recording.
         let result = if control.is_cancelled() || !control.finish() {
@@ -844,7 +870,7 @@ where
         let outcome = names.press.finish();
         let project = outcome.project.as_deref();
         let ended = match result {
-            Ok(result) => {
+            Ok((result, tally)) => {
                 let typed = outputs.delivery.typed();
                 // The press already succeeded, so a crash here costs only the
                 // offer.
@@ -861,8 +887,9 @@ where
                     },
                 );
                 let delivered = typed.map(|typed| typed.into_delivered(record));
+                on_completed(tally);
                 control.announce_terminal_stage(
-                    DictationStage::delivered(delivered, &result.text),
+                    DictationStage::delivered(delivered, tally.words),
                     events,
                 );
                 Ok(Executed {
@@ -3579,6 +3606,65 @@ mod tests {
                 entry.starts_with("segment:") || entry == "prepare:InsertAndSubmit"
             }));
         }
+    }
+
+    fn tallies<T, M>(
+        capture: Finished,
+        engine: Transcription<T, M>,
+        settings: DictationSettings,
+    ) -> Vec<DictationTally>
+    where
+        T: Recognizer,
+        M: Mode,
+    {
+        let mut tallies = Vec::new();
+        let _ = DictationPipeline::new(capture, engine, CallLog::default().cursor())
+            .hearing_speech(Some(Loud))
+            .tracking_voices(Some(diarizer(Voice(OWN))), Some(LevelSegmenter))
+            .execute_with(
+                settings,
+                PressAudio::Captured,
+                &ExecutionControl::for_test(),
+                &DictationEventEmitter::unsubscribed(),
+                &mut FixedNames(Arc::default()),
+                |tally| tallies.push(tally),
+            );
+        tallies
+    }
+
+    #[test]
+    fn a_successful_press_is_tallied_once_by_its_whole_final_text() {
+        // The whole decode replaces a preview with other words.
+        let engine = hearing_better_whole("turn left right now", Arc::default());
+
+        let tallies = tallies(
+            late_speech(),
+            engine,
+            settings(DeliveryMode::Complete, OutputMode::Insert),
+        );
+
+        assert_eq!(
+            tallies,
+            [DictationTally {
+                words: 4,
+                recorded: Duration::from_secs(5),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_press_that_fails_is_not_tallied() {
+        let engine = Transcription::complete(Hypotheses(|_: &[f32]| {
+            Err(TranscriptionError::incomplete(None))
+        }));
+
+        let tallies = tallies(
+            late_speech(),
+            engine,
+            settings(DeliveryMode::Complete, OutputMode::Insert),
+        );
+
+        assert_eq!(tallies, []);
     }
 
     #[test]
