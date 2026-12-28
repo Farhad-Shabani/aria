@@ -104,7 +104,6 @@ enum CallSurface: Equatable {
     case transcriptEmpty
     case problem(Problem)
 
-    /// How long it shows before it leaves. `nil` never leaves by itself.
     var life: Duration? {
         switch self {
         case .alert: .seconds(10)
@@ -115,7 +114,7 @@ enum CallSurface: Equatable {
         }
     }
 
-    /// An empty transcript has nothing to click, so it leaves on time even under the pointer.
+    /// An empty transcript offers no action, so hovering shouldn't keep it open.
     var staysUnderPointer: Bool { self != .transcriptEmpty }
 
     @MainActor var showsClock: Bool {

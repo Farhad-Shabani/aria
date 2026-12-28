@@ -116,7 +116,12 @@ final class UnsavedTranscripts: ObservableObject {
     private var query = ""
     private var searching: Task<Void, Never>?
     /// Why the last change or read failed.
-    @Published private(set) var error: String?
+    private(set) var error: String? {
+        get { failure?.message }
+        set { failure = newValue.map { ($0, nil) } }
+    }
+    /// Showing “Aria saved a copy” on the wrong transcript could lead someone to discard their only copy.
+    @Published private var failure: (message: String, transcript: String?)?
     /// Why the last list failed, so the person knows a transcript may be missing from it.
     @Published private(set) var listFailure: String?
     /// One change at a time.
@@ -317,10 +322,9 @@ final class UnsavedTranscripts: ObservableObject {
         spawnRefresh()
     }
 
-    /// What the row says before its date.
-    func saveNote(on transcript: UnsavedTranscript) -> String {
-        if waitingSaves[transcript.name] != nil { return "saves when ready · " }
-        return unimproved.contains(transcript.name) ? "not saved, couldn’t improve · " : ""
+    func saveNote(on transcript: UnsavedTranscript) -> String? {
+        if waitingSaves[transcript.name] != nil { return "saves when ready" }
+        return unimproved.contains(transcript.name) ? "not saved, couldn’t improve" : nil
     }
 
     /// Most disks take “Call.txt” and “call.txt” for one file.
@@ -372,7 +376,10 @@ final class UnsavedTranscripts: ObservableObject {
     func save(
         _ transcript: UnsavedTranscript, to destination: URL, replacing: Replacement = .anything
     ) async -> Bool {
-        guard begin() else { return false }
+        guard begin() else {
+            fail(transcript, Self.busyNotice)
+            return false
+        }
         defer { endChange() }
         return await copyAndDiscard(transcript, to: destination, replacing: replacing)
     }
@@ -386,20 +393,19 @@ final class UnsavedTranscripts: ObservableObject {
         } catch {
             log.error("Exporting an unsaved transcript failed: \(String(describing: error), privacy: .private)")
             if Self.isGone(error) {
-                showGone()
+                showGone(transcript)
                 return false
             }
-            switch error as? DaemonFailure {
-            case .refused(.invalidRequest):
-                self.error = "Aria uses that file for its own transcripts. Choose another place."
-            case .refused(.busy):
-                self.error = "Aria is writing to that file now. Choose another place."
-            case .refused(.historyUnavailable):
-                self.error = "Aria can’t save this transcript right now. Try again later."
-            default:
-                self.error = Self.message(
-                    for: error, otherwise: "Aria couldn’t save the transcript there. Choose another place.")
-            }
+            let message =
+                switch error as? DaemonFailure {
+                case .refused(.invalidRequest): "Aria uses that file for its own transcripts. Choose another place."
+                case .refused(.busy): "Aria is writing to that file now. Choose another place."
+                case .refused(.historyUnavailable): "Aria can’t save this transcript right now. Try again later."
+                default:
+                    Self.message(
+                        for: error, otherwise: "Aria couldn’t save the transcript there. Choose another place.")
+                }
+            fail(transcript, message)
             return false
         }
         do {
@@ -407,17 +413,18 @@ final class UnsavedTranscripts: ObservableObject {
         } catch {
             log.error("Discarding a copied transcript failed: \(String(describing: error), privacy: .private)")
             if Self.isGone(error) {
-                self.error = "Aria saved a copy. This transcript changed since, so Aria left it."
+                fail(transcript, "Aria saved a copy. This transcript changed since, so Aria left it.")
                 spawnRefresh()
                 return false
             }
             if case .refused(.historyUnavailable) = error as? DaemonFailure {
-                self.error = "Aria saved a copy. Click **Discard** to remove this one once history opens."
+                fail(transcript, "Aria saved a copy. Click **Discard** to remove this one once history opens.")
                 return false
             }
             // The copy exists whatever the discard failure, so the message says that first.
             let offline = (error as? DaemonFailure)?.isOffline == true ? " \(DaemonFailure.offlineMessage)" : ""
-            self.error = "Aria saved a copy but couldn’t remove this one. Click **Discard** to remove it.\(offline)"
+            fail(
+                transcript, "Aria saved a copy but couldn’t remove this one. Click **Discard** to remove it.\(offline)")
             return false
         }
         remove(transcript)
@@ -432,7 +439,7 @@ final class UnsavedTranscripts: ObservableObject {
             guard !Task.isCancelled else { return nil }
             log.error("Reading an unsaved transcript failed: \(String(describing: error), privacy: .private)")
             if (error as? DaemonFailure)?.isOffline == true { return .unavailable }
-            if Self.isGone(error) { showGone() }
+            if Self.isGone(error) { showGone(transcript) }
             return .unreadable
         }
     }
@@ -441,7 +448,7 @@ final class UnsavedTranscripts: ObservableObject {
     @discardableResult
     func discard(_ transcript: UnsavedTranscript) async -> Bool {
         guard begin() else {
-            error = "Aria is still saving this transcript. Try again when it’s done."
+            fail(transcript, "Aria is still saving this transcript. Try again when it’s done.")
             return false
         }
         defer { endChange() }
@@ -450,11 +457,12 @@ final class UnsavedTranscripts: ObservableObject {
         } catch {
             log.error("Discarding an unsaved transcript failed: \(String(describing: error), privacy: .private)")
             if case .refused(.historyUnavailable) = error as? DaemonFailure {
-                self.error = "Aria can’t discard this transcript until history opens. Try again later."
+                fail(transcript, "Aria can’t discard this transcript until history opens. Try again later.")
             } else if Self.isGone(error) {
-                showGone()
+                showGone(transcript)
             } else {
-                self.error = Self.message(for: error, otherwise: "Aria couldn’t discard the transcript. Try again.")
+                fail(
+                    transcript, Self.message(for: error, otherwise: "Aria couldn’t discard the transcript. Try again."))
             }
             return false
         }
@@ -546,6 +554,12 @@ final class UnsavedTranscripts: ObservableObject {
         return true
     }
 
+    func error(on transcript: UnsavedTranscript) -> String? {
+        failure?.transcript == transcript.name ? error : nil
+    }
+
+    private func fail(_ transcript: UnsavedTranscript, _ message: String) { failure = (message, transcript.name) }
+
     func clearError() {
         if error != nil { error = nil }
     }
@@ -634,8 +648,8 @@ final class UnsavedTranscripts: ObservableObject {
         return false
     }
 
-    private func showGone() {
-        error = Self.goneNotice
+    private func showGone(_ transcript: UnsavedTranscript) {
+        fail(transcript, Self.goneNotice)
         spawnRefresh()
     }
 

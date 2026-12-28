@@ -14,9 +14,9 @@ it can also record your microphone.**
 2. In the [search bar](./search-bar.md), choose **Transcribe**.
 3. If macOS asks, allow Aria to record your Mac's audio.
 
-Click the pill at the top right of your screen to read along, or
-[read it larger](./transcribe-calls.md#during-the-call). The transcript marks
-gaps of a second or more, such as **[3 seconds of audio missing]**.
+Click the pill at the top right to
+[follow the transcript](./transcribe-calls.md#during-the-call).
+Aria marks gaps in the audio, such as **[3 seconds of audio missing]**.
 
 Click the square when the video ends. If you leave it running, the
 recording stops after 15 minutes without speech.
@@ -39,10 +39,11 @@ or **not recording you**, you get the transcript without the audio.
 
 ### Save a transcript outside history
 
-If history is off or full, look for **Unsaved Transcript** in the search bar
-instead of a history entry.
+If **Save history** is off or history is full, open **Actions** (**⌘K**)
+in the transcript after you stop recording. Later, choose
+**Unsaved Transcript** in the search bar.
 
-- **Save…** (**⌘S**) saves a file outside `~/.aria`. History doesn't list it.
+- **Save…** lets you choose a file outside `~/.aria`. History doesn't list it.
 - **Discard…** deletes the file and any saved audio after you confirm.
 
 ## Use a terminal

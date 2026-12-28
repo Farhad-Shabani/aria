@@ -19,7 +19,7 @@ struct PaletteUnsavedPage: View {
             content
         } bottom: {
             PaletteFooter {
-                if let error = unsaved.error {
+                if let error = unsaved.error(on: transcript) {
                     NoticeText(notice: error)
                 } else if let failure = systemTranscription.failure, isLastSession {
                     TranscriptionFailureNote(failure: failure, dismiss: systemTranscription.dismissFailures)

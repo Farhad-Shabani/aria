@@ -322,8 +322,10 @@ struct PaletteCommandsPage: View {
         case .unsaved(let transcript):
             PaletteUnsavedRow(
                 title: UnsavedTranscripts.title,
-                detail: unsaved.saveNote(on: transcript)
-                    + transcript.startedAt.formatted(date: .abbreviated, time: .shortened), isSelected: isSelected
+                detail: [
+                    unsaved.saveNote(on: transcript),
+                    transcript.startedAt.formatted(date: .abbreviated, time: .shortened),
+                ].compactMap(\.self).joined(separator: " · "), isSelected: isSelected
             ) { controller.choose(item) }
         case .session(let session):
             PaletteUnsavedRow(

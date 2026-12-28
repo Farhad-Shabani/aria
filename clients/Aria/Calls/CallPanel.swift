@@ -80,7 +80,6 @@ final class CallPanel {
     private var place: CallPanelPlace
     private var largePlace: CallPanelPlace?
     private var shown: CallForm?
-    /// The screen it came up on, went large on, or was dragged to. It stays there until it leaves.
     private var screen: NSScreen?
     private var isPlacing = false
     private var runningSlides = 0
@@ -125,7 +124,7 @@ final class CallPanel {
         forgetPointer()
         grip = nil
         largePlace = nil
-        // The large page opens on the screen in use, as the search bar does.
+        // The large view should match the search bar's screen even if the pill is elsewhere.
         if shown == nil || next == .open(.large) { screen = NSScreen.main }
         let wasOpen = shown.map { $0 != .pill } ?? false
         shown = next
@@ -216,7 +215,7 @@ final class CallPanel {
         // A drag decides where it is, so only its size changes.
         if let grip {
             let held = next == .pill ? Self.glass(in: window.frame) : window.frame
-            // Scales the grip too, so a page that shrinks in the hand stays under the pointer.
+            // A drag can start mid-resize. Keep the same point on the bar under the pointer.
             let along = next == .pill ? grip.width : grip.width * (glassSize.width / held.width)
             self.grip?.width = along
             glass.origin = CGPoint(
@@ -237,7 +236,7 @@ final class CallPanel {
             isPlacing = false
             return
         }
-        // The shadow can't grow or shrink with the page, so it hides until the slide ends.
+        // The shadow has its own window and doesn't resize with the panel.
         if next != .pill { shadow.alphaValue = 0 }
         animate(to: frame, for: next == .pill ? Tuning.slide : Tuning.resize)
     }
@@ -314,7 +313,7 @@ final class CallPanel {
 
     private func dropped() {
         guard grip != nil else { return }
-        // Finishes the resize while the grip still says where the page goes.
+        // Clearing the grip first would snap the panel back to its previous position.
         if isSliding, shown != .pill { layOutAgain() }
         grip = nil
         guard let shown, let visibleFrame = effects.visibleFrame(window.screen) else { return }
@@ -451,8 +450,7 @@ final class CallPanel {
         layOutAgain()
     }
 
-    /// Takes the clicks left over once a double-click replaced what was under the pointer. They
-    /// would land on what came in its place.
+    /// A second click can hit a button that appeared under the pointer after the first click.
     func takes(click event: NSEvent) -> Bool {
         if event.type == .leftMouseDown, event.clickCount <= 1 { clickedForm = shown }
         let isLeftOver = clickedForm.map { $0 == .pill || $0 != shown } ?? false
@@ -468,13 +466,13 @@ final class CallPanel {
             return true
         }
         if menu.isOpen, menu.takes(key: event) { return true }
-        if presenter.asksToDeleteYourWords {
+        if presenter.pageQuestion != nil {
             if PanelKey.escape.matches(event) {
-                presenter.keepYourWords()
+                presenter.dropPageQuestion()
                 return true
             }
             if PanelKey.submits(event) {
-                presenter.deleteYourWords()
+                presenter.acceptPageQuestion()
                 return true
             }
         }

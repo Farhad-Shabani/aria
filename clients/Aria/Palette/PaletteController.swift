@@ -1,7 +1,6 @@
 import Carbon.HIToolbox
 import Combine
 import SwiftUI
-import UniformTypeIdentifiers
 import os
 
 private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "Palette")
@@ -214,7 +213,7 @@ final class PaletteController: ObservableObject {
         systemTranscriptionChange = systemTranscription.$isRunning
             .removeDuplicates()
             .sink { [weak self] isRunning in self?.model.replace(isSystemTranscriptionRunning: isRunning) }
-        // Each source fires before its change lands, so this waits a turn to read it.
+        // Both properties publish before assignment. Reading the status immediately can show stale values.
         liveTranscriptChange = systemTranscription.$flow.combineLatest(systemTranscription.$isStopping)
             .receive(on: DispatchQueue.main)
             .sink { [weak self, systemTranscription] _ in
@@ -1148,10 +1147,7 @@ final class PaletteController: ObservableObject {
         guard case .unsaved(let transcript) = model.page else { return }
         let visit = model.visit
         Task {
-            let savePanel = NSSavePanel()
-            savePanel.nameFieldStringValue = transcript.path.lastPathComponent
-            savePanel.allowedContentTypes = [.plainText]
-            savePanel.canCreateDirectories = true
+            let savePanel = transcript.savePanel()
             guard let file = await panel.choose(savePanel), model.visit == visit else { return }
             finishTranscript(whenReady ? .saveWhenReady(file) : .save(file), returningTo: destination)
         }
@@ -1495,8 +1491,7 @@ final class PaletteController: ObservableObject {
         close(returningFocus: false)
     }
 
-    /// Waits a moment for the app in front to become active again. Its return would otherwise take
-    /// the keys from the transcript.
+    /// Restoring the previous app can take keyboard focus from a transcript that opens too soon.
     private func openLiveTranscript() {
         let sessionID = systemTranscription.sessionID
         let returnsFocus = frontApp != nil && NSApplication.shared.isActive

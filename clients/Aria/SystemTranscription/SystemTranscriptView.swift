@@ -80,20 +80,19 @@ struct SystemTranscriptView: View {
             .onChange(of: transcript.lines.last) {
                 if isFollowing { scrollToEnd(proxy) }
             }
-            // A new call shows its newest line, even to a reader who scrolled away in the last one.
+            // Scrolling back in one call shouldn't pause scrolling in the next.
             .onChange(of: sessionID) { old, _ in
                 guard old != nil else { return }
                 isPinnedToEnd = true
                 if focus == nil { scrollToEnd(proxy) }
             }
-            // A resize wraps the lines again, which moves the one on screen.
+            // A resize can wrap the text differently and move the selected line offscreen.
             .onChange(of: visibleSize) {
                 if let focus { proxy.scrollTo(focus) } else if isFollowing { scrollToEnd(proxy) }
             }
         }
     }
 
-    /// A marked line holds the page still.
     private var isFollowing: Bool { isPinnedToEnd && focus == nil }
 
     private func row(_ line: SystemTranscript.Line, startsSpeaker: Bool, isSelected: Bool) -> some View {

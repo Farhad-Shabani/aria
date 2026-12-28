@@ -2,6 +2,11 @@ import AppKit
 import Combine
 import Foundation
 
+enum PageQuestion {
+    case deleteYourWords, discard
+    case saveEarly
+}
+
 @MainActor
 final class CallPresenter: ObservableObject {
     struct Effects {
@@ -9,6 +14,17 @@ final class CallPresenter: ObservableObject {
         var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
         var openSystemSettings: @MainActor () -> Void = SetupClient.openSystemAudioSettings
         var isScreenInSight: @MainActor () -> Bool = { NSScreen.isInSight }
+        var choosePlace: @MainActor (UnsavedTranscript) async -> URL? = { transcript in
+            let front = NSWorkspace.shared.frontmostApplication
+            let savePanel = transcript.savePanel()
+            // The transcript can cover a standard save panel, even in full screen.
+            savePanel.level = .statusBar
+            savePanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            NSApp.activate(ignoringOtherApps: true)
+            let response = await savePanel.begin()
+            if front != .current { front?.activate() }
+            return response == .OK ? savePanel.url : nil
+        }
     }
 
     /// How long to wait for what a stopped session left, before the pill goes on without it.
@@ -40,12 +56,13 @@ final class CallPresenter: ObservableObject {
     @Published private(set) var pageSize: CallPageSize?
     @Published private(set) var copyNotice: CopyNotice?
     @Published private(set) var lineSelection = LineSelection()
-    /// The session whose recorded words the open page asks to delete.
-    @Published private var deletion: String?
+    @Published private var asked: (question: PageQuestion, sessionID: String)?
+    @Published private var isChoosingPlace = false
     let status: SystemTranscriptionStatus
     let page: CallPageModel
     var draw: () -> Void = {}
     private let endedSessions: EndedSessions
+    private let unsaved: UnsavedTranscripts
     private let effects: Effects
     private var dismissedAlert: UInt32?
     private var dismissedSessions: Set<EndedSession.ID> = []
@@ -61,11 +78,12 @@ final class CallPresenter: ObservableObject {
     private var changes: Set<AnyCancellable> = []
 
     init(
-        status: SystemTranscriptionStatus, endedSessions: EndedSessions, page: CallPageModel,
-        effects: Effects = Effects()
+        status: SystemTranscriptionStatus, endedSessions: EndedSessions, unsaved: UnsavedTranscripts,
+        page: CallPageModel, effects: Effects = Effects()
     ) {
         self.status = status
         self.endedSessions = endedSessions
+        self.unsaved = unsaved
         self.page = page
         self.effects = effects
         endedSessions.named = { [weak self] in
@@ -73,15 +91,17 @@ final class CallPresenter: ObservableObject {
             return notice.writer
         }
         // Each source fires before its change lands, so this waits a turn to read it.
-        status.objectWillChange.merge(with: endedSessions.objectWillChange)
+        status.objectWillChange.merge(with: endedSessions.objectWillChange, unsaved.objectWillChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.update() }
             .store(in: &changes)
+        // The page and menu observe the presenter, not the list of unsaved transcripts.
+        unsaved.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &changes)
         // Return then answers the name field, and must not delete anything.
-        page.reader.$naming.sink { [weak self] in if $0 != nil { self?.keepYourWords() } }.store(in: &changes)
+        page.reader.$naming.sink { [weak self] in if $0 != nil { self?.dropPageQuestion() } }.store(in: &changes)
         status.$transcript
             .sink { [weak self] transcript in
-                // Writing it at rest would publish with every segment.
+                // Updating an empty selection would notify observers on every segment.
                 guard let self, !lineSelection.isResting else { return }
                 lineSelection.follow(transcript.lineIDs)
             }
@@ -90,8 +110,8 @@ final class CallPresenter: ObservableObject {
 
     var isExpanded: Bool { pageSize != nil }
 
-    /// The ended session to show, or `nil` while one runs or its end is still to come. An open page
-    /// stays on its session until another one starts or its transcript is deleted.
+    /// No ended session appears while a call runs or awaits its end event.
+    /// An open page stays on its call even if an older transcript finishes.
     var session: EndedSession? {
         guard !status.isRunning, !endedSessions.isAwaitingEnd else { return nil }
         guard isExpanded else { return next }
@@ -113,7 +133,6 @@ final class CallPresenter: ObservableObject {
         return status.isRunning || endedSessions.isAwaitingEnd || endedSessions.last != nil
     }
 
-    /// What Copy takes.
     var text: String {
         guard hasTranscript else { return "" }
         guard page.showsLiveLines else { return page.text }
@@ -136,7 +155,9 @@ final class CallPresenter: ObservableObject {
             return awaitEnd()
         }
         if isExpanded, !status.isRunning, session == nil { pageSize = nil }
-        if deletion != nil, !isExpanded || deletion != shownSession { deletion = nil }
+        if let asked, !isExpanded || asked.sessionID != shownSession || !canStillAnswer(asked.question) {
+            dropPageQuestion()
+        }
         // A closed page reads nothing until the text is final.
         let shown = isExpanded || session?.stage == .ready ? session : nil
         page.show(shown, isLast: shown?.id == endedSessions.last?.id)
@@ -277,8 +298,7 @@ final class CallPresenter: ObservableObject {
         open(.corner, on: session)
     }
 
-    /// The chosen call can end while the search bar closes. The page never opens on another call in
-    /// its place, unless `sessionID` is `nil` because the daemon hadn't named the chosen one yet.
+    /// The selected call can end while the search bar closes. Without its ID, the next call can open instead.
     func showLarge(_ sessionID: String?) {
         guard sessionID == nil || sessionID == status.sessionID else { return }
         if status.isRunning || endedSessions.isAwaitingEnd { return open(.large, on: nil) }
@@ -286,14 +306,14 @@ final class CallPresenter: ObservableObject {
         open(.large, on: ended)
     }
 
-    /// `nil` stands for a call that still runs, or whose end the stream hasn't told yet.
     private func open(_ size: CallPageSize, on session: EndedSession?) {
         if !isExpanded {
             page.show(session, isLast: session?.id == endedSessions.last?.id)
             page.refresh()
             lineSelection = LineSelection()
             copyNotice = nil
-            // No event says that the pill went from under the pointer.
+            unsaved.clearError()
+            // Opening the page can hide the pill without a mouse exit event.
             isHovered = false
         }
         pageSize = size
@@ -306,7 +326,7 @@ final class CallPresenter: ObservableObject {
         draw()
     }
 
-    /// Call this before opening a window, which would come up behind a large page.
+    /// The large transcript can cover new windows unless it shrinks first.
     func uncoverWindows() {
         if pageSize == .large { resize() }
     }
@@ -315,12 +335,12 @@ final class CallPresenter: ObservableObject {
         guard isExpanded else { return }
         if let session, session.stage == .ready { dismissedSessions.insert(session.id) }
         pageSize = nil
-        // It names this call, and the next page can show another one.
-        deletion = nil
+        // The next call mustn't inherit a pending confirmation.
+        dropPageQuestion()
         settle()
     }
 
-    /// `update` returns without drawing while the end of a stopped call is still to come.
+    /// Stop can return before the end event. Until then, `update` skips drawing.
     private func settle() {
         update()
         waitToLeave()
@@ -340,7 +360,6 @@ final class CallPresenter: ObservableObject {
         lineSelection.markNewestOrMove(by: step, extending: extending, in: status.transcript.lineIDs)
     }
 
-    /// Returns whether a line was marked.
     func unmark() -> Bool {
         guard page.showsLiveLines, !lineSelection.isResting else { return false }
         lineSelection = LineSelection()
@@ -365,33 +384,115 @@ final class CallPresenter: ObservableObject {
 
     func cancelNote() { session?.cancelNote() }
 
-    var asksToDeleteYourWords: Bool { deletion != nil }
-    var deletionQuestion: String {
-        let ownFile = status.transcriptFile.map { !$0.pathComponents.contains(".aria") } ?? false
-        return "Delete what you said so far, with any notes and chats about this call? This can’t be undone"
-            + (ownFile ? ", and your own file keeps your lines." : ".")
+    var pageQuestion: PageQuestion? { asked?.question }
+    var pageQuestionText: String? {
+        switch pageQuestion {
+        case .deleteYourWords:
+            let ownFile = status.transcriptFile.map { !$0.pathComponents.contains(".aria") } ?? false
+            return "Delete what you said so far, with any notes and chats about this call? This can’t be undone"
+                + (ownFile ? ", and your own file keeps your lines." : ".")
+        case .discard:
+            return "Discard this transcript? Its file and any saved audio will be deleted. This can’t be undone."
+        case .saveEarly:
+            return "Aria is still improving this transcript. If you quit Aria before it’s ready, the transcript "
+                + "stays in the search bar."
+        case nil: return nil
+        }
     }
 
     private var shownSession: String? { status.flow?.sessionID ?? session?.id }
 
-    func askToDeleteYourWords() {
-        guard isExpanded, let shownSession else { return }
-        page.reader.cancelNaming()
-        deletion = shownSession
-        effects.announce(deletionQuestion)
+    private func canStillAnswer(_ question: PageQuestion) -> Bool {
+        switch question {
+        case .deleteYourWords: true
+        case .discard: unsavedTranscript != nil
+        // Save When Ready needs a session ID to check for the final text.
+        case .saveEarly: unsavedTranscript?.sessionID != nil
+        }
     }
 
-    func keepYourWords() { deletion = nil }
+    func ask(_ question: PageQuestion) {
+        guard isExpanded, let shownSession, canStillAnswer(question) else { return }
+        page.reader.cancelNaming()
+        asked = (question, shownSession)
+        if let pageQuestionText { effects.announce(pageQuestionText) }
+    }
 
-    func deleteYourWords() {
-        guard let session = deletion else { return }
-        deletion = nil
+    func dropPageQuestion() {
+        if asked != nil { asked = nil }
+    }
+
+    func acceptPageQuestion() {
+        guard let asked else { return }
+        dropPageQuestion()
+        switch asked.question {
+        case .deleteYourWords: deleteYourWords(in: asked.sessionID)
+        case .discard: discardTranscript(of: asked.sessionID)
+        case .saveEarly: choosePlace(whenReady: true)
+        }
+    }
+
+    private func deleteYourWords(in session: String) {
         Task { [status, effects, endedSessions, page] in
             guard await status.deleteYourWords(in: session) else { return }
             endedSessions.transcriptChanged(of: session)
             page.transcriptChanged(of: session)
             effects.announce("Aria deleted what you said.")
         }
+    }
+
+    var unsavedTranscript: UnsavedTranscript? {
+        guard let file = page.session?.transcriptFile?.standardizedFileURL else { return nil }
+        return unsaved.transcripts.first { $0.path.standardizedFileURL == file }
+    }
+    var canChangeUnsaved: Bool { !unsaved.isChanging && !isChoosingPlace }
+    var unsavedFailure: String? { unsavedTranscript.flatMap(unsaved.error) }
+    var saveNote: String? { unsavedTranscript.flatMap(unsaved.saveNote) }
+
+    /// Saving immediately can prevent Aria from finishing the transcript.
+    func saveTranscript() {
+        guard let transcript = unsavedTranscript else { return }
+        Task {
+            // A failed status check also returns false.
+            let isImproving = await unsaved.isImproving(transcript) || page.session?.stage == .finishing
+            guard isExpanded, let shown = unsavedTranscript, shown.name == transcript.name else { return }
+            if isImproving, shown.sessionID != nil { ask(.saveEarly) } else { choosePlace() }
+        }
+    }
+
+    func saveNow() {
+        dropPageQuestion()
+        choosePlace()
+    }
+
+    private func choosePlace(whenReady: Bool = false) {
+        guard !isChoosingPlace, let session = page.session?.id, let transcript = unsavedTranscript else { return }
+        isChoosingPlace = true
+        Task {
+            defer { isChoosingPlace = false }
+            guard let place = await effects.choosePlace(transcript) else { return }
+            if whenReady { return unsaved.saveWhenReady(transcript, to: place) }
+            let isSaved = await unsaved.save(transcript, to: place)
+            finish(session, isGone: isSaved, saying: "Aria saved the transcript.")
+        }
+    }
+
+    private func discardTranscript(of session: String) {
+        guard let transcript = unsavedTranscript else { return }
+        Task {
+            let isDiscarded = await unsaved.discard(transcript)
+            finish(session, isGone: isDiscarded, saying: "Aria discarded the transcript.")
+        }
+    }
+
+    /// Another call may be open by the time the save or discard finishes.
+    private func finish(_ session: String, isGone: Bool, saying words: String) {
+        guard isGone else {
+            if let unsavedFailure { effects.announce(unsavedFailure) }
+            return
+        }
+        endedSessions.transcriptChanged(of: session)
+        effects.announce(words)
     }
 
     func note(_ notice: CopyNotice) {

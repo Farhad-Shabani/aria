@@ -85,12 +85,14 @@ final class CallPanelTests: XCTestCase {
     private var prompts = [Aria_Daemon_V1_Prompt.stub(file: "/Follow-Up.md", id: "p1")]
     private let daemon = EndedSessionTests.Daemon()
     private lazy var endedSessions = EndedSessions(effects: daemon.effects)
+    private let unsavedFolder = UnsavedTranscriptsTests.Fake([])
+    private lazy var unsaved = UnsavedTranscripts(effects: unsavedFolder.effects)
 
     private func panel(copy: @escaping (String) -> Bool = { _ in true }) throws -> (CallPanel, CallPresenter, NSWindow)
     {
         let presenter = CallPresenter(
-            status: status, endedSessions: endedSessions, page: .stub(results: { [daemon] _ in daemon.results }),
-            effects: .init(announce: { _ in }))
+            status: status, endedSessions: endedSessions, unsaved: unsaved,
+            page: .stub(results: { [daemon] _ in daemon.results }), effects: .init(announce: { _ in }))
         let before = Set(NSApp.windows.map(\.windowNumber))
         let panel = CallPanel(
             presenter: presenter,
@@ -841,17 +843,17 @@ final class CallPanelTests: XCTestCase {
 
         window.sendEvent(Self.commandK)
         reader.naming = .init(speaker: 1, line: 1, name: "Maya")
-        isAlone(panel.menu.isOpen, presenter.asksToDeleteYourWords, reader.naming != nil)
+        isAlone(panel.menu.isOpen, presenter.pageQuestion != nil, reader.naming != nil)
         panel.menu.toggle()
         XCTAssertTrue(panel.menu.isOpen)
-        isAlone(panel.menu.isOpen, presenter.asksToDeleteYourWords, reader.naming != nil)
+        isAlone(panel.menu.isOpen, presenter.pageQuestion != nil, reader.naming != nil)
 
         panel.menu.choose(.deleteYourWords)
-        XCTAssertTrue(presenter.asksToDeleteYourWords)
-        isAlone(panel.menu.isOpen, presenter.asksToDeleteYourWords, reader.naming != nil)
+        XCTAssertEqual(presenter.pageQuestion, .deleteYourWords)
+        isAlone(panel.menu.isOpen, presenter.pageQuestion != nil, reader.naming != nil)
         window.sendEvent(Self.commandK)
         XCTAssertTrue(panel.menu.isOpen)
-        isAlone(panel.menu.isOpen, presenter.asksToDeleteYourWords, reader.naming != nil)
+        isAlone(panel.menu.isOpen, presenter.pageQuestion != nil, reader.naming != nil)
         XCTAssertEqual(deletions.sessions, [])
     }
 
@@ -928,6 +930,37 @@ final class CallPanelTests: XCTestCase {
         XCTAssertFalse(try takes(.leftMouseDown, count: 2), "the list stayed the same")
     }
 
+    func testDiscardAnswersToEscapeAndReturn() async throws {
+        let (panel, presenter, window) = try panel()
+        defer { withExtendedLifetime(panel) {} }
+        unsavedFolder.listed = [
+            .init(name: "call.txt", path: URL(filePath: "/tmp/call.txt"), startedAt: .now, duration: 60)
+        ]
+        await unsaved.refresh()
+        try await openPage(of: presenter)
+        endedSessions.apply(
+            .with {
+                $0.stage = .stopped
+                $0.sessionID = "call"
+                $0.transcriptPath = "/tmp/call.txt"
+            })
+        status.handle(.with { $0.stage = .stopped })
+        try await waitForViews { presenter.unsavedTranscript != nil }
+
+        panel.menu.toggle()
+        panel.menu.choose(.discardTranscript)
+        XCTAssertEqual(presenter.pageQuestion, .discard)
+        window.sendEvent(Self.key("\u{1B}", []))
+        XCTAssertNil(presenter.pageQuestion)
+        XCTAssertTrue(presenter.isExpanded, "Escape only answers the question")
+
+        panel.menu.toggle()
+        panel.menu.choose(.discardTranscript)
+        window.sendEvent(Self.key("\r", []))
+        await settled { unsavedFolder.listed.isEmpty }
+        XCTAssertTrue(unsavedFolder.listed.isEmpty)
+    }
+
     func testDeletingWhatYouSaidAsksFirstAndLeavesTheCallRunning() async throws {
         let (panel, presenter, window) = try panel()
         defer { withExtendedLifetime(panel) { status.handle(nil) } }
@@ -942,33 +975,33 @@ final class CallPanelTests: XCTestCase {
         }
 
         choose()
-        XCTAssertTrue(presenter.asksToDeleteYourWords)
+        XCTAssertEqual(presenter.pageQuestion, .deleteYourWords)
         window.sendEvent(Self.key("\u{1B}", []))
-        XCTAssertFalse(presenter.asksToDeleteYourWords)
+        XCTAssertNil(presenter.pageQuestion)
         XCTAssertTrue(presenter.isExpanded, "Escape only answers the question")
 
         choose()
         window.sendEvent(Self.key("\r", [], isRepeat: true))
-        XCTAssertTrue(presenter.asksToDeleteYourWords, "the Return that chose the menu item is still down")
+        XCTAssertEqual(presenter.pageQuestion, .deleteYourWords, "the Return that chose the menu item is still down")
         window.sendEvent(Self.key("\r", []))
         await settled { !deletions.sessions.isEmpty }
         XCTAssertEqual(deletions.sessions, ["call"])
-        XCTAssertFalse(presenter.asksToDeleteYourWords)
+        XCTAssertNil(presenter.pageQuestion)
         XCTAssertTrue(presenter.isExpanded && window.canBecomeKey && status.isRunning)
 
         choose()
         presenter.collapse()
         presenter.expand()
-        XCTAssertFalse(presenter.asksToDeleteYourWords, "a closed page asks nothing")
+        XCTAssertNil(presenter.pageQuestion, "a closed page asks nothing")
 
         choose()
         presenter.page.reader.naming = .init(speaker: 1, line: 1, name: "Maya")
-        XCTAssertFalse(presenter.asksToDeleteYourWords, "Return now belongs to the name")
+        XCTAssertNil(presenter.pageQuestion, "Return now belongs to the name")
         window.sendEvent(Self.key("\r", []))
         XCTAssertEqual(deletions.sessions.count, 1)
-        presenter.askToDeleteYourWords()
+        presenter.ask(.deleteYourWords)
         XCTAssertNil(presenter.page.reader.naming, "one field or question at a time takes Return")
-        XCTAssertTrue(presenter.asksToDeleteYourWords)
+        XCTAssertEqual(presenter.pageQuestion, .deleteYourWords)
     }
 
     func testTheEditKeysReachTheFieldInFocus() async throws {

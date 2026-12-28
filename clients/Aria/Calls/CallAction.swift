@@ -6,6 +6,9 @@ struct CallAction: Identifiable, Equatable {
         /// Asks first, since it can't be undone.
         case deleteYourWords
         case refuseNote
+        case saveTranscript
+        /// Asks first, since it can't be undone.
+        case discardTranscript
         /// Lists the prompts.
         case runPrompt
         case builtInNote
@@ -36,11 +39,18 @@ extension CallAction {
                 .init(kind: .openInSearchBar, title: "Open in Search Bar"),
             ]
         }
+        let isUnsaved = presenter.unsavedTranscript != nil
+        if isUnsaved {
+            actions.append(.init(kind: .saveTranscript, title: "Save…", isEnabled: presenter.canChangeUnsaved))
+        }
         if session.transcriptFile != nil { actions.append(showInFinder) }
         actions.append(resize(presenter))
-        // Last, since Return runs the first one that can run.
+        // Return defaults to the first enabled action. Keep destructive actions last.
         if session.stage == .finishing, session.prompt != nil {
             actions.append(.init(kind: .refuseNote, title: "Don’t Write a Note"))
+        }
+        if isUnsaved {
+            actions.append(.init(kind: .discardTranscript, title: "Discard…", isEnabled: presenter.canChangeUnsaved))
         }
         return actions
     }

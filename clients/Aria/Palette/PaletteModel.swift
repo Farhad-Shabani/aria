@@ -462,7 +462,6 @@ struct PaletteModel: Equatable {
         selectedIndex = 0
     }
 
-    /// Whether `entry` is the running session's.
     func isLive(_ entry: HistoryItem) -> Bool {
         guard isSystemTranscriptionRunning, let transcriptFile,
             case .systemTranscription(let transcript, _) = entry.kind

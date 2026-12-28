@@ -59,7 +59,6 @@ enum CallPageSize {
 
     var control: CGFloat { self == .corner ? 22 : layout.barHeight - 2 * PaneMetrics.inset }
     var wordInset: CGFloat { self == .corner ? TranscriptStyle.panel.inset : edge }
-    /// Where the tabs and the footer start and end.
     var edge: CGFloat { self == .corner ? TranscriptStyle.panel.inset - 2 : 2 * PaneMetrics.inset }
     var footerInset: CGFloat { self == .corner ? 8 : PaneMetrics.inset }
     var footerHeight: CGFloat { PaneMetrics.pillHeight + footerInset }

@@ -56,7 +56,7 @@ final class CallMenu: ObservableObject {
     func toggle() {
         guard !isOpen else { return close() }
         guard presenter.isExpanded, !pageActions.isEmpty else { return }
-        presenter.keepYourWords()
+        presenter.dropPageQuestion()
         presenter.page.reader.cancelNaming()
         show(.actions)
     }
@@ -81,7 +81,7 @@ final class CallMenu: ObservableObject {
     /// The rows are read anew at each use, so a change only has to settle what no longer fits them.
     func follow() {
         guard let list else { return }
-        guard presenter.isExpanded, !presenter.asksToDeleteYourWords, presenter.page.reader.naming == nil,
+        guard presenter.isExpanded, presenter.pageQuestion == nil, presenter.page.reader.naming == nil,
             !pageActions.isEmpty
         else { return close() }
         if list == .prompts, !pageActions.contains(where: { $0.kind == .runPrompt && $0.isEnabled }) {
@@ -148,7 +148,9 @@ final class CallMenu: ObservableObject {
         case .pause, .goOn: Task { await status.togglePause() }
         case .includeMicrophone: Task { await status.setMicrophone(included: true) }
         case .leaveOutMicrophone: Task { await status.setMicrophone(included: false) }
-        case .deleteYourWords: presenter.askToDeleteYourWords()
+        case .deleteYourWords: presenter.ask(.deleteYourWords)
+        case .saveTranscript: presenter.saveTranscript()
+        case .discardTranscript: presenter.ask(.discard)
         case .refuseNote: presenter.cancelNote()
         case .runPrompt: break
         case .builtInNote: session?.run(.init(name: PromptSource.builtInNoteTitle, source: .builtInNote))

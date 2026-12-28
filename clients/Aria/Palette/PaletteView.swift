@@ -38,9 +38,14 @@ struct PaletteView: View {
         .environment(\.audioLevel, systemTranscription.isHearing ? systemTranscription.level : nil)
         .environment(\.noticeStyle, AnyShapeStyle(PaneFailure()))
         // Every page is inside this view, so each error is announced once.
-        .onChange(of: unsaved.error) { _, error in
+        .onChange(of: error) { _, error in
             if let error { NSAccessibility.announce(error) }
         }
         .frame(width: PalettePanel.size.width, height: PalettePanel.size.height)
+    }
+
+    private var error: String? {
+        if case .unsaved(let transcript) = controller.model.page { return unsaved.error(on: transcript) }
+        return unsaved.error
     }
 }

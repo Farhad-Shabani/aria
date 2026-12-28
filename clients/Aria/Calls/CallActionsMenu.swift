@@ -22,6 +22,6 @@ struct CallActionsMenu: View {
     private func row(_ action: CallAction) -> PaneMenuRow<CallAction.ID> {
         PaneMenuRow(
             id: action.id, title: action.title, isEnabled: action.isEnabled, opensList: action.kind == .runPrompt,
-            startsGroup: [.deleteYourWords, .refuseNote].contains(action.kind))
+            startsGroup: [.deleteYourWords, .refuseNote, .discardTranscript].contains(action.kind))
     }
 }

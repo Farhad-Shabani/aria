@@ -36,7 +36,7 @@ struct CallOpenView: View {
                 }
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
                 if let failure { line(failure).foregroundStyle(PaneFailure()) }
-                if presenter.asksToDeleteYourWords { line(presenter.deletionQuestion) }
+                if let question = presenter.pageQuestionText { line(question) }
                 footer
             }
             .background { light }
@@ -81,7 +81,7 @@ struct CallOpenView: View {
         }
         .padding(.leading, CallMetrics.inset(in: form))
         .modifier(CallMorph(surface: presenter.surface))
-        // On the bar itself, this would take a double-click from Stop.
+        // A gesture on the whole bar would also catch double-clicks on Stop.
         .background { Color.clear.contentShape(Rectangle()).onTapGesture(count: 2, perform: presenter.resize) }
         .contentShape(Rectangle())
         .gesture(actions.drag.gesture)
@@ -119,7 +119,7 @@ struct CallOpenView: View {
     }
 
     private func line(_ text: String) -> some View {
-        Text(text)
+        Text(markdown: text)
             .font(CallMetrics.small)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -130,7 +130,7 @@ struct CallOpenView: View {
     private var failure: String? {
         if let notice = presenter.copyNotice, notice == .failed { return notice.text }
         if case .problem(.failed(_, let message))? = presenter.surface { return message }
-        return page.reader.error
+        return presenter.unsavedFailure ?? page.reader.error
     }
 
     @ViewBuilder
@@ -141,6 +141,19 @@ struct CallOpenView: View {
         PanelFooterButton(title: "Copy", key: .copy, action: actions.copy).disabled(!presenter.canCopy)
         PanelFooterButton(title: "Actions", key: .actions, action: menu.toggle)
             .disabled(!presenter.hasActions)
+    }
+
+    @ViewBuilder
+    private func answers(to question: PageQuestion) -> some View {
+        let accept = presenter.acceptPageQuestion
+        switch question {
+        case .deleteYourWords: PanelFooterButton(title: "Delete", key: .return, role: .destructive, action: accept)
+        case .discard: PanelFooterButton(title: "Discard", key: .return, role: .destructive, action: accept)
+        case .saveEarly:
+            Button("Save Now", action: presenter.saveNow).buttonStyle(.plain)
+                .padding(.horizontal, PanelFooterButton.inset)
+            PanelFooterButton(title: "Save When Ready", key: .return, action: accept)
+        }
     }
 
     private var footer: some View {
@@ -156,14 +169,13 @@ struct CallOpenView: View {
                         CallCaveatLabel(caveat: $0)
                     }
                 }
-            } else if let duration = page.duration {
-                Text(duration).lineLimit(1)
+            } else if presenter.pageQuestion == nil, let detail = presenter.saveNote ?? page.duration {
+                Text(detail).lineLimit(1)
             }
             Spacer(minLength: 0)
-            if presenter.asksToDeleteYourWords {
-                PanelFooterButton(title: "Cancel", key: .escape, action: presenter.keepYourWords)
-                PanelFooterButton(
-                    title: "Delete", key: .return, role: .destructive, action: presenter.deleteYourWords)
+            if let question = presenter.pageQuestion {
+                PanelFooterButton(title: "Cancel", key: .escape, action: presenter.dropPageQuestion)
+                answers(to: question)
             } else {
                 buttons
             }

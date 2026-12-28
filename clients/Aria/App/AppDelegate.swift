@@ -36,7 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let endedSessions: EndedSessions
     let transcriptChats = TranscriptChats(read: HistoryClient.transcriptChat)
     private(set) lazy var callPresenter = CallPresenter(
-        status: systemTranscriptionStatus, endedSessions: endedSessions, page: CallPageModel(chats: transcriptChats))
+        status: systemTranscriptionStatus, endedSessions: endedSessions, unsaved: unsavedTranscripts,
+        page: CallPageModel(chats: transcriptChats))
     private var callPanel: CallPanel?
     private let recordingCaret = RecordingCaretController()
     private let ghost = GhostController()
@@ -327,7 +328,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension UnlabeledSpeakersNote.Fix {
     init(_ speakerModel: SpeakerModelState) {
         switch speakerModel {
-        // Unknown offers the download too: Settings shows the real state.
         case .absent, .unknown: self = .download
         case .onDisk: self = .nextTranscription
         case .external: self = .settingsFile

@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// A mask that fades what scrolls out of a pane's page.
 struct PageFade: View {
     private static let reach = PaneMetrics.inset
 

@@ -7,7 +7,7 @@ import XCTest
 final class UnsavedTranscriptsTests: XCTestCase {
     /// A daemon and a file system that keep the unsaved transcripts in memory.
     @MainActor
-    private final class Fake {
+    final class Fake {
         var listed: [UnsavedTranscript]
         var isHistoryFull = false
         var unsavedDir = URL(filePath: "/Users/me/.aria/unsaved", directoryHint: .isDirectory)
@@ -295,7 +295,7 @@ final class UnsavedTranscriptsTests: XCTestCase {
         await unsaved.refresh()
         XCTAssertEqual(fake.exports.map(\.name), [], "a daemon that is gone doesn't say that it is ready")
         XCTAssertEqual(unsaved.waitingSaves["call.txt"]?.destination, destination)
-        XCTAssertEqual(unsaved.saveNote(on: call), "saves when ready · ")
+        XCTAssertEqual(unsaved.saveNote(on: call), "saves when ready")
 
         fake.finalPass = .done
         await unsaved.refresh()
@@ -341,12 +341,12 @@ final class UnsavedTranscriptsTests: XCTestCase {
         XCTAssertEqual(fake.exports.map(\.name), [])
         XCTAssertEqual(fake.discards, [])
         XCTAssertEqual(unsaved.waitingSaves, [:])
-        XCTAssertEqual(unsaved.saveNote(on: call), "not saved, couldn’t improve · ")
+        XCTAssertEqual(unsaved.saveNote(on: call), "not saved, couldn’t improve")
         fake.finalPass = .done
         await unsaved.refresh()
         XCTAssertEqual(fake.exports.map(\.name), [], "the person chooses again")
         unsaved.saveWhenReady(call, to: URL(filePath: "/Notes/call.txt"))
-        XCTAssertEqual(unsaved.saveNote(on: call), "saves when ready · ")
+        XCTAssertEqual(unsaved.saveNote(on: call), "saves when ready")
     }
 
     func testASaveAfterAWaitReplacesOnlyTheFileThePersonSaw() async throws {
@@ -501,6 +501,10 @@ final class UnsavedTranscriptsTests: XCTestCase {
 
         XCTAssertFalse(discarded)
         XCTAssertEqual(unsaved.error, "Aria is still saving this transcript. Try again when it’s done.")
+        let saved = await unsaved.save(Self.transcript("b.txt"), to: URL(filePath: "/Notes/b.txt"))
+        XCTAssertFalse(saved)
+        XCTAssertEqual(unsaved.error(on: Self.transcript("b.txt")), UnsavedTranscripts.busyNotice)
+        XCTAssertNil(unsaved.error(on: Self.transcript("a.txt")), "it is about the other one")
         fake.heldExport?.resume()
         _ = await saving.value
     }

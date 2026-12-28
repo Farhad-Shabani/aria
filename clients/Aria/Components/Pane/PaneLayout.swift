@@ -1,8 +1,7 @@
 import Foundation
 
 struct PaneLayout: Equatable, Sendable {
-    /// How far above the screen's middle the panes sit, as Spotlight does. It is a share of the
-    /// space above them when centered.
+    /// The lift is a fraction of the gap above a centered pane, not the screen height.
     private static let lift: CGFloat = 0.35
 
     let size: CGSize
