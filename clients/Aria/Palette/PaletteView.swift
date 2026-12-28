@@ -3,7 +3,6 @@ import SwiftUI
 struct PaletteView: View {
     @ObservedObject var controller: PaletteController
     @ObservedObject var systemTranscription: SystemTranscriptionStatus
-    let setup: SetupStatus
     let history: HistoryState
     @ObservedObject var unsaved: UnsavedTranscripts
 
@@ -14,9 +13,6 @@ struct PaletteView: View {
                 PaletteCommandsPage(
                     controller: controller, systemTranscription: systemTranscription, history: history,
                     unsaved: unsaved, chats: controller.chats, microphones: controller.microphones)
-            case .liveTranscript:
-                PaletteLivePage(
-                    controller: controller, systemTranscription: systemTranscription, setup: setup, history: history)
             case .phonePairing:
                 if let pairing = controller.phonePairing {
                     PalettePhonePage(controller: controller, pairing: pairing)

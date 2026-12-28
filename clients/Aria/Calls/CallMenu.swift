@@ -160,7 +160,10 @@ final class CallMenu: ObservableObject {
             presenter.collapse()
             links.openInSearchBar(entry)
         case .showInFinder:
-            if let file = session?.transcriptFile { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+            guard let file = status.isRunning ? status.transcriptFile : session?.transcriptFile else { return }
+            presenter.uncoverWindows()
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        case .resize: presenter.resize()
         }
     }
 }

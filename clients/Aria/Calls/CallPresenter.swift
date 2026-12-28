@@ -16,7 +16,18 @@ final class CallPresenter: ObservableObject {
     /// How many seconds in a row the pill names who gets the text, beside Stop, before Aria sends
     /// anything.
     private static let noticeSeconds = 5
-    private static let copiedLife = Duration.seconds(2)
+
+    enum CopyNotice {
+        case copied, failed
+
+        @MainActor var text: String {
+            switch self {
+            case .copied: HistoryState.copiedNotice
+            case .failed: HistoryFailure.copyFailed.message
+            }
+        }
+        fileprivate var life: Duration { self == .copied ? .seconds(2) : .seconds(8) }
+    }
 
     private struct Notice {
         let sessionID: EndedSession.ID
@@ -26,8 +37,9 @@ final class CallPresenter: ObservableObject {
     }
 
     @Published private(set) var surface: CallSurface?
-    @Published private(set) var isExpanded = false
-    @Published private(set) var showsCopied = false
+    @Published private(set) var pageSize: CallPageSize?
+    @Published private(set) var copyNotice: CopyNotice?
+    @Published private(set) var lineSelection = LineSelection()
     /// The session whose recorded words the open page asks to delete.
     @Published private var deletion: String?
     let status: SystemTranscriptionStatus
@@ -67,12 +79,21 @@ final class CallPresenter: ObservableObject {
             .store(in: &changes)
         // Return then answers the name field, and must not delete anything.
         page.reader.$naming.sink { [weak self] in if $0 != nil { self?.keepYourWords() } }.store(in: &changes)
+        status.$transcript
+            .sink { [weak self] transcript in
+                // Writing it at rest would publish with every segment.
+                guard let self, !lineSelection.isResting else { return }
+                lineSelection.follow(transcript.lineIDs)
+            }
+            .store(in: &changes)
     }
 
-    /// The ended session to show, or `nil` while one runs. An open page stays on the session it
-    /// shows, and closes when that transcript is deleted.
+    var isExpanded: Bool { pageSize != nil }
+
+    /// The ended session to show, or `nil` while one runs or its end is still to come. An open page
+    /// stays on its session until another one starts or its transcript is deleted.
     var session: EndedSession? {
-        guard !status.isRunning else { return nil }
+        guard !status.isRunning, !endedSessions.isAwaitingEnd else { return nil }
         guard isExpanded else { return next }
         guard let shown = page.session else { return endedSessions.last }
         return shown.isGone ? nil : shown
@@ -84,8 +105,7 @@ final class CallPresenter: ObservableObject {
     }
 
     var title: String {
-        guard status.isRunning else { return session.map { $0.entry?.title ?? $0.title } ?? "" }
-        return EndedSessions.title(isCall: status.flow?.isInCall == true, name: status.flow?.callName)
+        status.isRunning ? status.name : session.map { $0.entry?.title ?? $0.title } ?? ""
     }
 
     private var hasTranscript: Bool {
@@ -93,10 +113,11 @@ final class CallPresenter: ObservableObject {
         return status.isRunning || endedSessions.isAwaitingEnd || endedSessions.last != nil
     }
 
-    /// What Copy takes: the live lines, or the tab on screen.
+    /// What Copy takes.
     var text: String {
         guard hasTranscript else { return "" }
-        return page.showsLiveLines ? status.transcript.text : page.text
+        guard page.showsLiveLines else { return page.text }
+        return lineSelection.text(in: status.transcript) ?? status.transcript.text
     }
     var canCopy: Bool {
         hasTranscript && (page.showsLiveLines ? !status.transcript.lines.isEmpty : page.hasText)
@@ -114,7 +135,7 @@ final class CallPresenter: ObservableObject {
         } else if endedSessions.isAwaitingEnd {
             return awaitEnd()
         }
-        if isExpanded, !status.isRunning, session == nil { isExpanded = false }
+        if isExpanded, !status.isRunning, session == nil { pageSize = nil }
         if deletion != nil, !isExpanded || deletion != shownSession { deletion = nil }
         // A closed page reads nothing until the text is final.
         let shown = isExpanded || session?.stage == .ready ? session : nil
@@ -220,13 +241,13 @@ final class CallPresenter: ObservableObject {
     func hover(_ isHovered: Bool) {
         guard isHovered != self.isHovered else { return }
         self.isHovered = isHovered
-        waitToLeave()
+        if surface?.staysUnderPointer == true { waitToLeave() }
     }
 
     private func waitToLeave() {
         expiry?.timer.cancel()
         expiry = nil
-        guard let surface, let life = surface.life, !isHovered else { return }
+        guard let surface, let life = surface.life, !isHovered || !surface.staysUnderPointer else { return }
         // An open page keeps its own status, but what hides it still leaves.
         if isExpanded, surface.opens { return }
         let sessionID = surface.opens ? session?.id : nil
@@ -253,21 +274,77 @@ final class CallPresenter: ObservableObject {
 
     func expand() {
         guard surface?.opens == true, !isExpanded else { return }
-        page.show(session, isLast: session?.id == endedSessions.last?.id)
-        page.refresh()
-        isExpanded = true
-        // The pill goes from under the pointer without a word.
-        isHovered = false
-        waitToLeave()
+        open(.corner, on: session)
+    }
+
+    /// The chosen call can end while the search bar closes. The page never opens on another call in
+    /// its place, unless `sessionID` is `nil` because the daemon hadn't named the chosen one yet.
+    func showLarge(_ sessionID: String?) {
+        guard sessionID == nil || sessionID == status.sessionID else { return }
+        if status.isRunning || endedSessions.isAwaitingEnd { return open(.large, on: nil) }
+        guard let ended = endedSessions.all.last(where: { $0.id == sessionID }) else { return }
+        open(.large, on: ended)
+    }
+
+    /// `nil` stands for a call that still runs, or whose end the stream hasn't told yet.
+    private func open(_ size: CallPageSize, on session: EndedSession?) {
+        if !isExpanded {
+            page.show(session, isLast: session?.id == endedSessions.last?.id)
+            page.refresh()
+            lineSelection = LineSelection()
+            copyNotice = nil
+            // No event says that the pill went from under the pointer.
+            isHovered = false
+        }
+        pageSize = size
+        settle()
+    }
+
+    func resize() {
+        guard let pageSize else { return }
+        self.pageSize = pageSize.other
         draw()
+    }
+
+    /// Call this before opening a window, which would come up behind a large page.
+    func uncoverWindows() {
+        if pageSize == .large { resize() }
     }
 
     func collapse() {
         guard isExpanded else { return }
         if let session, session.stage == .ready { dismissedSessions.insert(session.id) }
-        isExpanded = false
+        pageSize = nil
+        // It names this call, and the next page can show another one.
+        deletion = nil
+        settle()
+    }
+
+    /// `update` returns without drawing while the end of a stopped call is still to come.
+    private func settle() {
         update()
         waitToLeave()
+        draw()
+    }
+
+    func mark(_ line: SystemTranscript.Line.ID, extending: Bool) {
+        let lines = status.transcript.lineIDs
+        if !extending, lineSelection.marked(in: lines)?.lines == [line] {
+            lineSelection = LineSelection()
+        } else {
+            lineSelection.select(line, extending: extending, in: lines)
+        }
+    }
+
+    func moveMark(by step: Int, extending: Bool) {
+        lineSelection.markNewestOrMove(by: step, extending: extending, in: status.transcript.lineIDs)
+    }
+
+    /// Returns whether a line was marked.
+    func unmark() -> Bool {
+        guard page.showsLiveLines, !lineSelection.isResting else { return false }
+        lineSelection = LineSelection()
+        return true
     }
 
     func transcribe(_ alert: CallAlert) {
@@ -317,17 +394,18 @@ final class CallPresenter: ObservableObject {
         }
     }
 
-    func noteCopied() {
-        effects.announce(HistoryState.copiedNotice)
-        showsCopied = true
+    func note(_ notice: CopyNotice) {
+        effects.announce(notice.text)
+        copyNotice = notice
         copied?.cancel()
         copied = Task { [weak self, sleep = effects.sleep] in
-            try? await sleep(Self.copiedLife)
-            if !Task.isCancelled { self?.showsCopied = false }
+            try? await sleep(notice.life)
+            if !Task.isCancelled { self?.copyNotice = nil }
         }
     }
 
     func allowAccess() {
+        uncoverWindows()
         effects.openSystemSettings()
         dismiss()
     }

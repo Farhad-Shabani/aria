@@ -14,8 +14,9 @@ it can also record your microphone.**
 2. In the [search bar](./search-bar.md), choose **Transcribe**.
 3. If macOS asks, allow Aria to record your Mac's audio.
 
-Click the pill at the top right of your screen to read along. The transcript
-marks gaps of a second or more, such as **[3 seconds of audio missing]**.
+Click the pill at the top right of your screen to read along, or
+[read it larger](./transcribe-calls.md#during-the-call). The transcript marks
+gaps of a second or more, such as **[3 seconds of audio missing]**.
 
 Click the square when the video ends. If you leave it running, the
 recording stops after 15 minutes without speech.

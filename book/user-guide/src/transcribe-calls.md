@@ -30,8 +30,16 @@ Choose **Transcribe** followed by the call's name.
 
 ## Follow the conversation {#during-the-call}
 
-When the timer starts, click the pill to read along. Check the microphone
-at the bottom of the window.
+**If you share your whole screen, others can see the open transcript.** It
+stays on top of other apps until you return to the pill.
+
+When the timer starts, click the pill to read along beside your call. For
+larger text in the middle of your screen, select the call in the
+[search bar](./search-bar.md) and press **Return**. Double-click the top of
+the transcript to switch between the two.
+
+To copy one line, click it and press **⌘C**. Press **Esc** to follow the call
+again. Check the microphone at the bottom of the transcript.
 
 **Muting yourself in the call doesn't mute Aria.** Press **⌘K** to
 choose what to record:
@@ -47,7 +55,7 @@ chats.** You can't undo it.
 
 ### Hide the pill during a call
 
-1. If the call window is open, click the up arrow to return to the pill.
+1. If the transcript is open, click the up arrow to return to the pill.
 2. Drag the pill past the right edge of your screen.
 
 Recording continues with only a narrow strip in view. Point at the strip to

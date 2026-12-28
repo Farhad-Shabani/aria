@@ -6,9 +6,7 @@ struct PaletteActions {
     let model: PaletteModel
     /// The last prompt run from the palette, which the result page or a transcript's tab shows.
     var result: PromptRun?
-    var isSystemTranscriptionRunning = false
     var isStopping = false
-    var transcript = SystemTranscript()
     /// The entry the entry page shows.
     var detail: HistoryItem?
     var isLoadingDetail = false
@@ -65,11 +63,6 @@ struct PaletteActions {
             return chat.map(chatActions) ?? []
         case .entry:
             return detail.map { actions(for: $0, isOpen: true) } ?? []
-        case .liveTranscript:
-            let copy =
-                model.lineSelection.text(in: transcript).map { PaletteAction(kind: .copyText($0), isInFooter: true) }
-                ?? PaletteAction(kind: .copyTranscript, isInFooter: true, isEnabled: !transcript.lines.isEmpty)
-            return isSystemTranscriptionRunning ? [copy, stop] : [copy]
         case .phonePairing:
             switch phonePairingStatus {
             case .live(let invite, let expiresAt):
@@ -235,7 +228,7 @@ struct PaletteActions {
             guard let tabs else { return .type(quote.text) }
             // A stray Return must not type a whole call.
             return tabs.result.map { .type($0.text) }
-        case .commands, .liveTranscript, .phonePairing, .stats, .prompt, .unsaved:
+        case .commands, .phonePairing, .stats, .prompt, .unsaved:
             return nil
         }
     }
@@ -281,7 +274,7 @@ struct PaletteActions {
         case .result:
             guard let result, case .replied(let reply) = result.state else { return nil }
             quote = Quote(text: reply, entry: result.input.id, source: .result)
-        case .commands, .chat, .liveTranscript, .phonePairing, .stats, .prompt, .unsaved:
+        case .commands, .chat, .phonePairing, .stats, .prompt, .unsaved:
             return nil
         }
         return quote.text.contains { !$0.isWhitespace } ? quote : nil
@@ -310,7 +303,7 @@ struct PaletteActions {
         case .result:
             if case .running? = result?.state { return .off(hint: "Ask about this result") }
             return followUpQuote.map(askField(quoting:))
-        case .commands, .liveTranscript, .phonePairing, .stats, .prompt, .unsaved:
+        case .commands, .phonePairing, .stats, .prompt, .unsaved:
             return nil
         }
     }
@@ -335,7 +328,7 @@ struct PaletteActions {
         case .chat:
             guard case .on? = askField, !model.isRenaming else { return nil }
             return model.canDictate ? .dictation : .sendFollowUp
-        case .entry, .liveTranscript, .phonePairing, .stats, .prompt, .result, .unsaved:
+        case .entry, .phonePairing, .stats, .prompt, .result, .unsaved:
             return nil
         }
     }

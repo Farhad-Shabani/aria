@@ -11,7 +11,8 @@ struct SystemTranscriptView: View {
     private static let endID = "end"
 
     let transcript: SystemTranscript
-    let placeholder: String
+    let sessionID: String?
+    let placeholder: String?
     let marked: Set<SystemTranscript.Line.ID>
     /// The marked line to keep in view.
     let focus: SystemTranscript.Line.ID?
@@ -20,7 +21,7 @@ struct SystemTranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPinnedToEnd = true
     @State private var isReaderScrolling = false
-    @State private var visibleHeight: CGFloat = 0
+    @State private var visibleSize = CGSize.zero
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -34,17 +35,17 @@ struct SystemTranscriptView: View {
                             .id(line.id)
                     }
                     Color.clear
-                        .frame(height: visibleHeight * Self.roomBelow)
+                        .frame(height: visibleSize.height * Self.roomBelow)
                         .id(Self.endID)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, PageLayout.textInset - PaneBlockHighlight.inset)
+                .padding(.horizontal, style.inset - PaneBlockHighlight.inset)
                 .paletteScrollBar()
             }
             .contentMargins(.vertical, PaneBlockHighlight.verticalMargin, for: .scrollContent)
             .overlay {
-                if transcript.lines.isEmpty {
-                    ContentUnavailableView(placeholder, systemImage: "waveform")
+                if transcript.lines.isEmpty, let placeholder {
+                    Text(placeholder).font(style.text).foregroundStyle(PaneInk.dim)
                 }
             }
             // Only the reader's own scrolling moves the pin. The scroll view also shifts as it
@@ -57,10 +58,12 @@ struct SystemTranscriptView: View {
             } action: { _, isAtEnd in
                 if isReaderScrolling { isPinnedToEnd = isAtEnd }
             }
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
-            } action: { _, height in
-                visibleHeight = height
+            .onScrollGeometryChange(for: CGSize.self) { geometry in
+                CGSize(
+                    width: geometry.containerSize.width,
+                    height: geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
+            } action: { _, size in
+                visibleSize = size
             }
             // Following the newest line would flash the scroller with every line.
             .scrollIndicators(isFollowing ? .hidden : .automatic)
@@ -68,7 +71,8 @@ struct SystemTranscriptView: View {
             .onChange(of: focus) { _, focus in
                 if let focus {
                     withAnimation(reduceMotion ? nil : .paletteQuick) { proxy.scrollTo(focus) }
-                } else if isFollowing {
+                } else {
+                    isPinnedToEnd = true
                     scrollToEnd(proxy)
                 }
             }
@@ -76,11 +80,20 @@ struct SystemTranscriptView: View {
             .onChange(of: transcript.lines.last) {
                 if isFollowing { scrollToEnd(proxy) }
             }
+            // A new call shows its newest line, even to a reader who scrolled away in the last one.
+            .onChange(of: sessionID) { old, _ in
+                guard old != nil else { return }
+                isPinnedToEnd = true
+                if focus == nil { scrollToEnd(proxy) }
+            }
+            // A resize wraps the lines again, which moves the one on screen.
+            .onChange(of: visibleSize) {
+                if let focus { proxy.scrollTo(focus) } else if isFollowing { scrollToEnd(proxy) }
+            }
         }
     }
 
-    /// A marked line holds the page still. Marking leaves the pin alone, so the page follows
-    /// again once nothing is marked.
+    /// A marked line holds the page still.
     private var isFollowing: Bool { isPinnedToEnd && focus == nil }
 
     private func row(_ line: SystemTranscript.Line, startsSpeaker: Bool, isSelected: Bool) -> some View {

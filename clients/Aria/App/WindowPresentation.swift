@@ -4,6 +4,7 @@ import Foundation
 /// request waits until the scene registers.
 @MainActor
 final class WindowPresentation {
+    var willOpen: () -> Void = {}
     private var open: (() -> Void)?
     private var isPending = false
 
@@ -12,6 +13,7 @@ final class WindowPresentation {
             isPending = true
             return
         }
+        willOpen()
         open()
     }
 
@@ -19,7 +21,7 @@ final class WindowPresentation {
         self.open = open
         if isPending {
             isPending = false
-            open()
+            request()
         }
     }
 }

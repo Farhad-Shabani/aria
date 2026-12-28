@@ -24,4 +24,16 @@ final class WindowPresentationTests: XCTestCase {
 
         XCTAssertEqual(opened, 1)
     }
+
+    func testSettingsAndSetupNeverOpenBehindALargeTranscript() {
+        let app = AppDelegate()
+        app.systemTranscriptionStatus.handle(.with { $0.stage = .started })
+        for window in [app.settings, app.setup] {
+            window.register {}
+            app.callPresenter.showLarge(app.systemTranscriptionStatus.sessionID)
+            XCTAssertEqual(app.callPresenter.pageSize, .large)
+            window.request()
+            XCTAssertEqual(app.callPresenter.pageSize, .corner)
+        }
+    }
 }

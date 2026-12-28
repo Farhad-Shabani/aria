@@ -462,25 +462,24 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
         XCTAssertEqual(model.items.first, .unsaved(kept))
     }
 
-    func testTheLivePageMovesToTheTranscriptItsEndedSessionLeftUnsaved() {
-        let ended = Self.transcript("ended.txt")
-        var model = openModel(unsaved: [])
-        model.replace(isSystemTranscriptionRunning: true)
-        model.transcriptFile = ended.path
-        model.show(.liveTranscript)
-
-        model.replace(unsaved: [ended])
-        XCTAssertEqual(model.page, .liveTranscript, "A running session stays live")
-
-        model.replace(isSystemTranscriptionRunning: false)
-        model.replace(unsaved: [Self.transcript("other.txt")])
-        XCTAssertEqual(model.page, .liveTranscript, "Another file isn't this session's")
-
-        model.replace(unsaved: [Self.transcript("other.txt"), ended])
-        XCTAssertEqual(model.page, .unsaved(ended))
+    @MainActor
+    func testTheRunningCallsRowsShowItLargeInTheCallPanel() {
+        let app = AppDelegate()
+        app.systemTranscriptionStatus.handle(
+            .with {
+                $0.stage = .started
+                $0.transcriptPath = Self.liveFile.path(percentEncoded: false)
+            })
+        let entry = Self.entry(1, transcript: Self.liveFile.path(percentEncoded: false))
+        for row in [PaletteItem.command(.liveTranscript()), .entry(entry)] {
+            app.palette.choose(row)
+            XCTAssertEqual(app.callPresenter.pageSize, .large)
+            XCTAssertEqual(app.palette.model.page, .commands)
+            app.callPresenter.collapse()
+        }
     }
 
-    func testOnlyTheRunningSessionsEntryOpensTheLivePageAndReadsAsTranscribing() {
+    func testOnlyTheRunningSessionsEntryIsLiveAndReadsAsTranscribing() {
         var model = openModel(unsaved: [])
         model.transcriptFile = Self.liveFile
         let live = Self.entry(1, transcript: Self.liveFile.path(percentEncoded: false))

@@ -22,7 +22,7 @@ struct CallStatusView: View {
             control.padding(.leading, 2).transition(CallMorph.transition)
         }
         .padding(.trailing, hasControl ? CallMetrics.inset(in: form) : CallMetrics.wordInset(in: form))
-        .frame(height: form == .pill ? CallMetrics.pillHeight : PaneLayout.call.barHeight)
+        .frame(height: CallMetrics.height(of: form))
     }
 
     @ViewBuilder
@@ -181,7 +181,7 @@ private struct CallInk: ViewModifier {
     func body(content: Content) -> some View {
         switch form {
         case .pill: content.glassInk()
-        case .bar: content.foregroundStyle(PaneInk.text)
+        case .open: content.foregroundStyle(PaneInk.text)
         }
     }
 }
@@ -196,7 +196,7 @@ struct CallButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let side = CallMetrics.control(in: form)
         configuration.label
-            .font(CallMetrics.button)
+            .font(CallMetrics.button(in: form))
             .lineLimit(1)
             .fixedSize()
             .foregroundStyle(Self.ink(in: form, on: look))
@@ -210,13 +210,13 @@ struct CallButtonStyle: ButtonStyle {
     }
 
     static func ink(in form: CallForm, on look: GlassLook?) -> AnyShapeStyle {
-        form == .bar ? AnyShapeStyle(PaneInk.onChip) : AnyShapeStyle(pillInk(on: look))
+        form == .pill ? AnyShapeStyle(pillInk(on: look)) : AnyShapeStyle(PaneInk.onChip)
     }
 
     static func fill(in form: CallForm, on look: GlassLook?, isLit: Bool) -> AnyShapeStyle {
-        form == .bar
-            ? AnyShapeStyle(isLit ? PaneInk.action : PaneInk.chip)
-            : AnyShapeStyle(pillInk(on: look).opacity(isLit ? 0.24 : 0.13))
+        form == .pill
+            ? AnyShapeStyle(pillInk(on: look).opacity(isLit ? 0.24 : 0.13))
+            : AnyShapeStyle(isLit ? PaneInk.action : PaneInk.chip)
     }
 
     static func pillInk(on look: GlassLook?) -> Color { look.map { GlassStyle.of($0).ink } ?? OverlayStyle.ink }
@@ -251,7 +251,7 @@ private struct CallSplitButton<Items: View>: View {
             .accessibilityLabel("More Choices")
         }
         .buttonStyle(.plain)
-        .font(CallMetrics.button)
+        .font(CallMetrics.button(in: form))
         .foregroundStyle(ink)
         .fixedSize(horizontal: true, vertical: false)
         .frame(height: CallMetrics.control(in: form))

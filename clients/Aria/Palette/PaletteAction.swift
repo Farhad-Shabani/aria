@@ -9,7 +9,6 @@ struct PaletteAction: Identifiable, Equatable {
         /// The open entry, or the result the keys rest on.
         case copyDetail
         case copyText(String)
-        case copyTranscript
         case copyCode(String)
         case runPrompt(on: HistoryItem)
         case useInChat(ChatGuide)
@@ -55,7 +54,7 @@ struct PaletteAction: Identifiable, Equatable {
 
     var id: String {
         switch kind {
-        case .copyEntry, .copyDetail, .copyText, .copyTranscript, .copyPairingCode: "copy"
+        case .copyEntry, .copyDetail, .copyText, .copyPairingCode: "copy"
         case .copyCode: "copy-code"
         case .runPrompt: "run-prompt"
         case .useInChat: "use-in-chat"
@@ -89,7 +88,7 @@ struct PaletteAction: Identifiable, Equatable {
 
     var title: String {
         switch kind {
-        case .copyEntry, .copyDetail, .copyText, .copyTranscript: "Copy"
+        case .copyEntry, .copyDetail, .copyText: "Copy"
         case .copyCode: "Copy Code"
         case .runPrompt: "Run Prompt"
         case .useInChat: "Use in Chat"
@@ -124,7 +123,7 @@ struct PaletteAction: Identifiable, Equatable {
 
     var key: PanelKey {
         switch kind {
-        case .copyEntry, .copyDetail, .copyText, .copyTranscript, .copyPairingCode: .copy
+        case .copyEntry, .copyDetail, .copyText, .copyPairingCode: .copy
         case .copyCode: .copyCode
         case .runPrompt, .useInChat, .listSettings: .tab
         case .transcribeAgain: .transcribeAgain

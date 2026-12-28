@@ -169,10 +169,10 @@ final class PaletteTests: XCTestCase {
         model.keepsHistory = true
         var named = Self.entry(1, at: 100)
         named.title = "Standup"
-        model.replace(history: .init(query: "", section: nil, items: [Self.entry(2, at: 200), named]))
-        model.select("entry-1")
+        model.replace(history: .init(query: "", section: nil, items: [named]))
 
         model.startRenaming(named)
+        model.replace(history: .init(query: "", section: nil, items: [Self.entry(2, at: 200), named]))
         model.moveSelection(by: -1)
         model.select("entry-2")
 
@@ -560,7 +560,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertNil(model.menuIndex)
 
         model.toggleMenu(count: 3)
-        model.show(.liveTranscript)
+        model.show(.phonePairing)
         XCTAssertNil(model.menuIndex)
     }
 
@@ -586,6 +586,95 @@ final class PaletteTests: XCTestCase {
         model.reset(prompts: prompts, isSystemTranscriptionRunning: false)
 
         XCTAssertFalse(model.isConfirmingClear)
+    }
+
+    @MainActor
+    func testTheRunningCallIsFoundAndReadAloudByTheNameItsRowShows() async {
+        let controller = PaletteController.stub()
+        controller.systemTranscription.handle(
+            .with {
+                $0.stage = .flowChanged
+                $0.flow.sessionID = "call"
+                $0.flow.callName = "Zoom"
+                $0.flow.paused = true
+            })
+        await settled { controller.model.liveTranscript.title == "Zoom call" }
+
+        for query in ["zoom", "live transcript"] {
+            controller.model.query = query
+            XCTAssertEqual(controller.model.selected?.command?.action, .showLiveTranscript, query)
+        }
+        XCTAssertEqual(controller.model.selected?.spokenTitle, "Zoom call, Paused")
+    }
+
+    func testACallNamedLateNeverPutsStopUnderAnOpenMenu() {
+        var model = openModel(isSystemTranscriptionRunning: true, history: [Self.entry(1, at: 100)], query: "zoom")
+        XCTAssertEqual(model.selected?.entry?.id, 1)
+        model.toggleMenu(count: 3)
+
+        model.replace(liveTranscript: .liveTranscript(name: "Zoom call"))
+        XCTAssertEqual(model.selected?.command?.action, .showLiveTranscript)
+        XCTAssertNil(model.menuIndex)
+
+        model.toggleMenu(count: 3)
+        model.replace(liveTranscript: .liveTranscript(name: "Zoom call", state: "Paused"))
+        XCTAssertNotNil(model.menuIndex, "the row is the same")
+    }
+
+    func testACallNamedLateLeavesTheSelectionOnTheEntryBeingRenamed() {
+        var entry = Self.entry(1, at: 100)
+        entry.title = "Zoom meeting"
+        var model = openModel(isSystemTranscriptionRunning: true, history: [entry], query: "zoom")
+        XCTAssertEqual(model.selected, .entry(entry))
+        model.startRenaming(entry)
+        model.renamingTitle = "Planning"
+
+        model.replace(liveTranscript: .liveTranscript(name: "Zoom call"))
+
+        XCTAssertEqual(model.items.first?.command?.action, .showLiveTranscript)
+        XCTAssertEqual(model.selected, .entry(entry))
+        XCTAssertEqual(model.renamingTitle, "Planning")
+        XCTAssertFalse(model.escape())
+        XCTAssertEqual(model.selected, .entry(entry))
+    }
+
+    @MainActor
+    func testTheSelectedCallSpeaksItsNewNameAndFinishingButLeavesPauseAndResumeToThePill() async throws {
+        var spoken: [String] = []
+        let announce: @MainActor (String) -> Void = { spoken.append($0) }
+        try await withSearchField(announce: announce) { controller, editor, host in
+            var event = Aria_Daemon_V1_SystemTranscriptionEvent.with {
+                $0.stage = .flowChanged
+                $0.sessionID = "call"
+                $0.flow.sessionID = "call"
+            }
+            controller.systemTranscription.handle(event)
+            try await waitForViews { spoken.last == "Transcript, Transcribing" }
+            controller.model.moveSelection(by: 1)
+            try await waitForViews { spoken.last == "Text 1" }
+            spoken.removeAll()
+            event.flow.callName = "Brave"
+            controller.systemTranscription.handle(event)
+            try await waitForViews { controller.model.liveTranscript.title == "Brave call" }
+            host.layoutSubtreeIfNeeded()
+            controller.model.moveSelection(by: -1)
+            try await waitForViews { spoken.last == "Brave call, Transcribing" }
+            event.flow.callName = "Zoom"
+            controller.systemTranscription.handle(event)
+            try await waitForViews { spoken.last == "Zoom call, Transcribing" }
+            for paused in [true, false] {
+                event.flow.paused = paused
+                controller.systemTranscription.handle(event)
+                let state = paused ? "Paused" : "Transcribing"
+                try await waitForViews { controller.model.selected?.command?.detail == state }
+                host.layoutSubtreeIfNeeded()
+            }
+            event.flow.ended = true
+            controller.systemTranscription.handle(event)
+            try await waitForViews { spoken.last == "Zoom call, Finishing" }
+            XCTAssertEqual(spoken, ["Brave call, Transcribing", "Zoom call, Transcribing", "Zoom call, Finishing"])
+            XCTAssertTrue(host.window?.firstResponder === editor)
+        }
     }
 
     func testARunningSessionIsPinnedFirstAndSelectedInPlaceOfNewTranscription() {
@@ -670,7 +759,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertNil(model.command(forNumber: 2))
 
         model.query = ""
-        model.show(.liveTranscript)
+        model.show(.phonePairing)
         XCTAssertNil(model.command(forNumber: 2))
     }
 
@@ -825,7 +914,7 @@ final class PaletteTests: XCTestCase {
     func testEscapeLeavesAPageThenClearsTheQueryThenCloses() {
         var model = openModel(isSystemTranscriptionRunning: true)
         model.query = "mac"
-        model.show(.liveTranscript)
+        model.show(.phonePairing)
 
         XCTAssertFalse(model.escape())
         XCTAssertEqual(model.page, .commands)
@@ -843,7 +932,7 @@ final class PaletteTests: XCTestCase {
         XCTAssertTrue(controller.press(commandComma))
         XCTAssertEqual(opened, [nil])
 
-        controller.model.show(.liveTranscript)
+        controller.model.show(.phonePairing)
         XCTAssertFalse(controller.press(commandComma))
         controller.model.reset(prompts: [.stub(file: "/Draft.md")], isSystemTranscriptionRunning: false)
         controller.model.attach(Self.entry(1, at: 100))
@@ -1135,8 +1224,8 @@ final class PaletteTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
-        window.orderBack(nil)
         host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(window.isVisible)
         try await check(controller, XCTUnwrap(window.firstResponder as? NSTextView), host)
     }
 
@@ -1734,7 +1823,8 @@ final class PaletteTests: XCTestCase {
             transcriptChats: app.transcriptChats, events: DaemonEvents(),
             setup: app.setupStatus, allSettings: .stub(), stats: app.stats,
             announcements: app.announcements,
-            openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {},
+            openSettings: { _ in }, openSetup: {}, showLiveTranscript: { _ in }, willOpen: {}, delivered: { _ in },
+            openedByShortcut: {},
             readPromptFile: { .text(read($0)) }, promptChanges: PromptChanges(send: save))
         controller.track(settings)
         controller.model.open(PromptDraft(editing: prompt, contents: .text("Fix it.")))
@@ -2150,8 +2240,8 @@ final class PaletteTests: XCTestCase {
         let model = openModel(isSystemTranscriptionRunning: true)
         XCTAssertEqual(model.selected?.command?.action, .showLiveTranscript)
 
-        let running = PaletteActions(model: model, isSystemTranscriptionRunning: true).all
-        let stopping = PaletteActions(model: model, isSystemTranscriptionRunning: true, isStopping: true).all
+        let running = PaletteActions(model: model).all
+        let stopping = PaletteActions(model: model, isStopping: true).all
 
         XCTAssertEqual(running.map(\.kind), [.stop])
         XCTAssertEqual(running.map(\.isEnabled), [true])

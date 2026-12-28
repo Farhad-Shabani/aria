@@ -191,10 +191,10 @@ struct PaletteCommandsPage: View {
 
     private var commandList: some View {
         ScrollViewReader { proxy in
+            let items = controller.model.items
+            let selected = controller.model.selected
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    let items = controller.model.items
-                    let selected = controller.model.selected
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                         // One view per element, so the lazy stack needn't build every row to count them.
                         VStack(alignment: .leading, spacing: 0) {
@@ -225,7 +225,7 @@ struct PaletteCommandsPage: View {
             // Scrolling to a row respects content margins but ignores list padding.
             .contentMargins(.vertical, PaletteBarMetrics.listInset, for: .scrollContent)
             .overlay {
-                if controller.model.items.isEmpty && (!controller.model.searchesHistory || !history.isLoading) {
+                if items.isEmpty && (!controller.model.searchesHistory || !history.isLoading) {
                     if controller.model.chatGuide != nil {
                         ContentUnavailableView("Type a Message", systemImage: "bubble.left")
                     } else if controller.model.commandSearch.searchesCommandsOnly,
@@ -245,7 +245,11 @@ struct PaletteCommandsPage: View {
                     }
                 }
             }
-            .onChange(of: Place(controller.model)) { previous, place in
+            .modifier(
+                PaletteLiveRowAnnouncement(
+                    command: selected?.command, isFinishing: systemTranscription.isFinishing, announce: announce)
+            )
+            .onChange(of: Place(controller.model, rowID: selected?.id)) { previous, place in
                 history.forgetCopied()
                 if let id = place.rowID { proxy.scrollTo(id) }
                 if previous.listTitle != place.listTitle {
@@ -256,7 +260,7 @@ struct PaletteCommandsPage: View {
                 guard previous.rowID != place.rowID || unspokenSection != nil else { return }
                 // Said with its first row, since a second announcement cuts off the first.
                 if unspokenSection != nil, place.awaitsHistory { return }
-                let spoken = [unspokenSection, controller.model.selected?.spokenTitle].compactMap(\.self)
+                let spoken = [unspokenSection, selected?.spokenTitle].compactMap(\.self)
                 unspokenSection = nil
                 if !spoken.isEmpty { announce(spoken.joined(separator: ", ")) }
             }
@@ -282,13 +286,12 @@ struct PaletteCommandsPage: View {
     @ViewBuilder
     private func row(_ item: PaletteItem, isSelected: Bool) -> some View {
         switch item {
-        case .command(let command) where command.action == .showLiveTranscript:
-            PaletteLiveRow(
-                systemTranscription: systemTranscription, isSelected: isSelected,
-                show: { controller.run(command) }, stop: { controller.stopTranscription() })
         case .command(let command):
-            PaletteCommandRow(command: command, isSelected: isSelected) { controller.run(command) }
-                .disabled(command.action == .startTranscription && systemTranscription.isStarting)
+            PaletteCommandRow(
+                command: command, isSelected: isSelected,
+                isSymbolAnimating: command.action == .showLiveTranscript && systemTranscription.isHearing
+            ) { controller.run(command) }
+            .disabled(command.action == .startTranscription && systemTranscription.isStarting)
         case .entry(let entry) where entry.id == controller.model.renamingID:
             PaletteEntryRow(
                 entry: entry, symbol: entry.kind.symbol, isSelected: isSelected,
@@ -481,10 +484,10 @@ private struct Place: Equatable {
     let rowID: PaletteItem.ID?
     let awaitsHistory: Bool
 
-    init(_ model: PaletteModel) {
+    init(_ model: PaletteModel, rowID: PaletteItem.ID?) {
         listTitle = model.sectionList?.title
         section = model.section
-        rowID = model.selected?.id
+        self.rowID = rowID
         awaitsHistory = model.awaitsHistory
     }
 }

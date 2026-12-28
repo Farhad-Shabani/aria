@@ -49,6 +49,8 @@ final class PaletteController: ObservableObject {
     private let openSettings: @MainActor (SettingsPaneRequest.Destination?) -> Void
     let announcements: ReleaseAnnouncements
     private let openSetup: @MainActor () -> Void
+    private let showLiveTranscript: @MainActor (_ sessionID: String?) -> Void
+    private let willOpen: @MainActor () -> Void
     private let setup: SetupStatus
     private var settingsHealth: SettingsHealth { allSettings.health }
     /// Shows in the pill how typing went, once the palette is gone.
@@ -67,11 +69,12 @@ final class PaletteController: ObservableObject {
     private var assistantChange: AnyCancellable?
     private var modelChange: AnyCancellable?
     private var systemTranscriptionChange: AnyCancellable?
+    private var liveTranscriptChange: AnyCancellable?
     private var transcriptFileChange: AnyCancellable?
     private var visitChange: AnyCancellable?
     private var dictationChange: AnyCancellable?
     private var draftChange: AnyCancellable?
-    private var transcriptChange: AnyCancellable?
+    private var transcriptOpening: AnyCancellable?
     private var unsavedChange: AnyCancellable?
     private var transcriptExit: (visit: PaletteModel.Visit, destination: PaletteModel.TranscriptDestination)?
     private var sessionsChange: AnyCancellable?
@@ -122,6 +125,8 @@ final class PaletteController: ObservableObject {
         reader: TranscriptReader = .live(),
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void,
         openSetup: @escaping @MainActor () -> Void,
+        showLiveTranscript: @escaping @MainActor (_ sessionID: String?) -> Void,
+        willOpen: @escaping @MainActor () -> Void,
         delivered: @escaping @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void,
         openedByShortcut: @escaping @MainActor () -> Void,
         dictation: PaletteDictation = PaletteDictation(),
@@ -133,6 +138,8 @@ final class PaletteController: ObservableObject {
         self.prompts = prompts
         self.ask = ask
         self.systemTranscription = systemTranscription
+        self.showLiveTranscript = showLiveTranscript
+        self.willOpen = willOpen
         self.history = history
         self.chats = chats
         self.unsaved = unsaved
@@ -207,19 +214,17 @@ final class PaletteController: ObservableObject {
         systemTranscriptionChange = systemTranscription.$isRunning
             .removeDuplicates()
             .sink { [weak self] isRunning in self?.model.replace(isSystemTranscriptionRunning: isRunning) }
+        // Each source fires before its change lands, so this waits a turn to read it.
+        liveTranscriptChange = systemTranscription.$flow.combineLatest(systemTranscription.$isStopping)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, systemTranscription] _ in
+                self?.model.replace(
+                    liveTranscript: .liveTranscript(
+                        name: systemTranscription.name, state: systemTranscription.stateLabel))
+            }
         transcriptFileChange = systemTranscription.$transcriptFile
             .removeDuplicates()
             .sink { [weak self] file in self?.model.transcriptFile = file }
-        transcriptChange = systemTranscription.$transcript
-            .sink { [weak self] transcript in
-                // At rest no line is marked, and a write would publish the model on every segment.
-                guard let self, !model.lineSelection.isResting else { return }
-                model.lineSelection.follow(transcript.lineIDs)
-            }
-        endedSessions.lastTranscriptInvalidated = { [weak self] in
-            guard let self, model.page == .liveTranscript, !systemTranscription.isRunning else { return }
-            model.show(.commands)
-        }
         announcementChange = announcements.$unread
             .sink { [weak self] in self?.model.announcement = $0 }
         upgradeChange = setup.$speechModels
@@ -400,10 +405,6 @@ final class PaletteController: ObservableObject {
         }
     }
 
-    func selectLine(_ line: SystemTranscript.Line.ID, extending: Bool) {
-        model.lineSelection.select(line, extending: extending, in: systemTranscription.transcript.lineIDs)
-    }
-
     /// `nil` shows the pane Settings last showed.
     func showSettings(_ destination: SettingsPaneRequest.Destination?) {
         closeForWindow()
@@ -423,7 +424,7 @@ final class PaletteController: ObservableObject {
         model.select(command.id)
         switch command.action {
         case .showLiveTranscript:
-            model.show(.liveTranscript)
+            openLiveTranscript()
         case .startTranscription:
             startTranscription()
         case .startDictation:
@@ -552,7 +553,7 @@ final class PaletteController: ObservableObject {
         case .command(let command):
             run(command)
         case .entry(let entry) where model.isLive(entry):
-            model.show(.liveTranscript)
+            openLiveTranscript()
         case .entry(let entry):
             openEntry(entry.id)
         case .unsaved(let transcript):
@@ -680,18 +681,6 @@ final class PaletteController: ObservableObject {
     /// A deletion elsewhere has to reach whatever shows the words. `nil` stands for any session.
     func transcriptChanged(of sessionID: String?) {
         reader.transcriptChanged(of: sessionID)
-        if model.page == .liveTranscript, !systemTranscription.isRunning, let last = endedSessions.last,
-            sessionID == last.id, let entry = last.entryID
-        {
-            let losesWords = last.losesWords()
-            let visit = model.visit
-            Task {
-                guard await losesWords.value, model.visit == visit, !systemTranscription.isRunning,
-                    endedSessions.last === last
-                else { return }
-                openEntry(entry)
-            }
-        }
         followShownChat()
         guard let id = history.openedID, history.deletingID != id,
             sessionID == nil || history.detail == nil || history.detail?.sessionID == sessionID
@@ -1071,10 +1060,9 @@ final class PaletteController: ObservableObject {
         let linkedChat = entry.flatMap(transcriptChats.chat(on:))
         let replyingAbout = linkedChat.flatMap(chats.replying) ?? entry.flatMap(chats.replying(quoting:))
         return PaletteActions(
-            model: model, result: promptRun.result, isSystemTranscriptionRunning: systemTranscription.isRunning,
-            isStopping: systemTranscription.isFinishing,
-            transcript: systemTranscription.transcript, detail: history.detail,
-            isLoadingDetail: history.isLoadingDetail, chat: chats.shown, chatTakesFollowUp: chats.takesFollowUp,
+            model: model, result: promptRun.result, isStopping: systemTranscription.isFinishing,
+            detail: history.detail, isLoadingDetail: history.isLoadingDetail, chat: chats.shown,
+            chatTakesFollowUp: chats.takesFollowUp,
             replying: selectedReplying, history: history.work, hasFrontApp: frontApp != nil,
             phonePairingStatus: phonePairing?.status ?? .loading,
             canSwitchPhonePairing: phonePairing?.canSwitch ?? false, stats: stats.phase,
@@ -1107,7 +1095,6 @@ final class PaletteController: ObservableObject {
                 history.copy()
             }
         case .copyText(let text), .copyCode(let text): history.copy(text: text)
-        case .copyTranscript: history.copy(text: systemTranscription.transcript.text)
         case .runPrompt(let entry): listPrompts(for: entry)
         case .useInChat(let guide): model.use(guide)
         case .listSettings: listSettings()
@@ -1248,17 +1235,6 @@ final class PaletteController: ObservableObject {
             // With a follow-up typed, ⌘A selects its text instead.
             if PanelKey.selectAll.matches(event), model.followUp.isEmpty {
                 model.messageSelection.selectAll(in: asks)
-                return true
-            }
-        }
-        if model.page == .liveTranscript {
-            let lines = systemTranscription.transcript.lineIDs
-            if let step = PanelKey.step(for: event) ?? PanelKey.arrowStep(for: event) {
-                model.lineSelection.markNewestOrMove(by: step, extending: false, in: lines)
-                return true
-            }
-            if let step = PanelKey.extendStep(for: event) {
-                model.lineSelection.markNewestOrMove(by: step, extending: true, in: lines)
                 return true
             }
         }
@@ -1519,6 +1495,21 @@ final class PaletteController: ObservableObject {
         close(returningFocus: false)
     }
 
+    /// Waits a moment for the app in front to become active again. Its return would otherwise take
+    /// the keys from the transcript.
+    private func openLiveTranscript() {
+        let sessionID = systemTranscription.sessionID
+        let returnsFocus = frontApp != nil && NSApplication.shared.isActive
+        close()
+        guard returnsFocus else { return showLiveTranscript(sessionID) }
+        transcriptOpening = NotificationCenter.default
+            .publisher(for: NSApplication.didResignActiveNotification)
+            .first()
+            .timeout(.milliseconds(500), scheduler: DispatchQueue.main)
+            .receive(on: DispatchQueue.main)
+            .sink(receiveCompletion: { [weak self] _ in self?.showLiveTranscript(sessionID) }, receiveValue: { _ in })
+    }
+
     private func close(returningFocus: Bool = true) {
         cancelPageWork()
         dictation.release()
@@ -1574,6 +1565,8 @@ final class PaletteController: ObservableObject {
     /// what the person was doing.
     func open() {
         guard !panel.isVisible else { return }
+        transcriptOpening = nil
+        willOpen()
         let front = NSWorkspace.shared.frontmostApplication
         frontApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
         model.reset(prompts: enabledPrompts, isSystemTranscriptionRunning: systemTranscription.isRunning)
@@ -1590,8 +1583,7 @@ final class PaletteController: ObservableObject {
         loadSkills()
         panel.show(
             PaletteView(
-                controller: self, systemTranscription: systemTranscription, setup: setup, history: history,
-                unsaved: unsaved))
+                controller: self, systemTranscription: systemTranscription, history: history, unsaved: unsaved))
     }
 
     /// On every open, since an editor can change the file between opens.

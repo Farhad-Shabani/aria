@@ -2,7 +2,7 @@ import XCTest
 
 @testable import Aria
 
-final class PaletteLineSelectionTests: XCTestCase {
+final class LineSelectionTests: XCTestCase {
     private func transcript(_ lines: [(text: String, seconds: UInt64)]) -> SystemTranscript {
         var transcript = SystemTranscript()
         for line in lines {
@@ -14,13 +14,6 @@ final class PaletteLineSelectionTests: XCTestCase {
             transcript.apply(event, at: Date(timeIntervalSince1970: 1_000))
         }
         return transcript
-    }
-
-    private func liveModel() -> PaletteModel {
-        var model = PaletteModel()
-        model.reset(prompts: [], isSystemTranscriptionRunning: true)
-        model.show(.liveTranscript)
-        return model
     }
 
     func testTheFirstKeyMarksTheNewestLineAndShiftExtendsInOrder() {
@@ -59,37 +52,14 @@ final class PaletteLineSelectionTests: XCTestCase {
         XCTAssertEqual(selection.marked(in: ids)?.lines, [ids[2]])
     }
 
-    func testCopyTakesTheSelectedLinesAndTheWholeTranscriptAtRest() {
-        let transcript = transcript([("One.", 1), ("Two.", 2)])
-        var model = liveModel()
-        XCTAssertEqual(PaletteActions(model: model, transcript: transcript).all.first?.kind, .copyTranscript)
-
-        model.lineSelection.markNewestOrMove(by: 1, extending: false, in: transcript.lineIDs)
-
-        XCTAssertEqual(
-            PaletteActions(model: model, transcript: transcript).all.first?.kind, .copyText("[00:00:02] Two."))
-    }
-
-    func testOpeningThePageDropsTheSelection() {
-        let transcript = transcript([("One.", 1)])
-        var model = liveModel()
-        model.lineSelection.markNewestOrMove(by: 1, extending: false, in: transcript.lineIDs)
-
-        model.show(.liveTranscript)
-
-        XCTAssertTrue(model.lineSelection.isResting)
-    }
-
     func testTheSelectionReturnsToRestWhenItsLineLeavesTheTranscript() {
         for left in [[2, 3, 4], []] {
-            var model = liveModel()
-            model.lineSelection.select(1, extending: false, in: [1, 2, 3])
+            var selection = LineSelection()
+            selection.select(1, extending: false, in: [1, 2, 3])
 
-            model.lineSelection.follow(left)
+            selection.follow(left)
 
-            XCTAssertTrue(model.lineSelection.isResting)
-            XCTAssertFalse(model.escape())
-            XCTAssertEqual(model.page, .commands, "Escape has no mark to drop first")
+            XCTAssertTrue(selection.isResting)
         }
     }
 
@@ -121,19 +91,5 @@ final class PaletteLineSelectionTests: XCTestCase {
         selection.select(2, extending: true, in: [1, 2, 3, 4])
 
         XCTAssertEqual(selection.marked(in: [1, 2, 3, 4])?.lines, [2, 3, 4])
-    }
-
-    func testEscapeReturnsTheSelectionToRestBeforeLeavingThePage() {
-        let transcript = transcript([("One.", 1), ("Two.", 2)])
-        var model = liveModel()
-        model.lineSelection.markNewestOrMove(by: -1, extending: false, in: transcript.lineIDs)
-        model.lineSelection.markNewestOrMove(by: -1, extending: true, in: transcript.lineIDs)
-
-        XCTAssertFalse(model.escape())
-        XCTAssertTrue(model.lineSelection.isResting, "Copy takes the whole transcript again")
-        XCTAssertEqual(model.page, .liveTranscript)
-
-        XCTAssertFalse(model.escape())
-        XCTAssertEqual(model.page, .commands)
     }
 }

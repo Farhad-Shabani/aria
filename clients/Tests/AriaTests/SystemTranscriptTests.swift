@@ -162,7 +162,6 @@ final class SystemTranscriptTests: XCTestCase {
         transcript.apply(event(.segmentTranscribed, text: "Hi.", at: 3725), at: start)
 
         XCTAssertEqual(transcript.text, "[00:00:03] Speaker 1: Morning.\n\n[01:02:05] Hi.")
-        XCTAssertEqual(transcript.offsetSeconds, 3725)
     }
 
     func testASegmentJoinsTheLineUntilOneStartsAParagraph() {

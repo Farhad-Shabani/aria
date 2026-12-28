@@ -12,6 +12,7 @@ struct CallAction: Identifiable, Equatable {
         case prompt(id: String)
         case openInSearchBar
         case showInFinder
+        case resize
     }
 
     let kind: Kind
@@ -24,8 +25,8 @@ struct CallAction: Identifiable, Equatable {
 extension CallAction {
     @MainActor static func all(for presenter: CallPresenter) -> [CallAction] {
         let status = presenter.status
-        guard !status.isRunning else { return live(status) }
-        guard let session = presenter.page.session else { return [] }
+        guard !status.isRunning else { return live(presenter) }
+        guard let session = presenter.page.session else { return presenter.isExpanded ? [resize(presenter)] : [] }
         var actions: [CallAction] = []
         if let entry = session.entry {
             actions = [
@@ -35,7 +36,8 @@ extension CallAction {
                 .init(kind: .openInSearchBar, title: "Open in Search Bar"),
             ]
         }
-        if session.transcriptFile != nil { actions.append(.init(kind: .showInFinder, title: "Show in Finder")) }
+        if session.transcriptFile != nil { actions.append(showInFinder) }
+        actions.append(resize(presenter))
         // Last, since Return runs the first one that can run.
         if session.stage == .finishing, session.prompt != nil {
             actions.append(.init(kind: .refuseNote, title: "Don’t Write a Note"))
@@ -43,13 +45,21 @@ extension CallAction {
         return actions
     }
 
-    @MainActor private static func live(_ status: SystemTranscriptionStatus) -> [CallAction] {
-        guard let flow = status.flow else { return [] }
-        var actions: [CallAction] = [
-            flow.isPaused
-                ? .init(kind: .goOn, title: "Continue", isEnabled: status.canPause)
-                : .init(kind: .pause, title: "Pause", isEnabled: status.canPause)
-        ]
+    private static let showInFinder = CallAction(kind: .showInFinder, title: "Show in Finder")
+
+    @MainActor private static func resize(_ presenter: CallPresenter) -> CallAction {
+        .init(kind: .resize, title: presenter.pageSize == .large ? "Show in Corner" : "Show Large")
+    }
+
+    @MainActor private static func live(_ presenter: CallPresenter) -> [CallAction] {
+        let status = presenter.status
+        var actions: [CallAction] = []
+        if let flow = status.flow {
+            actions.append(
+                flow.isPaused
+                    ? .init(kind: .goOn, title: "Continue", isEnabled: status.canPause)
+                    : .init(kind: .pause, title: "Pause", isEnabled: status.canPause))
+        }
         if let includesMicrophone = status.includesMicrophone {
             actions.append(
                 includesMicrophone
@@ -59,7 +69,9 @@ extension CallAction {
                     : .init(
                         kind: .includeMicrophone, title: "Include Your Microphone", isEnabled: status.canSetMicrophone))
         }
-        if flow.hasMicrophoneAudio {
+        if status.transcriptFile != nil { actions.append(showInFinder) }
+        actions.append(resize(presenter))
+        if status.flow?.hasMicrophoneAudio == true {
             actions.append(
                 .init(
                     kind: .deleteYourWords, title: "Delete What You Said So Far…", isEnabled: status.canDeleteYourWords)

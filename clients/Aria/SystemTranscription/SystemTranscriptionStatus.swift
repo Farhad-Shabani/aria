@@ -153,6 +153,8 @@ final class SystemTranscriptionStatus: ObservableObject {
         return isHearing ? .hearing : .paused
     }
     var title: String { flow?.title ?? SessionFlow.everythingTitle }
+    var name: String { SessionFlow.transcriptTitle(callName: flow?.callName) }
+    var stateLabel: String { isFinishing ? "Finishing" : flow?.heldLabel ?? "Transcribing" }
     var symbol: String { isHearing || flow?.hasEnded == true ? "waveform" : "pause.fill" }
     var isFinishing: Bool { isStopping || flow?.hasEnded == true }
 
@@ -188,7 +190,7 @@ final class SystemTranscriptionStatus: ObservableObject {
     /// Turning Aria off ends its session too, but the stream closes before the session can say so.
     var isAriaTurnedOff: @MainActor () -> Bool = { false }
     /// The session this follows, or followed last. `nil` until its ID arrives.
-    private var sessionID: String?
+    private(set) var sessionID: String?
     /// It ended by a stage, a read, or the answer to Stop. What the stream still has queued of it
     /// says nothing new.
     private var hasEnded = false

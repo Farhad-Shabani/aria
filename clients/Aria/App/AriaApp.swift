@@ -141,6 +141,7 @@ struct AriaApp: App {
                 modelDownload: appDelegate.modelDownload,
                 sttEngineChange: appDelegate.sttEngineChange,
                 setupState: appDelegate.setupState,
+                openSetup: appDelegate.setup.request,
                 voices: appDelegate.voices,
                 serverStt: appDelegate.serverStt,
                 stats: appDelegate.stats,

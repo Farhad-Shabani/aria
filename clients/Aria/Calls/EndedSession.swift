@@ -88,7 +88,7 @@ final class EndedSession: ObservableObject, Identifiable {
     @Published private(set) var hasChanged = false
     /// The transcript was deleted.
     private(set) var isGone = false
-    var invalidated: (EndedSession) -> Void = { _ in }
+    var left: () -> Void = {}
 
     init(
         _ end: End, afterCall: @escaping () -> Prompt?, assistant: @escaping () -> Aria_Daemon_V1_AssistantId?,
@@ -127,24 +127,9 @@ final class EndedSession: ObservableObject, Identifiable {
     /// `isNamed` when the daemon named this session, and not just any.
     func transcriptChanged(isNamed: Bool) {
         transcriptRevision += 1
-        if isNamed, !hasChanged { hasChanged = true }
+        if isNamed { invalidateLiveLines() }
         changes.continuation.yield()
         refresh(isNamed: isNamed)
-    }
-
-    /// Whether a named change can have taken words away, and not only improved or named something.
-    /// It compares with the text known at the call.
-    func losesWords() -> Task<Bool, Never> {
-        let (before, isFinishing) = (entry?.text, stage == .finishing)
-        return Task { [effects, id, entryID] in
-            do {
-                if isFinishing { return try await effects.transcript(id).finalPass.isPending }
-                guard let entryID else { return true }
-                return try await effects.entry(entryID).text != before
-            } catch HistoryFailure.missing, DaemonFailure.refused(.unsavedTranscriptMissing) {
-                return true
-            } catch { return false }
-        }
     }
 
     /// Copy takes the entry's text, so this reads it again. A text that the daemon never had can't
@@ -165,7 +150,6 @@ final class EndedSession: ObservableObject, Identifiable {
 
     private func invalidateLiveLines() {
         if !hasChanged { hasChanged = true }
-        invalidated(self)
     }
 
     private func leave() {
@@ -173,7 +157,7 @@ final class EndedSession: ObservableObject, Identifiable {
         finishing?.cancel()
         refreshing?.cancel()
         run.cancel()
-        invalidated(self)
+        left()
     }
 
     func powerModeChanged() {

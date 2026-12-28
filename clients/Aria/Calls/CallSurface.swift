@@ -104,16 +104,19 @@ enum CallSurface: Equatable {
     case transcriptEmpty
     case problem(Problem)
 
-    /// How long it shows while the pointer is elsewhere. `nil` never leaves by itself.
+    /// How long it shows before it leaves. `nil` never leaves by itself.
     var life: Duration? {
         switch self {
         case .alert: .seconds(10)
         case .ready, .waitingForPower: .seconds(20)
         case .problem(.failed): .seconds(8)
-        case .transcriptEmpty: .seconds(5)
+        case .transcriptEmpty: .seconds(2)
         case .question, .recording, .finishing, .writing, .problem(.noAccess): nil
         }
     }
+
+    /// An empty transcript has nothing to click, so it leaves on time even under the pointer.
+    var staysUnderPointer: Bool { self != .transcriptEmpty }
 
     @MainActor var showsClock: Bool {
         if case .recording(let recording) = self { recording.warning == nil && recording.label == nil } else { false }

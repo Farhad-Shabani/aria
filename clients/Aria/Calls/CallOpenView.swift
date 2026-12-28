@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct CallOpenView: View {
@@ -5,27 +6,32 @@ struct CallOpenView: View {
         let ask: (_ entry: UInt64) -> Void
         let copy: () -> Void
         let copyCode: (String) -> Void
+        let showSpeakerSettings: () -> Void
+        let openSettingsFile: () -> Void
         let drag: CallDrag
     }
-
-    private static let layout = PaneLayout.call
 
     @ObservedObject var presenter: CallPresenter
     @ObservedObject var page: CallPageModel
     /// The title and the buttons follow its flow and lines, which the presenter doesn't publish.
     @ObservedObject var status: SystemTranscriptionStatus
     @ObservedObject var menu: CallMenu
+    let size: CallPageSize
+    let speakerFixes: AnyPublisher<UnlabeledSpeakersNote.Fix, Never>
     let actions: Actions
     @Environment(\.paneGround) private var ground
+    @State private var speakerFix = UnlabeledSpeakersNote.Fix.download
+
+    private var form: CallForm { .open(size) }
 
     var body: some View {
-        VStack(spacing: Self.layout.gap) {
-            bar.frame(height: Self.layout.barHeight).background { light }
+        VStack(spacing: size.layout.gap) {
+            bar.frame(height: size.layout.barHeight).background { light }
             VStack(spacing: 0) {
                 if page.session != nil, page.tabs.items.count > 1 {
                     TranscriptTabPills(tabs: page.tabs, choose: page.choose)
-                        .controlSize(.small)
-                        .padding(.horizontal, CallMetrics.pageInset - 2)
+                        .controlSize(size.footerControl)
+                        .padding(.horizontal, size.edge)
                         .padding(.top, 10)
                 }
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -36,44 +42,47 @@ struct CallOpenView: View {
             .background { light }
         }
         .paneInk()
-        .environment(\.transcriptStyle, .panel)
+        .environment(\.transcriptStyle, size.transcript)
         .overlay {
             // Takes the click that closes the menu, so it does nothing else.
             if menu.isOpen {
                 Color.clear.contentShape(Rectangle()).onTapGesture(perform: menu.close).accessibilityHidden(true)
             }
         }
-        .overlay(alignment: .bottomTrailing) { CallActionsMenu(menu: menu) }
+        .overlay(alignment: .bottomTrailing) { CallActionsMenu(menu: menu, size: size) }
+        .onReceive(speakerFixes) { speakerFix = $0 }
     }
 
     @ViewBuilder
     private var light: some View {
-        if ground == .glass { PaneLight(radius: Self.layout.radius) }
+        if ground == .glass { PaneLight(radius: size.layout.radius) }
     }
 
     private var bar: some View {
         let isRecording = status.isRunning
-        return HStack(spacing: 8) {
+        return HStack(spacing: CallMetrics.inset(in: form)) {
             Button(action: presenter.collapse) {
-                Image(systemName: isRecording ? "chevron.up" : "xmark").font(CallMetrics.symbol)
+                Image(systemName: isRecording ? "chevron.up" : "xmark").font(size.symbol)
             }
-            .buttonStyle(CallButtonStyle(form: .bar, isRound: true))
-            .help(isRecording ? "Make Small" : "Close")
-            .accessibilityLabel(isRecording ? "Make Small" : "Close")
-            Text(presenter.title).font(CallMetrics.title).lineLimit(1)
+            .buttonStyle(CallButtonStyle(form: form, isRound: true))
+            .help(isRecording ? "Return to Pill" : "Close")
+            .accessibilityLabel(isRecording ? "Return to Pill" : "Close")
+            Text(presenter.title).font(size.title).lineLimit(1).allowsHitTesting(false)
             Spacer(minLength: 8)
             switch presenter.surface {
             case .ready?, nil:
                 if let session = page.session {
                     Text(session.endedAt.formatted(date: .omitted, time: .shortened))
-                        .font(CallMetrics.button).foregroundStyle(PaneInk.dim)
-                        .padding(.trailing, CallMetrics.wordInset(in: .bar))
+                        .font(CallMetrics.button(in: form)).foregroundStyle(PaneInk.dim)
+                        .padding(.trailing, CallMetrics.wordInset(in: form))
                 }
-            case let surface?: CallStatusView(presenter: presenter, surface: surface, form: .bar)
+            case let surface?: CallStatusView(presenter: presenter, surface: surface, form: form)
             }
         }
-        .padding(.leading, CallMetrics.inset(in: .bar))
+        .padding(.leading, CallMetrics.inset(in: form))
         .modifier(CallMorph(surface: presenter.surface))
+        // On the bar itself, this would take a double-click from Stop.
+        .background { Color.clear.contentShape(Rectangle()).onTapGesture(count: 2, perform: presenter.resize) }
         .contentShape(Rectangle())
         .gesture(actions.drag.gesture)
     }
@@ -81,7 +90,7 @@ struct CallOpenView: View {
     @ViewBuilder
     private var content: some View {
         if page.showsLiveLines {
-            CallLiveLines(status: status)
+            liveLines
         } else if page.tabs.current == .chat {
             CallChat(questions: page.questions, copyCode: actions.copyCode)
         } else {
@@ -91,16 +100,35 @@ struct CallOpenView: View {
         }
     }
 
+    private var liveLines: some View {
+        VStack(spacing: 0) {
+            if status.isUnlabeled {
+                UnlabeledSpeakersNote(
+                    fix: speakerFix,
+                    showSettings: actions.showSpeakerSettings,
+                    openSettingsFile: actions.openSettingsFile)
+            }
+            let marked = presenter.lineSelection.marked(in: status.transcript.lineIDs)
+            SystemTranscriptView(
+                transcript: status.transcript, sessionID: status.sessionID,
+                placeholder: status.isRunning ? status.emptyLabel : nil,
+                marked: Set(marked?.lines ?? []), focus: marked?.focus, select: presenter.mark
+            )
+            .mask { PageFade() }
+        }
+    }
+
     private func line(_ text: String) -> some View {
         Text(text)
             .font(CallMetrics.small)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, CallMetrics.pageInset - 2)
+            .padding(.horizontal, size.edge)
             .padding(.vertical, 4)
     }
 
     private var failure: String? {
+        if let notice = presenter.copyNotice, notice == .failed { return notice.text }
         if case .problem(.failed(_, let message))? = presenter.surface { return message }
         return page.reader.error
     }
@@ -117,8 +145,8 @@ struct CallOpenView: View {
 
     private var footer: some View {
         HStack(spacing: 0) {
-            if presenter.showsCopied {
-                Text(HistoryState.copiedNotice)
+            if let notice = presenter.copyNotice, notice == .copied {
+                Text(notice.text)
             } else if status.isRunning {
                 HStack(spacing: 8) {
                     if let microphone = status.flow.flatMap(CallMicrophone.init) {
@@ -140,47 +168,13 @@ struct CallOpenView: View {
                 buttons
             }
         }
-        .controlSize(.small)
+        .controlSize(size.footerControl)
         .font(CallMetrics.small)
         .foregroundStyle(.secondary)
-        .padding(.leading, CallMetrics.pageInset - 2)
-        .padding(.trailing, CallMetrics.pageInset - 2 - PanelFooterButton.inset)
+        .padding(.leading, size.edge)
+        .padding(.trailing, size.edge - PanelFooterButton.inset)
         .frame(height: PaneMetrics.pillHeight)
-        .padding(.bottom, CallMetrics.footerInset)
-    }
-}
-
-private struct CallLiveLines: View {
-    @ObservedObject var status: SystemTranscriptionStatus
-    @Environment(\.transcriptStyle) private var style
-
-    var body: some View {
-        let transcript = status.transcript
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(transcript.lines) { line in
-                    let startsSpeaker = transcript.startsSpeaker(line)
-                    TranscriptLineRow(seconds: line.offsetSeconds, isSelected: false) {
-                        if startsSpeaker { Text(line.speakerLabel) }
-                    } words: {
-                        Text(line.text).textSelection(.enabled)
-                    }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(line.spoken)
-                    .padding(.top, startsSpeaker && line.id != transcript.lines.first?.id ? style.speakerGap : 0)
-                }
-            }
-            .padding(.horizontal, style.inset - PaneBlockHighlight.inset)
-            .paletteScrollBar()
-        }
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        .contentMargins(.vertical, PaneBlockHighlight.verticalMargin, for: .scrollContent)
-        .overlay {
-            if transcript.lines.isEmpty, status.isRunning {
-                Text(status.emptyLabel).font(style.text).foregroundStyle(PaneInk.dim)
-            }
-        }
+        .padding(.bottom, size.footerInset)
     }
 }
 

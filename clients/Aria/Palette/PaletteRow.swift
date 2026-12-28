@@ -51,20 +51,20 @@ struct PaletteRow<Content: View, Accessory: View>: View {
 
 extension PaletteRow where Accessory == EmptyView {
     init(
-        symbol: Symbol, isSelected: Bool, indent: CGFloat = 0, action: (() -> Void)?,
+        symbol: Symbol, isSelected: Bool, indent: CGFloat = 0, isSymbolAnimating: Bool = false,
+        action: (() -> Void)?,
         @ViewBuilder content: () -> Content
     ) {
         self.init(
-            symbol: symbol, isSelected: isSelected, indent: indent, action: action, content: content,
-            accessory: { EmptyView() })
+            symbol: symbol, isSelected: isSelected, indent: indent, isSymbolAnimating: isSymbolAnimating,
+            action: action, content: content, accessory: { EmptyView() })
     }
 }
 
 extension View {
     /// A row's main text: one line, cut short well before the label beside it.
-    func paletteRowText(truncation: Text.TruncationMode = .tail) -> some View {
+    func paletteRowText() -> some View {
         lineLimit(1)
-            .truncationMode(truncation)
             .padding(.trailing, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
