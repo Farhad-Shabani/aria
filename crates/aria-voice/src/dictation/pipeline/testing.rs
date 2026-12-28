@@ -1,32 +1,18 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use aria_kit::audio::{
-    AudioCapture, CaptureError, Recording, RecordingMode, RecordingReader, ReplayPace, Source,
-    StopSignal, WavReplayCapture, canonical_fixture,
-};
 use aria_kit::cancel::CancelToken;
-use aria_kit::segmentation::Segmenter;
-use aria_kit::speaker::Embedder;
-use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::layer::vocabulary::VocabularyMatcher;
-use aria_kit::transcription::{FavoredWords, Heard};
-use aria_kit::voice_activity::VoiceActivityDetector;
 use aria_platform::delivery::{
     DeliveryError, DeliveryOutcome, Destination, OutputMode, TextDelivery,
 };
 
-use super::DictationPipeline;
 use crate::dictation::testing::{CallLog, settings};
 use crate::dictation::{
-    CaptionSnapshot, Cleanup, DeliveryMode, DictationDelivery, DictationError, DictationEvent,
-    DictationEventEmitter, DictationHistory, DictationResult, DictationSettings, DictationStage,
-    ExecutionControl, FixedNames, GhostSnapshot, PressAudio, PressNames, Transcribed,
-    VocabularyLookup, VocabularyOutcome, VocabularyReadiness,
+    CaptionSnapshot, Cleanup, DeliveryMode, DictationEvent, DictationEventEmitter,
+    DictationSettings, DictationStage, GhostSnapshot, PressNames, VocabularyLookup,
+    VocabularyOutcome, VocabularyReadiness,
 };
-use crate::stt::{
-    ChunkStream, Emitted, Hypothesis, Language, Mode, Recognizer, Transcription, TranscriptionError,
-};
+use crate::stt::{ChunkStream, Emitted, Hypothesis, Language, Recognizer, TranscriptionError};
 
 pub(super) struct Answering(pub(super) &'static str);
 
@@ -68,20 +54,6 @@ impl ChunkStream for Answering {
             joins_previous: false,
         })
     }
-}
-
-pub(super) fn capture() -> (tempfile::TempDir, WavReplayCapture) {
-    replay(canonical_fixture)
-}
-
-pub(super) fn replay(
-    fixture: impl FnOnce(&std::path::Path) -> std::path::PathBuf,
-) -> (tempfile::TempDir, WavReplayCapture) {
-    let directory = tempfile::tempdir().expect("test directory is created");
-    let fixture = fixture(directory.path());
-    let capture = WavReplayCapture::new(Duration::from_secs(10), &fixture, ReplayPace::Immediate)
-        .expect("fixture is replayable");
-    (directory, capture)
 }
 
 pub(super) fn with_cleanup(
@@ -127,91 +99,16 @@ pub(super) fn stage_events() -> (
     (events, receive)
 }
 
-impl<C, V, E, G, T, M: Mode, L: Layer, D, H> DictationPipeline<C, V, E, G, T, M, L, D, H>
-where
-    V: VoiceActivityDetector,
-    E: Embedder,
-    G: Segmenter,
-    T: Recognizer,
-{
-    /// Transcribes `recording` in automatic language, with no vocabulary
-    /// and no cleanup.
-    pub(super) fn transcribed(
-        &self,
-        recording: &mut RecordingReader,
-        own_voice_only: bool,
-        cancel: &CancelToken,
-    ) -> Result<Transcribed, DictationError> {
-        self.transcribe(
-            recording,
-            &Language::Automatic,
-            own_voice_only,
-            None,
-            &FavoredWords::default(),
-            &Cleanup::default(),
-            "test",
-            cancel,
-        )
-    }
-}
-
-impl<C, V, E, G, T, M, L, D, H> DictationPipeline<C, V, E, G, T, M, L, D, H>
-where
-    C: AudioCapture,
-    V: VoiceActivityDetector + Send,
-    E: Embedder + Send,
-    G: Segmenter + Send,
-    T: Recognizer,
-    M: Mode,
-    D: DictationDelivery,
-    H: DictationHistory,
-    L: Layer,
-{
-    /// One manual-stop press that nothing observes or corrects.
-    pub(super) fn run(
-        &self,
-        settings: DictationSettings,
-    ) -> Result<DictationResult, DictationError> {
-        self.run_observed(settings, &DictationEventEmitter::unsubscribed())
-    }
-
-    pub(super) fn run_observed(
-        &self,
-        settings: DictationSettings,
-        events: &DictationEventEmitter,
-    ) -> Result<DictationResult, DictationError> {
-        self.execute(
-            settings,
-            PressAudio::Captured,
-            &ExecutionControl::for_test(),
-            events,
-            &mut FixedNames(Arc::default()),
-        )
-        .map(|executed| executed.result)
-    }
-}
-
-/// What is heard in a short loud recording when the engine answers
-/// `text`.
-pub(super) fn heard(text: &'static str) -> Heard {
-    let transcription = Transcription::complete(Answering(text));
-    let mut operation = transcription.start(&Language::Automatic).unwrap();
-    let mut recording = RecordingReader::from_samples(&[0.5; 1600]);
-    aria_kit::transcription::next_heard(&mut operation, &mut recording)
-        .unwrap()
-        .unwrap()
-}
-
 pub(super) struct CapturedLogs {
-    pub(super) lines: Arc<Mutex<Vec<u8>>>,
-    pub(super) _subscriber: tracing::subscriber::DefaultGuard,
+    lines: Arc<Mutex<Vec<u8>>>,
+    _subscriber: tracing::subscriber::DefaultGuard,
     // With one dispatch, the first thread to reach a callsite caches its
     // interest for all. A second keeps tracing asking each one.
-    pub(super) _second: tracing::Dispatch,
+    _second: tracing::Dispatch,
 }
 
 #[derive(Clone)]
-pub(super) struct LogWriter(pub(super) Arc<Mutex<Vec<u8>>>);
+struct LogWriter(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for LogWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -327,23 +224,6 @@ pub(super) fn ghost_events() -> (
         }
     });
     (events, receive)
-}
-
-/// A recording of `samples`, finished before the press reads it.
-pub(super) struct Finished(pub(super) Vec<f32>);
-
-impl AudioCapture for Finished {
-    fn start(
-        &self,
-        _mode: RecordingMode,
-        _source: Source,
-        _stop: StopSignal,
-    ) -> Result<RecordingReader, CaptureError> {
-        let (recording, mut writer) = Recording::open();
-        writer.push(&self.0);
-        writer.finish();
-        Ok(recording)
-    }
 }
 
 /// Types the first `typed` segments, then fails with `refusal`.
@@ -506,4 +386,63 @@ pub(super) fn segments(log: &CallLog) -> Vec<String> {
         .into_iter()
         .filter(|entry| entry.starts_with("segment:"))
         .collect()
+}
+
+#[cfg(feature = "latency-bench")]
+pub(super) mod marked {
+    use std::sync::Mutex;
+
+    const MARKED: &str = "latency_marks";
+
+    static SEEN: Mutex<Vec<(tracing::span::Id, aria_kit::marks::Mark)>> = Mutex::new(Vec::new());
+
+    struct MarkRecorder;
+
+    impl<S> tracing_subscriber::Layer<S> for MarkRecorder
+    where
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            context: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let Some(span) = context
+                .event_scope(event)
+                .and_then(|scope| scope.from_root().find(|span| span.name() == MARKED))
+            else {
+                return;
+            };
+            let mark = aria_kit::marks::Mark::from_event(event)
+                .expect("an emitter wrote every event on the marks target");
+            SEEN.lock().unwrap().push((span.id(), mark));
+        }
+    }
+
+    /// A thread-local subscriber misses decoder events. The global
+    /// subscriber uses a separate span for each test.
+    pub(in crate::dictation::pipeline) fn marks_of(
+        act: impl FnOnce(),
+    ) -> Vec<aria_kit::marks::Mark> {
+        static INSTALLED: std::sync::Once = std::sync::Once::new();
+        INSTALLED.call_once(|| {
+            use tracing_subscriber::layer::SubscriberExt;
+            let marks = tracing_subscriber::filter::filter_fn(|metadata| {
+                metadata.target() == aria_kit::marks::TARGET || metadata.name() == MARKED
+            });
+            let subscriber = tracing_subscriber::registry()
+                .with(tracing_subscriber::Layer::with_filter(MarkRecorder, marks));
+            tracing::subscriber::set_global_default(subscriber)
+                .expect("no other test installs a global subscriber");
+        });
+        let span = tracing::info_span!(MARKED);
+        let id = span.id().expect("the global subscriber records the span");
+        span.in_scope(act);
+        let mut seen = SEEN.lock().unwrap();
+        let (ours, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *seen)
+            .into_iter()
+            .partition(|(span, _)| *span == id);
+        *seen = others;
+        ours.into_iter().map(|(_, mark)| mark).collect()
+    }
 }
