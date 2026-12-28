@@ -15,7 +15,6 @@ final class ReleaseAnnouncementTests: XCTestCase {
         var inspection = SetupStateTests.freshMac()
         inspection.models[0].label = "Parakeet"
         inspection.models[0].sizeBytes = 802_000_000
-        inspection.models[0].legacyBytes = 2_500_000_000
         inspection.models[0].downloadByDefault = false
         inspection.models[0].upgradeAvailable = true
         return inspection
@@ -82,7 +81,6 @@ final class ReleaseAnnouncementTests: XCTestCase {
         setup.show(inspection)
         let item = try XCTUnwrap(menu.unread)
         XCTAssertEqual(item.destination, .speechModel)
-        XCTAssertTrue(item.detail.contains(ModelSize.text(1_698_000_000)))
 
         inspection.models[0].files = .complete
         inspection.models[0].upgradeAvailable = false

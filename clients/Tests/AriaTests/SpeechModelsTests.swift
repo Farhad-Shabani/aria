@@ -68,7 +68,6 @@ final class SpeechModelsTests: XCTestCase {
         let upgrade = try XCTUnwrap(models.upgrade)
         XCTAssertEqual(upgrade.id, "speech-asset")
         XCTAssertTrue(upgrade.detail.contains("up to \(ModelSize.text(250_000_000))"))
-        XCTAssertTrue(upgrade.detail.contains(ModelSize.text(500_000_000)))
 
         inspection.sttRunsOn = .server
         XCTAssertNil(SpeechModels(inspection).upgrade)

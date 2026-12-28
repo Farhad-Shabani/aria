@@ -747,8 +747,8 @@ final class PaletteTests: XCTestCase {
     }
 
     private let announcement = ReleaseAnnouncement(
-        id: "smaller-model", title: "A Smaller Parakeet Model", detail: "Free about 1.7 GB",
-        summary: "Free about 1.7 GB with Parakeet", destination: .speechModel)
+        id: "accurate-model", title: "New Parakeet Version", detail: "Get even more accurate dictation",
+        summary: "Get even more accurate dictation with Parakeet", destination: .speechModel)
 
     func testAnAnnouncementLeavesReturnOnTheUsualCommandOrHistoryEntry() {
         var model = openModel()
