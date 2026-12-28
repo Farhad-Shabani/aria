@@ -43,7 +43,7 @@ signal-hook        = { version = "0.4", default-features = false }
 subtle             = "2"
 tempfile           = { workspace = true }
 thiserror          = { workspace = true }
-time               = { workspace = true }
+time               = { workspace = true, features = [ "local-offset", "parsing" ] }
 tokio              = { workspace = true, features = [ "io-util", "macros", "net", "rt-multi-thread", "sync", "time" ] }
 tokio-rustls       = { version = "0.26", default-features = false, features = [ "logging", "ring" ] }
 tokio-stream       = { version = "0.1", features = [ "net" ] }

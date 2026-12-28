@@ -85,7 +85,6 @@ impl HostedDaemon {
         DaemonSession::connect_at(&self.paths).expect("a session connects")
     }
 
-    #[cfg(feature = "latency-bench")]
     pub(in crate::daemon) fn home(&self) -> &Path {
         self.paths.directory()
     }

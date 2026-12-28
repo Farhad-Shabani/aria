@@ -410,6 +410,13 @@ impl RecordedLength {
         length
     }
 
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn lasting(length: Duration) -> Self {
+        let recorded = Self::of_audio();
+        recorded.set(canonical_samples(length));
+        recorded
+    }
+
     fn set_has_audio(&self) {
         self.0.has_audio.store(true, Ordering::Relaxed);
     }

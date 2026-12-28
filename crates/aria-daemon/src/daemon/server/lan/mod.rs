@@ -1118,6 +1118,10 @@ mod tests {
             })
             .await
             .expect_err("history must not be reachable over TCP");
+        let stats = wire::stats_service_client::StatsServiceClient::new(channel.clone())
+            .get(wire::GetStatsRequest {})
+            .await
+            .expect_err("stats must not be reachable over TCP");
         let issued =
             wire::pairing_admin_service_client::PairingAdminServiceClient::new(channel.clone())
                 .issue_invite(wire::IssueInviteRequest {})
@@ -1132,7 +1136,7 @@ mod tests {
             .server_reflection_info(tokio_stream::empty())
             .await
             .expect_err("reflection must not be reachable over TCP");
-        for status in [history, issued, reflection] {
+        for status in [history, stats, issued, reflection] {
             assert_eq!(status.code(), tonic::Code::Unimplemented);
         }
         lan.stop().await;

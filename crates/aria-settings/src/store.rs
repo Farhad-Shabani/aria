@@ -51,6 +51,7 @@ pub struct SettingsPatch {
     pub transcription_audio_retention: Option<AudioRetention>,
     pub transcription_call_alerts: Option<bool>,
     pub transcription_after_call: Option<AfterCall>,
+    pub stats_enabled: Option<bool>,
     pub assistant_id: Option<AssistantId>,
     pub assistant_models: BTreeMap<AssistantId, String>,
     pub memory_enabled: Option<bool>,
@@ -315,6 +316,7 @@ impl SettingsPatch {
             transcription_after_call: self
                 .transcription_after_call
                 .unwrap_or_else(|| current.transcription_after_call.clone()),
+            stats_enabled: self.stats_enabled.or(current.stats_enabled),
             assistant_id: self.assistant_id.or(current.assistant_id),
             assistant_models,
             memory_enabled: self.memory_enabled.unwrap_or(current.memory_enabled),
@@ -560,6 +562,41 @@ mod tests {
                 .settings;
             assert_eq!(loaded.history_keep_audio, enabled);
         }
+    }
+
+    #[test]
+    fn stats_follow_history_until_they_are_set() {
+        let (_home, path, store) = new_store();
+        let is_on = || store.snapshot().unwrap().settings.is_stats_enabled();
+        assert!(is_on());
+
+        update(
+            &store,
+            SettingsPatch {
+                history_enabled: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(!is_on());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("[stats]"), "{text}");
+
+        update(
+            &store,
+            SettingsPatch {
+                history_enabled: Some(true),
+                stats_enabled: Some(true),
+                ..Default::default()
+            },
+        );
+        update(
+            &store,
+            SettingsPatch {
+                history_enabled: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(is_on());
     }
 
     #[test]

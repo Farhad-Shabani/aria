@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 
 use core_foundation::data::CFData;
 use rusqlite::{Connection, ErrorCode, OpenFlags, params};
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 use security_framework::item::{ItemAddOptions, ItemAddValue, ItemClass};
 use security_framework::passwords::{self, PasswordOptions};
 use security_framework::random::SecRandom;
 use security_framework_sys::base::{errSecDuplicateItem, errSecItemNotFound};
 
-use super::{Error, SIDECAR_SUFFIXES, create_if_missing, io};
+use super::{Error, SIDECAR_SUFFIXES, create_if_missing, io, remove_if_present};
 
 // "<App> Safe Storage", as Chromium names the key that encrypts its local
 // data. Electron apps use the app's name as the account, so this one differs
@@ -38,6 +38,13 @@ pub enum AtRestError {
     Missing,
     #[error("could not check whether a saved database is encrypted")]
     Probe(#[source] std::io::Error),
+}
+
+impl AtRestError {
+    /// A locked Keychain doesn't mean the key is missing.
+    pub fn is_lost_key(&self) -> bool {
+        matches!(self, Self::Missing)
+    }
 }
 
 /// The storage key every saved database is encrypted with.
@@ -259,13 +266,6 @@ fn is_encrypted(path: &Path) -> Result<bool, AtRestError> {
     };
     let contents = Contents::read(file).map_err(AtRestError::Probe)?;
     Ok(contents == Contents::Encrypted)
-}
-
-fn remove_if_present(directory: &File, name: &OsStr) -> Result<(), Error> {
-    match rustix::fs::unlinkat(directory, name, AtFlags::empty()) {
-        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
-        Err(error) => Err(io("remove a database file")(error)),
-    }
 }
 
 fn read_schema(connection: &Connection) -> rusqlite::Result<()> {

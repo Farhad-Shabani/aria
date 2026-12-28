@@ -12,6 +12,12 @@ use super::Error;
 #[derive(Debug, thiserror::Error)]
 pub enum AtRestError {}
 
+impl AtRestError {
+    pub fn is_lost_key(&self) -> bool {
+        match *self {}
+    }
+}
+
 pub struct AtRest(());
 
 impl AtRest {

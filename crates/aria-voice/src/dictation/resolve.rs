@@ -59,6 +59,7 @@ impl DictationSettings {
         Self {
             history_enabled: settings.history_enabled,
             history_keep_audio: settings.history_keep_audio,
+            stats_enabled: settings.is_stats_enabled(),
             mute_sound: settings.mute_sound,
             return_sends: settings.return_sends,
             stt_language: settings.stt_language,

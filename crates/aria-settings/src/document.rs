@@ -383,6 +383,8 @@ pub struct SettingsFile {
     pub dictation: Dictation,
     #[serde(skip_serializing_if = "is_default")]
     pub(crate) history: History,
+    #[serde(skip_serializing_if = "is_default")]
+    pub(crate) stats: Stats,
     #[serde(rename = "transcription", skip_serializing_if = "is_default")]
     pub system_transcription: SystemTranscription,
     #[serde(skip_serializing_if = "is_default")]
@@ -462,6 +464,12 @@ pub(crate) struct Vocabulary {
 pub(crate) struct History {
     pub(crate) enabled: Option<bool>,
     pub(crate) keep_audio: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Stats {
+    pub(crate) enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1059,6 +1067,7 @@ impl SettingsFile {
         let Self {
             dictation,
             history: _,
+            stats: _,
             system_transcription,
             assistant,
             memory,
@@ -1870,6 +1879,7 @@ pub(super) mod tests {
         let SettingsFile {
             dictation,
             history,
+            stats,
             system_transcription,
             assistant,
             memory,
@@ -1901,6 +1911,7 @@ pub(super) mod tests {
                 as_json(serde_json::to_value(&dictation.vocabulary)),
             ),
             ("history", as_json(serde_json::to_value(history))),
+            ("stats", as_json(serde_json::to_value(stats))),
             (
                 "transcription",
                 as_json(serde_json::to_value(system_transcription)),

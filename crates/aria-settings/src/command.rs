@@ -109,18 +109,21 @@ fn show_with(home: &Path, pending: &[String], key: Option<&str>) -> Result<Vec<R
         }
         None => Key::ALL.to_vec(),
     };
-    let streaming_unavailable = if keys.contains(&Key::DictationDeliveryMode) {
-        let output = crate::Settings::from_file(&settings)?.output_mode;
-        crate::StreamingSupport::of(settings.choices()).unavailable(output)
-    } else {
-        None
-    };
+    let choices = crate::Settings::from_file(&settings)?;
+    let streaming_unavailable =
+        crate::StreamingSupport::of(settings.choices()).unavailable(choices.output_mode);
     Ok(keys
         .into_iter()
         .map(|key| {
             let written = document::value_at(&values, key);
             let set = !written.is_null();
-            let value = if set { written } else { key.default_value() };
+            let value = if set {
+                written
+            } else if key == Key::StatsEnabled {
+                choices.is_stats_enabled().into()
+            } else {
+                key.default_value()
+            };
             Row {
                 key,
                 set,
@@ -874,6 +877,25 @@ mod tests {
         assert_eq!(row(Key::PhonePort).value, serde_json::json!(9850));
         assert!(row(Key::PhonePort).restart_required);
         assert_eq!(row(Key::TtsKokoroVoice).value, serde_json::Value::Null);
+    }
+
+    #[test]
+    fn show_says_whether_stats_follow_history() {
+        for (text, set, value) in [
+            ("", false, true),
+            ("[history]\nenabled = false\n", false, false),
+            (
+                "[history]\nenabled = false\n\n[stats]\nenabled = true\n",
+                true,
+                true,
+            ),
+        ] {
+            let rows = show_with(home_with(text).path(), &[], Some("stats.enabled")).expect("runs");
+            assert_eq!(
+                (rows[0].set, &rows[0].value),
+                (set, &serde_json::json!(value))
+            );
+        }
     }
 
     /// The check and the banner read a file that isn't text.

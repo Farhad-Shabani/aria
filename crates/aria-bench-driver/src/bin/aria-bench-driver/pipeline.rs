@@ -266,6 +266,7 @@ fn settings(
     DictationSettings {
         history_enabled: false,
         history_keep_audio: false,
+        stats_enabled: false,
         mute_sound: false,
         return_sends: false,
         stt_language: language,

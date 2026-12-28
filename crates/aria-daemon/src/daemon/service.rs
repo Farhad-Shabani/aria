@@ -21,6 +21,7 @@ mod relay;
 mod settings;
 mod speaker;
 mod speech;
+mod stats;
 mod system_transcription;
 mod vocabulary;
 
@@ -48,6 +49,7 @@ pub(super) use relay::RelayRpc;
 pub(super) use settings::SettingsRpc;
 pub(super) use speaker::SpeakerRpc;
 pub(super) use speech::SpeechRpc;
+pub(super) use stats::StatsRpc;
 pub(super) use system_transcription::SystemTranscriptionRpc;
 pub(super) use vocabulary::VocabularyRpc;
 

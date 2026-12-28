@@ -372,6 +372,16 @@ impl DaemonSession {
         self.client.clear_history(section)
     }
 
+    pub fn stats(&self) -> Result<aria_voice::stats::StatsReport, ClientError> {
+        self.client.stats()
+    }
+
+    /// Deletes every total. After a timeout or a lost connection the result
+    /// is unknown, so read the stats instead of asking again.
+    pub fn reset_stats(&self) -> Result<(), ClientError> {
+        self.client.reset_stats()
+    }
+
     pub fn vocabulary_status(
         &self,
         directory: Option<&aria_settings::Directory>,

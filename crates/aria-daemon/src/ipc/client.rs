@@ -586,6 +586,22 @@ impl DaemonClient {
         Ok(response.into())
     }
 
+    pub(crate) fn stats(&self) -> Result<aria_voice::stats::StatsReport, ClientError> {
+        let mut stats = wire::stats_service_client::StatsServiceClient::new(self.channel.clone());
+        let response = self.call(REQUEST_TIMEOUT, wire::GetStatsRequest {}, |request| {
+            stats.get(request)
+        })?;
+        response.try_into().map_err(ClientError::from)
+    }
+
+    pub(crate) fn reset_stats(&self) -> Result<(), ClientError> {
+        let mut stats = wire::stats_service_client::StatsServiceClient::new(self.channel.clone());
+        self.call(REQUEST_TIMEOUT, wire::ResetStatsRequest {}, |request| {
+            stats.reset(request)
+        })?;
+        Ok(())
+    }
+
     pub(crate) fn rename_history(
         &self,
         id: u64,

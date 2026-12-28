@@ -26,6 +26,7 @@ mod service;
 mod settings;
 mod setup;
 mod speaker;
+mod stats;
 mod transcribe;
 mod vocabulary;
 mod wake;
@@ -68,6 +69,8 @@ enum Command {
         #[command(subcommand)]
         command: history::HistoryCommand,
     },
+    /// Show how much you have used Aria, or delete the totals
+    Stats(stats::StatsArgs),
     /// List, write, and remove the prompts Aria runs on what you say
     Prompt {
         #[command(subcommand)]
@@ -222,6 +225,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Settings { command } => settings::run(command),
         Command::Events => events::run(),
         Command::History { command } => history::run(command),
+        Command::Stats(args) => stats::run(args),
         Command::Prompt { command } => prompt::run(command),
         Command::Memory { command } => memory::run(command),
         Command::Vocabulary { command } => vocabulary::run(command),
@@ -295,6 +299,24 @@ fn answer(prompt: &str) -> anyhow::Result<String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     Ok(line.trim().to_lowercase())
+}
+
+fn confirm(
+    yes: bool,
+    interactive: bool,
+    action: &str,
+    question: &str,
+    read_answer: impl FnOnce(&str) -> anyhow::Result<String>,
+) -> anyhow::Result<bool> {
+    if yes {
+        return Ok(true);
+    }
+    anyhow::ensure!(
+        interactive,
+        "{action} requires confirmation; pass --yes for noninteractive use"
+    );
+    let answer = read_answer(question)?;
+    Ok(matches!(answer.as_str(), "y" | "yes"))
 }
 
 #[cfg(test)]

@@ -5,6 +5,8 @@
 use super::super::config::{load_chat, load_memory};
 use super::super::context::Context;
 use super::super::history::HistoryStore;
+use super::super::records::Records;
+use super::super::stats::StatsRecorder;
 use super::super::storage::StorageKey;
 use super::super::subscriptions::Subscriptions;
 use super::super::system_transcription::{NoteRun, SessionEvent, SessionEventEmitter};
@@ -44,6 +46,7 @@ use aria_voice::history::{
     AskSlot, HistoryContent, HistoryEntry, HistoryError, NewAsk, TextMark, Title,
 };
 use aria_voice::speaker::{ProfileStore, Role};
+use aria_voice::stats::Usage;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -244,6 +247,12 @@ impl AskJob {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct EnabledRecords<'a> {
+    history: Option<&'a HistoryStore>,
+    stats: Option<&'a StatsRecorder>,
+}
+
 pub(in crate::daemon) struct ChatRuntime {
     home: PathBuf,
     cli_config: CliConfig,
@@ -253,6 +262,7 @@ pub(in crate::daemon) struct ChatRuntime {
     cache: Arc<SettingsCache>,
     /// Where chats and prompt results are saved, while history is on.
     history: Arc<HistoryStore>,
+    stats: StatsRecorder,
     /// Without it, no turn is remembered.
     key: Arc<StorageKey>,
     delivery: DeliveryFactory,
@@ -279,7 +289,7 @@ impl ChatRuntime {
         subscriptions: Arc<Subscriptions>,
         settings: Arc<SettingsStore>,
         cache: Arc<SettingsCache>,
-        history: Arc<HistoryStore>,
+        Records { history, stats }: Records,
         key: Arc<StorageKey>,
         records: Arc<ChatRecords>,
         session_events: SessionEventEmitter,
@@ -290,6 +300,7 @@ impl ChatRuntime {
             settings,
             cache,
             history,
+            stats,
             key,
             delivery: context.delivery.clone(),
             session_events,
@@ -440,14 +451,17 @@ impl ChatRuntime {
         )
     }
 
-    /// The history store while history is on. Read once as a run starts, so
-    /// what a chat recalls and whether it is saved agree.
-    fn enabled_history(&self) -> Result<Option<&HistoryStore>, ChatError> {
-        let snapshot = self.settings.snapshot().map_err(ChatError::Settings)?;
-        Ok(snapshot
+    /// Use one snapshot so a chat reads and writes history under the same policy.
+    fn enabled_records(&self) -> Result<EnabledRecords<'_>, ChatError> {
+        let settings = self
             .settings
-            .history_enabled
-            .then_some(self.history.as_ref()))
+            .snapshot()
+            .map_err(ChatError::Settings)?
+            .settings;
+        Ok(EnabledRecords {
+            history: settings.history_enabled.then_some(self.history.as_ref()),
+            stats: settings.is_stats_enabled().then_some(&self.stats),
+        })
     }
 
     pub(in crate::daemon) fn assistants(
@@ -823,21 +837,21 @@ impl ChatRuntime {
         // Read as the run starts rather than at admission, so turning history
         // off while the job waited keeps it out of history. A prompt run with
         // no entry saves nothing, so it doesn't read the settings.
-        let reads_history = match &job {
+        let may_be_kept = match &job {
             ChatJob::Ask(_) => true,
             ChatJob::Prompt(job) => job.made_from.is_some(),
         };
-        let history = match reads_history.then(|| self.enabled_history()).transpose() {
-            Ok(history) => history.flatten(),
+        let records = match may_be_kept.then(|| self.enabled_records()).transpose() {
+            Ok(records) => records.unwrap_or_default(),
             Err(error) => return self.report(ticket, assistant_id, Err(error)),
         };
-        let assistant = assistant(history);
+        let assistant = assistant(records.history);
         let mut steps = StepRelay::new(&self.emitter, ticket, assistant_id);
         steps.step(Step::Thinking);
         let outcome = match job {
-            ChatJob::Ask(job) => self.ask(&assistant, &mut steps, job, history, control),
+            ChatJob::Ask(job) => self.ask(&assistant, &mut steps, job, records, control),
             ChatJob::Prompt(job) => {
-                let outcome = self.run_prompt(&assistant, &job, history, control);
+                let outcome = self.run_prompt(&assistant, &job, records.history, control);
                 if let Some(note) = job.note {
                     note.ended(outcome.is_ok(), control);
                 }
@@ -992,7 +1006,7 @@ impl ChatRuntime {
         let _asking = self.records.asking();
         let _reservation = job.reservation().cloned();
         let save = || -> Result<Option<u64>, ChatError> {
-            let Some(history) = self.enabled_history()? else {
+            let Some(history) = self.enabled_records()?.history else {
                 return Ok(None);
             };
             // Only the running ask may establish a named chat's folder.
@@ -1156,7 +1170,7 @@ impl ChatRuntime {
         assistant: &A,
         steps: &mut StepRelay<'_>,
         mut job: AskJob,
-        history: Option<&HistoryStore>,
+        EnabledRecords { history, stats }: EnabledRecords<'_>,
         control: &JobControl,
     ) -> Result<ChatStageKind, ChatError> {
         let guide = job.guide.take();
@@ -1191,6 +1205,11 @@ impl ChatRuntime {
         let history_entry_id = history.and_then(|history| {
             self.save(history, &request, slot, &about, outcome.as_ref(), started)
         });
+        if let (Some(stats), Ok(answer)) = (stats, &outcome)
+            && !answer.text.trim().is_empty()
+        {
+            stats.record(Usage::ask());
+        }
         Ok(match outcome {
             Ok(answer) => replied(answer.text, answer.delivered, history_entry_id),
             Err(error) => failed(&error, history_entry_id),
@@ -2241,6 +2260,7 @@ pub(super) mod tests {
                 &directory.join(".aria/history"),
                 Arc::new(StorageKey::for_tests()),
             )),
+            stats: StatsRecorder::detached(),
             key: Arc::new(StorageKey::for_tests()),
             delivery: DeliveryFactory::detect(directory),
             emitter: ChatEventEmitter::subscribed_by("aria-test-chat-events", move |stage| {
@@ -2292,6 +2312,7 @@ pub(super) mod tests {
             .expect("the owner enrolls");
     }
 
+    /// Asks for no delivery, because the test runtime's would type into the app in front.
     fn prompt_request(file: PathBuf) -> PromptRequest {
         PromptRequest {
             text: "um send it friday".to_owned(),
@@ -2303,7 +2324,7 @@ pub(super) mod tests {
             application: None,
             tap_cancels: false,
             escape_cancels: false,
-            output_mode: Some(OutputMode::InsertOrCopy),
+            output_mode: None,
         }
     }
 
@@ -2652,6 +2673,7 @@ pub(super) mod tests {
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&log));
         let request = PromptJob::from(PromptRequest {
             application: Some(ApplicationId::new("com.example.left-behind").expect("id")),
+            output_mode: Some(OutputMode::InsertOrCopy),
             ..prompt_request(file)
         });
 
@@ -2659,7 +2681,7 @@ pub(super) mod tests {
             .run_prompt(
                 &FakeAssistant(Arc::clone(&log)),
                 &request,
-                runtime.enabled_history().expect("settings"),
+                runtime.enabled_records().expect("settings").history,
                 &JobControl::never(),
             )
             .expect_err("the app the chord was pressed in is not in front");
@@ -2730,7 +2752,6 @@ pub(super) mod tests {
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&log));
         let request = PromptJob::from(PromptRequest {
             application: Some(ApplicationId::new("com.example.left-behind").expect("id")),
-            output_mode: None,
             ..prompt_request(file)
         });
 
@@ -2738,7 +2759,7 @@ pub(super) mod tests {
             .run_prompt(
                 &FakeAssistant(Arc::clone(&log)),
                 &request,
-                runtime.enabled_history().expect("settings"),
+                runtime.enabled_records().expect("settings").history,
                 &JobControl::never(),
             )
             .expect("a run that types nothing needs no app in front");
@@ -2950,6 +2971,41 @@ pub(super) mod tests {
             .expect("history reads");
         let ids: Vec<u64> = chat.iter().map(|ask| ask.id).collect();
         assert_eq!(ids, [saved.id], "filed under its chat");
+    }
+
+    #[test]
+    fn only_an_answered_ask_counts_while_stats_are_on() {
+        use aria_settings::SettingsPatch;
+        let home = home_without_history();
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (mut runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let (stats, mut recorded) = StatsRecorder::recorded();
+        runtime.stats = stats;
+        let ask = |ticket| {
+            let request = request("When?", home.path(), false);
+            run(&runtime, &events, ticket, request)
+        };
+
+        replied(ask(1));
+        assert_eq!(recorded.usage(), [], "stats follow history, which is off");
+
+        runtime
+            .settings
+            .modify(SettingsPatch {
+                stats_enabled: Some(true),
+                ..Default::default()
+            })
+            .expect("stats turn on");
+        replied(ask(2));
+        assert_eq!(recorded.usage(), [Usage::ask()]);
+
+        log.lock().expect("the log is not poisoned").failures = 1;
+        assert!(matches!(ask(3), ChatStageKind::Failed { .. }));
+        let file = home.path().join("polish.md");
+        std::fs::write(&file, "Polish it.").expect("the prompt file");
+        let prompt = ChatJob::Prompt(PromptJob::from(prompt_request(file)));
+        runtime.execute(Ticket(4), prompt, &JobControl::never());
+        assert_eq!(recorded.usage(), []);
     }
 
     #[test]
@@ -3632,7 +3688,7 @@ esac
         runtime.run_prompt(
             assistant,
             &job,
-            runtime.enabled_history().expect("settings"),
+            runtime.enabled_records().expect("settings").history,
             &JobControl::never(),
         )
     }
@@ -3654,7 +3710,7 @@ esac
             .run_prompt(
                 &FakeAssistant(Arc::clone(&log)),
                 &job,
-                runtime.enabled_history().expect("settings"),
+                runtime.enabled_records().expect("settings").history,
                 &JobControl::never(),
             )
             .expect("the run replies");
@@ -3676,7 +3732,7 @@ esac
         let file = prompt_file(home.path(), "Fix grammar.");
         let log = Arc::new(Mutex::new(Log::default()));
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&log));
-        let history = runtime.enabled_history().expect("settings");
+        let history = runtime.enabled_records().expect("settings").history;
         let store = runtime.history.storage().expect("history opens");
         let run = |job: &PromptJob| {
             let assistant = FakeAssistant(Arc::clone(&log));
@@ -3753,7 +3809,7 @@ esac
             .run_prompt(
                 &FakeAssistant(Arc::clone(&log)),
                 &job,
-                runtime.enabled_history().expect("settings"),
+                runtime.enabled_records().expect("settings").history,
                 &JobControl::never(),
             )
             .expect("the run replies");
@@ -3792,7 +3848,7 @@ esac
             .run_prompt(
                 &FakeAssistant(Arc::clone(&log)),
                 &job,
-                runtime.enabled_history().expect("settings"),
+                runtime.enabled_records().expect("settings").history,
                 &JobControl::never(),
             )
             .expect("the run replies");

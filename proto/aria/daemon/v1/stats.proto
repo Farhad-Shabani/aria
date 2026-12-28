@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+
+syntax = "proto3";
+
+package aria.daemon.v1;
+
+import "google/protobuf/duration.proto";
+
+// How much a person used Aria, from daily totals that never leave the
+// computer. Served on the unix socket only.
+service StatsService {
+  rpc Get(GetStatsRequest) returns (GetStatsResponse);
+  // Deletes every total. Do not retry automatically after a timeout or
+  // disconnect, because the result is uncertain.
+  rpc Reset(ResetStatsRequest) returns (ResetStatsResponse);
+}
+
+message GetStatsRequest {}
+
+message GetStatsResponse {
+  oneof state {
+    // Aria isn't counting. Carries no numbers.
+    StatsOff off = 1;
+    // Aria is counting and has nothing saved.
+    StatsEmpty empty = 2;
+    StatsSummary summary = 3;
+  }
+}
+
+message StatsOff {
+  // Whether Reset has anything to delete.
+  bool has_totals = 1;
+}
+
+message StatsEmpty {}
+
+message ResetStatsRequest {}
+
+message ResetStatsResponse {}
+
+// Don't display missing estimates as zero. Some need more dictation.
+message StatsSummary {
+  // The local date these numbers are for, YYYY-MM-DD.
+  string today = 1;
+  // Absent when no word was dictated.
+  DictationSummary dictation = 2;
+  google.protobuf.Duration transcribed = 3;
+  // Asks that got an answer.
+  optional uint64 asks = 4;
+}
+
+message DictationSummary {
+  // All time.
+  uint64 words = 1;
+  // The last 7 dates, including today.
+  optional uint64 words_last_7_days = 2;
+  // Absent below 100 words, or when dictating saved less than a minute.
+  google.protobuf.Duration time_saved = 3;
+  // Words over the whole recording, pauses included. Absent below 100 words.
+  optional uint32 words_per_minute = 4;
+  // Dates this calendar month with dictated words.
+  optional uint32 active_days = 5;
+  // Absent when nothing stands out.
+  StatsHeadline headline = 6;
+  // Dates with dictated words among the 371 ending today, oldest first.
+  repeated DayWords days = 7;
+  BookShare book = 8;
+}
+
+message DayWords {
+  // Local date, YYYY-MM-DD.
+  string date = 1;
+  uint64 words = 2;
+}
+
+// An unknown kind decodes as empty: show no headline.
+message StatsHeadline {
+  oneof kind {
+    uint64 milestone_words = 1;
+    BestWeek best_week = 2;
+    uint32 streak_days = 3;
+  }
+}
+
+// All words ever, against an 80,000-word book. An unknown share decodes as
+// empty: show no book.
+message BookShare {
+  oneof share {
+    // Hundredths, rounded down: 0 to 99. Zero means less than 1%.
+    uint32 percent = 1;
+    // Tenths, to the nearest one: 10 or more.
+    uint32 tenths = 2;
+  }
+}
+
+message BestWeek {
+  // The last date of the nearest earlier week with at least as many words,
+  // YYYY-MM-DD. Absent when there is none.
+  optional string since = 1;
+}

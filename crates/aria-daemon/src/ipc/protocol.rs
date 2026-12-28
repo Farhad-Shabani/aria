@@ -71,6 +71,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tonic::Status;
 
 mod inference;
+mod stats;
 
 // Handlers and the client speak domain types; every wire message and status
 // is assembled through the conversions here. A handler builds a wire message
@@ -178,7 +179,9 @@ fn grpc_code(code: RpcErrorCode) -> tonic::Code {
         RpcErrorCode::Cancelled => tonic::Code::Cancelled,
         RpcErrorCode::Unauthenticated => tonic::Code::Unauthenticated,
         RpcErrorCode::Unsupported => tonic::Code::Unimplemented,
-        RpcErrorCode::ShuttingDown | RpcErrorCode::HistoryUnavailable => tonic::Code::Unavailable,
+        RpcErrorCode::ShuttingDown
+        | RpcErrorCode::HistoryUnavailable
+        | RpcErrorCode::StatsUnavailable => tonic::Code::Unavailable,
         RpcErrorCode::OverallTimeout
         | RpcErrorCode::RecordingTimeout
         | RpcErrorCode::DeliveryTimeout
@@ -533,7 +536,9 @@ impl From<RelayStage> for wire::RelayEvent {
 impl wire::RelayEvent {
     fn set_delivered(&mut self, delivered: Option<Delivered>, text: &str) {
         self.delivery = delivery_outcome_code(delivered.map(|delivered| delivered.outcome)) as i32;
-        self.word_count = aria_voice::dictation::word_count(delivered, text);
+        self.word_count = aria_voice::dictation::delivered_words(delivered, || {
+            aria_voice::dictation::word_count(text)
+        });
     }
 }
 
@@ -3818,6 +3823,7 @@ impl TryFrom<wire::SettingsSnapshot> for SettingsSnapshot {
                 } else {
                     settings.transcription_after_call.parse()?
                 },
+                stats_enabled: settings.stats_enabled,
                 assistant_id: settings
                     .assistant_id
                     .map(|value| decode_enum::<wire::AssistantId>(value, "assistant_id"))
@@ -4273,6 +4279,7 @@ impl From<SettingsPatch> for wire::SettingsPatch {
             transcription_after_call: patch
                 .transcription_after_call
                 .map(|after_call| after_call.to_string()),
+            stats_enabled: patch.stats_enabled,
             assistant_id: patch
                 .assistant_id
                 .map(|assistant_id| wire::AssistantId::from(assistant_id) as i32),
@@ -4450,6 +4457,7 @@ impl From<&SettingsSnapshot> for wire::SettingsSnapshot {
                 ) as i32,
                 transcription_call_alerts: snapshot.settings.transcription_call_alerts,
                 transcription_after_call: snapshot.settings.transcription_after_call.to_string(),
+                stats_enabled: snapshot.settings.stats_enabled,
                 assistant_id: snapshot
                     .settings
                     .assistant_id
@@ -4573,6 +4581,7 @@ impl TryFrom<wire::SettingsPatch> for SettingsPatch {
                 .as_deref()
                 .map(str::parse)
                 .transpose()?,
+            stats_enabled: patch.stats_enabled,
             assistant_id: patch
                 .assistant_id
                 .map(|value| decode_enum::<wire::AssistantId>(value, "assistant_id"))
@@ -5227,6 +5236,7 @@ pub(crate) fn error_code_to_wire(code: RpcErrorCode) -> i32 {
         RpcErrorCode::HistoryTranscriptUnreadable => wire::ErrorCode::HistoryTranscriptUnreadable,
         RpcErrorCode::HistoryFull => wire::ErrorCode::HistoryFull,
         RpcErrorCode::HistoryChanged => wire::ErrorCode::HistoryChanged,
+        RpcErrorCode::StatsUnavailable => wire::ErrorCode::StatsUnavailable,
         RpcErrorCode::Unknown(value) => return value,
     };
     encoded as i32
@@ -5300,6 +5310,7 @@ pub(crate) fn error_code_from_wire(code: i32) -> Result<RpcErrorCode, ProtocolEr
         }
         Ok(wire::ErrorCode::HistoryFull) => RpcErrorCode::HistoryFull,
         Ok(wire::ErrorCode::HistoryChanged) => RpcErrorCode::HistoryChanged,
+        Ok(wire::ErrorCode::StatsUnavailable) => RpcErrorCode::StatsUnavailable,
         Ok(wire::ErrorCode::Unspecified) => {
             return Err(ProtocolError::InvalidEnum {
                 field: "error code",
@@ -6045,6 +6056,47 @@ mod tests {
             SettingsStatus::try_from(wire::GetSettingsStatusResponse { status: None }),
             Err(ProtocolError::MissingBody("settings status"))
         ));
+    }
+
+    #[test]
+    fn storage_errors_keep_their_stable_category() {
+        for (code, grpc) in [
+            (RpcErrorCode::HistoryMissing, tonic::Code::NotFound),
+            (
+                RpcErrorCode::HistoryAudioUnavailable,
+                tonic::Code::FailedPrecondition,
+            ),
+            (RpcErrorCode::HistoryUnavailable, tonic::Code::Unavailable),
+            (
+                RpcErrorCode::HistoryProjectUnavailable,
+                tonic::Code::FailedPrecondition,
+            ),
+            (
+                RpcErrorCode::HistoryEntryEmpty,
+                tonic::Code::FailedPrecondition,
+            ),
+            (
+                RpcErrorCode::HistoryTranscriptUnreadable,
+                tonic::Code::FailedPrecondition,
+            ),
+            (RpcErrorCode::HistoryFull, tonic::Code::ResourceExhausted),
+            (RpcErrorCode::HistoryChanged, tonic::Code::Aborted),
+            (RpcErrorCode::StatsUnavailable, tonic::Code::Unavailable),
+            (
+                RpcErrorCode::UnsavedTranscriptMissing,
+                tonic::Code::NotFound,
+            ),
+            (RpcErrorCode::SessionChanged, tonic::Code::Aborted),
+        ] {
+            assert_eq!(
+                error_code_from_wire(error_code_to_wire(code)).expect("known code"),
+                code
+            );
+            assert_eq!(
+                failure_status(RpcFailure::new(code, "safe message")).code(),
+                grpc
+            );
+        }
     }
 
     #[test]
@@ -8805,45 +8857,5 @@ mod history_tests {
         let mut busy = entry();
         busy.dictation_mut().unwrap().retrying = true;
         assert!(!wire::HistoryEntry::from(busy).can_regenerate);
-    }
-
-    #[test]
-    fn history_errors_keep_their_stable_category() {
-        for (code, grpc) in [
-            (RpcErrorCode::HistoryMissing, tonic::Code::NotFound),
-            (
-                RpcErrorCode::HistoryAudioUnavailable,
-                tonic::Code::FailedPrecondition,
-            ),
-            (RpcErrorCode::HistoryUnavailable, tonic::Code::Unavailable),
-            (
-                RpcErrorCode::HistoryProjectUnavailable,
-                tonic::Code::FailedPrecondition,
-            ),
-            (
-                RpcErrorCode::HistoryEntryEmpty,
-                tonic::Code::FailedPrecondition,
-            ),
-            (
-                RpcErrorCode::HistoryTranscriptUnreadable,
-                tonic::Code::FailedPrecondition,
-            ),
-            (RpcErrorCode::HistoryFull, tonic::Code::ResourceExhausted),
-            (RpcErrorCode::HistoryChanged, tonic::Code::Aborted),
-            (
-                RpcErrorCode::UnsavedTranscriptMissing,
-                tonic::Code::NotFound,
-            ),
-            (RpcErrorCode::SessionChanged, tonic::Code::Aborted),
-        ] {
-            assert_eq!(
-                error_code_from_wire(error_code_to_wire(code)).expect("known code"),
-                code
-            );
-            assert_eq!(
-                failure_status(RpcFailure::new(code, "safe message")).code(),
-                grpc
-            );
-        }
     }
 }

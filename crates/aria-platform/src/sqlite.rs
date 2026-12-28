@@ -212,6 +212,29 @@ impl Database {
         })
     }
 
+    /// Deletes the sidecars before the database so an interrupted delete can resume.
+    /// Returns [`Error::Busy`] if another connection holds the lock.
+    pub fn delete(path: &Path, policy: &Policy) -> Result<(), Error> {
+        let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(Error::Path);
+        };
+        let directory = directory
+            .canonicalize()
+            .map_err(io("resolve the database directory"))?;
+        let directory = open_directory(&directory)?;
+        let (Ownership::Shared { lock } | Ownership::Exclusive { lock }) = policy.ownership;
+        let _ownership = take_lock(&directory, lock)?;
+        for suffix in SIDECAR_SUFFIXES {
+            let mut sidecar = name.to_owned();
+            sidecar.push(suffix);
+            remove_if_present(&directory, &sidecar)?;
+        }
+        remove_if_present(&directory, name)?;
+        directory
+            .sync_all()
+            .map_err(io("flush the database directory"))
+    }
+
     /// Inspects the database directory, lockfile, database file, and sidecars
     /// against `policy` without opening SQLite, taking any lock, mutating
     /// permissions, or creating missing paths.
@@ -472,6 +495,13 @@ fn inspect(directory: &File, name: &OsStr) -> Result<Option<Stat>, Error> {
         Ok(stat) => Ok(Some(stat)),
         Err(rustix::io::Errno::NOENT) => Ok(None),
         Err(error) => Err(io("inspect a database file")(error)),
+    }
+}
+
+fn remove_if_present(directory: &File, name: &OsStr) -> Result<(), Error> {
+    match rustix::fs::unlinkat(directory, name, AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(error) => Err(io("remove a database file")(error)),
     }
 }
 

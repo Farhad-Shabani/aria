@@ -10,8 +10,9 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use aria_settings::config::AssistantId;
-use aria_settings::{SettingsPatch, SettingsSnapshot, SettingsStore, StoreError, UpdateResult};
+use aria_settings::{
+    Settings, SettingsPatch, SettingsSnapshot, SettingsStore, StoreError, UpdateResult,
+};
 
 use super::operation::{self, CallError, Pending, call, join_failure};
 use super::subscriptions::Subscriptions;
@@ -132,10 +133,7 @@ impl SettingsActor {
             SettingsCommand::Get { reply } => {
                 self.spawn_job(reply, |store| {
                     let mut snapshot = store.snapshot()?;
-                    snapshot
-                        .settings
-                        .assistant_id
-                        .get_or_insert(AssistantId::DEFAULT);
+                    show_values_in_effect(&mut snapshot.settings);
                     Ok(snapshot)
                 });
             }
@@ -150,10 +148,7 @@ impl SettingsActor {
                         UpdateResult::Updated { snapshot, .. }
                         | UpdateResult::Conflict(snapshot) => snapshot,
                     };
-                    snapshot
-                        .settings
-                        .assistant_id
-                        .get_or_insert(AssistantId::DEFAULT);
+                    show_values_in_effect(&mut snapshot.settings);
                     Ok(result)
                 });
             }
@@ -187,6 +182,12 @@ impl SettingsActor {
             observe(finished);
         }
     }
+}
+
+/// Resolve defaults for clients without writing them to the settings file.
+fn show_values_in_effect(settings: &mut Settings) {
+    settings.assistant_id = Some(settings.resolve_assistant_id());
+    settings.stats_enabled = Some(settings.is_stats_enabled());
 }
 
 /// Pushes each change of the settings status to every subscriber, whether
@@ -237,10 +238,12 @@ fn observe(finished: Result<(), tokio::task::JoinError>) {
 
 #[cfg(test)]
 mod tests {
+    use aria_settings::config::AssistantId;
+
     use super::*;
 
     #[tokio::test]
-    async fn every_snapshot_resolves_the_default_assistant_without_persisting_it() {
+    async fn every_snapshot_shows_the_values_in_effect_without_persisting_them() {
         let home = tempfile::tempdir().unwrap();
         let store = Arc::new(SettingsStore::open(home.path().join("settings.toml")).unwrap());
         let (handle, actor) = channel(Arc::clone(&store));
@@ -248,11 +251,12 @@ mod tests {
         let task = tokio::spawn(actor.run(shutdown.clone()));
         let first = handle.get().await.unwrap();
         assert_eq!(first.settings.assistant_id, Some(AssistantId::DEFAULT));
+        assert_eq!(first.settings.stats_enabled, Some(true));
         let update = handle
             .update(
                 first.revision,
                 SettingsPatch {
-                    mute_sound: Some(false),
+                    history_enabled: Some(false),
                     ..Default::default()
                 },
             )
@@ -262,7 +266,9 @@ mod tests {
             panic!("update conflicts")
         };
         assert_eq!(snapshot.settings.assistant_id, Some(AssistantId::DEFAULT));
-        assert_eq!(store.snapshot().unwrap().settings.assistant_id, None);
+        assert_eq!(snapshot.settings.stats_enabled, Some(false));
+        let saved = store.snapshot().unwrap().settings;
+        assert_eq!((saved.assistant_id, saved.stats_enabled), (None, None));
         let written = snapshot.revision;
         let conflict = handle
             .update(first.revision, SettingsPatch::default())
@@ -272,6 +278,7 @@ mod tests {
             panic!("stale revision accepted")
         };
         assert_eq!(snapshot.settings.assistant_id, Some(AssistantId::DEFAULT));
+        assert_eq!(snapshot.settings.stats_enabled, Some(false));
         let update = handle
             .update(
                 written,

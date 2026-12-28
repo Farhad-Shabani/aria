@@ -78,6 +78,7 @@ pub enum RpcErrorCode {
     HistoryTranscriptUnreadable,
     HistoryFull,
     HistoryChanged,
+    StatsUnavailable,
     /// A code this build does not name, kept as it arrived so a newer daemon's
     /// failure is still reportable.
     Unknown(i32),
@@ -158,6 +159,7 @@ impl RpcErrorCode {
             Self::HistoryTranscriptUnreadable => "history_transcript_unreadable",
             Self::HistoryFull => "history_full",
             Self::HistoryChanged => "history_changed",
+            Self::StatsUnavailable => "stats_unavailable",
             Self::Unknown(_) => "unknown",
         }
     }

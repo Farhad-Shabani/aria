@@ -582,6 +582,7 @@ pub(in crate::daemon) fn redacted(status: Status) -> Status {
         | RpcErrorCode::HistoryTranscriptUnreadable
         | RpcErrorCode::HistoryFull
         | RpcErrorCode::HistoryChanged
+        | RpcErrorCode::StatsUnavailable
         | RpcErrorCode::Unknown(_) => SOMETHING_WENT_WRONG.to_owned(),
     };
     failure_status(RpcFailure::new(failure.code, message))
