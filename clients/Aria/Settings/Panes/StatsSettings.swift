@@ -33,7 +33,7 @@ struct StatsSettings: View {
                             week(dictation, sea: sea, today: summary.today)
                             facts(dictation)
                             if let grid = stats.grid, hasYear(dictation, today: summary.today) {
-                                year(grid, activeDays: dictation.activeDays)
+                                year(grid, activeDays: dictation.activeDaysThisMonth)
                             }
                         } else {
                             NoDictationView().padding(.vertical, Layout.margin)
@@ -110,13 +110,13 @@ struct StatsSettings: View {
 
     @ViewBuilder
     private func otherUse(_ summary: StatsSummary) -> some View {
-        if summary.transcribed != nil || summary.asks != nil {
+        if summary.transcribedDuration != nil || summary.answeredQuestions != nil {
             VStack(spacing: 8) {
-                if let transcribed = summary.transcribed {
+                if let transcribed = summary.transcribedDuration {
                     row("Transcriptions", transcribed.roundedText)
                 }
-                if let asks = summary.asks {
-                    row("Chats", asks.counted("question", "questions"))
+                if let questions = summary.answeredQuestions {
+                    row("Chats", questions.counted("question", "questions"))
                 }
             }
             .statsCard()

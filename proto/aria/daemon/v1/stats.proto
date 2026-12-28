@@ -44,9 +44,8 @@ message StatsSummary {
   string today = 1;
   // Absent when no word was dictated.
   DictationSummary dictation = 2;
-  google.protobuf.Duration transcribed = 3;
-  // Asks that got an answer.
-  optional uint64 asks = 4;
+  google.protobuf.Duration transcribed_duration = 3;
+  optional uint64 answered_questions = 4;
 }
 
 message DictationSummary {
@@ -55,16 +54,15 @@ message DictationSummary {
   // The last 7 dates, including today.
   optional uint64 words_last_7_days = 2;
   // Absent below 100 words, or when dictating saved less than a minute.
-  google.protobuf.Duration time_saved = 3;
+  google.protobuf.Duration estimated_time_saved = 3;
   // Words over the whole recording, pauses included. Absent below 100 words.
   optional uint32 words_per_minute = 4;
   // Dates this calendar month with dictated words.
-  optional uint32 active_days = 5;
+  optional uint32 active_days_this_month = 5;
   // Absent when nothing stands out.
   StatsHeadline headline = 6;
   // Dates with dictated words among the 371 ending today, oldest first.
   repeated DayWords days = 7;
-  BookShare book = 8;
 }
 
 message DayWords {
@@ -79,17 +77,6 @@ message StatsHeadline {
     uint64 milestone_words = 1;
     BestWeek best_week = 2;
     uint32 streak_days = 3;
-  }
-}
-
-// All words ever, against an 80,000-word book. An unknown share decodes as
-// empty: show no book.
-message BookShare {
-  oneof share {
-    // Hundredths, rounded down: 0 to 99. Zero means less than 1%.
-    uint32 percent = 1;
-    // Tenths, to the nearest one: 10 or more.
-    uint32 tenths = 2;
   }
 }
 

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use aria_daemon::{ClientError, DaemonSession, TransportFailure};
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
-use aria_voice::stats::{BookShare, StatsHeadline, StatsReport, StatsSummary};
+use aria_voice::stats::{StatsHeadline, StatsReport, StatsSummary};
 use clap::{Args, Subcommand};
 use time::Date;
 
@@ -127,9 +127,9 @@ fn summary_text(summary: &StatsSummary) -> String {
     match &summary.dictation {
         Some(dictation) => {
             lines.push(counted(dictation.words, "word"));
-            lines.extend(match dictation.headline {
-                Some(headline) => Some(headline_text(headline, summary.today)),
-                None => dictation.book.map(book_text),
+            lines.push(match dictation.headline {
+                Some(headline) => headline_text(headline, summary.today),
+                None => book_text(dictation.words),
             });
             facts.extend(
                 [
@@ -137,13 +137,13 @@ fn summary_text(summary: &StatsSummary) -> String {
                         .words_last_7_days
                         .map(|words| ("Last 7 days", counted(words, "word"))),
                     dictation
-                        .time_saved
+                        .estimated_time_saved
                         .map(|saved| ("Time saved", estimated(saved))),
                     dictation
                         .words_per_minute
                         .map(|speed| ("Speaking speed", format!("{speed} words per minute"))),
                     dictation
-                        .active_days
+                        .active_days_this_month
                         .map(|days| ("Active this month", counted(days.into(), "day"))),
                 ]
                 .into_iter()
@@ -154,12 +154,12 @@ fn summary_text(summary: &StatsSummary) -> String {
     }
     facts.extend(
         summary
-            .transcribed
+            .transcribed_duration
             .map(|audio| ("Transcriptions", rounded(audio))),
     );
     facts.extend(
         summary
-            .asks
+            .answered_questions
             .map(|asks| ("Chats", counted(asks, "question"))),
     );
     if !facts.is_empty() {
@@ -187,17 +187,23 @@ fn headline_text(headline: StatsHeadline, today: Date) -> String {
     }
 }
 
-fn book_text(book: BookShare) -> String {
-    match book {
-        BookShare::Percent(0) => "Less than 1% of a book".to_owned(),
-        BookShare::Percent(percent) => format!("{percent}% of a book"),
-        BookShare::Tenths(10) => "About 1 book's worth".to_owned(),
-        BookShare::Tenths(tenths) if tenths % 10 == 0 => {
-            format!("About {} books' worth", tenths / 10)
-        }
-        BookShare::Tenths(tenths) => {
-            format!("About {}.{} books' worth", tenths / 10, tenths % 10)
-        }
+fn book_percent(words: u64) -> u64 {
+    const WORDS_PER_BOOK: u64 = 80_000;
+    let percent = words / (WORDS_PER_BOOK / 100);
+    if percent < 100 {
+        percent
+    } else {
+        (percent + 5) / 10 * 10
+    }
+}
+
+fn book_text(words: u64) -> String {
+    match book_percent(words) {
+        0 => "Less than 1% of a book".to_owned(),
+        percent @ 1..100 => format!("{percent}% of a book"),
+        100 => "About 1 book's worth".to_owned(),
+        percent if percent % 100 == 0 => format!("About {} books' worth", percent / 100),
+        percent => format!("About {}.{} books' worth", percent / 100, percent / 10 % 10),
     }
 }
 
@@ -254,19 +260,19 @@ fn report_json(report: &StatsReport) -> serde_json::Value {
             "dictation": summary.dictation.as_ref().map(|dictation| serde_json::json!({
                 "words": dictation.words,
                 "words_last_7_days": dictation.words_last_7_days,
-                "time_saved_secs": dictation.time_saved.map(|saved| saved.as_secs()),
+                "time_saved_secs": dictation.estimated_time_saved.map(|saved| saved.as_secs()),
                 "words_per_minute": dictation.words_per_minute,
-                "active_days": dictation.active_days,
+                "active_days": dictation.active_days_this_month,
                 "headline": dictation.headline.map(headline_json),
-                "books": dictation.book.map(books),
+                "books": book_percent(dictation.words) as f64 / 100.0,
                 "days": dictation
                     .days
                     .iter()
                     .map(|day| serde_json::json!({ "date": day.date.to_string(), "words": day.words }))
                     .collect::<Vec<_>>(),
             })),
-            "transcribed_secs": summary.transcribed.map(|audio| audio.as_secs()),
-            "asks": summary.asks,
+            "transcribed_secs": summary.transcribed_duration.map(|audio| audio.as_secs()),
+            "asks": summary.answered_questions,
         }),
     }
 }
@@ -281,13 +287,6 @@ fn headline_json(headline: StatsHeadline) -> serde_json::Value {
             "since": since.map(|since| since.to_string()),
         }),
         StatsHeadline::Streak { days } => serde_json::json!({ "kind": "streak", "days": days }),
-    }
-}
-
-fn books(book: BookShare) -> f64 {
-    match book {
-        BookShare::Percent(percent) => f64::from(percent) / 100.0,
-        BookShare::Tenths(tenths) => f64::from(tenths) / 10.0,
     }
 }
 
@@ -306,17 +305,16 @@ mod tests {
             dictation: Some(DictationSummary {
                 words: 77_683,
                 words_last_7_days: Some(3_034),
-                time_saved: Some(Duration::from_secs(54_000)),
+                estimated_time_saved: Some(Duration::from_secs(54_000)),
                 words_per_minute: Some(142),
-                active_days: Some(1),
+                active_days_this_month: Some(1),
                 headline: Some(StatsHeadline::BestWeek {
                     since: Some(date!(2026 - 11 - 30)),
                 }),
-                book: Some(BookShare::Percent(97)),
                 days: Vec::new(),
             }),
-            transcribed: Some(Duration::from_secs(20)),
-            asks: Some(214),
+            transcribed_duration: Some(Duration::from_secs(20)),
+            answered_questions: Some(214),
         }
     }
 
@@ -336,7 +334,7 @@ mod tests {
         );
         let without_dictation = StatsSummary {
             dictation: None,
-            transcribed: None,
+            transcribed_duration: None,
             ..summary()
         };
         assert_eq!(
@@ -363,6 +361,10 @@ mod tests {
             serde_json::json!({ "kind": "best_week", "since": "2026-11-30" })
         );
         assert_eq!(json["dictation"]["books"], serde_json::json!(0.97));
+        assert_eq!(json["dictation"]["time_saved_secs"], 54_000);
+        assert_eq!(json["dictation"]["active_days"], 1);
+        assert_eq!(json["transcribed_secs"], 20);
+        assert_eq!(json["asks"], 214);
     }
 
     #[test]
@@ -381,13 +383,22 @@ mod tests {
 
     #[test]
     fn a_book_reads_as_a_percentage_then_books() {
-        for (book, text) in [
-            (BookShare::Percent(0), "Less than 1% of a book"),
-            (BookShare::Tenths(10), "About 1 book's worth"),
-            (BookShare::Tenths(12), "About 1.2 books' worth"),
-            (BookShare::Tenths(20), "About 2 books' worth"),
+        for (words, text, books) in [
+            (799, "Less than 1% of a book", 0.0),
+            (800, "1% of a book", 0.01),
+            (79_999, "99% of a book", 0.99),
+            (80_000, "About 1 book's worth", 1.0),
+            (83_999, "About 1 book's worth", 1.0),
+            (84_000, "About 1.1 books' worth", 1.1),
+            (159_999, "About 2 books' worth", 2.0),
         ] {
-            assert_eq!(book_text(book), text);
+            let mut summary = summary();
+            let dictation = summary.dictation.as_mut().unwrap();
+            dictation.words = words;
+            dictation.headline = None;
+            let report = StatsReport::Available(summary);
+            assert_eq!(report_text(&report).lines().nth(1), Some(text), "{words}");
+            assert_eq!(report_json(&report)["dictation"]["books"], books, "{words}");
         }
     }
 

@@ -36,7 +36,8 @@ final class StatsReportTests: XCTestCase {
     func testAMalformedReportIsRefused() {
         let malformed: [(inout Aria_Daemon_V1_StatsSummary) -> Void] = [
             { $0.today = "today" },
-            { $0.transcribed.seconds = -1 },
+            { $0.transcribedDuration.seconds = -1 },
+            { $0.dictation.estimatedTimeSaved.seconds = -1 },
             { $0.dictation.days = [.with { $0.date = "2026-02-30" }] },
             { summary in
                 summary.dictation.days = ["2026-12-26", "2026-12-25"].map { date in .with { $0.date = date } }

@@ -366,7 +366,7 @@ mod tests {
 
     fn asks(report: StatsReport) -> Option<u64> {
         match report {
-            StatsReport::Available(summary) => summary.asks,
+            StatsReport::Available(summary) => summary.answered_questions,
             StatsReport::Off { .. } | StatsReport::Empty => None,
         }
     }

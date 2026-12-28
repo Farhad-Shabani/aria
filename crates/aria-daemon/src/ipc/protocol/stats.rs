@@ -1,12 +1,9 @@
-use aria_voice::stats::{
-    BookShare, DayWords, DictationSummary, StatsHeadline, StatsReport, StatsSummary,
-};
+use aria_voice::stats::{DayWords, DictationSummary, StatsHeadline, StatsReport, StatsSummary};
 use time::Date;
 use time::format_description::BorrowedFormatItem;
 use time::macros::format_description;
 
 use super::{ProtocolError, duration, wire, wire_duration};
-use wire::book_share::Share;
 use wire::get_stats_response::State;
 use wire::stats_headline::Kind;
 
@@ -49,8 +46,8 @@ impl From<StatsSummary> for wire::StatsSummary {
         Self {
             today: summary.today.to_string(),
             dictation: summary.dictation.map(Into::into),
-            transcribed: summary.transcribed.map(wire_duration),
-            asks: summary.asks,
+            transcribed_duration: summary.transcribed_duration.map(wire_duration),
+            answered_questions: summary.answered_questions,
         }
     }
 }
@@ -62,11 +59,11 @@ impl TryFrom<wire::StatsSummary> for StatsSummary {
         Ok(Self {
             today: date(&summary.today, "stats date")?,
             dictation: summary.dictation.map(TryInto::try_into).transpose()?,
-            transcribed: summary
-                .transcribed
+            transcribed_duration: summary
+                .transcribed_duration
                 .map(|audio| duration(audio, "transcribed time"))
                 .transpose()?,
-            asks: summary.asks,
+            answered_questions: summary.answered_questions,
         })
     }
 }
@@ -76,11 +73,10 @@ impl From<DictationSummary> for wire::DictationSummary {
         Self {
             words: summary.words,
             words_last_7_days: summary.words_last_7_days,
-            time_saved: summary.time_saved.map(wire_duration),
+            estimated_time_saved: summary.estimated_time_saved.map(wire_duration),
             words_per_minute: summary.words_per_minute,
-            active_days: summary.active_days,
+            active_days_this_month: summary.active_days_this_month,
             headline: summary.headline.map(Into::into),
-            book: summary.book.map(Into::into),
             days: summary
                 .days
                 .into_iter()
@@ -113,18 +109,17 @@ impl TryFrom<wire::DictationSummary> for DictationSummary {
         Ok(Self {
             words: summary.words,
             words_last_7_days: summary.words_last_7_days,
-            time_saved: summary
-                .time_saved
+            estimated_time_saved: summary
+                .estimated_time_saved
                 .map(|saved| duration(saved, "time saved"))
                 .transpose()?,
             words_per_minute: summary.words_per_minute,
-            active_days: summary.active_days,
+            active_days_this_month: summary.active_days_this_month,
             headline: summary
                 .headline
                 .and_then(|headline| headline.kind)
                 .map(StatsHeadline::try_from)
                 .transpose()?,
-            book: summary.book.and_then(|book| book.share).map(Into::into),
             days,
         })
     }
@@ -157,25 +152,6 @@ impl TryFrom<Kind> for StatsHeadline {
     }
 }
 
-impl From<BookShare> for wire::BookShare {
-    fn from(book: BookShare) -> Self {
-        let share = match book {
-            BookShare::Percent(percent) => Share::Percent(percent),
-            BookShare::Tenths(tenths) => Share::Tenths(tenths),
-        };
-        Self { share: Some(share) }
-    }
-}
-
-impl From<Share> for BookShare {
-    fn from(share: Share) -> Self {
-        match share {
-            Share::Percent(percent) => Self::Percent(percent),
-            Share::Tenths(tenths) => Self::Tenths(tenths),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -184,17 +160,16 @@ mod tests {
 
     use super::*;
 
-    fn summary(headline: Option<StatsHeadline>, book: Option<BookShare>) -> StatsSummary {
+    fn summary(headline: Option<StatsHeadline>) -> StatsSummary {
         StatsSummary {
             today: date!(2027 - 01 - 20),
             dictation: Some(DictationSummary {
                 words: 77_683,
                 words_last_7_days: Some(3_034),
-                time_saved: Some(Duration::from_millis(73_800)),
+                estimated_time_saved: Some(Duration::from_millis(73_800)),
                 words_per_minute: None,
-                active_days: Some(21),
+                active_days_this_month: Some(21),
                 headline,
-                book,
                 days: vec![
                     DayWords {
                         date: date!(2026 - 12 - 31),
@@ -206,27 +181,21 @@ mod tests {
                     },
                 ],
             }),
-            transcribed: Some(Duration::from_secs(90)),
-            asks: Some(2),
+            transcribed_duration: Some(Duration::from_secs(90)),
+            answered_questions: Some(2),
         }
     }
 
     #[test]
     fn every_report_survives_the_wire() {
         let summaries = [
-            summary(None, None),
-            summary(Some(StatsHeadline::Milestone { words: 10_000 }), None),
-            summary(Some(StatsHeadline::BestWeek { since: None }), None),
-            summary(
-                Some(StatsHeadline::BestWeek {
-                    since: Some(date!(2026 - 11 - 30)),
-                }),
-                Some(BookShare::Percent(0)),
-            ),
-            summary(
-                Some(StatsHeadline::Streak { days: 12 }),
-                Some(BookShare::Tenths(12)),
-            ),
+            summary(None),
+            summary(Some(StatsHeadline::Milestone { words: 10_000 })),
+            summary(Some(StatsHeadline::BestWeek { since: None })),
+            summary(Some(StatsHeadline::BestWeek {
+                since: Some(date!(2026 - 11 - 30)),
+            })),
+            summary(Some(StatsHeadline::Streak { days: 12 })),
         ];
         let reports = summaries.map(StatsReport::Available).into_iter().chain([
             StatsReport::Off { has_totals: true },
@@ -240,18 +209,17 @@ mod tests {
     }
 
     #[test]
-    fn a_headline_or_book_from_a_newer_daemon_shows_none() {
-        let mut sent = wire::StatsSummary::from(summary(None, None));
+    fn an_unknown_headline_is_ignored() {
+        let mut sent = wire::StatsSummary::from(summary(None));
         let dictation = sent.dictation.as_mut().unwrap();
         dictation.headline = Some(wire::StatsHeadline { kind: None });
-        dictation.book = Some(wire::BookShare { share: None });
-        assert_eq!(StatsSummary::try_from(sent).unwrap(), summary(None, None));
+        assert_eq!(StatsSummary::try_from(sent).unwrap(), summary(None));
     }
 
     #[test]
     fn impossible_dates_and_lengths_are_refused() {
         let refuses = |break_it: fn(&mut wire::StatsSummary)| {
-            let mut sent = wire::StatsSummary::from(summary(None, None));
+            let mut sent = wire::StatsSummary::from(summary(None));
             break_it(&mut sent);
             StatsSummary::try_from(sent).is_err()
         };
@@ -263,7 +231,7 @@ mod tests {
             .days
             .reverse()));
         assert!(refuses(|sent| {
-            sent.transcribed = Some(prost_types::Duration {
+            sent.transcribed_duration = Some(prost_types::Duration {
                 seconds: -1,
                 nanos: 0,
             });

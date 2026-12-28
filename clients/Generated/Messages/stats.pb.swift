@@ -141,32 +141,31 @@ public nonisolated struct Aria_Daemon_V1_StatsSummary: Sendable {
   /// Clears the value of `dictation`. Subsequent reads from it will return its default value.
   public mutating func clearDictation() {self._dictation = nil}
 
-  public var transcribed: SwiftProtobuf.Google_Protobuf_Duration {
-    get {_transcribed ?? SwiftProtobuf.Google_Protobuf_Duration()}
-    set {_transcribed = newValue}
+  public var transcribedDuration: SwiftProtobuf.Google_Protobuf_Duration {
+    get {_transcribedDuration ?? SwiftProtobuf.Google_Protobuf_Duration()}
+    set {_transcribedDuration = newValue}
   }
-  /// Returns true if `transcribed` has been explicitly set.
-  public var hasTranscribed: Bool {self._transcribed != nil}
-  /// Clears the value of `transcribed`. Subsequent reads from it will return its default value.
-  public mutating func clearTranscribed() {self._transcribed = nil}
+  /// Returns true if `transcribedDuration` has been explicitly set.
+  public var hasTranscribedDuration: Bool {self._transcribedDuration != nil}
+  /// Clears the value of `transcribedDuration`. Subsequent reads from it will return its default value.
+  public mutating func clearTranscribedDuration() {self._transcribedDuration = nil}
 
-  /// Asks that got an answer.
-  public var asks: UInt64 {
-    get {_asks ?? 0}
-    set {_asks = newValue}
+  public var answeredQuestions: UInt64 {
+    get {_answeredQuestions ?? 0}
+    set {_answeredQuestions = newValue}
   }
-  /// Returns true if `asks` has been explicitly set.
-  public var hasAsks: Bool {self._asks != nil}
-  /// Clears the value of `asks`. Subsequent reads from it will return its default value.
-  public mutating func clearAsks() {self._asks = nil}
+  /// Returns true if `answeredQuestions` has been explicitly set.
+  public var hasAnsweredQuestions: Bool {self._answeredQuestions != nil}
+  /// Clears the value of `answeredQuestions`. Subsequent reads from it will return its default value.
+  public mutating func clearAnsweredQuestions() {self._answeredQuestions = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _dictation: Aria_Daemon_V1_DictationSummary? = nil
-  fileprivate var _transcribed: SwiftProtobuf.Google_Protobuf_Duration? = nil
-  fileprivate var _asks: UInt64? = nil
+  fileprivate var _transcribedDuration: SwiftProtobuf.Google_Protobuf_Duration? = nil
+  fileprivate var _answeredQuestions: UInt64? = nil
 }
 
 public nonisolated struct Aria_Daemon_V1_DictationSummary: Sendable {
@@ -188,14 +187,14 @@ public nonisolated struct Aria_Daemon_V1_DictationSummary: Sendable {
   public mutating func clearWordsLast7Days() {self._wordsLast7Days = nil}
 
   /// Absent below 100 words, or when dictating saved less than a minute.
-  public var timeSaved: SwiftProtobuf.Google_Protobuf_Duration {
-    get {_timeSaved ?? SwiftProtobuf.Google_Protobuf_Duration()}
-    set {_timeSaved = newValue}
+  public var estimatedTimeSaved: SwiftProtobuf.Google_Protobuf_Duration {
+    get {_estimatedTimeSaved ?? SwiftProtobuf.Google_Protobuf_Duration()}
+    set {_estimatedTimeSaved = newValue}
   }
-  /// Returns true if `timeSaved` has been explicitly set.
-  public var hasTimeSaved: Bool {self._timeSaved != nil}
-  /// Clears the value of `timeSaved`. Subsequent reads from it will return its default value.
-  public mutating func clearTimeSaved() {self._timeSaved = nil}
+  /// Returns true if `estimatedTimeSaved` has been explicitly set.
+  public var hasEstimatedTimeSaved: Bool {self._estimatedTimeSaved != nil}
+  /// Clears the value of `estimatedTimeSaved`. Subsequent reads from it will return its default value.
+  public mutating func clearEstimatedTimeSaved() {self._estimatedTimeSaved = nil}
 
   /// Words over the whole recording, pauses included. Absent below 100 words.
   public var wordsPerMinute: UInt32 {
@@ -208,14 +207,14 @@ public nonisolated struct Aria_Daemon_V1_DictationSummary: Sendable {
   public mutating func clearWordsPerMinute() {self._wordsPerMinute = nil}
 
   /// Dates this calendar month with dictated words.
-  public var activeDays: UInt32 {
-    get {_activeDays ?? 0}
-    set {_activeDays = newValue}
+  public var activeDaysThisMonth: UInt32 {
+    get {_activeDaysThisMonth ?? 0}
+    set {_activeDaysThisMonth = newValue}
   }
-  /// Returns true if `activeDays` has been explicitly set.
-  public var hasActiveDays: Bool {self._activeDays != nil}
-  /// Clears the value of `activeDays`. Subsequent reads from it will return its default value.
-  public mutating func clearActiveDays() {self._activeDays = nil}
+  /// Returns true if `activeDaysThisMonth` has been explicitly set.
+  public var hasActiveDaysThisMonth: Bool {self._activeDaysThisMonth != nil}
+  /// Clears the value of `activeDaysThisMonth`. Subsequent reads from it will return its default value.
+  public mutating func clearActiveDaysThisMonth() {self._activeDaysThisMonth = nil}
 
   /// Absent when nothing stands out.
   public var headline: Aria_Daemon_V1_StatsHeadline {
@@ -230,25 +229,15 @@ public nonisolated struct Aria_Daemon_V1_DictationSummary: Sendable {
   /// Dates with dictated words among the 371 ending today, oldest first.
   public var days: [Aria_Daemon_V1_DayWords] = []
 
-  public var book: Aria_Daemon_V1_BookShare {
-    get {_book ?? Aria_Daemon_V1_BookShare()}
-    set {_book = newValue}
-  }
-  /// Returns true if `book` has been explicitly set.
-  public var hasBook: Bool {self._book != nil}
-  /// Clears the value of `book`. Subsequent reads from it will return its default value.
-  public mutating func clearBook() {self._book = nil}
-
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _wordsLast7Days: UInt64? = nil
-  fileprivate var _timeSaved: SwiftProtobuf.Google_Protobuf_Duration? = nil
+  fileprivate var _estimatedTimeSaved: SwiftProtobuf.Google_Protobuf_Duration? = nil
   fileprivate var _wordsPerMinute: UInt32? = nil
-  fileprivate var _activeDays: UInt32? = nil
+  fileprivate var _activeDaysThisMonth: UInt32? = nil
   fileprivate var _headline: Aria_Daemon_V1_StatsHeadline? = nil
-  fileprivate var _book: Aria_Daemon_V1_BookShare? = nil
 }
 
 public nonisolated struct Aria_Daemon_V1_DayWords: Sendable {
@@ -304,46 +293,6 @@ public nonisolated struct Aria_Daemon_V1_StatsHeadline: Sendable {
     case milestoneWords(UInt64)
     case bestWeek(Aria_Daemon_V1_BestWeek)
     case streakDays(UInt32)
-
-  }
-
-  public init() {}
-}
-
-/// All words ever, against an 80,000-word book. An unknown share decodes as
-/// empty: show no book.
-public nonisolated struct Aria_Daemon_V1_BookShare: Sendable {
-  // SwiftProtobuf.Message conformance is added in an extension below. See the
-  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
-  // methods supported on all messages.
-
-  public var share: Aria_Daemon_V1_BookShare.OneOf_Share? = nil
-
-  /// Hundredths, rounded down: 0 to 99. Zero means less than 1%.
-  public var percent: UInt32 {
-    get {
-      if case .percent(let v)? = share {return v}
-      return 0
-    }
-    set {share = .percent(newValue)}
-  }
-
-  /// Tenths, to the nearest one: 10 or more.
-  public var tenths: UInt32 {
-    get {
-      if case .tenths(let v)? = share {return v}
-      return 0
-    }
-    set {share = .tenths(newValue)}
-  }
-
-  public var unknownFields = SwiftProtobuf.UnknownStorage()
-
-  public nonisolated enum OneOf_Share: Equatable, Sendable {
-    /// Hundredths, rounded down: 0 to 99. Zero means less than 1%.
-    case percent(UInt32)
-    /// Tenths, to the nearest one: 10 or more.
-    case tenths(UInt32)
 
   }
 
@@ -569,7 +518,7 @@ nonisolated extension Aria_Daemon_V1_ResetStatsResponse: SwiftProtobuf.Message, 
 
 nonisolated extension Aria_Daemon_V1_StatsSummary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StatsSummary"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}today\0\u{1}dictation\0\u{1}transcribed\0\u{1}asks\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}today\0\u{1}dictation\0\u{3}transcribed_duration\0\u{3}answered_questions\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -579,8 +528,8 @@ nonisolated extension Aria_Daemon_V1_StatsSummary: SwiftProtobuf.Message, SwiftP
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.today) }()
       case 2: try { try decoder.decodeSingularMessageField(value: &self._dictation) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._transcribed) }()
-      case 4: try { try decoder.decodeSingularUInt64Field(value: &self._asks) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._transcribedDuration) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self._answeredQuestions) }()
       default: break
       }
     }
@@ -597,10 +546,10 @@ nonisolated extension Aria_Daemon_V1_StatsSummary: SwiftProtobuf.Message, SwiftP
     try { if let v = self._dictation {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
     } }()
-    try { if let v = self._transcribed {
+    try { if let v = self._transcribedDuration {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
     } }()
-    try { if let v = self._asks {
+    try { if let v = self._answeredQuestions {
       try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
     } }()
     try unknownFields.traverse(visitor: &visitor)
@@ -609,8 +558,8 @@ nonisolated extension Aria_Daemon_V1_StatsSummary: SwiftProtobuf.Message, SwiftP
   public static func ==(lhs: Aria_Daemon_V1_StatsSummary, rhs: Aria_Daemon_V1_StatsSummary) -> Bool {
     if lhs.today != rhs.today {return false}
     if lhs._dictation != rhs._dictation {return false}
-    if lhs._transcribed != rhs._transcribed {return false}
-    if lhs._asks != rhs._asks {return false}
+    if lhs._transcribedDuration != rhs._transcribedDuration {return false}
+    if lhs._answeredQuestions != rhs._answeredQuestions {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -618,7 +567,7 @@ nonisolated extension Aria_Daemon_V1_StatsSummary: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Aria_Daemon_V1_DictationSummary: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DictationSummary"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}words\0\u{3}words_last_7_days\0\u{3}time_saved\0\u{3}words_per_minute\0\u{3}active_days\0\u{1}headline\0\u{1}days\0\u{1}book\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}words\0\u{3}words_last_7_days\0\u{3}estimated_time_saved\0\u{3}words_per_minute\0\u{3}active_days_this_month\0\u{1}headline\0\u{1}days\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -628,12 +577,11 @@ nonisolated extension Aria_Daemon_V1_DictationSummary: SwiftProtobuf.Message, Sw
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularUInt64Field(value: &self.words) }()
       case 2: try { try decoder.decodeSingularUInt64Field(value: &self._wordsLast7Days) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._timeSaved) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._estimatedTimeSaved) }()
       case 4: try { try decoder.decodeSingularUInt32Field(value: &self._wordsPerMinute) }()
-      case 5: try { try decoder.decodeSingularUInt32Field(value: &self._activeDays) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self._activeDaysThisMonth) }()
       case 6: try { try decoder.decodeSingularMessageField(value: &self._headline) }()
       case 7: try { try decoder.decodeRepeatedMessageField(value: &self.days) }()
-      case 8: try { try decoder.decodeSingularMessageField(value: &self._book) }()
       default: break
       }
     }
@@ -650,13 +598,13 @@ nonisolated extension Aria_Daemon_V1_DictationSummary: SwiftProtobuf.Message, Sw
     try { if let v = self._wordsLast7Days {
       try visitor.visitSingularUInt64Field(value: v, fieldNumber: 2)
     } }()
-    try { if let v = self._timeSaved {
+    try { if let v = self._estimatedTimeSaved {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
     } }()
     try { if let v = self._wordsPerMinute {
       try visitor.visitSingularUInt32Field(value: v, fieldNumber: 4)
     } }()
-    try { if let v = self._activeDays {
+    try { if let v = self._activeDaysThisMonth {
       try visitor.visitSingularUInt32Field(value: v, fieldNumber: 5)
     } }()
     try { if let v = self._headline {
@@ -665,21 +613,17 @@ nonisolated extension Aria_Daemon_V1_DictationSummary: SwiftProtobuf.Message, Sw
     if !self.days.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.days, fieldNumber: 7)
     }
-    try { if let v = self._book {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Daemon_V1_DictationSummary, rhs: Aria_Daemon_V1_DictationSummary) -> Bool {
     if lhs.words != rhs.words {return false}
     if lhs._wordsLast7Days != rhs._wordsLast7Days {return false}
-    if lhs._timeSaved != rhs._timeSaved {return false}
+    if lhs._estimatedTimeSaved != rhs._estimatedTimeSaved {return false}
     if lhs._wordsPerMinute != rhs._wordsPerMinute {return false}
-    if lhs._activeDays != rhs._activeDays {return false}
+    if lhs._activeDaysThisMonth != rhs._activeDaysThisMonth {return false}
     if lhs._headline != rhs._headline {return false}
     if lhs.days != rhs.days {return false}
-    if lhs._book != rhs._book {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -789,63 +733,6 @@ nonisolated extension Aria_Daemon_V1_StatsHeadline: SwiftProtobuf.Message, Swift
 
   public static func ==(lhs: Aria_Daemon_V1_StatsHeadline, rhs: Aria_Daemon_V1_StatsHeadline) -> Bool {
     if lhs.kind != rhs.kind {return false}
-    if lhs.unknownFields != rhs.unknownFields {return false}
-    return true
-  }
-}
-
-nonisolated extension Aria_Daemon_V1_BookShare: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
-  public static let protoMessageName: String = _protobuf_package + ".BookShare"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}percent\0\u{1}tenths\0")
-
-  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try {
-        var v: UInt32?
-        try decoder.decodeSingularUInt32Field(value: &v)
-        if let v = v {
-          if self.share != nil {try decoder.handleConflictingOneOf()}
-          self.share = .percent(v)
-        }
-      }()
-      case 2: try {
-        var v: UInt32?
-        try decoder.decodeSingularUInt32Field(value: &v)
-        if let v = v {
-          if self.share != nil {try decoder.handleConflictingOneOf()}
-          self.share = .tenths(v)
-        }
-      }()
-      default: break
-      }
-    }
-  }
-
-  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    switch self.share {
-    case .percent?: try {
-      guard case .percent(let v)? = self.share else { preconditionFailure() }
-      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 1)
-    }()
-    case .tenths?: try {
-      guard case .tenths(let v)? = self.share else { preconditionFailure() }
-      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 2)
-    }()
-    case nil: break
-    }
-    try unknownFields.traverse(visitor: &visitor)
-  }
-
-  public static func ==(lhs: Aria_Daemon_V1_BookShare, rhs: Aria_Daemon_V1_BookShare) -> Bool {
-    if lhs.share != rhs.share {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

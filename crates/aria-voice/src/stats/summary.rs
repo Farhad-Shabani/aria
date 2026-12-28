@@ -14,7 +14,6 @@ const LEAST_TIME_SAVED_MS: u128 = 60_000;
 /// A single short recording can skew both speed and time saved.
 const LEAST_WORDS_TO_JUDGE: u64 = 100;
 const MS_PER_MINUTE: u128 = 60_000;
-const BOOK_WORDS: u128 = 80_000;
 const FIRST_MILESTONES: [u64; 3] = [1_000, 10_000, 50_000];
 const MILESTONE_STEP: u64 = 100_000;
 const COMPARED_WEEKS: i64 = 4;
@@ -25,19 +24,18 @@ const LEAST_STREAK: u32 = 3;
 pub struct StatsSummary {
     pub today: Date,
     pub dictation: Option<DictationSummary>,
-    pub transcribed: Option<Duration>,
-    pub asks: Option<u64>,
+    pub transcribed_duration: Option<Duration>,
+    pub answered_questions: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DictationSummary {
     pub words: u64,
     pub words_last_7_days: Option<u64>,
-    pub time_saved: Option<Duration>,
+    pub estimated_time_saved: Option<Duration>,
     pub words_per_minute: Option<u32>,
-    pub active_days: Option<u32>,
+    pub active_days_this_month: Option<u32>,
     pub headline: Option<StatsHeadline>,
-    pub book: Option<BookShare>,
     /// Days with words in the grid's range, oldest first.
     pub days: Vec<DayWords>,
 }
@@ -63,15 +61,6 @@ pub enum StatsHeadline {
     },
 }
 
-/// All dictated words as a fraction or multiple of a book.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BookShare {
-    /// Hundredths, rounded down, below one book.
-    Percent(u32),
-    /// Tenths, to the nearest one, from one book up.
-    Tenths(u32),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DayUsage {
     pub(super) date: Date,
@@ -92,8 +81,8 @@ impl StatsSummary {
             dictation: (total.words > 0)
                 .then(|| DictationSummary::from_days(days, total, today))
                 .transpose()?,
-            transcribed: positive(total.transcribed_ms).map(Duration::from_millis),
-            asks: positive(total.asks),
+            transcribed_duration: positive(total.transcribed_ms).map(Duration::from_millis),
+            answered_questions: positive(total.asks),
         }))
     }
 }
@@ -122,11 +111,10 @@ impl DictationSummary {
         Ok(Self {
             words: total.words,
             words_last_7_days: positive(this_week),
-            time_saved: time_saved(total)?,
+            estimated_time_saved: time_saved(total)?,
             words_per_minute: words_per_minute(total)?,
-            active_days: positive(narrow(active_days)?),
+            active_days_this_month: positive(narrow(active_days)?),
             headline: headline(&days, this_week, today),
-            book: Some(book_share(total.words)?),
             days: days
                 .into_iter()
                 .filter(|day| days_before(today, day.date) < GRID_DAYS)
@@ -165,15 +153,6 @@ fn headline(days: &[DayWords], this_week: u64, today: Date) -> Option<StatsHeadl
     }
     let days = streak(days, today);
     (days >= LEAST_STREAK).then_some(StatsHeadline::Streak { days })
-}
-
-fn book_share(words: u64) -> Result<BookShare, StatsError> {
-    let words = u128::from(words);
-    Ok(if words < BOOK_WORDS {
-        BookShare::Percent(narrow(100 * words / BOOK_WORDS)?)
-    } else {
-        BookShare::Tenths(narrow(to_nearest(10 * words, BOOK_WORDS))?)
-    })
 }
 
 fn milestone(before: u64, through_today: u64) -> Option<u64> {
@@ -285,7 +264,8 @@ mod tests {
     #[test]
     fn time_saved_is_typing_time_less_recording_time() {
         let saved = |words, recorded_ms| {
-            one_day(Usage::dictation(words, Duration::from_millis(recorded_ms))).time_saved
+            one_day(Usage::dictation(words, Duration::from_millis(recorded_ms)))
+                .estimated_time_saved
         };
         assert_eq!(saved(100, 46_200), Some(Duration::from_millis(73_800)));
         assert_eq!(saved(99, 0), None);
@@ -313,8 +293,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(summary.dictation, None);
-        assert_eq!(summary.asks, Some(1));
-        assert_eq!(summary.transcribed, Some(Duration::from_secs(5)));
+        assert_eq!(summary.answered_questions, Some(1));
+        assert_eq!(summary.transcribed_duration, Some(Duration::from_secs(5)));
     }
 
     #[test]
@@ -322,10 +302,9 @@ mod tests {
         let summary = summary(&dictated(&[(-1, 150), (10, 900)]));
         assert_eq!(summary.words, 1_050);
         assert_eq!(summary.words_last_7_days, None);
-        assert_eq!(summary.active_days, Some(1));
+        assert_eq!(summary.active_days_this_month, Some(1));
         assert_eq!(summary.days.len(), 1);
         assert_eq!(summary.headline, None);
-        assert_eq!(summary.book, Some(BookShare::Percent(1)));
     }
 
     #[test]
@@ -341,7 +320,7 @@ mod tests {
         ]));
         assert_eq!(summary.words, 127);
         assert_eq!(summary.words_last_7_days, Some(3));
-        assert_eq!(summary.active_days, Some(4));
+        assert_eq!(summary.active_days_this_month, Some(4));
         assert_eq!(summary.days.first().map(|day| day.words), Some(32));
     }
 
@@ -408,19 +387,6 @@ mod tests {
         );
         assert_eq!(headline(&[(2, 5), (3, 5), (4, 5)]), None);
         assert_eq!(headline(&[(0, 5), (1, 5)]), None);
-    }
-
-    #[test]
-    fn a_book_is_a_percentage_until_it_is_whole() {
-        for (words, expected) in [
-            (799, BookShare::Percent(0)),
-            (79_999, BookShare::Percent(99)),
-            (80_000, BookShare::Tenths(10)),
-            (159_999, BookShare::Tenths(20)),
-        ] {
-            let book = summary(&dictated(&[(40, words)])).book;
-            assert_eq!(book, Some(expected), "{words}");
-        }
     }
 
     #[test]

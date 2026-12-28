@@ -10,7 +10,7 @@ use aria_settings::StoreError;
 use aria_settings::rpc::RpcErrorCode;
 
 pub use store::{DB_FILE, DIRECTORY, Store};
-pub use summary::{BookShare, DayWords, DictationSummary, StatsHeadline, StatsSummary};
+pub use summary::{DayWords, DictationSummary, StatsHeadline, StatsSummary};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {

@@ -42,14 +42,14 @@ extension StatsHeadline {
     }
 }
 
-extension BookShare {
-    var text: String? {
-        switch self {
-        case .percent(0): nil
-        case .percent(let percent): "\(percent)% of a book"
-        case .tenths(10): "enough for a book"
-        case .tenths(let tenths):
-            "enough for \((Double(tenths) / 10).formatted(.number.precision(.fractionLength(0...1)))) books"
-        }
+extension DictationSummary {
+    var bookText: String? {
+        let wordsPerBook: UInt64 = 80_000
+        let percent = words / (wordsPerBook / 100)
+        guard percent > 0 else { return nil }
+        if percent < 100 { return "\(percent)% of a book" }
+        let tenths = (percent + 5) / 10
+        if tenths == 10 { return "enough for a book" }
+        return "enough for \((Double(tenths) / 10).formatted(.number.precision(.fractionLength(0...1)))) books"
     }
 }

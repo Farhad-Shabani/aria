@@ -2,7 +2,7 @@ import SwiftUI
 
 struct StatsFact: Equatable {
     private static let leastWords = 100
-    /// The typing speed `time_saved` is measured against.
+    /// The typing speed `estimated_time_saved` is measured against.
     private static let typingWordsPerMinute = 50
     private static let leastTimesTyping = 1.2
 
@@ -14,7 +14,7 @@ struct StatsFact: Equatable {
     static func all(_ dictation: DictationSummary) -> [StatsFact] {
         guard dictation.words >= leastWords else { return [] }
         var facts: [StatsFact] = []
-        if let saved = dictation.timeSaved {
+        if let saved = dictation.estimatedTimeSaved {
             facts.append(
                 StatsFact(
                     start: "You saved", number: saved.roundedText, end: "by speaking",
@@ -22,7 +22,7 @@ struct StatsFact: Equatable {
         }
         if let speed = dictation.wordsPerMinute { facts.append(speaking(at: speed)) }
         if let lastWeek = dictation.wordsLast7Days, lastWeek != dictation.words {
-            facts.append(spoken(dictation.words, book: dictation.book?.text))
+            facts.append(spoken(dictation.words, book: dictation.bookText))
         }
         return facts
     }

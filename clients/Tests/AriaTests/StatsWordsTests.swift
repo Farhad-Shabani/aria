@@ -43,14 +43,14 @@ final class StatsWordsTests: XCTestCase {
     }
 
     func testOnlyASentenceAboutABookExplainsBooks() {
-        let help = { StatsFact.all(.stub(words: 5_000, last7Days: 20, book: $0)).first?.help }
-        XCTAssertNotEqual(help(.percent(0)), help(.percent(6)))
-        XCTAssertEqual(help(.percent(0)), help(nil))
+        let help = { StatsFact.all(.stub(words: $0, last7Days: 20)).first?.help }
+        XCTAssertEqual(help(799), "Every word Aria has counted")
+        XCTAssertEqual(help(800), "A book is about 80,000 words")
     }
 
     func testEachFactReadsAsASentence() {
         let dictation = DictationSummary.stub(
-            words: 114_632, last7Days: 3_675, timeSaved: .seconds(79_000), wordsPerMinute: 142, book: .tenths(14))
+            words: 114_632, last7Days: 3_675, estimatedTimeSaved: .seconds(79_000), wordsPerMinute: 142)
         XCTAssertEqual(
             sentences(dictation),
             [
@@ -79,10 +79,11 @@ final class StatsWordsTests: XCTestCase {
     }
 
     func testBooksReadAsAPersonWouldSayThem() {
-        let books: [(BookShare, String?)] = [
-            (.percent(0), nil), (.percent(97), "97% of a book"), (.tenths(10), "enough for a book"),
-            (.tenths(12), "enough for 1.2 books"), (.tenths(20), "enough for 2 books"),
+        let books: [(UInt64, String?)] = [
+            (799, nil), (800, "1% of a book"), (79_999, "99% of a book"),
+            (80_000, "enough for a book"), (83_999, "enough for a book"),
+            (84_000, "enough for 1.1 books"), (159_999, "enough for 2 books"),
         ]
-        for (book, text) in books { XCTAssertEqual(book.text, text) }
+        for (words, text) in books { XCTAssertEqual(DictationSummary.stub(words: words).bookText, text) }
     }
 }

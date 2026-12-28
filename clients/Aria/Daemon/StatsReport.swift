@@ -10,18 +10,17 @@ enum StatsReport: Equatable, Sendable {
 struct StatsSummary: Equatable, Sendable {
     let today: CalendarDay
     let dictation: DictationSummary?
-    let transcribed: Duration?
-    let asks: UInt64?
+    let transcribedDuration: Duration?
+    let answeredQuestions: UInt64?
 }
 
 struct DictationSummary: Equatable, Sendable {
     let words: UInt64
     let wordsLast7Days: UInt64?
-    let timeSaved: Duration?
+    let estimatedTimeSaved: Duration?
     let wordsPerMinute: UInt32?
-    let activeDays: UInt32?
+    let activeDaysThisMonth: UInt32?
     let headline: StatsHeadline?
-    let book: BookShare?
     /// Days with words, oldest first.
     let days: [DayWords]
 }
@@ -44,11 +43,6 @@ enum StatsHeadline: Equatable, Sendable {
     case streak(days: UInt32)
 }
 
-enum BookShare: Equatable, Sendable {
-    case percent(UInt32)
-    case tenths(UInt32)
-}
-
 extension StatsReport {
     init(_ response: Aria_Daemon_V1_GetStatsResponse) throws {
         self =
@@ -65,8 +59,8 @@ extension StatsSummary {
     init(_ summary: Aria_Daemon_V1_StatsSummary) throws {
         today = try CalendarDay(wire: summary.today)
         dictation = summary.hasDictation ? try DictationSummary(summary.dictation) : nil
-        transcribed = summary.hasTranscribed ? try Duration(wire: summary.transcribed) : nil
-        asks = summary.hasAsks ? summary.asks : nil
+        transcribedDuration = summary.hasTranscribedDuration ? try Duration(wire: summary.transcribedDuration) : nil
+        answeredQuestions = summary.hasAnsweredQuestions ? summary.answeredQuestions : nil
     }
 }
 
@@ -74,11 +68,10 @@ extension DictationSummary {
     fileprivate init(_ summary: Aria_Daemon_V1_DictationSummary) throws {
         words = summary.words
         wordsLast7Days = summary.hasWordsLast7Days ? summary.wordsLast7Days : nil
-        timeSaved = summary.hasTimeSaved ? try Duration(wire: summary.timeSaved) : nil
+        estimatedTimeSaved = summary.hasEstimatedTimeSaved ? try Duration(wire: summary.estimatedTimeSaved) : nil
         wordsPerMinute = summary.hasWordsPerMinute ? summary.wordsPerMinute : nil
-        activeDays = summary.hasActiveDays ? summary.activeDays : nil
+        activeDaysThisMonth = summary.hasActiveDaysThisMonth ? summary.activeDaysThisMonth : nil
         headline = try StatsHeadline(summary.headline)
-        book = BookShare(summary.book)
         days = try summary.days.map { DayWords(date: try CalendarDay(wire: $0.date), words: $0.words) }
         guard zip(days, days.dropFirst()).allSatisfy({ $0.date < $1.date }) else {
             throw DaemonFailure.invalidResponse
@@ -93,17 +86,6 @@ extension StatsHeadline {
         case .milestoneWords(let words): self = .milestone(words: words)
         case .bestWeek(let week): self = .bestWeek(since: week.hasSince ? try CalendarDay(wire: week.since) : nil)
         case .streakDays(let days): self = .streak(days: days)
-        case nil: return nil
-        }
-    }
-}
-
-extension BookShare {
-    /// Nil for a share that only a newer daemon knows.
-    fileprivate init?(_ book: Aria_Daemon_V1_BookShare) {
-        switch book.share {
-        case .percent(let percent): self = .percent(percent)
-        case .tenths(let tenths): self = .tenths(tenths)
         case nil: return nil
         }
     }
