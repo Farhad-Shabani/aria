@@ -8,7 +8,7 @@ use std::time::Duration;
 use aria_kit::synthesis::{SpeakingRate, Voice};
 
 use crate::config::{backend, tts_backend, wake_backend};
-use crate::{RunsOn, SettingsError, SettingsFile};
+use crate::{AfterCall, PromptId, RunsOn, Settings, SettingsError, SettingsFile};
 
 /// A settings file that passed every check, with the engine choices the
 /// check built.
@@ -29,8 +29,8 @@ impl CheckedSettings {
     }
 }
 
-/// Under the home folder: where Mac Audio keeps the transcripts that
-/// history names. Only Aria writes there, and it never moves.
+/// Under the home folder: where Aria keeps the transcripts that history names.
+/// Only Aria writes there, and it never moves.
 pub const TRANSCRIPTS_DIRECTORY: &str = ".aria/transcripts";
 
 impl Deref for CheckedSettings {
@@ -55,6 +55,36 @@ pub struct Choices {
     pub capture: CaptureChoice,
     pub wake: WakeEngine,
     pub assistant_timeout: Duration,
+    pub(crate) call_note: CallNote,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallNote {
+    Off,
+    MissingPrompt,
+    BuiltInNote,
+    Prompt(PromptId),
+}
+
+impl CallNote {
+    pub(crate) fn from_settings(settings: Settings) -> Self {
+        if !settings.history_enabled {
+            return Self::Off;
+        }
+        match settings.transcription_after_call {
+            AfterCall::Nothing => Self::Off,
+            AfterCall::BuiltInNote => Self::BuiltInNote,
+            AfterCall::Prompt(id) => match settings.prompts.find(id.as_str()) {
+                None => Self::MissingPrompt,
+                Some(prompt) if !prompt.enabled() => Self::Off,
+                Some(_) => Self::Prompt(id),
+            },
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        matches!(self, Self::BuiltInNote | Self::Prompt(_))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

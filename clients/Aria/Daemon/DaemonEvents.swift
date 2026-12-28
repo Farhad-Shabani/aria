@@ -18,9 +18,12 @@ final class DaemonEvents {
     private var speakerHandlers: [(Aria_Daemon_V1_SpeakerEvent?) -> Void] = []
     private var levelHandlers: [(Float) -> Void] = []
     private var systemAudioLevelHandlers: [(Float) -> Void] = []
+    private var sessionMicrophoneLevelHandlers: [(Float) -> Void] = []
     private var hotkeyHandlers: [(ShortcutCombo) -> Void] = []
     private var settingsHandlers: [(Aria_Daemon_V1_SettingsStatus?) -> Void] = []
     private var systemTranscriptionHandlers: [(Aria_Daemon_V1_SystemTranscriptionEvent?) -> Void] = []
+    private var callAlertHandlers: [(CallAlert?) -> Void] = []
+    private var sessionTranscriptHandlers: [(_ sessionID: String?) -> Void] = []
     private var streamOpenedHandlers: [() -> Void] = []
 
     /// Called with `nil` whenever the stream is not carrying events.
@@ -54,6 +57,11 @@ final class DaemonEvents {
         systemAudioLevelHandlers.append(handle)
     }
 
+    /// Lossy at the source, as the other levels are.
+    func onSessionMicrophoneLevel(_ handle: @escaping (Float) -> Void) {
+        sessionMicrophoneLevelHandlers.append(handle)
+    }
+
     /// Called for every chat stage, and with `nil` whenever the stream is
     /// not carrying events.
     func onChat(_ handle: @escaping (Aria_Daemon_V1_ChatEvent?) -> Void) {
@@ -83,6 +91,17 @@ final class DaemonEvents {
     /// stream is not carrying events. Lossy at the source: a stage can go missing.
     func onSystemTranscription(_ handle: @escaping (Aria_Daemon_V1_SystemTranscriptionEvent?) -> Void) {
         systemTranscriptionHandlers.append(handle)
+    }
+
+    /// `nil` means that the daemon has no alert. A dropped stream sends nothing here.
+    func onCallAlert(_ handle: @escaping (CallAlert?) -> Void) {
+        callAlertHandlers.append(handle)
+    }
+
+    /// Called with the session whose saved transcript changed or went, and with `nil` when it can be
+    /// any session's, as when the stream connects.
+    func onSessionTranscript(_ handle: @escaping (_ sessionID: String?) -> Void) {
+        sessionTranscriptHandlers.append(handle)
     }
 
     /// Called each time the stream connects. It doesn't replay what it
@@ -178,12 +197,24 @@ final class DaemonEvents {
         for handler in systemTranscriptionHandlers { handler(systemTranscription) }
     }
 
+    private func publish(callAlert: CallAlert?) {
+        for handler in callAlertHandlers { handler(callAlert) }
+    }
+
+    private func publish(sessionTranscript: String?) {
+        for handler in sessionTranscriptHandlers { handler(sessionTranscript) }
+    }
+
     private func publish(level: Float) {
         for handler in levelHandlers { handler(level) }
     }
 
     private func publish(systemAudioLevel: Float) {
         for handler in systemAudioLevelHandlers { handler(systemAudioLevel) }
+    }
+
+    private func publish(sessionMicrophoneLevel: Float) {
+        for handler in sessionMicrophoneLevelHandlers { handler(sessionMicrophoneLevel) }
     }
 
     private func publish(hotkey: ShortcutCombo) {
@@ -199,6 +230,7 @@ final class DaemonEvents {
                 try await events.subscribe(request: ClientRequest(message: .init()), options: options) { response in
                     await MainActor.run {
                         for handler in self.streamOpenedHandlers { handler() }
+                        self.publish(sessionTranscript: nil)
                     }
                     for try await event in response.messages {
                         switch event.payload {
@@ -214,6 +246,8 @@ final class DaemonEvents {
                             await MainActor.run { self.publish(level: level.level) }
                         case .systemAudioLevel(let level):
                             await MainActor.run { self.publish(systemAudioLevel: level.level) }
+                        case .sessionMicrophoneLevel(let level):
+                            await MainActor.run { self.publish(sessionMicrophoneLevel: level.level) }
                         case .chat(let chat):
                             await MainActor.run { self.publish(chat: chat) }
                         case .speaker(let speaker):
@@ -223,6 +257,12 @@ final class DaemonEvents {
                             await MainActor.run { self.publish(hotkey: combo) }
                         case .systemTranscription(let systemTranscription):
                             await MainActor.run { self.publish(systemTranscription: systemTranscription) }
+                        case .callAlert(let changed):
+                            let alert = changed.hasAlert ? CallAlert(changed.alert) : nil
+                            await MainActor.run { self.publish(callAlert: alert) }
+                        case .sessionTranscript(let changed):
+                            let sessionID = changed.sessionID.isEmpty ? nil : changed.sessionID
+                            await MainActor.run { self.publish(sessionTranscript: sessionID) }
                         case .settings(let settings):
                             await MainActor.run { self.publish(settings: settings) }
                         default:

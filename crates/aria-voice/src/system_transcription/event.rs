@@ -6,6 +6,8 @@ use std::sync::Arc;
 use aria_settings::event::EventEmitter;
 use aria_settings::rpc::RpcErrorCode;
 
+use super::flow::FlowSnapshot;
+use super::side::Side;
 use crate::config::SpeakerConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +19,9 @@ pub enum SystemTranscriptionStage {
         transcript: Arc<Path>,
         speaker_model: SpeakerModel,
     },
+    /// What the session follows, may hear, or asks. The first comes right
+    /// after `Started`, and each replaces the one before it.
+    FlowChanged(FlowSnapshot),
     SegmentTranscribed {
         text: Arc<str>,
         speaker: SegmentSpeaker,
@@ -46,22 +51,32 @@ pub enum SystemTranscriptionStage {
     Stopped {
         reason: StopReason,
         transcript: Option<Arc<Path>>,
+        /// The history entry that names `transcript`, if one does.
+        entry: Option<u64>,
+        /// It followed a call, and the assistant is to write a note on it.
+        note_pending: bool,
+        /// No words remain. Also `false` while the final pass could recover words.
+        transcript_empty: bool,
     },
-    /// The session failed. `transcript` as for `Stopped`.
+    /// The session failed. `transcript` and `entry` as for `Stopped`.
     Failed {
         code: RpcErrorCode,
         transcript: Option<Arc<Path>>,
+        entry: Option<u64>,
     },
 }
 
 /// Why a session that did not fail ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
-    /// Something outside the session ended it, such as Stop or the daemon
-    /// shutting down.
+    /// A stop, an answer to a question, or the daemon shutting down ended it.
     Asked,
     /// It heard no speech for [`AUTO_STOP`](super::AUTO_STOP) and ended itself.
     AutoStop,
+    CallEnded,
+    /// A question kept it from hearing, and nobody answered for
+    /// [`AUTO_STOP`](super::AUTO_STOP).
+    Unanswered,
 }
 
 /// Where a segment shows in the live transcript's lines.
@@ -79,7 +94,7 @@ pub enum SegmentSpeaker {
     /// The segment set at once, under this speaker. `None` when unknown.
     Set(Option<Arc<str>>),
     /// The segment waits for the voice track, and a later `LinesRevised`
-    /// sets it. The label is the speaker tracker's guess, for a follower that
+    /// sets it. The label is the speaker tracker's provisional one, for a follower that
     /// prints segments as they arrive. One that holds lines shows no speaker
     /// until the line sets.
     Tentative(Option<Arc<str>>),
@@ -131,10 +146,10 @@ impl SpeakerModel {
     }
 }
 
-/// How loud the Mac's audio is right now, from silent to pinned. About 20
-/// a second while a session runs.
+/// Arrives about 20 times a second while that side is heard.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SystemAudioLevel {
+pub struct SideLevel {
+    pub side: Side,
     /// 0 at the noise floor, 1 at loud audio.
     pub level: f32,
 }
@@ -142,9 +157,16 @@ pub struct SystemAudioLevel {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SystemTranscriptionEvent {
     Stage(SystemTranscriptionStage),
-    /// A level that arrives late is worth less than none, so whoever wires
-    /// the emitter drops levels a full queue can't take.
-    Level(SystemAudioLevel),
+    Level(SideLevel),
+}
+
+/// A stage and the session it is about. Two sessions' stages can mix, while one
+/// still writes its last words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionStage {
+    /// Empty from an older daemon that does not assign session IDs.
+    pub session_id: Arc<str>,
+    pub stage: SystemTranscriptionStage,
 }
 
 impl From<SystemTranscriptionStage> for SystemTranscriptionEvent {
@@ -153,8 +175,8 @@ impl From<SystemTranscriptionStage> for SystemTranscriptionEvent {
     }
 }
 
-impl From<SystemAudioLevel> for SystemTranscriptionEvent {
-    fn from(level: SystemAudioLevel) -> Self {
+impl From<SideLevel> for SystemTranscriptionEvent {
+    fn from(level: SideLevel) -> Self {
         Self::Level(level)
     }
 }

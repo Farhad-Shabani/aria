@@ -14,7 +14,7 @@ final class PaneInkTests: XCTestCase {
             return ground + (1 - ground) * PaneSheen.strength(in: .dark) * (1 - fade)
         }
         let selection = LitSelection.Surface.pane.light(in: .dark).top
-        checkInk(.dark, on: lit(at: PaletteBarMetrics.listInset + PaletteBarMetrics.pillHeight / 2))
+        checkInk(.dark, on: lit(at: PaletteBarMetrics.listInset + PaneMetrics.pillHeight / 2))
         // Code can scroll up to here before the page fades out.
         checkInk(.dark, on: lit(at: PaletteBarMetrics.barHeight + PaletteBarMetrics.listInset), holdsCode: true)
         checkInk(.dark, on: ground + (1 - ground) * selection, selected: true, holdsCode: true)

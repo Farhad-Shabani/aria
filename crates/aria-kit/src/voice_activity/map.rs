@@ -216,6 +216,11 @@ impl SpeechMap {
         self.longest_ended_quiet.max(self.reached - self.quiet_from)
     }
 
+    /// Where the silence at the end of the map began.
+    pub fn quiet_from(&self) -> u64 {
+        self.quiet_from
+    }
+
     /// Samples of speech scored before `at`.
     pub fn speech_before(&self, at: u64) -> u64 {
         self.forgotten_speech + self.speech(&(0..at))

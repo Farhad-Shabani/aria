@@ -139,5 +139,7 @@ schemes:
       region: US
       environmentVariables:
         ARIA_TEST_HOST: "1"
+        # No test may reach the daemon of whoever runs it.
+        ARIA_RUNTIME_DIR: /var/empty/aria-tests
       targets:
         - AriaTests

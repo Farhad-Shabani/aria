@@ -11,7 +11,6 @@
 //! recordings while no wake word listens, and each press waits for the device
 //! to start.
 
-use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::thread;
@@ -25,10 +24,11 @@ use crate::voice_activity::VoiceActivityDetector;
 use crate::wake_word::WakeWordDetector;
 
 use super::devices::{self, Follow};
-use super::stream::{DRAIN_BUFFER_SAMPLES, LiveStream};
+use super::pre_press::PrePress;
+use super::stream::{LiveStream, OutputRate};
 use super::transfer::capture;
 use super::wake_word::{WakeMonitor, WakeWordEvent};
-use super::{IdleStream, MicrophoneError, Result};
+use super::{IdleStream, Microphone, MicrophoneError, Result};
 use crate::audio::{InputDeviceId, RecordingSource};
 
 /// The sample ring holds 5 s; draining every 100ms keeps it far from full.
@@ -36,8 +36,6 @@ const IDLE_DRAIN_INTERVAL: Duration = Duration::from_millis(100);
 const STREAM_REOPEN_INTERVAL: Duration = Duration::from_secs(1);
 /// How often a missing chosen device is looked for while idle.
 const CHOSEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
-/// One second of canonical 16 kHz audio kept from before the press.
-const PRE_PRESS_SAMPLES: usize = 16_000;
 
 pub(super) enum Command {
     Record(RecordCommand),
@@ -52,6 +50,8 @@ pub(super) struct RecordCommand {
     pub(super) mode: RecordingMode,
     pub(super) writer: RecordingWriter,
     pub(super) stop: StopSignal,
+    /// When the caller asked, which can be long before the worker answers.
+    pub(super) called: Instant,
 }
 
 pub(super) fn spawn<V: VoiceActivityDetector + Send + 'static>(
@@ -104,7 +104,7 @@ where
         vad,
         monitor,
         live: None,
-        pre_press: VecDeque::with_capacity(PRE_PRESS_SAMPLES + DRAIN_BUFFER_SAMPLES),
+        pre_press: PrePress::new(),
         reopen_after: now,
         check_chosen_after: now,
     };
@@ -127,8 +127,8 @@ struct Worker<V, I> {
     vad: V,
     monitor: I,
     live: Option<LiveStream>,
-    /// The newest pre-press audio; cleared whenever the stream drops.
-    pre_press: VecDeque<i16>,
+    /// Cleared whenever the stream drops.
+    pre_press: PrePress,
     reopen_after: Instant,
     check_chosen_after: Instant,
 }
@@ -206,11 +206,15 @@ impl<V: VoiceActivityDetector, I: IdleMonitor> Worker<V, I> {
         request
             .writer
             .begin(RecordingSource::Device(live.device().clone()));
+        let earliest = live
+            .heard_time(request.called)
+            .saturating_sub(Microphone::REACH);
         capture(
             &mut live.input,
             request,
             &mut self.vad,
             &mut self.pre_press,
+            earliest,
             self.maximum_duration,
         )
     }
@@ -228,9 +232,7 @@ impl<V: VoiceActivityDetector, I: IdleMonitor> Worker<V, I> {
         let Some(live) = live else { return };
         match catch_unwind(AssertUnwindSafe(|| {
             live.input
-                .drain_into(pre_press, PRE_PRESS_SAMPLES, |samples| {
-                    monitor.observe(vad, samples)
-                })
+                .drain_into(pre_press, |samples| monitor.observe(vad, samples))
         })) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
@@ -394,7 +396,7 @@ fn ensure_live<'slot>(
     match slot {
         Some(live) => Ok(live),
         slot @ None => {
-            let live = slot.insert(LiveStream::open(input)?);
+            let live = slot.insert(LiveStream::open(input, OutputRate::Canonical)?);
             tracing::info!("microphone stream opened");
             Ok(live)
         }
@@ -423,6 +425,8 @@ mod tests {
     #[test]
     fn releasing_the_stream_drops_the_audio_it_held() {
         let now = Instant::now();
+        let mut pre_press = PrePress::new();
+        pre_press.push(Duration::ZERO, &[1_000; 160]);
         let mut worker = Worker {
             maximum_duration: Duration::from_secs(1),
             input: None,
@@ -430,17 +434,21 @@ mod tests {
             vad: Loudness,
             monitor: Disabled,
             live: None,
-            pre_press: VecDeque::from(vec![1_000_i16; 160]),
+            pre_press,
             reopen_after: now,
             check_chosen_after: now,
         };
 
         worker.settle_idle();
-        assert_eq!(worker.pre_press.len(), 160, "a held stream keeps it");
+        assert_eq!(
+            worker.pre_press.samples().len(),
+            160,
+            "a held stream keeps it"
+        );
 
         worker.idle = IdleStream::Released;
         worker.settle_idle();
-        assert!(worker.pre_press.is_empty());
+        assert!(worker.pre_press.samples().is_empty());
     }
 
     #[test]

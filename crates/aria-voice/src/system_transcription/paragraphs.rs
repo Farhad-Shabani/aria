@@ -7,6 +7,7 @@ use aria_kit::audio::{canonical_duration, canonical_samples};
 use aria_kit::transcription::SentenceBoundary;
 
 use super::event::ParagraphJoin;
+use super::side::Side;
 use crate::speaker::Label;
 
 /// A pause this long always starts a new paragraph.
@@ -23,9 +24,14 @@ const MAX_PARAGRAPH_CHARS: usize = 3 * FULL_PARAGRAPH_CHARS;
 /// One decoded segment, as the paragraph rules read it.
 #[derive(Debug, Clone)]
 pub(super) struct Segment {
+    pub(super) side: Side,
+    /// Whose voice it is. Only segments on your side have it.
+    pub(super) label: Option<Label>,
     pub(super) text: String,
-    /// Seconds into the recording.
-    pub(super) at: u64,
+    /// Where the audio it was decoded from starts, in samples.
+    pub(super) from: u64,
+    /// Where that audio ends, in samples. Its words end there at the latest.
+    pub(super) until: u64,
     pub(super) span: Option<Range<u64>>,
     /// How long after the previous segment this one arrived. The pause, when
     /// either of them is untimed.
@@ -37,11 +43,16 @@ pub(super) struct Segment {
 }
 
 impl Segment {
+    /// Seconds into the recording.
+    fn at(&self) -> u64 {
+        canonical_duration(self.from).as_secs()
+    }
+
     /// Where its audio ends in the recording, or where it began when nobody
     /// timed its words.
     pub(super) fn ended_at(&self) -> u64 {
         self.span.as_ref().map_or_else(
-            || canonical_samples(Duration::from_secs(self.at)),
+            || canonical_samples(Duration::from_secs(self.at())),
             |span| span.end,
         )
     }
@@ -49,16 +60,21 @@ impl Segment {
     /// Whether it follows `previous` closely enough to be one utterance.
     pub(super) fn follows(&self, previous: &Self) -> bool {
         let ended = canonical_duration(previous.ended_at()).as_secs();
-        self.at.saturating_sub(ended) < GAP_BREAK.as_secs()
+        self.at().saturating_sub(ended) < GAP_BREAK.as_secs()
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Paragraph {
+    pub(super) side: Side,
     /// Seconds into the recording at its first segment.
     pub(super) at: u64,
     /// Seconds into the recording where its audio ended.
     pub(super) ended: u64,
+    /// The same two places, in samples. Without word times, they are the
+    /// bounds of the audio it was decoded from.
+    pub(super) span: Range<u64>,
+    pub(super) is_timed: bool,
     pub(super) label: Option<Label>,
     /// A pause or the size cap opened it, so a rewrite keeps it apart from
     /// the one before. A label change or a rewrite's own flush did not.
@@ -85,26 +101,38 @@ impl Paragraph {
 }
 
 /// The paragraphs `history` makes under `labels`, one for each. A missing
-/// label takes a neighbour's, and neighbours left with one label and no real
-/// pause between them read as one.
+/// label takes a neighbour's on their side, and neighbours left with one label
+/// and no real pause between them read as one.
 pub(super) fn relabeled(history: &[Paragraph], mut labels: Vec<Option<Label>>) -> Vec<Paragraph> {
-    crate::speaker::settle(&mut labels, |index| {
-        history
-            .get(index + 1)
-            .is_some_and(|next| next.at.saturating_sub(history[index].ended) < GAP_BREAK.as_secs())
-    });
     labels.resize(history.len(), None);
+    // A neighbour on the other side says nothing about who speaks.
+    let theirs: Vec<usize> = (0..history.len())
+        .filter(|&index| history[index].side == Side::Theirs)
+        .collect();
+    let mut voices: Vec<_> = theirs.iter().map(|&index| labels[index].take()).collect();
+    crate::speaker::settle(&mut voices, |index| {
+        theirs.get(index + 1).is_some_and(|&next| {
+            let ended = history[theirs[index]].ended;
+            history[next].at.saturating_sub(ended) < GAP_BREAK.as_secs()
+        })
+    });
+    for (index, voice) in theirs.into_iter().zip(voices) {
+        labels[index] = voice;
+    }
     let mut relabeled: Vec<Paragraph> = Vec::new();
     for (paragraph, label) in history.iter().zip(labels) {
         match relabeled.last_mut() {
             Some(last)
-                if last.label == label
+                if last.side == paragraph.side
+                    && last.label == label
                     && !paragraph.after_break
                     && paragraph.at.saturating_sub(last.ended) <= 1 =>
             {
                 last.text.push(' ');
                 last.text.push_str(&paragraph.text);
                 last.ended = paragraph.ended;
+                last.span.end = paragraph.span.end;
+                last.is_timed &= paragraph.is_timed;
                 last.add_embedding(&paragraph.embedding);
             }
             _ => relabeled.push(Paragraph {
@@ -144,6 +172,20 @@ impl Paragraphs {
         self.closed.extend(self.open.take());
     }
 
+    /// Drops the paragraphs of your side that have audio in `range`. Returns
+    /// the index of the first one in [`Self::all`].
+    pub(super) fn erase_yours(&mut self, range: &Range<u64>) -> Option<usize> {
+        let is_erased = |paragraph: &Paragraph| {
+            paragraph.side == Side::Yours
+                && paragraph.span.start < range.end
+                && range.start < paragraph.span.end
+        };
+        let first = self.all().position(is_erased)?;
+        self.closed.retain(|paragraph| !is_erased(paragraph));
+        self.open.take_if(|open| is_erased(open));
+        Some(first)
+    }
+
     pub(super) fn add(&mut self, segment: &Segment, label: Option<&Label>) -> ParagraphJoin {
         // The pause is read off the recording. Arrivals also wait on the
         // decoder, which says nothing of the speaker. Unless both segments
@@ -156,7 +198,7 @@ impl Paragraphs {
         let speaker_changed = self
             .open
             .as_ref()
-            .is_some_and(|open| open.label.as_ref() != label);
+            .is_some_and(|open| open.side != segment.side || open.label.as_ref() != label);
         let goes_on = segment.sentence_ended_before == Some(false);
         let breaks = breaks_before(pause, open_len, self.last_boundary.ended() && !goes_on);
         if speaker_changed || breaks {
@@ -175,8 +217,11 @@ impl Paragraphs {
             ParagraphJoin::Starts
         };
         let paragraph = self.open.get_or_insert_with(|| Paragraph {
-            at: segment.at,
-            ended: segment.at,
+            side: segment.side,
+            at: segment.at(),
+            ended: segment.at(),
+            span: segment.from..segment.from,
+            is_timed: true,
             label: label.cloned(),
             after_break: breaks,
             text: String::new(),
@@ -189,7 +234,10 @@ impl Paragraphs {
         // pause than there was.
         paragraph.ended = canonical_duration(segment.ended_at())
             .as_secs()
-            .max(segment.at);
+            .max(segment.at());
+        let heard_to = segment.span.as_ref().map_or(segment.until, |span| span.end);
+        paragraph.span.end = paragraph.span.end.max(heard_to);
+        paragraph.is_timed &= segment.span.is_some();
         if let Some(embedding) = &segment.embedding {
             paragraph.add_embedding(embedding);
         }

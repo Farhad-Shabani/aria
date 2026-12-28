@@ -95,6 +95,21 @@ final class HistoryStateTests: XCTestCase {
         return state
     }
 
+    func testACancelledReadOfResultsIsNoFailure() async {
+        var effects = Harness().effects
+        effects.thread = { _ in throw HistoryFailure.cancelled }
+        let state = HistoryState(effects: effects)
+        let read = Task { await state.thread(of: 1) }
+        read.cancel()
+        _ = await read.value
+        XCTAssertNil(state.error)
+
+        effects.thread = { _ in throw HistoryFailure.timeout }
+        let failing = HistoryState(effects: effects)
+        _ = await failing.thread(of: 1)
+        XCTAssertEqual(failing.error, .timeout)
+    }
+
     func testRenamingAChatMovesEachOfItsAsksAndAnEmptyOrTakenNameDoesNot() async {
         let harness = Harness()
         harness.entries = ([1, 2, 3] as [UInt64]).map { id in
@@ -128,6 +143,27 @@ final class HistoryStateTests: XCTestCase {
         XCTAssertEqual(harness.renamedChats, [Self.chat, renamed, renamed])
         XCTAssertEqual(heard, [renamed], "a failed rename names nothing")
         XCTAssertEqual(state.items.map(\.chat), [renamed, renamed, nil])
+    }
+
+    func testAnOpenTranscriptFollowsItsChatToANewNameAndToItsEnd() async {
+        let harness = Harness()
+        harness.entries[0].transcriptChat = Self.chat
+        let state = await refreshed(harness.effects)
+        let renamed = ChatKey(assistantID: Self.chat.assistantID, name: "Release")
+        state.renameChat(Self.chat, to: "Release")
+        await waitUntil { state.detail?.transcriptChat == renamed }
+        state.rename(2, to: "Standup")
+        await waitUntil { state.detail?.title == "Standup" }
+        XCTAssertEqual(state.detail?.transcriptChat, renamed, "naming the transcript keeps the new name")
+
+        var isDeleted = false
+        state.deleteChat(renamed) {
+            // Looked at here, since the refresh that follows reads the stub's entry again.
+            XCTAssertNil(state.detail?.transcriptChat)
+            isDeleted = true
+        }
+        await waitUntil { isDeleted }
+        XCTAssertTrue(isDeleted)
     }
 
     func testARefreshReadsTheOpenEntryAgain() async {
@@ -241,15 +277,9 @@ final class HistoryStateTests: XCTestCase {
             throw HistoryFailure.failed
         }
     ) -> PaletteController {
-        let app = AppDelegate()
         var effects = Chats.Effects.live
         effects.resolve = resolve
-        let controller = PaletteController(
-            prompts: app.promptHotkeys, ask: app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
-            history: history, chats: Chats(effects: effects), unsaved: app.unsavedTranscripts, events: DaemonEvents(),
-            setup: app.setupStatus, allSettings: .stub(),
-            announcements: app.announcements,
-            openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {})
+        let controller = PaletteController.stub(history: history, chats: Chats(effects: effects))
         controller.model.keepsHistory = keepsHistory
         return controller
     }
@@ -1045,7 +1075,7 @@ final class HistoryStateTests: XCTestCase {
             await waitUntil {
                 harness.clearCalls == 1 && !state.isClearing && !state.isLoading && state.items.count == 1
             }
-            XCTAssertEqual(state.error, failure)
+            XCTAssertEqual(state.error, failure == .busy ? .clearReplying : failure)
             XCTAssertEqual(state.items.map(\.id), [1])
             XCTAssertTrue(state.canClear)
             state.close()
@@ -1104,7 +1134,7 @@ final class HistoryStateTests: XCTestCase {
         XCTAssertEqual(state.items.count, 2)
         clears[1].resume(throwing: HistoryFailure.busy)
         await waitUntil { !state.isClearing && !state.isLoading }
-        XCTAssertEqual(state.error, .busy)
+        XCTAssertEqual(state.error, .clearReplying)
         state.close()
     }
 

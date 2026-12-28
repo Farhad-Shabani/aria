@@ -58,18 +58,18 @@ Read, update, and validate `~/.aria/settings.toml`. See
 ## Dictation and speech
 
 Dictate from a [terminal](./terminal-dictation.md), read text
-[aloud](./tts.md), transcribe [Mac Audio](./transcribe-system-audio.md), or
-watch [wake-word](./wake-word.md) dictation.
+[aloud](./tts.md), [transcribe](./transcribe-system-audio.md) what your
+Mac plays, or watch [wake-word](./wake-word.md) dictation.
 
 | Command | Does |
 |---|---|
 | `aria dictate` | Record one dictation and deliver its text |
 | `aria say [TEXT]` | Read `TEXT` or stdin aloud (`-v VOICE`, `-r RATE`) |
 | `aria say --stop` | Stop speech currently playing |
-| `aria transcribe start` | Start Mac Audio (`-o PATH`, `-f` to follow) |
+| `aria transcribe start` | Transcribe what your Mac plays (`-o PATH`, `-f` to follow, `-i` for [both sides of a call](./transcribe-system-audio.md#use-a-terminal)) |
 | `aria transcribe follow` | Print the running transcript as it grows |
-| `aria transcribe stop` | Stop Mac Audio transcription |
-| `aria transcribe status` | Show whether transcription runs and its file path |
+| `aria transcribe stop` | Stop transcribing |
+| `aria transcribe status` | Show the current transcript's path or which app is in a call |
 | `aria transcribe toggle` | Start when idle, stop when running (`-o PATH`) |
 | `aria wake run` | Run wake-word listening in the foreground |
 | `aria wake status` | Report whether wake-word listening is active |

@@ -1,14 +1,17 @@
 //! The microphone: opened once, then recording one utterance at a time.
 
 mod devices;
+mod heard;
+mod pre_press;
 mod resampling;
 mod stream;
+mod timed;
 mod transfer;
 mod wake_word;
 mod worker;
 
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::audio::limit;
 use crate::audio::recording;
@@ -20,7 +23,9 @@ use super::{AudioCapture, Inputs, MicrophoneError, RecordingMode, Source};
 
 use crate::audio::InputDeviceId;
 pub use devices::{InputDevice, input_devices, is_available, resolve_input};
+pub use heard::HeardAt;
 pub use stream::check_fallback_input_device;
+pub use timed::TimedMicrophone;
 pub use wake_word::{
     WakeWordControl, WakeWordEvent, WakeWordFailure, WakeWordMonitor, WakeWordSuspension,
 };
@@ -49,6 +54,10 @@ pub struct Microphone {
 }
 
 impl Microphone {
+    /// The most audio a recording can hold from before the call that started
+    /// it.
+    pub const REACH: Duration = Duration::from_secs(1);
+
     pub fn open() -> Result<Self> {
         Self::builder().open()
     }
@@ -190,6 +199,7 @@ impl AudioCapture for Microphone {
         source: Source,
         stop: StopSignal,
     ) -> Result<RecordingReader> {
+        let called = Instant::now();
         let Source::Microphone(_inputs) = source else {
             return Err(CaptureError::PushedUnsupported);
         };
@@ -199,6 +209,7 @@ impl AudioCapture for Microphone {
                 mode,
                 writer,
                 stop,
+                called,
             }))
             .map_err(|_command| MicrophoneError::WorkerGone)?;
         // Waits for the worker to call `begin`, so the return marks when

@@ -557,15 +557,42 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertEqual(status.shown?.label, "thinking")
 
         // The palette learns it owns the ticket only after the pill showed it.
-        status.controller.skips = { $0 == 4 }
+        status.controller.elsewhere = .init(shows: { $0 == 4 })
         status.receive(Events.chat(.replied, ticket: 4))
         XCTAssertNil(status.controller.live)
         XCTAssertNil(status.shown)
     }
 
+    func testARunThatWaitsForItsTicketNeverFlashesInThePill() {
+        let status = StatusHarness()
+        var ticket: UInt64?
+        status.controller.elsewhere = .init(shows: { $0 == ticket }, awaitsTicket: { ticket == nil })
+        status.receive(Events.chat(.working, ticket: 4))
+        XCTAssertEqual(status.draws, [])
+
+        ticket = 4
+        status.controller.elsewhereChanged()
+        status.receive(Events.chat(.replied, ticket: 4))
+        XCTAssertEqual(status.draws, [])
+    }
+
+    func testAChatThatIsNobodyElsesShowsOnceTheTicketsAreKnown() {
+        let status = StatusHarness()
+        var ticket: UInt64? = 1
+        status.controller.elsewhere = .init(shows: { $0 == ticket }, awaitsTicket: { ticket == nil })
+        status.receive(Events.chat(.working, ticket: 3))
+        ticket = nil
+        status.receive(Events.chat(.working, ticket: 4))
+        XCTAssertEqual(status.shown?.label, "thinking", "the chat before it stays")
+
+        ticket = 5
+        status.controller.elsewhereChanged()
+        XCTAssertEqual(status.shown?.label, "thinking · +1")
+    }
+
     func testAChatSomethingElseShowsNeverReachesThePill() {
         let status = StatusHarness()
-        status.controller.skips = { $0 == 4 }
+        status.controller.elsewhere = .init(shows: { $0 == 4 })
         status.receive(Events.chat(.working, ticket: 4))
         XCTAssertNil(status.controller.live)
         XCTAssertNil(status.shown)

@@ -51,7 +51,8 @@ pub enum RestartReason {
 }
 
 impl ServiceChange {
-    /// Whether the change ends a daemon that serves, and with it Mac Audio.
+    /// Whether the change ends a daemon that serves, and with it a
+    /// transcription.
     pub(super) fn ends_daemon(&self) -> bool {
         match self {
             Self::Restarted(reasons) => reasons != &[RestartReason::NotAnswering],

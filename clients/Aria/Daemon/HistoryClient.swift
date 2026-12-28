@@ -84,10 +84,16 @@ enum HistoryClient {
                 guard asks.allSatisfy({ $0.chat == chat }) else { throw DaemonFailure.invalidResponse }
                 return ChatPage(
                     asks: asks, older: response.hasNextBeforeID ? response.nextBeforeID : nil,
-                    quote: response.hasQuote ? response.quote : nil)
+                    quote: response.hasQuote ? response.quote : nil,
+                    transcript: response.hasTranscriptEntryID ? response.transcriptEntryID : nil)
             }
         }
     }
+
+    /// The chat that a saved ask belongs to.
+    static func chat(of entry: UInt64) async throws -> ChatKey? { try await get(entry).chat }
+
+    static func transcriptChat(on entry: UInt64) async throws -> ChatKey? { try await get(entry).transcriptChat }
 
     /// Deletes every saved ask of `chat` and its prompt results. A chat already gone succeeds.
     static func deleteChat(_ chat: ChatKey) async throws {
@@ -234,7 +240,9 @@ extension HistoryItem {
             storageWarning: wire.hasWarning ? wire.warning : nil,
             audio: audio,
             isRegenerating: wire.regenerating,
-            canRegenerate: wire.canRegenerate
+            canRegenerate: wire.canRegenerate,
+            sessionID: wire.hasSessionID ? wire.sessionID : nil,
+            transcriptChat: wire.hasTranscriptChat ? try ChatKey(wire.transcriptChat) : nil
         )
     }
 

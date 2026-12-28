@@ -4,7 +4,7 @@
 
 Available on Mac.
 
-The icon in the menu bar shows what Aria is doing. Click it to turn Aria on or
+The menu bar icon shows what Aria is doing. Click it to turn the app on or
 off, or to open Settings.
 
 ## Read the icon
@@ -15,7 +15,10 @@ off, or to open Settings.
 | <aria-menubar-icon state="listening"></aria-menubar-icon> | Recording. |
 | <aria-menubar-icon state="working"></aria-menubar-icon> | Transcribing, typing, or waiting on your assistant. |
 | <aria-menubar-icon state="done"></aria-menubar-icon> | Typed your words, or your assistant replied. |
-| <aria-menubar-icon state="transcribing"></aria-menubar-icon> | Transcribing your Mac's audio. |
+| <aria-menubar-icon state="transcribing"></aria-menubar-icon> | Transcribing a call or other audio. |
+| <aria-menubar-icon state="transcribing-asking"></aria-menubar-icon> | Still transcribing while you answer the question. |
+| <aria-menubar-icon state="paused"></aria-menubar-icon> | Transcription is paused. |
+| <aria-menubar-icon state="asking"></aria-menubar-icon> | Paused until you answer the question. |
 | <aria-menubar-icon state="attention"></aria-menubar-icon> | Something went wrong, or an update is ready. |
 | <aria-menubar-icon state="stopped"></aria-menubar-icon> | Stopped, starting, or stopping. |
 
@@ -27,7 +30,8 @@ start, the reason shows below.
 
 The menu can also show:
 
-- **Transcribing your Mac's audio**, with a button to stop it.
+- **Transcribe** followed by the [call's name](./transcribe-calls.md).
+- A button to stop the current transcription.
 - **Finish Setting Up Aria…**, with the number of steps left.
 
 Below are **Settings…** (**⌘,**), **Check for Updates…**, and **Quit Aria**
@@ -38,11 +42,12 @@ followed by the version number.
 
 ## Keep Aria running
 
-Dictation needs Aria's background service. Opening Aria starts it, and **Quit
-Aria** stops it. It can start only while **Aria** is on in **System Settings →
-General → Login Items & Extensions → Allow in the Background**.
+Dictation needs the background service. Opening the app starts it, and
+**Quit Aria** stops it. To let the service start, turn on **Aria** in
+**System Settings → General → Login Items & Extensions → Allow in the
+Background**.
 
-To start Aria when you log in, turn on **Open at login** in **Settings →
+To open the app when you log in, turn on **Open at login** in **Settings →
 General**.
 
-Next, change how Aria works in [Settings](./settings.md).
+Next, [change your settings](./settings.md).

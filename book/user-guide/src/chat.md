@@ -63,11 +63,14 @@ The same assistant answers in the same folder.
 
 ## Ask about an entry {#ask-about-an-entry-or-a-result}
 
-To quote a dictation, transcript, or prompt result:
+Select a [history entry](./history.md) in the search bar and press **⌘↩**.
 
-1. Select the entry in the search bar and press **⌘↩**.
-2. Press **↑** or **↓** to choose the text to quote.
-3. Type your question and press **Return**.
+- For a dictation or prompt result, press **↑** or **↓** to choose the text
+  to quote.
+- For a [call](./transcribe-calls.md#ask-about-a-call) or video, your question
+  includes the transcript. Each transcript has its own chat.
+
+Type your question and press **Return** to send it with the quoted text.
 
 ## Use a terminal {#ask-in-a-terminal}
 

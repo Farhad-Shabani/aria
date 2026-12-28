@@ -117,6 +117,21 @@ pub enum Error {
     Database(#[from] rusqlite::Error),
 }
 
+impl Error {
+    /// Whether the file itself is unusable: broken, or not made with this
+    /// key.
+    pub fn is_damage(&self) -> bool {
+        use rusqlite::ffi::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        match self {
+            Self::Locked => true,
+            Self::Database(rusqlite::Error::SqliteFailure(error, _)) => {
+                matches!(error.code, DatabaseCorrupt | NotADatabase)
+            }
+            _ => false,
+        }
+    }
+}
+
 impl Database {
     /// Keys the connection, then sets the busy timeout, `max_page_count` from
     /// the cap, and `trusted_schema` off. A plaintext database is encrypted
@@ -126,6 +141,25 @@ impl Database {
         policy: &Policy,
         at_rest: &AtRest,
         cancel: &CancelToken,
+    ) -> Result<Self, Error> {
+        Self::open_or(path, policy, at_rest, cancel, create_if_missing)
+    }
+
+    pub fn open_existing(
+        path: &Path,
+        policy: &Policy,
+        at_rest: &AtRest,
+        cancel: &CancelToken,
+    ) -> Result<Self, Error> {
+        Self::open_or(path, policy, at_rest, cancel, fail_if_missing)
+    }
+
+    fn open_or(
+        path: &Path,
+        policy: &Policy,
+        at_rest: &AtRest,
+        cancel: &CancelToken,
+        if_missing: fn(&File, &OsStr) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(Error::Path);
@@ -142,7 +176,7 @@ impl Database {
         };
         check_cancelled(cancel)?;
 
-        create_if_missing(&directory_handle, name)?;
+        if_missing(&directory_handle, name)?;
         let connection =
             match open_keyed(&directory_handle, &directory, name, policy, at_rest, cancel) {
                 Ok(connection) => connection,
@@ -410,6 +444,15 @@ fn check_database(directory: &File, name: &OsStr, policy: &Policy) -> Result<Sta
     Ok(stat)
 }
 
+fn fail_if_missing(directory: &File, name: &OsStr) -> Result<(), Error> {
+    match inspect(directory, name)? {
+        Some(_) => Ok(()),
+        None => Err(io("find the database")(io::Error::from(
+            io::ErrorKind::NotFound,
+        ))),
+    }
+}
+
 /// Uses `O_EXCL`, so the descriptor closed here never belongs to a file
 /// another connection has locked.
 fn create_if_missing(directory: &File, name: &OsStr) -> Result<(), Error> {
@@ -627,6 +670,28 @@ mod tests {
             Err(Error::Cancelled)
         ));
         assert!(!path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn opening_an_existing_database_never_creates_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("data.db");
+        let open_existing =
+            || Database::open_existing(&path, &POLICY, &AtRest::for_tests(), &CancelToken::never());
+
+        assert!(matches!(
+            open_existing(),
+            Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound
+        ));
+        assert!(!path.exists());
+
+        let created = open(&path, &POLICY, &CancelToken::never()).unwrap();
+        created.execute_batch("CREATE TABLE t(x)").unwrap();
+        drop(created);
+        open_existing()
+            .unwrap()
+            .execute("INSERT INTO t VALUES(1)", [])
+            .unwrap();
     }
 
     #[test]

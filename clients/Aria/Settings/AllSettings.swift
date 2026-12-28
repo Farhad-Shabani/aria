@@ -103,6 +103,7 @@ final class AllSettings: ObservableObject {
             streamingUnavailable: daemon?.streamingUnavailable ?? [],
             transcriptsDir: daemon?.transcriptsDir ?? "",
             assistantName: daemon?.assistantName,
+            assistantInUse: daemon?.assistantInUse,
             hasDaemonFailed: daemon?.loadFailure != nil,
             local: Set(LocalSetting.allCases.filter(effects.isOn)),
             microphones: microphones.list,

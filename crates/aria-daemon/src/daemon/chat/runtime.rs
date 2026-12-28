@@ -7,16 +7,18 @@ use super::super::context::Context;
 use super::super::history::HistoryStore;
 use super::super::storage::StorageKey;
 use super::super::subscriptions::Subscriptions;
-use super::control::JobControl;
+use super::super::system_transcription::{NoteRun, SessionEvent, SessionEventEmitter};
+use super::control::{JobControl, JobEnd};
 use super::error::{ChatError, ResolveError};
+use super::records::{About, ChatRecords, Reservation};
 use aria_assistant::chat::ChatConfig;
 use aria_assistant::chat::{
-    Ask, AskCall, Assistant, AssistantError, AssistantModel, AssistantStatus, ChatChoice,
-    ChatEventEmitter, ChatFolders, ChatGuide, ChatReply, ChatRequest, ChatStage, ChatStageKind,
+    AnswerShape, Ask, AskCall, Assistant, AssistantError, AssistantModel, AssistantStatus,
+    ChatChoice, ChatEventEmitter, ChatGuide, ChatReply, ChatRequest, ChatStage, ChatStageKind,
     ChatSubscribers, ChatTarget, CliAssistant, CliConfig, DeliverCall, LocalAssistant, ModelGroup,
-    ModelSource, Projects, PromptCall, PromptChoice, PromptInput, PromptInstructions,
-    PromptRequest, PromptRun, Recalled, RenameError, Session, SessionHistory, SessionKey,
-    SessionSpec, SessionStore, SignInError, SignInMethod, SignInProgress, Skill, Step, StepSink,
+    ModelSource, Projects, PromptAnswer, PromptCall, PromptChoice, PromptInput, PromptInstructions,
+    PromptRequest, PromptRun, Quoted, Recalled, RecordError, RenameError, Session, SessionHistory,
+    SessionKey, SessionSpec, SignInError, SignInMethod, SignInProgress, Skill, Step, StepSink,
     Ticket, quoted, read_instructions, validate_offer,
 };
 use aria_assistant::memory::MemoryConfig;
@@ -38,23 +40,23 @@ use aria_settings::{
     SettingsCache, SettingsStore,
 };
 use aria_voice::config::SpeakerConfig;
-use aria_voice::history::{AskSlot, HistoryContent, HistoryEntry, HistoryError, NewAsk};
+use aria_voice::history::{
+    AskSlot, HistoryContent, HistoryEntry, HistoryError, NewAsk, TextMark, Title,
+};
 use aria_voice::speaker::{ProfileStore, Role};
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 
-/// Resume ids outlive the daemon and a reboot, like the assistants' own history.
-const SESSION_FILE: &str = "chat-session.json";
+/// The first line names the result.
+const BUILT_IN_NOTE: &str = include_str!("built_in_note.md");
+
 /// How much of an assistant session the local model rereads with each ask.
 const RECALL_BYTES: usize = 32 * 1024;
-/// A file of its own, because a daemon from before chat folders
-/// requires a resume id in every record of the session file.
-pub(super) const CHAT_FOLDERS_FILE: &str = "chat-folders.json";
 
 pub(in crate::daemon) enum ChatJob {
     Ask(AskJob),
@@ -65,7 +67,10 @@ pub(in crate::daemon) enum ChatJob {
 #[derive(Debug)]
 pub(in crate::daemon) struct PromptJob {
     pub(in crate::daemon) request: PromptRequest,
+    /// The history entry the text came from, which keeps the reply.
+    made_from: Option<TextMark>,
     provider: Option<LocalProvider>,
+    pub(in crate::daemon) note: Option<NoteRun>,
 }
 
 impl ChatJob {
@@ -92,6 +97,15 @@ impl ChatJob {
         }
     }
 
+    pub(in crate::daemon) fn end(&self) -> JobEnd {
+        match self {
+            Self::Prompt(PromptJob {
+                note: Some(note), ..
+            }) => note.end(),
+            Self::Ask(_) | Self::Prompt(_) => JobEnd::default(),
+        }
+    }
+
     fn provider(&self) -> Option<&LocalProvider> {
         match self {
             Self::Ask(job) => job.provider.as_ref(),
@@ -105,6 +119,7 @@ impl ChatJob {
 #[derive(Debug)]
 pub(in crate::daemon) struct AskJob {
     slot: Option<AskSlot>,
+    started: Option<Box<StartedChat>>,
     text: String,
     guide: Option<Guide>,
     place: Place,
@@ -115,6 +130,44 @@ pub(in crate::daemon) struct AskJob {
     output_mode: Option<OutputMode>,
     own_voice: bool,
     pub(super) tap_cancels: bool,
+}
+
+/// A chat whose name no client has yet. It leaves its records if the ask is
+/// dropped before it is taken, as when the client goes away.
+struct StartedChat {
+    records: Arc<ChatRecords>,
+    chat: Reservation,
+    is_taken: bool,
+}
+
+impl Drop for StartedChat {
+    fn drop(&mut self) {
+        if self.is_taken {
+            return;
+        }
+        let (records, chat) = (Arc::clone(&self.records), self.chat.clone());
+        let forget = move || {
+            if let Err(error) = records.forget(&chat) {
+                tracing::warn!(error = %error_chain(&error), "a chat nobody has left its name behind");
+            }
+        };
+        // A dropped request ends on the async runtime, which must not wait for
+        // the disk.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(forget)),
+            Err(_) => forget(),
+        }
+    }
+}
+
+impl std::fmt::Debug for StartedChat {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("StartedChat")
+            .field("chat", &self.chat)
+            .field("is_taken", &self.is_taken)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -135,19 +188,22 @@ enum Place {
     /// ask started and recorded.
     Folder {
         workdir: PathBuf,
-        name: Option<ChatName>,
+        chat: Option<Reservation>,
     },
     /// The folder the chat's record holds. `workdir` seeds one with
     /// no record.
     Named {
-        name: ChatName,
+        chat: Reservation,
         workdir: Option<PathBuf>,
     },
 }
 
 impl AskJob {
-    pub(super) fn reserve(&mut self, runtime: &ChatRuntime) {
+    pub(super) fn admit(&mut self, runtime: &ChatRuntime) {
         self.slot = runtime.history.reserve_ask();
+        if let Some(started) = &mut self.started {
+            started.is_taken = true;
+        }
     }
 
     pub(super) fn seed(&self) -> Option<&Path> {
@@ -166,28 +222,25 @@ impl AskJob {
         match &self.place {
             Place::Folder {
                 workdir,
-                name: None,
+                chat: None,
             } => SessionKey::folder(self.assistant_id, workdir),
             Place::Folder {
-                name: Some(name), ..
+                chat: Some(chat), ..
             }
-            | Place::Named { name, .. } => SessionKey::named(&ChatKey {
-                assistant_id: self.assistant_id,
-                name: name.clone(),
-            }),
+            | Place::Named { chat, .. } => SessionKey::named(chat),
+        }
+    }
+
+    fn reservation(&self) -> Option<&Reservation> {
+        match &self.place {
+            Place::Folder { chat, .. } => chat.as_ref(),
+            Place::Named { chat, .. } => Some(chat),
         }
     }
 
     /// The named chat the ask continues, or `None` for a folder's own chat.
     pub(in crate::daemon) fn chat(&self) -> Option<ChatKey> {
-        let name = match &self.place {
-            Place::Folder { name, .. } => name.clone()?,
-            Place::Named { name, .. } => name.clone(),
-        };
-        Some(ChatKey {
-            assistant_id: self.assistant_id,
-            name,
-        })
+        self.reservation().map(|chat| (**chat).clone())
     }
 }
 
@@ -204,13 +257,12 @@ pub(in crate::daemon) struct ChatRuntime {
     key: Arc<StorageKey>,
     delivery: DeliveryFactory,
     emitter: ChatEventEmitter,
+    /// Tells that a chat about a transcript changed.
+    session_events: SessionEventEmitter,
     /// Nudges the memory backlog after a turn worth remembering. `None`
     /// in a daemon that runs no backlog.
     memory_wake: Option<mpsc::Sender<()>>,
-    sessions: SessionStore,
-    /// The folder each named chat runs in, kept from its first ask.
-    folders: ChatFolders,
-    held: HeldQuotes,
+    records: Arc<ChatRecords>,
     typing: TypingTurns,
     #[cfg(test)]
     pub(in crate::daemon) assistant_overrides: Option<tests::AssistantOverrides>,
@@ -218,6 +270,10 @@ pub(in crate::daemon) struct ChatRuntime {
 
 impl ChatRuntime {
     /// Resolves the assistant's settings per chat.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is a service the daemon shares"
+    )]
     pub(in crate::daemon) fn new(
         context: &Context<'_>,
         subscriptions: Arc<Subscriptions>,
@@ -225,7 +281,8 @@ impl ChatRuntime {
         cache: Arc<SettingsCache>,
         history: Arc<HistoryStore>,
         key: Arc<StorageKey>,
-        memory_wake: Option<mpsc::Sender<()>>,
+        records: Arc<ChatRecords>,
+        session_events: SessionEventEmitter,
     ) -> Self {
         Self {
             home: context.home.clone(),
@@ -235,14 +292,20 @@ impl ChatRuntime {
             history,
             key,
             delivery: context.delivery.clone(),
+            session_events,
             emitter: event_emitter(context, subscriptions),
-            memory_wake,
-            sessions: SessionStore::open(context.settings_path.with_file_name(SESSION_FILE)),
-            folders: ChatFolders::open(context.settings_path.with_file_name(CHAT_FOLDERS_FILE)),
-            held: HeldQuotes::default(),
+            memory_wake: None,
+            records,
             typing: TypingTurns::default(),
             #[cfg(test)]
             assistant_overrides: None,
+        }
+    }
+
+    pub(in crate::daemon) fn waking_memory(self, wake: mpsc::Sender<()>) -> Self {
+        Self {
+            memory_wake: Some(wake),
+            ..self
         }
     }
 
@@ -516,14 +579,23 @@ impl ChatRuntime {
                 new_session,
             } => {
                 require_directory(&workdir)?;
-                let name = None;
-                (Place::Folder { workdir, name }, new_session, None)
+                (
+                    Place::Folder {
+                        workdir,
+                        chat: None,
+                    },
+                    new_session,
+                    None,
+                )
             }
             ChatChoice::Named {
                 name,
                 workdir,
                 new_session,
-            } => (Place::Named { name, workdir }, new_session, None),
+            } => {
+                let chat = self.records.reserve(ChatKey { assistant_id, name });
+                (Place::Named { chat, workdir }, new_session, None)
+            }
             ChatChoice::Start { workdir, quote } => {
                 require_directory(&workdir)?;
                 let place = self.start_chat(
@@ -547,8 +619,20 @@ impl ChatRuntime {
                 (place, false, Some(guide))
             }
         };
+        let chat = match &place {
+            Place::Folder { chat, .. } => chat.clone(),
+            Place::Named { .. } => None,
+        };
+        let started = chat.map(|chat| {
+            Box::new(StartedChat {
+                records: Arc::clone(&self.records),
+                chat,
+                is_taken: false,
+            })
+        });
         Ok(AskJob {
             slot: None,
+            started,
             text,
             guide,
             place,
@@ -596,48 +680,53 @@ impl ChatRuntime {
         assistant_id: AssistantId,
         workdir: PathBuf,
         text: &str,
-        quote: Option<Quote>,
+        quote: Option<Quoted>,
         history_enabled: bool,
     ) -> Result<Place, ChatError> {
         // Folder and resume records persist even when history is off.
         let named_after = if history_enabled {
-            quote.as_ref().map_or(text, Quote::as_str)
+            quote.as_ref().map_or(text, |quote| quote.text.as_str())
         } else {
             "Chat"
-        };
-        let name = self
-            .folders
-            .start_new(assistant_id, named_after, &workdir)?;
-        let chat = ChatKey {
-            assistant_id,
-            name: name.clone(),
-        };
-        // Reusing a name must not resume the previous chat.
-        let key = SessionKey::named(&chat);
-        if let Err(error) = self.sessions.forget(&key) {
-            if let Err(error) = self.folders.forget(&key) {
-                tracing::warn!(error = %error_chain(&error), "a chat that couldn't start kept its folder");
-            }
-            return Err(error.into());
         }
-        self.held.replace(chat, quote);
+        .to_owned();
+        let about = match quote {
+            Some(Quoted { text, entry }) => {
+                let transcript = entry
+                    .map(|entry| self.history.quoted_transcript(entry, &text))
+                    .transpose()
+                    .map_err(ChatError::History)?
+                    .flatten();
+                let read = fingerprint(&text);
+                About {
+                    transcript,
+                    read: transcript
+                        .and_then(|transcript| self.whole_text(transcript))
+                        .is_some_and(|whole| fingerprint(&whole) == read)
+                        .then_some(read),
+                    quote: Some(text),
+                }
+            }
+            None => About::default(),
+        };
+        let chat =
+            self.records
+                .start(assistant_id, &named_after, &workdir, about, |transcript| {
+                    self.history.is_current(transcript)
+                })?;
         Ok(Place::Folder {
             workdir,
-            name: Some(name),
+            chat: Some(chat),
         })
     }
 
     /// The request an ask runs, once its turn in its chat's lane has come.
     fn resolve(&self, job: AskJob) -> Result<ChatRequest, ChatError> {
-        let (workdir, name) = match job.place {
-            Place::Folder { workdir, name } => (workdir, name),
-            Place::Named { name, workdir } => {
-                let chat = ChatKey {
-                    assistant_id: job.assistant_id,
-                    name,
-                };
+        let (workdir, chat) = match job.place {
+            Place::Folder { workdir, chat } => (workdir, chat),
+            Place::Named { chat, workdir } => {
                 let workdir = self.folder(&chat, workdir)?;
-                (workdir, Some(chat.name))
+                (workdir, Some(chat))
             }
         };
         Ok(ChatRequest {
@@ -645,7 +734,7 @@ impl ChatRuntime {
             workdir,
             assistant_id: job.assistant_id,
             model_id: job.model_id,
-            name,
+            name: chat.map(|chat| chat.name.clone()),
             new_session: job.new_session,
             output_mode: job.output_mode,
             own_voice: job.own_voice,
@@ -657,13 +746,17 @@ impl ChatRuntime {
     /// no record runs in `requested`, which then becomes its folder.
     fn folder(&self, chat: &ChatKey, requested: Option<PathBuf>) -> Result<PathBuf, ChatError> {
         let key = SessionKey::named(chat);
-        if let Some(workdir) = self.folders.recall(&key)? {
+        if let Some(workdir) = self.records.folders.recall(&key)? {
             return Ok(workdir);
+        }
+        let about = self.about_chat(chat)?;
+        if self.is_outdated(&about) {
+            return Err(ChatError::History(HistoryError::Missing));
         }
         let requested = requested.ok_or(ChatError::UnknownChat)?;
         // Check existing folders later so a missing one won't cost the question.
         require_directory(&requested)?;
-        Ok(self.folders.start(key, &requested)?)
+        Ok(self.records.start_in(key, &requested, &about)?)
     }
 
     /// Runs one job to its end. Everything a caller learns arrives as an
@@ -717,7 +810,12 @@ impl ChatRuntime {
         if control.cancellation().is_cancelled() {
             let saved = match job {
                 ChatJob::Ask(job) => self.save_unstarted(job, None),
-                ChatJob::Prompt(_) => None,
+                ChatJob::Prompt(job) => {
+                    if let Some(note) = job.note {
+                        note.cancelled(control);
+                    }
+                    None
+                }
             };
             self.cancel_unstarted(ticket, assistant_id, saved);
             return;
@@ -727,7 +825,7 @@ impl ChatRuntime {
         // no entry saves nothing, so it doesn't read the settings.
         let reads_history = match &job {
             ChatJob::Ask(_) => true,
-            ChatJob::Prompt(job) => job.request.entry.is_some(),
+            ChatJob::Prompt(job) => job.made_from.is_some(),
         };
         let history = match reads_history.then(|| self.enabled_history()).transpose() {
             Ok(history) => history.flatten(),
@@ -738,7 +836,13 @@ impl ChatRuntime {
         steps.step(Step::Thinking);
         let outcome = match job {
             ChatJob::Ask(job) => self.ask(&assistant, &mut steps, job, history, control),
-            ChatJob::Prompt(job) => self.run_prompt(&assistant, job.request, history, control),
+            ChatJob::Prompt(job) => {
+                let outcome = self.run_prompt(&assistant, &job, history, control);
+                if let Some(note) = job.note {
+                    note.ended(outcome.is_ok(), control);
+                }
+                outcome
+            }
         };
         self.report(ticket, assistant_id, outcome);
     }
@@ -804,6 +908,13 @@ impl ChatRuntime {
         call: PromptCall,
     ) -> Result<PromptJob, ChatError> {
         let snapshot = self.settings.snapshot().map_err(ChatError::Settings)?;
+        let one_off = |instructions| {
+            (
+                prompts::one_off_name(&instructions),
+                PromptKind::Compose,
+                PromptInstructions::OneOff(instructions),
+            )
+        };
         let (name, kind, instructions) = match call.prompt {
             PromptChoice::Stored(id) => {
                 let prompt = snapshot
@@ -820,28 +931,32 @@ impl ChatRuntime {
                     PromptInstructions::File(prompt.file().to_path_buf()),
                 )
             }
-            PromptChoice::OneOff(instructions) => (
-                prompts::one_off_name(&instructions),
-                PromptKind::Compose,
-                PromptInstructions::OneOff(instructions),
-            ),
+            PromptChoice::OneOff(instructions) => one_off(instructions),
+            PromptChoice::BuiltInNote => {
+                let note = aria_assistant::chat::Instructions::new(BUILT_IN_NOTE.to_owned())
+                    .expect("the built-in prompt is valid");
+                (
+                    prompts::one_off_name(&note),
+                    PromptKind::Compose,
+                    PromptInstructions::Note(note),
+                )
+            }
         };
         let assistant_id = snapshot.settings.resolve_assistant_id();
-        let (text, entry) = match call.input {
+        let (text, made_from) = match call.input {
             PromptInput::Text(text) => (text, None),
             PromptInput::Entry(id) => {
-                let text = self
-                    .history
-                    .get(id)
-                    .and_then(HistoryEntry::prompt_text)
-                    .map_err(ChatError::History)?;
-                (text, Some(id))
+                let read = || {
+                    let made_from = self.history.mark(id)?;
+                    let text = self.history.get(id)?.prompt_text()?;
+                    Ok((text, Some(made_from)))
+                };
+                read().map_err(ChatError::History)?
             }
         };
         let request = PromptRequest {
             text,
             name,
-            entry,
             kind,
             instructions,
             assistant_id,
@@ -853,7 +968,9 @@ impl ChatRuntime {
         };
         Ok(PromptJob {
             request,
+            made_from,
             provider: snapshot.settings.provider_endpoint,
+            note: None,
         })
     }
 
@@ -872,17 +989,16 @@ impl ChatRuntime {
     }
 
     pub(super) fn save_unstarted(&self, mut job: AskJob, seed: Option<PathBuf>) -> Option<u64> {
+        let _asking = self.records.asking();
+        let _reservation = job.reservation().cloned();
         let save = || -> Result<Option<u64>, ChatError> {
             let Some(history) = self.enabled_history()? else {
                 return Ok(None);
             };
             // Only the running ask may establish a named chat's folder.
-            if let Place::Named { name, workdir } = job.place {
-                let chat = ChatKey {
-                    assistant_id: job.assistant_id,
-                    name,
-                };
+            if let Place::Named { chat, workdir } = job.place {
                 let Some(workdir) = self
+                    .records
                     .folders
                     .recall(&SessionKey::named(&chat))?
                     .or(seed)
@@ -892,21 +1008,14 @@ impl ChatRuntime {
                 };
                 job.place = Place::Folder {
                     workdir,
-                    name: Some(chat.name),
+                    chat: Some(chat),
                 };
             }
             let slot = job.slot.take();
             let request = self.resolve(job)?;
-            let held = request.chat().and_then(|chat| self.held.get(&chat));
+            let about = self.about(&request)?;
             let now = (SystemTime::now(), Instant::now());
-            Ok(self.save(
-                history,
-                &request,
-                slot,
-                held.as_ref(),
-                Err(&cancelled()),
-                now,
-            ))
+            Ok(self.save(history, &request, slot, &about, Err(&cancelled()), now))
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(save))
             .unwrap_or_else(|_panic| {
@@ -931,14 +1040,13 @@ impl ChatRuntime {
     /// that fails partway never leaves deleted context for the next ask to
     /// continue. Answers whether the daemon knew the chat.
     pub(in crate::daemon) fn delete_chat(&self, chat: &ChatKey) -> Result<bool, ChatError> {
-        let key = SessionKey::named(chat);
-        self.held.remove(chat);
-        self.sessions.forget(&key)?;
-        let had_folder = self.folders.forget(&key)?;
+        let about = self.records.about(chat)?;
+        let had_folder = self.records.forget(chat)?;
         let had_asks = self
             .history
             .delete_chat(chat)
             .map_err(ChatError::DeleteChat)?;
+        self.tell_changed(about);
         Ok(had_folder || had_asks)
     }
 
@@ -951,7 +1059,7 @@ impl ChatRuntime {
         name: ChatName,
     ) -> Result<ChatKey, ChatError> {
         if name == chat.name {
-            return match self.folders.recall(&SessionKey::named(chat))? {
+            return match self.records.folders.recall(&SessionKey::named(chat))? {
                 Some(_) => Ok(chat.clone()),
                 None => Err(ChatError::UnknownChat),
             };
@@ -961,7 +1069,12 @@ impl ChatRuntime {
             name,
         };
         let (old, new) = (SessionKey::named(chat), SessionKey::named(&renamed));
-        self.folders
+        let about = self.records.about(chat)?;
+        // Held until the last record has the new name, so no look at the
+        // outdated chats finds the records apart.
+        let mut held = self.records.held();
+        self.records
+            .folders
             .rename(&old, new.clone())
             .map_err(|error| match error {
                 RenameError::Taken => ChatError::NameTaken,
@@ -969,16 +1082,16 @@ impl ChatRuntime {
                 RenameError::Record(error) => ChatError::Record(error),
             })?;
         let undo_folder = || {
-            if let Err(error) = self.folders.rename(&new, old.clone()) {
+            if let Err(error) = self.records.folders.rename(&new, old.clone()) {
                 tracing::warn!(error = %error_chain(&error), "a chat's folder could not be renamed back");
             }
         };
-        if let Err(error) = self.sessions.rename(&old, new.clone()) {
+        if let Err(error) = self.records.sessions.rename(&old, new.clone()) {
             undo_folder();
             return Err(error.into());
         }
         if let Err(error) = self.history.rename_chat(chat, &renamed.name) {
-            if let Err(error) = self.sessions.rename(&new, old.clone()) {
+            if let Err(error) = self.records.sessions.rename(&new, old.clone()) {
                 tracing::warn!(error = %error_chain(&error), "a chat's resume ID could not be renamed back");
             }
             undo_folder();
@@ -987,8 +1100,25 @@ impl ChatRuntime {
                 error => ChatError::RenameChat(error),
             });
         }
-        self.held.rename(chat, renamed.clone());
+        match held.remove(&old) {
+            Some(about) => held.insert(new, about),
+            None => held.remove(&new),
+        };
+        self.tell_changed(about);
         Ok(renamed)
+    }
+
+    /// Tells who shows the transcript that its chats changed.
+    fn tell_changed(&self, about: Option<About>) {
+        let Some(transcript) = about.and_then(|about| about.transcript) else {
+            return;
+        };
+        let path = self
+            .history
+            .read_store(|store| store.transcript_of(transcript.entry()));
+        if let Ok(Some(path)) = path {
+            self.session_events.emit(SessionEvent::changed(&path));
+        }
     }
 
     /// Run this off the async runtime because project discovery reads from disk.
@@ -1030,27 +1160,36 @@ impl ChatRuntime {
         control: &JobControl,
     ) -> Result<ChatStageKind, ChatError> {
         let guide = job.guide.take();
+        let _asking = self.records.asking();
+        let _reservation = job.reservation().cloned();
         let slot = job.slot.take();
         let request = self.resolve(job)?;
-        let held = request.chat().and_then(|chat| self.held.get(&chat));
+        let mut about = self.about(&request)?;
+        // Listed before the check, so a deletion after it ends the run.
+        let run = self.records.run(request.chat().as_ref(), about.transcript);
+        if self.is_outdated(&about) {
+            // Its transcript went after the ask found a folder for it.
+            if let (Some(chat), Some(transcript)) = (request.chat(), about.transcript) {
+                self.records.forget_late(&chat, transcript)?;
+            }
+            return Err(ChatError::History(HistoryError::Missing));
+        }
+        let has_new_text = self.follow_text(&mut about);
         let started = (SystemTime::now(), Instant::now());
         let outcome = self.answer(
             assistant,
             steps,
             &request,
             guide,
-            (history, held.as_ref()),
-            control,
+            (&about, has_new_text, history),
+            (control, &run.cancellation(control.cancellation())),
         );
+        let outcome = match outcome {
+            Err(_) if self.is_outdated(&about) => Err(ChatError::History(HistoryError::Missing)),
+            outcome => outcome,
+        };
         let history_entry_id = history.and_then(|history| {
-            self.save(
-                history,
-                &request,
-                slot,
-                held.as_ref(),
-                outcome.as_ref(),
-                started,
-            )
+            self.save(history, &request, slot, &about, outcome.as_ref(), started)
         });
         Ok(match outcome {
             Ok(answer) => replied(answer.text, answer.delivered, history_entry_id),
@@ -1058,12 +1197,44 @@ impl ChatRuntime {
         })
     }
 
+    /// The transcript's text as it is now, or `None` when it can't be read or
+    /// quoted whole.
+    fn whole_text(&self, transcript: TextMark) -> Option<Quote> {
+        let entry = self.history.get(transcript.entry()).ok()?;
+        Quote::new(entry.prompt_text().ok()?).ok()
+    }
+
+    /// Makes the quote of a chat about a whole transcript its text as it is
+    /// now. Answers whether the assistant hasn't read that text yet: a final
+    /// pass or a speaker's name can change it.
+    fn follow_text(&self, about: &mut About) -> bool {
+        let (Some(transcript), Some(read)) = (about.transcript, &about.read) else {
+            return false;
+        };
+        let Some(text) = self.whole_text(transcript) else {
+            return false;
+        };
+        let now = fingerprint(&text);
+        let is_new = now != *read;
+        about.quote = Some(text);
+        about.read = Some(now);
+        is_new
+    }
+
+    /// Whether the transcript the chat is about was deleted or lost words since
+    /// the chat began.
+    fn is_outdated(&self, about: &About) -> bool {
+        about
+            .transcript
+            .is_some_and(|mark| self.history.is_current(mark).is_ok_and(|is| !is))
+    }
+
     fn save(
         &self,
         history: &HistoryStore,
         request: &ChatRequest,
         slot: Option<AskSlot>,
-        held: Option<&Quote>,
+        about: &About,
         outcome: Result<&Answer, &ChatError>,
         started: (SystemTime, Instant),
     ) -> Option<u64> {
@@ -1083,10 +1254,11 @@ impl ChatRuntime {
             }
         };
         let (created_at_ms, duration_ms) = elapsed_ms(started);
-        history.save_ask(NewAsk {
+        let saved = history.save_ask(NewAsk {
             slot,
             request: &request.text,
-            quote: held,
+            quote: about.quote.as_ref(),
+            transcript: about.transcript,
             reply,
             workdir: &request.workdir,
             resume,
@@ -1094,7 +1266,30 @@ impl ChatRuntime {
             created_at_ms,
             duration_ms,
             failure,
-        })
+        });
+        let saved = saved.ok()?;
+        if let Some(chat) = request.chat()
+            && let Err(error) = self.records.folders.mark_saved(&SessionKey::named(&chat))
+        {
+            tracing::warn!(error = %error_chain(&error), "a chat's name may outlive its asks");
+        }
+        Some(saved)
+    }
+
+    fn about(&self, request: &ChatRequest) -> Result<About, RecordError> {
+        match request.chat() {
+            Some(chat) => self.about_chat(&chat),
+            None => Ok(About::default()),
+        }
+    }
+
+    /// What `chat` is about. History knows it even while it is turned off, and
+    /// for a chat whose record was lost.
+    fn about_chat(&self, chat: &ChatKey) -> Result<About, RecordError> {
+        Ok(self.records.about(chat)?.unwrap_or_else(|| About {
+            transcript: self.history.chat_transcript(chat),
+            ..About::default()
+        }))
     }
 
     fn answer<A: Assistant>(
@@ -1103,10 +1298,9 @@ impl ChatRuntime {
         steps: &mut StepRelay<'_>,
         request: &ChatRequest,
         guide: Option<Guide>,
-        (history, held): (Option<&HistoryStore>, Option<&Quote>),
-        control: &JobControl,
+        (about, has_new_text, history): (&About, bool, Option<&HistoryStore>),
+        (control, cancel): (&JobControl, &CancelToken),
     ) -> Result<Answer, ChatError> {
-        let cancel = control.cancellation();
         let config = self.chat_config();
         require_directory(&request.workdir)?;
         // The target is bound before the assistant runs, so a refusal costs
@@ -1152,7 +1346,7 @@ impl ChatRuntime {
                 }
             }
             None => {
-                let quote = self.ask_quote(request, held, history)?;
+                let quote = self.ask_quote(request, about, has_new_text, history)?;
                 let question = quoted(quote.as_deref(), &request.text);
                 TurnInput {
                     text: Cow::Owned(match profile {
@@ -1165,6 +1359,10 @@ impl ChatRuntime {
         };
         let Reply { text, resume } =
             self.turn(assistant, steps, request, input, config.timeout, cancel)?;
+        if let Some(resume) = &resume {
+            self.records
+                .go_on(request.key(), resume, about, || self.is_outdated(about))?;
+        }
         if let Some(memory) = &memory
             && request.own_voice
         {
@@ -1190,11 +1388,19 @@ impl ChatRuntime {
     fn run_prompt<A: Assistant>(
         &self,
         assistant: &A,
-        request: PromptRequest,
+        job: &PromptJob,
         history: Option<&HistoryStore>,
         control: &JobControl,
     ) -> Result<ChatStageKind, ChatError> {
+        let request = &job.request;
+        // Listed before the check, so a deletion after it ends the run.
+        let run = job
+            .made_from
+            .map(|made_from| self.records.run(None, Some(made_from)));
         let cancel = control.cancellation();
+        let cancel = &run
+            .as_ref()
+            .map_or_else(|| cancel.clone(), |run| run.cancellation(cancel));
         let config = self.chat_config();
         let started = (SystemTime::now(), Instant::now());
         // Prepared before the run, so a front app that refuses typing fails
@@ -1211,18 +1417,65 @@ impl ChatRuntime {
                 )
             })
             .transpose()?;
-        let text = self.prompt_answer(assistant, &request, config.timeout, cancel)?;
-        if cancel.is_cancelled() {
-            return Err(ChatError::Assistant(AssistantError::Cancelled));
+        if history.is_none() && job.note.as_ref().is_some_and(NoteRun::needs_history) {
+            return Err(ChatError::PromptOff);
+        }
+        self.check_text(job.made_from)?;
+        let answer = self.prompt_answer(assistant, request, config.timeout, cancel);
+        let PromptAnswer { text, title } = match answer {
+            Ok(answer) if !cancel.is_cancelled() => answer,
+            answer => {
+                self.check_text(job.made_from)?;
+                return Err(answer.err().unwrap_or_else(cancelled));
+            }
+        };
+        if job.note.is_some() && !control.commit() {
+            return Err(cancelled());
         }
         let delivered = delivery.map(|delivery| delivery.deliver(&text, &self.typing, control));
-        if let (Some(history), Some(entry)) = (history, request.entry)
-            && !text.trim().is_empty()
+        let is_blank = text.trim().is_empty();
+        if let (Some(history), Some(made_from)) = (history, job.made_from)
+            && (job.note.is_some() || !is_blank)
         {
             let (created_at_ms, _) = elapsed_ms(started);
-            history.save_result(entry, &request.name, &text, created_at_ms);
+            let kept = if is_blank { "" } else { &text };
+            if let Some(note) = &job.note {
+                note.saving();
+            }
+            let title = title
+                .filter(|_| job.note.is_some())
+                .and_then(|title| Title::new(&title).ok());
+            let title = title.as_ref();
+            let saved = history.save_result(made_from, &request.name, kept, title, created_at_ms);
+            if let (Some(note), Ok(true)) = (&job.note, &saved) {
+                note.titled();
+            }
+            // The reply reaches whoever asked for it. A note exists nowhere
+            // but in history.
+            if job.note.is_some() {
+                saved.map_err(|error| match self.check_text(job.made_from) {
+                    Err(gone) => gone,
+                    Ok(()) => ChatError::History(error),
+                })?;
+            }
         }
         Ok(replied(text, delivered, None))
+    }
+
+    /// Fails once the text a run read went, or lost words.
+    fn check_text(&self, made_from: Option<TextMark>) -> Result<(), ChatError> {
+        let Some(made_from) = made_from else {
+            return Ok(());
+        };
+        let is_current = |mark| self.history.is_current(mark).map_err(ChatError::History);
+        if is_current(made_from)? {
+            return Ok(());
+        }
+        let now = self.history.mark(made_from.entry());
+        Err(match is_current(now.map_err(ChatError::History)?)? {
+            true => ChatError::WordsChanged,
+            false => ChatError::History(HistoryError::Missing),
+        })
     }
 
     pub(in crate::daemon) fn deliver(
@@ -1260,16 +1513,18 @@ impl ChatRuntime {
         request: &PromptRequest,
         timeout: Duration,
         cancel: &CancelToken,
-    ) -> Result<String, ChatError> {
-        let instructions = match &request.instructions {
-            PromptInstructions::File(path) => read_instructions(path)?,
-            PromptInstructions::OneOff(instructions) => instructions.clone(),
+    ) -> Result<PromptAnswer, ChatError> {
+        let (instructions, shape) = match &request.instructions {
+            PromptInstructions::File(path) => (read_instructions(path)?, AnswerShape::Text),
+            PromptInstructions::OneOff(text) => (text.clone(), AnswerShape::Text),
+            PromptInstructions::Note(text) => (text.clone(), AnswerShape::TitledText),
         };
         let run = PromptRun {
             model_id: request.model_id.as_deref(),
             kind: request.kind,
             instructions: instructions.as_str(),
             transcript: &request.text,
+            shape,
         };
         assistant
             .run_prompt(&run, cancel, timeout)
@@ -1295,8 +1550,8 @@ impl ChatRuntime {
         })
     }
 
-    /// One turn on the request's chat: continues or restarts it,
-    /// prompts the assistant, and records what continues it next time.
+    /// One turn on the request's chat: continues or restarts it, and prompts the
+    /// assistant.
     fn turn<A: Assistant>(
         &self,
         assistant: &A,
@@ -1310,10 +1565,10 @@ impl ChatRuntime {
         // Forgetting happens before the chat, so a failed one cannot
         // resurrect the session the user asked to drop.
         let resume = if request.new_session {
-            self.sessions.forget(&key)?;
+            self.records.sessions.forget(&key)?;
             None
         } else {
-            self.sessions.recall(&key)?
+            self.records.sessions.recall(&key)?
         };
 
         let mut session = assistant.open(SessionSpec {
@@ -1327,34 +1582,35 @@ impl ChatRuntime {
             Err(error) => {
                 let diagnosis = diagnose(assistant, request.assistant_id, error, cancel);
                 if resume.is_some() && diagnosis.forget_session {
-                    self.sessions.forget(&key)?;
+                    self.records.sessions.forget(&key)?;
                 }
                 return Err(diagnosis.error.into());
             }
         };
         let resume = session.resume_id().map(str::to_owned);
-        if let Some(id) = &resume {
-            self.sessions.record(key, id)?;
-        }
         Ok(Reply { text, resume })
     }
 
-    /// The chat's quote, for an ask that starts an assistant session: `held`,
-    /// else the one history keeps. A resumed session has read it already.
+    /// What an ask quotes: a text that is new to the assistant, or in a new
+    /// assistant session what the chat is about. A resumed one has read it.
     fn ask_quote<'a>(
         &self,
         request: &ChatRequest,
-        held: Option<&'a Quote>,
+        about: &'a About,
+        has_new_text: bool,
         history: Option<&HistoryStore>,
     ) -> Result<Option<Cow<'a, Quote>>, ChatError> {
         let Some(chat) = request.chat() else {
             return Ok(None);
         };
-        if !request.new_session && self.sessions.recall(&request.key())?.is_some() {
+        if !has_new_text
+            && !request.new_session
+            && self.records.sessions.recall(&request.key())?.is_some()
+        {
             return Ok(None);
         }
-        match (held, history) {
-            (Some(held), _) => Ok(Some(Cow::Borrowed(held))),
+        match (&about.quote, history) {
+            (Some(quote), _) => Ok(Some(Cow::Borrowed(quote))),
             (None, Some(history)) => Ok(history
                 .chat_quote(&chat)
                 .map_err(ChatError::History)?
@@ -1580,7 +1836,7 @@ impl Delivery {
     ) -> Result<DeliveryOutcome, DeliveryError> {
         let cancel = control.cancellation();
         let _turn = typing.take(cancel)?;
-        if !control.start_typing() {
+        if !control.commit() {
             return Err(DeliveryError::Cancelled);
         }
         let text = self.platform.caret(&self.target).insert(text);
@@ -1627,42 +1883,6 @@ impl TypingTurns {
     }
 }
 
-/// Each chat's quote from its start, while the daemon runs. History keeps
-/// the copy that outlives a restart, and only while history is on.
-#[derive(Default)]
-struct HeldQuotes(Mutex<HashMap<ChatKey, Quote>>);
-
-impl HeldQuotes {
-    fn replace(&self, chat: ChatKey, quote: Option<Quote>) {
-        match quote {
-            Some(quote) => {
-                self.quotes().insert(chat, quote);
-            }
-            None => self.remove(&chat),
-        }
-    }
-
-    fn get(&self, chat: &ChatKey) -> Option<Quote> {
-        self.quotes().get(chat).cloned()
-    }
-
-    fn remove(&self, chat: &ChatKey) {
-        self.quotes().remove(chat);
-    }
-
-    fn rename(&self, chat: &ChatKey, renamed: ChatKey) {
-        let mut quotes = self.quotes();
-        if let Some(quote) = quotes.remove(chat) {
-            quotes.insert(renamed, quote);
-        }
-    }
-
-    /// Each change is one insert or remove, so a panic leaves the map whole.
-    fn quotes(&self) -> MutexGuard<'_, HashMap<ChatKey, Quote>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
 fn resolve_directory(path: &Path) -> std::io::Result<PathBuf> {
     let workdir = path.canonicalize()?;
     if !workdir.metadata()?.is_dir() {
@@ -1703,6 +1923,14 @@ fn elapsed_ms((created, started): (SystemTime, Instant)) -> (u64, u64) {
     (created_at_ms, started.elapsed().as_millis() as u64)
 }
 
+/// Names a text without keeping its words.
+fn fingerprint(text: &Quote) -> String {
+    Sha256::digest(text.as_str().trim())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 struct Answer {
     text: String,
     resume: Option<String>,
@@ -1736,13 +1964,16 @@ fn event_emitter(context: &Context<'_>, subscriptions: Arc<Subscriptions>) -> Ch
 
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::records::{CHAT_FOLDERS_FILE, OutdatedError, SESSION_FILE};
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::sync::mpsc::{Sender, channel};
 
+    use crate::daemon::system_transcription::{CallNotes, Sessions};
     use aria_assistant::chat::Instructions;
     use aria_settings::PromptKind;
     use aria_voice::history::{HistoryContent, HistoryError};
+    use aria_voice::speaker::{Replace, enrolled_at_microphone};
 
     use super::*;
 
@@ -1806,10 +2037,46 @@ pub(super) mod tests {
     /// Records what it was asked and answers with a fresh id each turn.
     #[derive(Default)]
     pub(in crate::daemon) struct Log {
-        pub(in crate::daemon::chat) sessions: Vec<Option<String>>,
-        pub(in crate::daemon::chat) prompts: Vec<String>,
+        pub(in crate::daemon) sessions: Vec<Option<String>>,
+        pub(in crate::daemon) prompts: Vec<String>,
         /// How many of the next turns fail instead of replying.
-        pub(in crate::daemon::chat) failures: usize,
+        pub(in crate::daemon) failures: usize,
+        /// Replaces the reply to a prompt.
+        pub(in crate::daemon) reply: Option<String>,
+        /// The title in the answer to a prompt that asks for one.
+        pub(in crate::daemon) title: Option<String>,
+        pub(in crate::daemon) shapes: Vec<AnswerShape>,
+        /// A turn or prompt then ends only when it is cancelled, or after 5
+        /// seconds.
+        pub(in crate::daemon) waits_for_cancel: bool,
+        /// Happens while the next turn or prompt runs.
+        pub(in crate::daemon) meanwhile: Option<Box<dyn FnOnce() + Send>>,
+    }
+
+    fn happens(log: &Mutex<Log>) {
+        let meanwhile = log
+            .lock()
+            .expect("the log is not poisoned")
+            .meanwhile
+            .take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+    }
+
+    fn waits(log: &Mutex<Log>, cancel: &CancelToken) -> Result<(), AssistantError> {
+        let waits = log
+            .lock()
+            .expect("the log is not poisoned")
+            .waits_for_cancel;
+        let started = Instant::now();
+        while waits && started.elapsed() < Duration::from_secs(5) {
+            if cancel.is_cancelled() {
+                return Err(AssistantError::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
     }
 
     pub(in crate::daemon) struct FakeAssistant(pub(in crate::daemon::chat) Arc<Mutex<Log>>);
@@ -1844,12 +2111,21 @@ pub(super) mod tests {
         fn run_prompt(
             &self,
             request: &PromptRun<'_>,
-            _cancel: &CancelToken,
+            cancel: &CancelToken,
             _timeout: Duration,
-        ) -> Result<String, AssistantError> {
+        ) -> Result<PromptAnswer, AssistantError> {
+            happens(&self.0);
+            waits(&self.0, cancel)?;
             let mut log = self.0.lock().expect("the log is not poisoned");
             log.prompts.push(request.prompt());
-            Ok("Polished.".to_owned())
+            log.shapes.push(request.shape);
+            Ok(PromptAnswer {
+                text: log.reply.clone().unwrap_or_else(|| "Polished.".to_owned()),
+                title: log
+                    .title
+                    .clone()
+                    .filter(|_| request.shape == AnswerShape::TitledText),
+            })
         }
     }
 
@@ -1863,9 +2139,11 @@ pub(super) mod tests {
             &mut self,
             text: &str,
             steps: &mut dyn StepSink,
-            _cancel: &CancelToken,
+            cancel: &CancelToken,
             _timeout: Duration,
         ) -> Result<String, AssistantError> {
+            happens(&self.log);
+            waits(&self.log, cancel)?;
             let mut log = self.log.lock().expect("the log is not poisoned");
             log.sessions.push(self.resume.clone());
             log.prompts.push(text.to_owned());
@@ -1896,8 +2174,17 @@ pub(super) mod tests {
     }
 
     impl ChatRuntime {
+        /// The ask as the actor takes it.
         fn prepare_ask(&self, call: AskCall) -> Result<AskJob, ChatError> {
-            self.prepare_ask_with(call, &CancelToken::never())
+            let mut job = self.prepare_ask_with(call, &CancelToken::never())?;
+            if let Some(started) = &mut job.started {
+                started.is_taken = true;
+            }
+            Ok(job)
+        }
+
+        pub(in crate::daemon) fn tell_sessions(&mut self, events: SessionEventEmitter) {
+            self.session_events = events;
         }
 
         pub(in crate::daemon) fn settings(&self) -> &SettingsStore {
@@ -1906,6 +2193,25 @@ pub(super) mod tests {
 
         pub(in crate::daemon) fn cache(&self) -> &SettingsCache {
             &self.cache
+        }
+
+        pub(in crate::daemon) fn history(&self) -> &Arc<HistoryStore> {
+            &self.history
+        }
+
+        pub(in crate::daemon) fn sessions(&self) -> Arc<Sessions> {
+            Arc::new(Sessions::new(
+                self.home.clone(),
+                Arc::clone(&self.key),
+                Arc::clone(&self.history),
+                Arc::clone(&self.settings),
+                Arc::clone(&self.records),
+                self.session_events.clone(),
+            ))
+        }
+
+        pub(in crate::daemon) fn call_notes(&self) -> Arc<CallNotes> {
+            CallNotes::new(self.sessions(), Arc::clone(&self.settings))
         }
     }
 
@@ -1941,10 +2247,9 @@ pub(super) mod tests {
                 let _ = events.send(stage);
             }),
             memory_wake: Some(wake),
-            sessions: SessionStore::open(directory.join(SESSION_FILE)),
-            folders: ChatFolders::open(directory.join(CHAT_FOLDERS_FILE)),
-            held: HeldQuotes::default(),
+            records: Arc::new(ChatRecords::open(&directory.join("settings.toml"))),
             typing: TypingTurns::default(),
+            session_events: SessionEventEmitter::unsubscribed(),
             assistant_overrides: Some(AssistantOverrides::faking(assistant_factory)),
         };
         (runtime, received, woken)
@@ -1991,7 +2296,6 @@ pub(super) mod tests {
         PromptRequest {
             text: "um send it friday".to_owned(),
             name: "Polish".to_owned(),
-            entry: None,
             kind: PromptKind::Rewrite,
             instructions: PromptInstructions::File(file),
             assistant_id: AssistantId::ClaudeCode,
@@ -2346,15 +2650,15 @@ pub(super) mod tests {
         let file = prompt_file(home.path(), "Fix grammar.");
         let log = Arc::new(Mutex::new(Log::default()));
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&log));
-        let request = PromptRequest {
+        let request = PromptJob::from(PromptRequest {
             application: Some(ApplicationId::new("com.example.left-behind").expect("id")),
             ..prompt_request(file)
-        };
+        });
 
         let error = runtime
             .run_prompt(
                 &FakeAssistant(Arc::clone(&log)),
-                request,
+                &request,
                 runtime.enabled_history().expect("settings"),
                 &JobControl::never(),
             )
@@ -2424,16 +2728,16 @@ pub(super) mod tests {
         let file = prompt_file(home.path(), "Fix grammar.");
         let log = Arc::new(Mutex::new(Log::default()));
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&log));
-        let request = PromptRequest {
+        let request = PromptJob::from(PromptRequest {
             application: Some(ApplicationId::new("com.example.left-behind").expect("id")),
             output_mode: None,
             ..prompt_request(file)
-        };
+        });
 
         let reply = runtime
             .run_prompt(
                 &FakeAssistant(Arc::clone(&log)),
-                request,
+                &request,
                 runtime.enabled_history().expect("settings"),
                 &JobControl::never(),
             )
@@ -2457,7 +2761,7 @@ pub(super) mod tests {
         let log = Arc::new(Mutex::new(Log::default()));
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&log));
 
-        let text = runtime
+        let answer = runtime
             .prompt_answer(
                 &FakeAssistant(Arc::clone(&log)),
                 &prompt_request(instructions),
@@ -2466,7 +2770,7 @@ pub(super) mod tests {
             )
             .expect("the run succeeds");
 
-        assert_eq!(text, "Polished.");
+        assert_eq!(answer.text, "Polished.");
         let log = log.lock().unwrap();
         assert!(log.sessions.is_empty(), "no chat was opened");
         let [prompt] = log.prompts.as_slice() else {
@@ -2935,6 +3239,13 @@ esac
         );
     }
 
+    fn notes_quoted() -> Quoted {
+        Quoted {
+            text: launch_notes(),
+            entry: None,
+        }
+    }
+
     fn launch_notes() -> Quote {
         Quote::new("Launch notes\nShip Friday.".to_owned()).expect("a valid quote")
     }
@@ -2943,7 +3254,7 @@ esac
         AskCall {
             chat: ChatChoice::Start {
                 workdir: workdir.to_path_buf(),
-                quote: Some(launch_notes()),
+                quote: Some(notes_quoted()),
             },
             ..call("make it shorter", workdir)
         }
@@ -3045,6 +3356,7 @@ esac
             name: ChatName::new("Launch notes").expect("a valid name"),
         };
         runtime
+            .records
             .sessions
             .record(SessionKey::named(&left), "dropped")
             .expect("records");
@@ -3131,6 +3443,7 @@ esac
         let dropped = first.chat().unwrap();
         replied(run(&runtime, &events, 1, first));
         runtime
+            .records
             .folders
             .forget(&SessionKey::named(&dropped))
             .unwrap();
@@ -3258,10 +3571,11 @@ esac
     }
 
     fn saved_entry(runtime: &ChatRuntime, home: &Path, reply: &str) -> u64 {
-        runtime.history.save_ask(NewAsk {
+        let saved = runtime.history.save_ask(NewAsk {
             slot: None,
             request: "When?",
             quote: None,
+            transcript: None,
             reply: Some(reply),
             workdir: home,
             resume: None,
@@ -3270,16 +3584,16 @@ esac
             duration_ms: 0,
             failure: None,
         });
-        chats(runtime)[0].id
+        saved.expect("the ask is saved")
     }
 
     /// Stores `file` as the prompt `name` and admits a run of it on `entry`.
-    fn entry_request(
+    fn entry_job(
         runtime: &ChatRuntime,
         entry: u64,
         name: &str,
         file: PathBuf,
-    ) -> Result<PromptRequest, ChatError> {
+    ) -> Result<PromptJob, ChatError> {
         use aria_settings::{Prompt, PromptId, Prompts, SettingsPatch};
 
         let prompt = Prompt::new(
@@ -3298,16 +3612,14 @@ esac
                 ..SettingsPatch::default()
             })
             .expect("stored");
-        runtime
-            .prepare_prompt(PromptCall {
-                input: PromptInput::Entry(entry),
-                prompt: PromptChoice::Stored(PromptId::new("polish").expect("id")),
-                application: None,
-                tap_cancels: false,
-                escape_cancels: false,
-                output_mode: None,
-            })
-            .map(|job| job.request)
+        runtime.prepare_prompt(PromptCall {
+            input: PromptInput::Entry(entry),
+            prompt: PromptChoice::Stored(PromptId::new("polish").expect("id")),
+            application: None,
+            tap_cancels: false,
+            escape_cancels: false,
+            output_mode: None,
+        })
     }
 
     fn run_on(
@@ -3316,10 +3628,10 @@ esac
         entry: u64,
         file: PathBuf,
     ) -> Result<ChatStageKind, ChatError> {
-        let request = entry_request(runtime, entry, "Polish", file)?;
+        let job = entry_job(runtime, entry, "Polish", file)?;
         runtime.run_prompt(
             assistant,
-            request,
+            &job,
             runtime.enabled_history().expect("settings"),
             &JobControl::never(),
         )
@@ -3333,15 +3645,15 @@ esac
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&log));
         let entry = saved_entry(&runtime, home.path(), "Friday at noon.");
 
-        let request = entry_request(&runtime, entry, "Polish", file).expect("the run is admitted");
+        let job = entry_job(&runtime, entry, "Polish", file).expect("the run is admitted");
         assert_eq!(
-            (request.entry, request.name.as_str(), request.text.as_str()),
-            (Some(entry), "Polish", "Friday at noon.")
+            (job.request.name.as_str(), job.request.text.as_str()),
+            ("Polish", "Friday at noon.")
         );
         runtime
             .run_prompt(
                 &FakeAssistant(Arc::clone(&log)),
-                request,
+                &job,
                 runtime.enabled_history().expect("settings"),
                 &JobControl::never(),
             )
@@ -3359,6 +3671,99 @@ esac
     }
 
     #[test]
+    fn a_prompt_on_a_deleted_entry_sends_nothing_and_keeps_nothing() {
+        let home = home_with_memory();
+        let file = prompt_file(home.path(), "Fix grammar.");
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&log));
+        let history = runtime.enabled_history().expect("settings");
+        let store = runtime.history.storage().expect("history opens");
+        let run = |job: &PromptJob| {
+            let assistant = FakeAssistant(Arc::clone(&log));
+            runtime.run_prompt(&assistant, job, history, &JobControl::never())
+        };
+
+        let waiting = saved_entry(&runtime, home.path(), "Friday at noon.");
+        let job = entry_job(&runtime, waiting, "Polish", file.clone()).expect("admitted");
+        store.delete(waiting).expect("the entry goes");
+        assert!(matches!(
+            run(&job),
+            Err(ChatError::History(HistoryError::Missing))
+        ));
+        assert!(log.lock().unwrap().prompts.is_empty());
+
+        let running = saved_entry(&runtime, home.path(), "Friday at noon.");
+        let job = entry_job(&runtime, running, "Polish", file).expect("admitted");
+        log.lock().unwrap().meanwhile = Some(Box::new(move || {
+            store.delete(running).expect("the entry goes");
+        }));
+        run(&job).expect("whoever asked still gets the reply");
+        assert!(runtime.history.results(running).is_err());
+    }
+
+    #[test]
+    fn the_built_in_note_names_the_person_as_the_transcript_does() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".aria")).unwrap();
+        let config =
+            SpeakerConfig::load(&aria_settings::SettingsFile::default().speaker, home.path());
+        let store = ProfileStore::open(config.profiles_dir.clone());
+        for (name, role) in [("sam", Role::Owner), ("ana", Role::Guest)] {
+            let mut voice = aria_kit::speaker::enrolled_voice(name, role, vec![1.0; 256]);
+            voice.engine = aria_speaker::wespeaker::NAME.to_owned();
+            store.save(&voice, Replace::Never).unwrap();
+        }
+        let names: Vec<String> = enrolled_at_microphone(&config)
+            .into_iter()
+            .map(|profile| {
+                let name = profile.name.to_string();
+                match name.split_once(" (") {
+                    Some((_, place)) => place.trim_end_matches(')').to_owned(),
+                    None => name,
+                }
+            })
+            .collect();
+
+        assert_eq!(names.len(), 2);
+        for name in names {
+            assert!(BUILT_IN_NOTE.contains(&format!("“{name}”")), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_note_on_an_entry_that_is_no_transcript_gives_it_no_title() {
+        let home = home_with_memory();
+        let log = Arc::new(Mutex::new(Log {
+            title: Some("Lunch".to_owned()),
+            ..Log::default()
+        }));
+        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&log));
+        let entry = saved_entry(&runtime, home.path(), "Friday at noon.");
+        let job = runtime
+            .prepare_prompt(PromptCall {
+                input: PromptInput::Entry(entry),
+                prompt: PromptChoice::BuiltInNote,
+                application: None,
+                tap_cancels: false,
+                escape_cancels: false,
+                output_mode: None,
+            })
+            .expect("the run is admitted");
+        runtime
+            .run_prompt(
+                &FakeAssistant(Arc::clone(&log)),
+                &job,
+                runtime.enabled_history().expect("settings"),
+                &JobControl::never(),
+            )
+            .expect("the run replies");
+
+        assert_eq!(log.lock().unwrap().shapes, [AnswerShape::TitledText]);
+        assert_eq!(runtime.history.results(entry).unwrap().len(), 1);
+        assert_eq!(runtime.history.get(entry).unwrap().title, None);
+    }
+
+    #[test]
     fn a_one_off_prompt_runs_its_own_instructions_as_compose_and_saves_under_its_first_line() {
         let home = home_with_memory();
         let log = Arc::new(Mutex::new(Log::default()));
@@ -3366,7 +3771,7 @@ esac
         let entry = saved_entry(&runtime, home.path(), "Friday at noon.");
 
         // No prompt is stored: a one-off needs none.
-        let request = runtime
+        let job = runtime
             .prepare_prompt(PromptCall {
                 input: PromptInput::Entry(entry),
                 prompt: PromptChoice::OneOff(
@@ -3378,16 +3783,15 @@ esac
                 escape_cancels: false,
                 output_mode: None,
             })
-            .expect("the run is admitted")
-            .request;
+            .expect("the run is admitted");
         assert_eq!(
-            (request.name.as_str(), request.kind),
+            (job.request.name.as_str(), job.request.kind),
             ("List the action items.", PromptKind::Compose)
         );
         runtime
             .run_prompt(
                 &FakeAssistant(Arc::clone(&log)),
-                request,
+                &job,
                 runtime.enabled_history().expect("settings"),
                 &JobControl::never(),
             )
@@ -3406,7 +3810,7 @@ esac
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
         let entry = saved_entry(&runtime, home.path(), " \n");
 
-        let error = entry_request(&runtime, entry, "Polish", home.path().join("polish.md"))
+        let error = entry_job(&runtime, entry, "Polish", home.path().join("polish.md"))
             .expect_err("the entry has no text");
 
         assert!(matches!(
@@ -3416,12 +3820,9 @@ esac
         assert_eq!(RpcErrorCode::from(&error), RpcErrorCode::HistoryEntryEmpty);
     }
 
-    #[test]
-    fn a_prompt_runs_only_on_a_mac_audio_transcript_read_whole() {
-        let home = tempfile::tempdir().expect("a temp home");
-        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
-        let store = runtime.history.storage_for_tests().expect("history opens");
-        let (sink, kept) = aria_voice::system_transcription::TranscriptFolders::at(home.path())
+    fn begun_transcript(runtime: &ChatRuntime, home: &Path) -> (u64, PathBuf) {
+        let store = runtime.history.storage().expect("history opens");
+        let (sink, kept) = aria_voice::system_transcription::TranscriptFolders::at(home)
             .start(
                 None,
                 Some(store),
@@ -3429,13 +3830,633 @@ esac
             )
             .expect("the session begins");
         drop(sink);
-        let aria_voice::system_transcription::Kept::History {
-            path: transcript,
-            id,
-        } = kept
-        else {
-            panic!("history names the session");
+        match kept {
+            aria_voice::system_transcription::Kept::History { path, id } => (id, path),
+            _ => panic!("history names the session"),
+        }
+    }
+
+    fn quoting(workdir: &Path, entry: u64, text: &str) -> AskCall {
+        AskCall {
+            chat: ChatChoice::Start {
+                workdir: workdir.to_path_buf(),
+                quote: Some(Quoted {
+                    text: Quote::new(text.to_owned()).expect("a valid quote"),
+                    entry: Some(entry),
+                }),
+            },
+            ..call("make it shorter", workdir)
+        }
+    }
+
+    #[test]
+    fn a_chat_about_an_entry_that_cannot_be_read_is_refused_and_one_about_no_transcript_starts() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let (mut runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let store = runtime.history.storage().expect("history opens");
+        let entry = saved_entry(&runtime, home.path(), "Ship it Friday.");
+        let call = || quoting(home.path(), entry, "Ship it Friday.");
+
+        let chat = runtime.prepare_ask(call()).expect("it starts").chat();
+        let about = runtime
+            .records
+            .about(&chat.expect("it has a name"))
+            .unwrap();
+        assert_eq!(about.expect("it is held").transcript, None);
+
+        store.delete(entry).expect("the entry goes");
+        let refused = runtime.prepare_ask(call()).expect_err("the entry is gone");
+        assert_eq!(RpcErrorCode::from(&refused), RpcErrorCode::HistoryMissing);
+
+        runtime.history = Arc::new(HistoryStore::new());
+        let refused = runtime.prepare_ask(call()).expect_err("nothing opens");
+        assert_eq!(
+            RpcErrorCode::from(&refused),
+            RpcErrorCode::HistoryUnavailable
+        );
+    }
+
+    #[test]
+    fn a_chat_nobody_took_leaves_no_record() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+
+        let job = runtime
+            .prepare_ask_with(quoted_call(home.path()), &CancelToken::never())
+            .expect("the chat starts");
+        let chat = job.chat().expect("a started ask names its chat");
+        assert!(runtime.records.knows_for_tests(&chat));
+        drop(job);
+
+        assert!(!runtime.records.knows_for_tests(&chat));
+        assert!(runtime.records.about(&chat).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_chat_never_starts_from_words_an_erasure_took_out() {
+        use aria_voice::system_transcription::sessions::SessionEnd;
+        use aria_voice::system_transcription::{SaveHistory, TranscriptSaving};
+
+        let home = tempfile::tempdir().expect("a temp home");
+        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let store = runtime.history.storage().expect("history opens");
+        let (entry, transcript) = begun_transcript(&runtime, home.path());
+        let before = "[00:00:00] Speaker 1: Hi.\n\n[00:00:01] You: Secret.\n";
+        std::fs::write(&transcript, before).expect("the transcript");
+        runtime.history.finish_transcript(entry, 1_000, None);
+        let start = |text: &str| {
+            runtime
+                .prepare_ask(quoting(home.path(), entry, text))
+                .map(drop)
+                .map_err(|error| RpcErrorCode::from(&error))
         };
+        assert_eq!(start(before), Ok(()));
+        let renamed = "[00:00:00] Ana: Hi.\n";
+        assert_eq!(start(renamed), Ok(()), "a name can change under a page");
+
+        let notes = runtime.call_notes();
+        let folder = notes.folder().expect("sessions open");
+        let settings = aria_settings::Settings::default();
+        let mut recorded = folder
+            .begin(
+                &transcript,
+                TranscriptSaving::History,
+                settings.transcription_audio_retention,
+                &settings.transcription_language,
+            )
+            .expect("the session begins");
+        recorded.set_history(Arc::clone(&store));
+        folder
+            .erase_yours(recorded.id(), 0..u64::MAX, &store, SaveHistory::On)
+            .expect("it is noted");
+        recorded.end(SessionEnd::CutShort);
+        let left = store.get(entry).expect("the entry stays").text;
+        assert_eq!(left, "[00:00:00] Speaker 1: Hi.\n");
+
+        assert_eq!(start(before), Err(RpcErrorCode::HistoryMissing));
+        assert_eq!(start(&left), Ok(()));
+        assert_eq!(start(left.trim()), Ok(()));
+        assert_eq!(start("They say hi."), Err(RpcErrorCode::HistoryMissing));
+        store
+            .save_result(store.mark(entry), "Polish", "They say hi.", now_ms())
+            .expect("the result is saved");
+        assert_eq!(start("They say hi."), Ok(()));
+
+        // More than an entry shows.
+        let long = format!("{left}\n{}", "[00:00:02] Ana: Hm.\n\n".repeat(60_000));
+        std::fs::write(&transcript, long + "[23:00:00] Ana: Bye.\n").expect("the transcript");
+        assert_eq!(start("[23:00:00] Ana: Bye."), Ok(()));
+    }
+
+    #[test]
+    fn a_chat_whose_transcript_is_deleted_answers_no_more_and_keeps_no_late_reply() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let store = runtime.history.storage().expect("history opens");
+        let asked = || {
+            let (entry, transcript) = begun_transcript(&runtime, home.path());
+            std::fs::write(transcript, "[00:00:01] Ship it Friday.\n").expect("the transcript");
+            runtime.history.finish_transcript(entry, 1_000, None);
+            let mut call = quoted_call(home.path());
+            if let ChatChoice::Start {
+                quote: Some(quote), ..
+            } = &mut call.chat
+            {
+                quote.entry = Some(entry);
+            }
+            (entry, runtime.prepare_ask(call).expect("the chat starts"))
+        };
+
+        let (entry, job) = asked();
+        assert!(store.delete(entry).expect("the transcript is deleted"));
+        let outcome = run(&runtime, &events, 1, job);
+        assert!(
+            matches!(
+                outcome,
+                ChatStageKind::Failed {
+                    code: RpcErrorCode::HistoryMissing,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert!(log.lock().unwrap().prompts.is_empty(), "nothing was sent");
+
+        let (entry, job) = asked();
+        let chat = job.chat().expect("a started ask names its chat");
+        let key = SessionKey::named(&chat);
+        let deleting = Arc::clone(&store);
+        log.lock().unwrap().meanwhile = Some(Box::new(move || {
+            assert!(deleting.delete(entry).expect("the transcript is deleted"));
+        }));
+        replied(run(&runtime, &events, 2, job));
+        assert_eq!(chats(&runtime).len(), 0);
+        let session = runtime.records.sessions.recall(&key).expect("records");
+        assert_eq!(session, None, "nothing continues the deleted chat");
+
+        runtime.records.forget_outdated(&store).expect("records");
+        let follow_up = named_call(&chat.name, Some(home.path()));
+        let job = runtime.prepare_ask(follow_up).expect("it is taken");
+        let outcome = run(&runtime, &events, 3, job);
+        assert!(matches!(outcome, ChatStageKind::Failed { .. }));
+        assert_eq!(chats(&runtime).len(), 0, "its name quotes the transcript");
+        let folder_of = || runtime.records.folders.recall(&key).expect("records");
+        assert_eq!(folder_of(), None);
+
+        // The transcript went after the ask looked, and before it had a folder.
+        let folder = runtime
+            .records
+            .start_in(key.clone(), home.path(), &About::default());
+        folder.expect("records");
+        let follow_up = named_call(&chat.name, None);
+        let job = runtime.prepare_ask(follow_up).expect("it is taken");
+        let outcome = run(&runtime, &events, 4, job);
+        assert!(matches!(outcome, ChatStageKind::Failed { .. }));
+        assert_eq!(folder_of(), None);
+    }
+
+    const SAID: &str = "[00:00:01] Ship it Friday.\n";
+
+    fn ended_transcript(runtime: &ChatRuntime, home: &Path, text: &str) -> (u64, PathBuf) {
+        let (entry, path) = begun_transcript(runtime, home);
+        std::fs::write(&path, text).expect("the transcript");
+        runtime.history.finish_transcript(entry, 1_000, None);
+        (entry, path)
+    }
+
+    fn save_history(runtime: &ChatRuntime, is_on: bool) {
+        let patch = aria_settings::SettingsPatch {
+            history_enabled: Some(is_on),
+            ..Default::default()
+        };
+        runtime.settings.modify(patch).expect("the settings change");
+    }
+
+    fn is_missing(outcome: &ChatStageKind) -> bool {
+        matches!(
+            outcome,
+            ChatStageKind::Failed {
+                code: RpcErrorCode::HistoryMissing,
+                ..
+            }
+        )
+    }
+
+    #[test]
+    fn a_deleted_transcript_ends_the_reply_about_it() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let log = Arc::new(Mutex::new(Log {
+            waits_for_cancel: true,
+            ..Log::default()
+        }));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let (entry, _) = ended_transcript(&runtime, home.path(), SAID);
+        let job = runtime.prepare_ask(quoting(home.path(), entry, SAID));
+        let job = job.expect("the chat starts");
+        let chat = job.chat().expect("it has a name");
+        let store = runtime.history.storage().expect("history opens");
+        let records = Arc::clone(&runtime.records);
+        log.lock().unwrap().meanwhile = Some(Box::new(move || {
+            store.delete(entry).expect("the transcript is deleted");
+            records.forget_outdated(&store).expect("records");
+        }));
+
+        let outcome = run(&runtime, &events, 1, job);
+
+        assert!(is_missing(&outcome), "{outcome:?}");
+        assert!(log.lock().unwrap().prompts.is_empty(), "it ran on");
+        assert!(chats(&runtime).is_empty());
+        assert!(!runtime.records.knows_for_tests(&chat));
+    }
+
+    #[test]
+    fn a_waiting_question_cannot_follow_a_reused_name_to_another_transcript() {
+        let home = tempfile::tempdir().unwrap();
+        let log = Arc::new(Mutex::new(Log {
+            waits_for_cancel: true,
+            ..Log::default()
+        }));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let (old, _) = ended_transcript(&runtime, home.path(), SAID);
+        let (new, _) = ended_transcript(&runtime, home.path(), SAID);
+        let first = runtime
+            .prepare_ask(quoting(home.path(), old, SAID))
+            .unwrap();
+        let chat = first.chat().unwrap();
+        let waiting = runtime.prepare_ask(named_call(&chat.name, None)).unwrap();
+        let cancelled = runtime
+            .prepare_ask(named_call(&chat.name, Some(home.path())))
+            .unwrap();
+        let store = runtime.history.storage().unwrap();
+        let records = Arc::clone(&runtime.records);
+        log.lock().unwrap().meanwhile = Some(Box::new(move || {
+            store.delete(old).unwrap();
+            records.forget_outdated(&store).unwrap();
+        }));
+        assert!(is_missing(&run(&runtime, &events, 1, first)));
+        log.lock().unwrap().waits_for_cancel = false;
+
+        let start = || {
+            runtime
+                .prepare_ask(quoting(home.path(), new, SAID))
+                .unwrap()
+        };
+        let other = start();
+        assert_eq!(runtime.save_unstarted(cancelled, None), None);
+        assert!(is_missing(&run(&runtime, &events, 2, waiting)));
+        assert!(log.lock().unwrap().prompts.is_empty());
+        assert!(chats(&runtime).is_empty());
+        replied(run(&runtime, &events, 3, other));
+        assert_eq!(start().chat(), Some(chat), "the lane gave its name back");
+    }
+
+    #[test]
+    fn a_chat_goes_with_its_transcript_whatever_history_kept_of_it() {
+        for loss in [
+            "history was off",
+            "its asks are gone",
+            "its record is damaged",
+        ] {
+            let home = tempfile::tempdir().expect("a temp home");
+            let log = Arc::new(Mutex::new(Log::default()));
+            let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+            let (entry, _) = ended_transcript(&runtime, home.path(), SAID);
+            save_history(&runtime, loss != "history was off");
+            let job = runtime.prepare_ask(quoting(home.path(), entry, SAID));
+            let job = job.expect("the chat starts");
+            let chat = job.chat().expect("it has a name");
+            replied(run(&runtime, &events, 1, job));
+            save_history(&runtime, true);
+            match loss {
+                "its asks are gone" => {
+                    let store = runtime.history.storage().expect("history opens");
+                    let section = aria_voice::history::HistorySection::Chat;
+                    store.clear(Some(section)).expect("it clears");
+                }
+                "its record is damaged" => {
+                    std::fs::write(home.path().join(CHAT_FOLDERS_FILE), "damaged").unwrap();
+                }
+                _ => {}
+            }
+            drop((runtime, events));
+
+            let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+            let follow_up = || {
+                let call = named_call(&chat.name, Some(home.path()));
+                runtime.prepare_ask(call).expect("it is taken")
+            };
+            replied(run(&runtime, &events, 2, follow_up()));
+            assert_eq!(
+                chats(&runtime).len(),
+                if loss == "its record is damaged" {
+                    2
+                } else {
+                    1
+                }
+            );
+            let store = runtime.history.storage().expect("history opens");
+            store.delete(entry).expect("the transcript is deleted");
+            runtime.records.forget_outdated(&store).expect("records");
+
+            assert!(chats(&runtime).is_empty(), "{loss}");
+            assert!(!runtime.records.knows_for_tests(&chat), "{loss}");
+            let outcome = run(&runtime, &events, 3, follow_up());
+            assert!(is_missing(&outcome), "{loss}: {outcome:?}");
+        }
+    }
+
+    #[test]
+    fn a_chat_about_a_reply_on_a_transcript_goes_with_the_transcript() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let (entry, _) = ended_transcript(&runtime, home.path(), SAID);
+        let ask = |ticket, entry, text| {
+            let job = runtime.prepare_ask(quoting(home.path(), entry, text));
+            let job = job.expect("the chat starts");
+            let chat = job.chat().expect("it has a name");
+            replied(run(&runtime, &events, ticket, job));
+            chat
+        };
+        ask(1, entry, SAID);
+        let store = runtime.history.storage().expect("history opens");
+        let reply = chats(&runtime)[0].id;
+        store
+            .save_result(store.mark(reply), "Polish", "They ship Friday.", now_ms())
+            .expect("the result is saved");
+        let second = ask(2, reply, "They ship Friday.");
+
+        store.delete(entry).expect("the transcript is deleted");
+        runtime.records.forget_outdated(&store).expect("records");
+
+        assert!(chats(&runtime).is_empty());
+        assert!(!runtime.records.knows_for_tests(&second));
+    }
+
+    #[test]
+    fn a_chat_about_a_whole_transcript_reads_each_new_text_once() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let (entry, path) = ended_transcript(&runtime, home.path(), SAID);
+        // As the app shows it.
+        let job = runtime.prepare_ask(quoting(home.path(), entry, SAID.trim()));
+        let job = job.expect("the chat starts");
+        let chat = job.chat().expect("it has a name");
+        replied(run(&runtime, &events, 1, job));
+        let part = runtime.prepare_ask(quoting(home.path(), entry, "Friday"));
+        let part = part.expect("the chat starts");
+        let about_part = part.chat().expect("it has a name");
+        replied(run(&runtime, &events, 2, part));
+        named_turn(&runtime, &events, 3, &chat, home.path(), false);
+        let now = "[00:00:01] Omar: No, Monday.\n";
+        std::fs::write(&path, now).expect("the transcript");
+
+        log.lock().unwrap().failures = 1;
+        let failed = runtime.prepare_ask(named_call(&chat.name, None));
+        run(&runtime, &events, 4, failed.expect("it is taken"));
+        named_turn(&runtime, &events, 5, &chat, home.path(), false);
+        drop((runtime, events));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        named_turn(&runtime, &events, 6, &chat, home.path(), false);
+        named_turn(&runtime, &events, 7, &about_part, home.path(), false);
+        named_turn(&runtime, &events, 8, &chat, home.path(), true);
+
+        let prompts = log.lock().unwrap().prompts.clone();
+        let quoted = format!("<quote>\n{now}\n</quote>\n\nagain");
+        assert_eq!(prompts[2], "again", "it read that text already");
+        assert!(prompts[3].contains("Monday"));
+        assert_eq!(prompts[4], quoted, "the turn before failed");
+        assert_eq!(prompts[5], "again", "once is enough, also after a restart");
+        assert_eq!(prompts[6], "again", "it is about what the person chose");
+        assert_eq!(prompts[7], quoted);
+        let saved = runtime.history.chat_quote(&chat).expect("history reads");
+        assert_eq!(saved.expect("it has a quote").as_str(), now);
+    }
+
+    #[test]
+    fn a_chat_about_a_moved_transcript_goes_on_with_what_it_read() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let (entry, path) = ended_transcript(&runtime, home.path(), SAID);
+        let job = runtime.prepare_ask(quoting(home.path(), entry, SAID));
+        let job = job.expect("the chat starts");
+        let chat = job.chat().expect("it has a name");
+        replied(run(&runtime, &events, 1, job));
+        std::fs::remove_file(&path).expect("the transcript goes");
+        let restorable = std::collections::HashSet::from([path]);
+        let swept = runtime.history.maintenance(Some(&restorable));
+        swept.expect("it sweeps");
+        drop((runtime, events));
+
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        named_turn(&runtime, &events, 2, &chat, home.path(), false);
+        named_turn(&runtime, &events, 3, &chat, home.path(), true);
+
+        let prompts = log.lock().unwrap().prompts.clone();
+        assert_eq!(prompts[1], "again");
+        assert!(prompts[2].contains("Ship it Friday."), "{}", prompts[2]);
+    }
+
+    #[test]
+    fn a_chat_whose_asks_expired_leaves_no_words_and_still_goes_with_its_transcript() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let (entry, _) = ended_transcript(&runtime, home.path(), SAID);
+        let ask = |ticket, call| {
+            let job = runtime.prepare_ask(call).expect("it is taken");
+            let chat = job.chat().expect("it has a name");
+            replied(run(&runtime, &events, ticket, job));
+            chat
+        };
+        let chat = ask(1, quoting(home.path(), entry, SAID));
+        save_history(&runtime, false);
+        let unsaved = ask(2, quoting(home.path(), entry, "Friday"));
+        save_history(&runtime, true);
+        let store = runtime.history.storage().expect("history opens");
+        // Leaves what the expiry of every ask leaves.
+        let section = aria_voice::history::HistorySection::Chat;
+        store.clear(Some(section)).expect("it clears");
+
+        assert!(runtime.records.forget_expired(&store).expect("records"));
+
+        assert!(!runtime.records.forget_expired(&store).expect("records"));
+        for file in [CHAT_FOLDERS_FILE, SESSION_FILE] {
+            let kept = std::fs::read_to_string(home.path().join(file)).expect("it is there");
+            assert!(!kept.contains("Ship"), "{kept}");
+        }
+        assert!(
+            runtime.records.knows_for_tests(&unsaved),
+            "it never expired"
+        );
+        // A page can still be open on it.
+        ask(3, named_call(&chat.name, Some(home.path())));
+        let prompts = log.lock().unwrap().prompts.clone();
+        assert!(prompts[2].contains("Ship it Friday."), "it knows the call");
+        store.delete(entry).expect("the transcript is deleted");
+        assert!(chats(&runtime).is_empty());
+    }
+
+    #[test]
+    fn chats_are_cleared_only_while_none_replies_and_leave_nothing_behind() {
+        use aria_voice::history::HistorySection;
+        let home = tempfile::tempdir().expect("a temp home");
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let source = saved_entry(&runtime, home.path(), "Ship it Friday.");
+        let job = runtime.prepare_ask(quoting(home.path(), source, "Ship it Friday."));
+        let job = job.expect("the chat starts");
+        let chat = job.chat().expect("it has a name");
+        replied(run(&runtime, &events, 1, job));
+        let sessions = runtime.sessions();
+        let clearing = Arc::clone(&sessions);
+        log.lock().unwrap().meanwhile = Some(Box::new(move || {
+            for section in [None, Some(HistorySection::Chat)] {
+                assert!(matches!(clearing.clear(section), Err(HistoryError::Busy)));
+            }
+            let other = clearing.clear(Some(HistorySection::SystemTranscription));
+            other.expect("it touches no chat");
+        }));
+        named_turn(&runtime, &events, 2, &chat, home.path(), false);
+        assert_eq!(chats(&runtime).len(), 3, "nothing was deleted");
+
+        sessions.clear(None).expect("nobody replies");
+
+        assert!(chats(&runtime).is_empty());
+        assert!(
+            !runtime.records.knows_for_tests(&chat),
+            "its quote went too"
+        );
+    }
+
+    #[test]
+    fn a_chat_that_is_replying_never_expires() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let log = Arc::new(Mutex::new(Log::default()));
+        let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
+        let chat = start(&runtime, home.path());
+        named_turn(&runtime, &events, 1, &chat, home.path(), false);
+        let store = runtime.history.storage().expect("history opens");
+        let records = Arc::clone(&runtime.records);
+        log.lock().unwrap().meanwhile = Some(Box::new(move || {
+            let section = aria_voice::history::HistorySection::Chat;
+            store.clear(Some(section)).expect("it clears");
+            assert!(!records.forget_expired(&store).expect("records"));
+        }));
+
+        named_turn(&runtime, &events, 2, &chat, home.path(), false);
+
+        assert_eq!(chats(&runtime).len(), 1);
+        assert!(runtime.records.knows_for_tests(&chat));
+    }
+
+    #[test]
+    fn a_bad_transcript_id_does_not_keep_an_earlier_outdated_chat_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let (runtime, _events) = replying_runtime(home.path());
+        let store = runtime.history.storage().unwrap();
+        let (old, _) = ended_transcript(&runtime, home.path(), SAID);
+        let start = |name, mark| {
+            runtime
+                .records
+                .start_for_tests(name, home.path(), Some(mark))
+        };
+        let outdated = start("outdated", store.mark(old));
+        let bad = start("bad", TextMark::new(u64::MAX, 0));
+        let later = start("later", store.mark(old));
+        store.delete(old).unwrap();
+
+        assert!(matches!(
+            runtime.records.forget_outdated(&store),
+            Err(OutdatedError::History(HistoryError::InvalidRequest))
+        ));
+
+        let records = ChatRecords::open(&home.path().join("settings.toml"));
+        assert!(!records.knows_for_tests(&outdated));
+        for chat in [bad, later] {
+            let key = SessionKey::named(&chat);
+            assert_eq!(
+                records.sessions.recall(&key).unwrap().as_deref(),
+                Some("resume")
+            );
+            assert_eq!(
+                records.folders.recall(&key).unwrap().as_deref(),
+                Some(home.path())
+            );
+        }
+    }
+
+    #[test]
+    fn a_sweep_after_restart_forgets_only_outdated_then_expired_chats() {
+        let home = tempfile::tempdir().unwrap();
+        let (runtime, _events) = replying_runtime(home.path());
+        let store = runtime.history.storage().unwrap();
+        let (old, _) = ended_transcript(&runtime, home.path(), SAID);
+        let (live, _) = ended_transcript(&runtime, home.path(), SAID);
+        let start = |name, entry, saved| {
+            let chat = runtime.records.start_for_tests(name, home.path(), entry);
+            if saved {
+                runtime
+                    .records
+                    .folders
+                    .mark_saved(&SessionKey::named(&chat))
+                    .unwrap();
+            }
+            chat
+        };
+        let before = store.mark(old);
+        let current = store.mark(live);
+        let outdated = [
+            start("one", Some(before), true),
+            start("two", Some(before), false),
+        ];
+        let expired = start("three", Some(current), true);
+        let plain = start("four", None, true);
+        let kept = start("five", Some(current), false);
+        runtime
+            .records
+            .folders
+            .mark_read(&SessionKey::named(&expired), "read")
+            .unwrap();
+        store.delete(old).unwrap();
+
+        let records = ChatRecords::open(&home.path().join("settings.toml"));
+        records.forget_outdated(&store).unwrap();
+        for chat in &outdated {
+            assert!(!records.knows_for_tests(chat));
+            assert_eq!(
+                records.about(chat).unwrap().unwrap().transcript,
+                Some(before)
+            );
+        }
+        assert!(records.knows_for_tests(&expired));
+        assert!(records.knows_for_tests(&plain));
+        assert!(records.forget_expired(&store).unwrap());
+        assert!(!records.forget_expired(&store).unwrap());
+        assert!(!records.knows_for_tests(&expired));
+        assert!(!records.knows_for_tests(&plain));
+        assert!(records.about(&plain).unwrap().is_none());
+        let left = records.about(&expired).unwrap().unwrap();
+        assert_eq!(left.transcript, Some(current));
+        assert_eq!(left.read.as_deref(), Some("read"));
+        let key = SessionKey::named(&kept);
+        assert_eq!(
+            records.sessions.recall(&key).unwrap().as_deref(),
+            Some("resume")
+        );
+        assert_eq!(
+            records.folders.recall(&key).unwrap().as_deref(),
+            Some(home.path())
+        );
+    }
+
+    #[test]
+    fn a_prompt_runs_only_on_a_mac_audio_transcript_read_whole() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let (id, transcript) = begun_transcript(&runtime, home.path());
         std::fs::OpenOptions::new()
             .append(true)
             .open(&transcript)
@@ -3458,8 +4479,9 @@ esac
             .id;
         let file = home.path().join("polish.md");
         assert_eq!(
-            entry_request(&runtime, entry, "Polish", file.clone())
+            entry_job(&runtime, entry, "Polish", file.clone())
                 .expect("the whole transcript is read")
+                .request
                 .text,
             "[00:00:01] Ship it Friday."
         );
@@ -3467,7 +4489,7 @@ esac
         std::fs::remove_dir_all(transcript.parent().expect("the transcript's folder"))
             .expect("the transcript's folder goes");
         let error =
-            entry_request(&runtime, entry, "Polish", file).expect_err("only the excerpt is left");
+            entry_job(&runtime, entry, "Polish", file).expect_err("only the excerpt is left");
 
         assert!(matches!(
             error,
@@ -3510,7 +4532,7 @@ esac
         let (runtime, _events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
 
         assert!(matches!(
-            entry_request(&runtime, 99, "Polish", home.path().join("polish.md")),
+            entry_job(&runtime, 99, "Polish", home.path().join("polish.md")),
             Err(ChatError::History(HistoryError::Missing))
         ));
     }
@@ -3585,13 +4607,13 @@ esac
             _request: &PromptRun<'_>,
             _cancel: &CancelToken,
             _timeout: Duration,
-        ) -> Result<String, AssistantError> {
+        ) -> Result<PromptAnswer, AssistantError> {
             Err(AssistantError::Provider(ProviderError::HttpStatus))
         }
     }
 
-    struct FailingAssistant {
-        signed_out: bool,
+    pub(in crate::daemon) struct FailingAssistant {
+        pub(in crate::daemon) signed_out: bool,
     }
 
     impl Assistant for FailingAssistant {
@@ -3627,12 +4649,12 @@ esac
             _request: &PromptRun<'_>,
             _cancel: &CancelToken,
             _timeout: Duration,
-        ) -> Result<String, AssistantError> {
+        ) -> Result<PromptAnswer, AssistantError> {
             Err(AssistantError::Failed("down".to_owned()))
         }
     }
 
-    struct FailingSession;
+    pub(in crate::daemon) struct FailingSession;
 
     impl Session for FailingSession {
         fn prompt(
@@ -3661,7 +4683,9 @@ esac
         fn from(request: PromptRequest) -> Self {
             Self {
                 request,
+                made_from: None,
                 provider: None,
+                note: None,
             }
         }
     }
@@ -3670,11 +4694,17 @@ esac
         fn from(request: ChatRequest) -> Self {
             Self {
                 slot: None,
+                started: None,
                 text: request.text,
                 guide: None,
                 place: Place::Folder {
                     workdir: request.workdir,
-                    name: request.name,
+                    chat: request.name.map(|name| {
+                        Reservation::from(ChatKey {
+                            assistant_id: request.assistant_id,
+                            name,
+                        })
+                    }),
                 },
                 assistant_id: request.assistant_id,
                 model_id: request.model_id,
@@ -3859,6 +4889,7 @@ esac
             );
             assert_eq!(
                 runtime
+                    .records
                     .sessions
                     .recall(&SessionKey::named(&chat))
                     .expect("the resume record reads"),
@@ -3959,6 +4990,37 @@ esac
     }
 
     #[test]
+    fn a_transcripts_followers_hear_when_its_chats_are_renamed_or_deleted() {
+        let home = tempfile::tempdir().expect("a temp home");
+        let (mut runtime, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
+        let (tell, told) = channel();
+        runtime.session_events = SessionEventEmitter::forwarded_by(move |event| {
+            let _ = tell.send(event);
+        });
+        let (entry, path) = ended_transcript(&runtime, home.path(), SAID);
+        let job = runtime.prepare_ask(quoting(home.path(), entry, SAID));
+        let job = job.expect("the chat starts");
+        let chat = job.chat().expect("it has a name");
+        replied(run(&runtime, &events, 1, job));
+        let other = start(&runtime, home.path());
+        named_turn(&runtime, &events, 2, &other, home.path(), false);
+        assert_eq!(told.try_iter().count(), 0);
+        let hears = || {
+            let expected = SessionEvent::changed(&path);
+            assert_ne!(expected, SessionEvent::TranscriptChanged(None));
+            assert_eq!(told.try_iter().collect::<Vec<_>>(), [expected]);
+        };
+
+        let name = ChatName::new("Trip").expect("a valid name");
+        let renamed = runtime.rename_chat(&chat, name).expect("it is renamed");
+        hears();
+        runtime.delete_chat(&renamed).expect("it is deleted");
+        hears();
+        runtime.delete_chat(&other).expect("it is deleted");
+        assert_eq!(told.try_iter().count(), 0, "it is about no transcript");
+    }
+
+    #[test]
     fn deleting_a_chat_forgets_its_folder() {
         let home = tempfile::tempdir().expect("a temp home");
         let (runtime, events) = runtime_with(home.path(), logging_assistants(&Arc::default()));
@@ -4031,6 +5093,7 @@ esac
         let log = Arc::new(Mutex::new(Log::default()));
         let (runtime, events) = runtime_with(home.path(), logging_assistants(&log));
         runtime
+            .records
             .sessions
             .record(SessionKey::named(&named_key("hello")), "stale")
             .expect("a leftover resume record");
@@ -4058,10 +5121,11 @@ esac
         let other = start(&runtime, home.path());
         named_turn(&runtime, &events, 1, &chat, home.path(), false);
         let ghost = named_key("ghost");
-        runtime.history.save_ask(NewAsk {
+        let saved = runtime.history.save_ask(NewAsk {
             slot: None,
             request: "kept by history alone",
             quote: None,
+            transcript: None,
             reply: Some("ok"),
             workdir: home.path(),
             resume: None,
@@ -4070,8 +5134,9 @@ esac
             duration_ms: 1,
             failure: None,
         });
+        saved.expect("the ask is saved");
         let key = SessionKey::named(&chat);
-        let session = runtime.sessions.recall(&key).expect("reads");
+        let session = runtime.records.sessions.recall(&key).expect("reads");
 
         for taken in [other.name, ghost.name] {
             let result = runtime.rename_chat(&chat, taken.clone());
@@ -4083,7 +5148,10 @@ esac
                 folder_of(&runtime, named_call(&chat.name, None)).expect("the old name runs"),
                 home.path()
             );
-            assert_eq!(runtime.sessions.recall(&key).expect("reads"), session);
+            assert_eq!(
+                runtime.records.sessions.recall(&key).expect("reads"),
+                session
+            );
         }
         assert!(session.is_some(), "the chat had a session to keep");
     }
@@ -4116,8 +5184,8 @@ esac
             chats(&runtime).is_empty(),
             "no reply saves after the delete"
         );
-        assert_eq!(runtime.sessions.recall(&key).expect("reads"), None);
-        assert_eq!(runtime.folders.recall(&key).expect("reads"), None);
+        assert_eq!(runtime.records.sessions.recall(&key).expect("reads"), None);
+        assert_eq!(runtime.records.folders.recall(&key).expect("reads"), None);
     }
 
     #[test]
@@ -4817,7 +5885,7 @@ esac
             _request: &PromptRun<'_>,
             _cancel: &CancelToken,
             _timeout: Duration,
-        ) -> Result<String, AssistantError> {
+        ) -> Result<PromptAnswer, AssistantError> {
             Err(AssistantError::Failed(
                 "a parked assistant only takes turns".to_owned(),
             ))

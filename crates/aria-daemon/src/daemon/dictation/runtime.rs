@@ -33,6 +33,7 @@ use aria_voice::dictation::{
 use aria_voice::history::{HistoryEntry, HistoryError, HistorySource, RetryOptions};
 use aria_voice::microphone::Gate;
 use aria_voice::stt::Language;
+use aria_voice::system_transcription::ReservedAudio;
 use std::path::Path;
 use std::sync::Arc;
 use tokio_util::task::TaskTracker;
@@ -62,6 +63,8 @@ pub(in crate::daemon) struct DictationSetup {
     /// `None` for a daemon that serves no phone.
     pub(in crate::daemon) phones: Option<Arc<crate::daemon::phone::PhoneMicrophone>>,
     pub(in crate::daemon) hosting: crate::daemon::hosted::Hosting,
+    /// Keeps what the capture hears out of a session's recording.
+    pub(in crate::daemon) reserved: ReservedAudio,
 }
 
 /// The microphone parts every other recording operation borrows: the one
@@ -189,6 +192,8 @@ impl DictationRuntime {
                             // A daemon that defers its build serves one press and no relay.
                             phones: None,
                             hosting: hosting.clone(),
+                            // Nor a session, whose recording would leave it out.
+                            reserved: ReservedAudio::default(),
                         },
                         &home,
                         Arc::clone(&history),
@@ -244,6 +249,17 @@ impl DictationRuntime {
         self.execute_with(executor);
         if let CoordinatorState::Ready(ready) = &mut self.coordinator {
             ready.takes_pushed = true;
+        }
+    }
+
+    /// See [`DictationCoordinator::spare_call`]. A daemon that defers its build
+    /// runs no session.
+    pub(in crate::daemon) fn spare_call(
+        &self,
+        app: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) {
+        if let CoordinatorState::Ready(ready) = &self.coordinator {
+            ready.coordinator.spare_call(app);
         }
     }
 
@@ -1338,7 +1354,7 @@ mod history_tests {
                 Arc::new(crate::daemon::storage::StorageKey::for_tests()),
             ));
             let original = history
-                .storage_for_tests()
+                .storage()
                 .unwrap()
                 .insert(entry(), Some(&[0.25; 16_000]))
                 .unwrap();
@@ -1561,7 +1577,7 @@ mod history_tests {
             let original = fixture
                 .runtime
                 .history
-                .storage_for_tests()
+                .storage()
                 .unwrap()
                 .insert(original, Some(speech.samples()))
                 .unwrap();
@@ -1604,6 +1620,7 @@ mod history_tests {
                     hold_microphone: tokio::sync::watch::channel(true).1,
                     phones: None,
                     hosting: Default::default(),
+                    reserved: ReservedAudio::default(),
                 },
                 &home,
                 Arc::clone(&fixture.runtime.history),
@@ -1688,7 +1705,7 @@ mod history_tests {
             fixture
                 .runtime
                 .history
-                .storage_for_tests()
+                .storage()
                 .unwrap()
                 .begin_retry(entry.id)
                 .is_ok()

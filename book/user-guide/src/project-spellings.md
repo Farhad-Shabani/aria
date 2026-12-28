@@ -5,7 +5,7 @@
 Dictation uses your project's spellings. If your project has a `Cargo.toml`
 file, say “cargo dot toml” to type `Cargo.toml`.
 
-Project vocabulary is on by default for dictation, not Mac Audio. Aria
+Project vocabulary is on by default for dictation, not transcripts. Aria
 [reads the contents of project text files](./privacy.md#files-and-folders).
 
 ## Project folder

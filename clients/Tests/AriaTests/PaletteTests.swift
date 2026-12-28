@@ -259,18 +259,18 @@ final class PaletteTests: XCTestCase {
     }
 
     func testAnActionKeyMatchesItsChordWithCapsLockOnButNotWithAnotherModifier() {
-        XCTAssertTrue(PaletteKey.copy.matches(Self.key("c", [.command, .capsLock])))
-        XCTAssertTrue(PaletteKey.delete.matches(Self.key("\u{7F}", .command)))
-        XCTAssertTrue(PaletteKey.tab.matches(Self.key("\t", [])))
-        XCTAssertFalse(PaletteKey.copy.matches(Self.key("c", [.command, .shift])))
-        XCTAssertFalse(PaletteKey.copy.matches(Self.key("c", [])), "typing c searches")
-        XCTAssertFalse(PaletteKey.tab.matches(Self.key("\t", .shift)))
-        XCTAssertTrue(PaletteKey.next.matches(Self.key("n", [.control, .capsLock])))
+        XCTAssertTrue(PanelKey.copy.matches(Self.key("c", [.command, .capsLock])))
+        XCTAssertTrue(PanelKey.delete.matches(Self.key("\u{7F}", .command)))
+        XCTAssertTrue(PanelKey.tab.matches(Self.key("\t", [])))
+        XCTAssertFalse(PanelKey.copy.matches(Self.key("c", [.command, .shift])))
+        XCTAssertFalse(PanelKey.copy.matches(Self.key("c", [])), "typing c searches")
+        XCTAssertFalse(PanelKey.tab.matches(Self.key("\t", .shift)))
+        XCTAssertTrue(PanelKey.next.matches(Self.key("n", [.control, .capsLock])))
     }
 
     func testOnlyAPressedDigitKeyIsADigitNotDictatedText() {
-        XCTAssertEqual(PaletteKey.digit(of: Self.key("2", [], code: 19)), 2)
-        XCTAssertNil(PaletteKey.digit(of: Self.key("2", [], code: 0)))
+        XCTAssertEqual(PanelKey.digit(of: Self.key("2", [], code: 19)), 2)
+        XCTAssertNil(PanelKey.digit(of: Self.key("2", [], code: 0)))
     }
 
     private static let utc: Calendar = {
@@ -485,10 +485,36 @@ final class PaletteTests: XCTestCase {
         var model = PaletteModel()
         model.reset(prompts: [], isSystemTranscriptionRunning: false)
 
-        model.attach(Self.entry(1, at: 100))
+        let entry = Self.entry(1, at: 100)
+        model.attach(entry)
 
-        XCTAssertFalse(model.canAttach)
+        XCTAssertFalse(model.canAttach(entry))
         XCTAssertNil(model.input)
+    }
+
+    func testATranscriptAlwaysHasTheNoteFirst() {
+        var model = PaletteModel()
+        model.reset(prompts: [.stub(file: "/polish.md", id: "p1")], isSystemTranscriptionRunning: false)
+        var transcript = Self.entry(1, at: 100)
+        transcript.kind = .systemTranscription(transcript: "/call.txt", read: .whole)
+        model.attach(transcript)
+        XCTAssertEqual(model.commands.map(\.action), [.runBuiltInNote, .runPrompt(id: "p1")])
+        XCTAssertEqual(model.commands.first?.title, "Note")
+        XCTAssertEqual(ChatClient.replyRequest(entry: 1, source: .builtInNote).builtIn, .note)
+        for name in ["note", "short note", "summary"] {
+            model.query = name
+            XCTAssertEqual(model.commands.first?.action, .runBuiltInNote, name)
+        }
+
+        model.reset(prompts: [], isSystemTranscriptionRunning: false)
+        model.attach(transcript)
+        XCTAssertEqual(model.commands.map(\.action), [.runBuiltInNote])
+        model.reset(prompts: [.stub(file: "/polish.md", id: "p1")], isSystemTranscriptionRunning: false)
+        model.attach(Self.entry(2, at: 100))
+        XCTAssertEqual(model.commands.map(\.action), [.runPrompt(id: "p1")], "a dictation needs no note")
+        model.reset(prompts: [.stub(file: "/polish.md", id: "p1")], isSystemTranscriptionRunning: false)
+        model.attach(transcript, isFinal: false)
+        XCTAssertEqual(model.commands.map(\.action), [.runPrompt(id: "p1")], "its text can still get better")
     }
 
     func testTheActionsListOpensOnlyWithActionsAndStopsAtItsEnds() {
@@ -634,27 +660,6 @@ final class PaletteTests: XCTestCase {
 
         model.note(.failed("Couldn’t add it."), from: model.visit)
         XCTAssertEqual(model.dictionaryNotice, .failed("Couldn’t add it."))
-    }
-
-    func testAStartThatIsNotRunningStaysOnTheCommandsPage() {
-        var model = openModel()
-
-        model.showStartedTranscription(from: model.visit)
-
-        XCTAssertEqual(model.page, .commands)
-    }
-
-    func testAStartedSessionShowsItsLivePageOnlyOnTheVisitItStartedFrom() {
-        var model = openModel(isSystemTranscriptionRunning: true)
-        let chosen = model.visit
-        model.show(.phonePairing)
-        model.show(.commands)
-
-        model.showStartedTranscription(from: chosen)
-        XCTAssertEqual(model.page, .commands, "a trip away and back is another visit")
-
-        model.showStartedTranscription(from: model.visit)
-        XCTAssertEqual(model.page, .liveTranscript)
     }
 
     func testADigitRunsItsPromptOnlyOnTheCommandsPageWithNothingTyped() {
@@ -1092,23 +1097,23 @@ final class PaletteTests: XCTestCase {
     }
 
     @MainActor
-    func testPaletteGroundRespectsTheGlassChoiceAndAccessibilitySettings() {
+    func testPaneGroundRespectsTheGlassChoiceAndAccessibilitySettings() {
         XCTAssertEqual(
-            PaletteGround(isGlassEnabled: true, reduceTransparency: false, increaseContrast: false),
+            PaneGround(isGlassEnabled: true, reduceTransparency: false, increaseContrast: false),
             WindowServerGlass.isAvailable ? .glass : .frost)
         XCTAssertEqual(
-            PaletteGround(isGlassEnabled: true, reduceTransparency: true, increaseContrast: false), .frost)
+            PaneGround(isGlassEnabled: true, reduceTransparency: true, increaseContrast: false), .frost)
         XCTAssertEqual(
-            PaletteGround(isGlassEnabled: true, reduceTransparency: false, increaseContrast: true), .highContrast)
+            PaneGround(isGlassEnabled: true, reduceTransparency: false, increaseContrast: true), .highContrast)
         XCTAssertEqual(
-            PaletteGround(isGlassEnabled: true, reduceTransparency: true, increaseContrast: true), .highContrast)
+            PaneGround(isGlassEnabled: true, reduceTransparency: true, increaseContrast: true), .highContrast)
         XCTAssertEqual(
-            PaletteGround(isGlassEnabled: false, reduceTransparency: false, increaseContrast: false), .frost)
+            PaneGround(isGlassEnabled: false, reduceTransparency: false, increaseContrast: false), .frost)
     }
 
     @MainActor
     private func withSearchField(
-        skills: [ChatGuide] = [], ground: PaletteGround = .frost,
+        skills: [ChatGuide] = [], ground: PaneGround = .frost,
         announce: @escaping @MainActor (String) -> Void = { _ in },
         _ check: @MainActor (PaletteController, NSTextView, NSView) async throws -> Void
     ) async throws {
@@ -1123,7 +1128,7 @@ final class PaletteTests: XCTestCase {
                 controller: controller, systemTranscription: app.systemTranscriptionStatus, history: app.history,
                 unsaved: app.unsavedTranscripts, chats: app.chats, microphones: controller.microphones,
                 announce: announce
-            ).paletteGround(ground))
+            ).paneGround(ground))
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: PalettePanel.size),
             styleMask: .borderless, backing: .buffered, defer: false)
@@ -1724,7 +1729,9 @@ final class PaletteTests: XCTestCase {
         let app = AppDelegate()
         let controller = PaletteController(
             prompts: app.promptHotkeys, ask: app.askShortcut, systemTranscription: app.systemTranscriptionStatus,
-            history: app.history, chats: app.chats, unsaved: app.unsavedTranscripts, events: DaemonEvents(),
+            history: app.history, chats: app.chats, unsaved: app.unsavedTranscripts,
+            endedSessions: app.endedSessions,
+            transcriptChats: app.transcriptChats, events: DaemonEvents(),
             setup: app.setupStatus, allSettings: .stub(),
             announcements: app.announcements,
             openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {},
@@ -2089,8 +2096,8 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(model.selected?.command?.action, .listDictionary)
     }
 
-    private static func replied(_ source: PromptSource) -> PaletteResult {
-        var result = PaletteResult(promptName: "Prompt", source: source, input: entry(1, at: 100))
+    private static func replied(_ source: PromptSource) -> PromptRun {
+        var result = PromptRun(promptName: "Prompt", source: source, input: entry(1, at: 100))
         result.started(ticket: 7)
         result.apply(
             .with {
@@ -2101,7 +2108,7 @@ final class PaletteTests: XCTestCase {
         return result
     }
 
-    private func resultActions(_ result: PaletteResult) -> [PaletteAction.Kind] {
+    private func resultActions(_ result: PromptRun) -> [PaletteAction.Kind] {
         var model = openModel()
         model.show(.result)
         return PaletteActions(model: model, result: result).all.map(\.kind)
@@ -2124,16 +2131,16 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(resultActions(Self.replied(.stored(id: "p"))), [.copyText("Done.")])
         XCTAssertEqual(
             resultActions(
-                PaletteResult(
+                PromptRun(
                     promptName: "Prompt", source: .oneOff(instructions: "Shorter."), input: Self.entry(1, at: 100))),
             [], "nothing while it runs")
     }
 
     func testOnlyAFailureThatCouldEndOtherwiseOffersTryAgain() {
-        var retryable = PaletteResult(promptName: "Prompt", source: .stored(id: "p"), input: Self.entry(1, at: 100))
-        retryable.fail(PaletteResult.Failure("Aria couldn’t run this prompt. Try again."))
-        var final = PaletteResult(promptName: "Prompt", source: .stored(id: "p"), input: Self.entry(1, at: 100))
-        final.fail(PaletteResult.Failure(code: .promptMissing))
+        var retryable = PromptRun(promptName: "Prompt", source: .stored(id: "p"), input: Self.entry(1, at: 100))
+        retryable.fail(PromptRun.Failure("Aria couldn’t run this prompt. Try again."))
+        var final = PromptRun(promptName: "Prompt", source: .stored(id: "p"), input: Self.entry(1, at: 100))
+        final.fail(PromptRun.Failure(code: .promptMissing))
 
         XCTAssertEqual(resultActions(retryable), [.retry])
         XCTAssertEqual(resultActions(final), [])

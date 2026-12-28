@@ -1,17 +1,19 @@
 import SwiftUI
 
 struct PaneLight: View {
+    var radius = PaneMetrics.radius
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        PaneSheen()
-            .overlay { scheme == .light ? LitEdge.pearlPane : .pane }
+        PaneSheen(radius: radius)
+            .overlay { LitEdge.pane(radius: radius, in: scheme) }
     }
 }
 
 struct PaneSheen: View {
     static let depth: CGFloat = 80
 
+    var radius = PaneMetrics.radius
     @Environment(\.colorScheme) private var scheme
 
     static func strength(in scheme: ColorScheme) -> Double { scheme == .light ? 0.6 : 0.13 }
@@ -24,7 +26,7 @@ struct PaneSheen: View {
             )
             .position(x: proxy.size.width / 2, y: 0)
         }
-        .clipShape(.pane(radius: PaneMetrics.radius))
+        .clipShape(.pane(radius: radius))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -43,17 +45,16 @@ struct LitEdge: View {
 
     private static let farGlintSize = CGSize(width: 440, height: 180)
 
-    static let pane = LitEdge(
-        radius: PaneMetrics.radius, top: 0.4, middle: 0.08, bottom: 0.2, middleAt: 0.45, width: PaneMetrics.edgeWidth,
-        glint: 0.95, glintSize: CGSize(width: 320, height: 110), glintAt: 0.18, glintInset: PaneMetrics.radius,
-        farGlint: 0.5)
+    static func pane(radius: CGFloat, in scheme: ColorScheme) -> LitEdge {
+        let isLight = scheme == .light
+        return LitEdge(
+            radius: radius, top: isLight ? 0.95 : 0.4, middle: isLight ? 0.5 : 0.08, bottom: isLight ? 0.8 : 0.2,
+            middleAt: 0.45, width: PaneMetrics.edgeWidth, glint: isLight ? 1 : 0.95,
+            glintSize: CGSize(width: 320, height: 110), glintAt: 0.18, glintInset: radius, farGlint: isLight ? 1 : 0.5)
+    }
     static let row = LitEdge(
         radius: PaneMetrics.innerRadius, top: 0.22, middle: 0.05, bottom: 0.15, middleAt: 0.55, width: 1,
         glint: 0.62, glintSize: CGSize(width: 360, height: 80), glintAt: 0, glintInset: 22, farGlint: 0)
-    static let pearlPane = LitEdge(
-        radius: PaneMetrics.radius, top: 0.95, middle: 0.5, bottom: 0.8, middleAt: 0.45, width: PaneMetrics.edgeWidth,
-        glint: 1, glintSize: CGSize(width: 320, height: 110), glintAt: 0.18, glintInset: PaneMetrics.radius,
-        farGlint: 1)
     static let pearlRow = LitEdge(
         radius: PaneMetrics.innerRadius, top: 0.9, middle: 0.45, bottom: 0.85, middleAt: 0.55, width: 1,
         glint: 1, glintSize: CGSize(width: 360, height: 80), glintAt: 0, glintInset: 22, farGlint: 0)

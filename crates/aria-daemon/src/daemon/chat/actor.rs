@@ -26,7 +26,7 @@ use aria_settings::{ChatKey, ChatName};
 
 use super::super::operation::{CallError, Reply, call, cancellable_call, join_failure};
 use super::super::tasks::Supervised;
-use super::control::JobControl;
+use super::control::{JobControl, JobEnd};
 use super::error::ChatError;
 use super::runtime::{AskJob, ChatJob, ChatRuntime, PromptJob};
 
@@ -464,8 +464,14 @@ impl ChatActor {
         self.next_ticket += 1;
         let job = match command {
             SubmitCommand::Run { mut job, reply } => {
-                if let ChatJob::Ask(ask) = &mut job {
-                    ask.reserve(&self.runtime);
+                match &mut job {
+                    ChatJob::Ask(ask) => ask.admit(&self.runtime),
+                    // Before the answer, so whoever asks next can join it.
+                    ChatJob::Prompt(prompt) => {
+                        if let Some(note) = &prompt.note {
+                            note.admitted(ticket);
+                        }
+                    }
                 }
                 reply.answer(ticket);
                 Job::Run(job)
@@ -492,11 +498,12 @@ impl ChatActor {
     }
 
     fn start(&mut self, key: Lane, ticket: Ticket, job: Job, shutdown: &CancellationToken) {
-        let caller = match &job {
-            Job::Run(_) | Job::Delete(_) | Job::Rename(_) => CancelToken::never(),
-            Job::Deliver(deliver) => deliver.cancellation.clone(),
+        let (end, caller) = match &job {
+            Job::Run(job) => (job.end(), CancelToken::never()),
+            Job::Delete(_) | Job::Rename(_) => (JobEnd::default(), CancelToken::never()),
+            Job::Deliver(deliver) => (JobEnd::default(), deliver.cancellation.clone()),
         };
-        let control = Arc::new(JobControl::new(caller, shutdown.clone()));
+        let control = Arc::new(JobControl::new(end, caller, shutdown.clone()));
         let escapable = job
             .escape_cancels()
             .then(|| self.escapable.add(ticket, Arc::clone(&control)));
@@ -1033,9 +1040,9 @@ mod tests {
         aria_assistant::chat::ChatFolders::open(
             directory
                 .path()
-                .join(super::super::runtime::CHAT_FOLDERS_FILE),
+                .join(super::super::records::CHAT_FOLDERS_FILE),
         )
-        .start(SessionKey::named(&named("trip")), directory.path())
+        .start(SessionKey::named(&named("trip")), directory.path(), None)
         .expect("the chat has a folder");
         harness
             .handle
@@ -1425,7 +1432,7 @@ mod tests {
             .expect("taken");
         assert!(started_within(&harness.started, PATIENCE).is_some());
         let control = Arc::clone(&harness.handle.escapable.lock()[0].1);
-        assert!(control.start_typing());
+        assert!(control.commit());
 
         assert!(!harness.handle.take_escape(), "Escape goes to the app");
         assert!(
@@ -1490,7 +1497,6 @@ mod tests {
         PromptRequest {
             text: "hi".to_owned(),
             name: "Polish".to_owned(),
-            entry: None,
             kind: aria_settings::PromptKind::Rewrite,
             instructions: aria_assistant::chat::PromptInstructions::File("/p.md".into()),
             assistant_id: aria_settings::config::AssistantId::ClaudeCode,

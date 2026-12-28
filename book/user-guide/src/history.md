@@ -2,7 +2,7 @@
 
 # History
 
-Find, reuse, or delete dictations, [transcripts](./transcribe-system-audio.md),
+Find, reuse, or delete dictations, [transcripts](./transcribe-calls.md),
 and [chats](./chat.md). **Aria stores this text on your computer.** On your
 Mac, open the [search bar](./search-bar.md). On Linux,
 [use a terminal](#use-a-terminal).
@@ -31,14 +31,19 @@ dictation if you cancel it or Aria detects no speech.
 
 ## Find an entry
 
-Open the search bar and type. Text over 64 KiB is too long to type with
-**Return**, so copy it with **⌘C**. For a chat, copy takes the reply.
+Open the search bar and type a few words you remember.
 
-On a Mac, look under **Chats** for questions you dictate and send, even if
-the assistant doesn't reply.
+- To narrow your search to call and video transcripts, click the waveform.
+  Search covers the full text. A new transcript can take a minute to appear.
+- For a question you dictated and sent, look under **Chats**, even if the
+  assistant didn't reply.
 
-Search covers only a transcript's first 1 KiB. Its file holds the whole text. To
-find the file, select the entry, press **⌘K**, and choose **Show in Finder**.
+Select an entry and press **⌘↩** to read it or **Return** to type it.
+For text over 64 KiB, use **⌘C** instead of **Return**. For a chat, **⌘C**
+copies the reply.
+
+To find a transcript on disk, select it, press **⌘K**, and choose
+**Show in Finder**.
 
 ## Dictate into history
 
@@ -80,16 +85,19 @@ expire.
 
 ## Delete history
 
-To delete an entry, open it and click **Delete…**, or press **⌘⌫**. For a chat,
-the button is **Delete Chat…**. Deleting a chat removes its questions, replies,
-and prompt results, but not your assistant's own records.
+**Deleting a transcript removes its file, audio, note, prompt results, and
+chats.** Deleting a chat removes its questions, replies, and prompt results.
 
-To delete everything, type “clear” in the search bar and choose **Clear All
-History…**.
+Wait for transcription to stop before deleting the current transcript or
+clearing history.
 
-Deleting a transcript's entry also deletes its file. Clearing doesn't remove
-clipboard copies, your assistant's records, chat names, or transcript files
-history doesn't list. Deletion isn't secure erasure and can't remove backups.
+- For one entry, select it and press **⌘⌫**.
+- For all entries, type “clear” in the search bar and choose **Clear All
+  History…**.
+
+Clearing history leaves clipboard copies, your assistant's records, and
+transcripts outside history. Chat names can remain unless the chat was about
+a transcript. Deletion isn't secure erasure and can't remove backups.
 
 ## Use a terminal
 

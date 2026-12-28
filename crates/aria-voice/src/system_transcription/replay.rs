@@ -76,8 +76,10 @@ fn replay() {
         &events,
         capture,
         recording,
+        None,
         sink,
         &CancelToken::new(),
+        &SessionLanguage::new(crate::stt::Language::Automatic),
     )
     .unwrap();
     let begun = start.lock().unwrap().unwrap();

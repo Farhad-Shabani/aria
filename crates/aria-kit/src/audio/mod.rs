@@ -44,9 +44,10 @@ pub use capture::{
 };
 #[cfg(all(feature = "microphone", not(target_family = "wasm")))]
 pub use capture::{
-    IdleStream, InputDevice, Microphone, MicrophoneBuilder, PreparedMicrophone, PushedCapture,
-    WakeWordControl, WakeWordEvent, WakeWordFailure, WakeWordMonitor, WakeWordSuspension,
-    check_fallback_input_device, input_devices, is_available, resolve_input,
+    HeardAt, IdleStream, InputDevice, Microphone, MicrophoneBuilder, PreparedMicrophone,
+    PushedCapture, TimedMicrophone, WakeWordControl, WakeWordEvent, WakeWordFailure,
+    WakeWordMonitor, WakeWordSuspension, check_fallback_input_device, input_devices, is_available,
+    resolve_input,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use limit::LengthError;

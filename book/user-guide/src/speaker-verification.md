@@ -5,7 +5,8 @@
 Available on Mac.
 
 A voice profile learns your voice, so dictation can skip people talking near
-you. Profiles also name speakers in [transcripts](./transcribe-system-audio.md).
+you. Profiles also [name speakers](./transcribe-calls.md#name-the-speakers)
+in transcripts.
 
 **A voice profile helps pick voices. It doesn't prove who's speaking.** Short
 replies from other people can still get through, and some of your words can be

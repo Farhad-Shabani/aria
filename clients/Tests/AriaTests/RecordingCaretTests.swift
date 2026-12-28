@@ -192,14 +192,31 @@ final class RecordingCaretStateTests: XCTestCase {
 
 @MainActor
 final class RecordingCaretControllerTests: XCTestCase {
-    func testTheRenderedTipTracksBothSidesOfAFractionalPoint() throws {
-        let overlay = RecordingCaretController()
-        let existing = Set(NSApp.windows.map(\.windowNumber))
+    /// Only says that it shows, since a test must not put anything on the screen.
+    private final class UnseenPanel: CaretPanel {
+        private var isShown = false
+        override var isVisible: Bool { isShown }
+        override func orderFrontRegardless() { isShown = true }
+        override func orderOut(_ sender: Any?) { isShown = false }
+    }
+
+    private func recording(at caret: CGRect) throws -> (RecordingCaretController, CaretPanel) {
+        var made: CaretPanel?
+        let overlay = RecordingCaretController(makePanel: { content in
+            let panel = UnseenPanel(content: content)
+            made = panel
+            return panel
+        })
         overlay.apply(stage(.recording, recordingID: 1))
+        overlay.apply(update(caret: caret))
+        return (overlay, try XCTUnwrap(made))
+    }
+
+    func testTheRenderedTipTracksBothSidesOfAFractionalPoint() throws {
+        let (overlay, panel) = try recording(at: CGRect(x: 125, y: 100, width: 0, height: 18))
         defer { overlay.apply(nil) }
         for center in [125.326, 125.574] {
             overlay.apply(update(caret: CGRect(x: center, y: 100, width: 0, height: 18)))
-            let panel = try XCTUnwrap(NSApp.windows.first { !existing.contains($0.windowNumber) && $0 is CaretPanel })
             let view = try XCTUnwrap(panel.contentView)
             let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: image)
@@ -213,32 +230,19 @@ final class RecordingCaretControllerTests: XCTestCase {
         }
     }
 
-    private func show(_ overlay: RecordingCaretController, at caret: CGRect) throws -> CaretPanel {
-        let existing = Set(NSApp.windows.map(\.windowNumber))
-        overlay.apply(stage(.recording, recordingID: 1))
-        overlay.apply(update(caret: caret))
-        return try XCTUnwrap(
-            NSApp.windows.first { !existing.contains($0.windowNumber) && $0 is CaretPanel } as? CaretPanel
-        )
-    }
-
     func testTheTipNeverTakesFocusOrInterceptsInput() throws {
-        let keyWindow = NSApp.keyWindow
-        let overlay = RecordingCaretController()
+        let (overlay, panel) = try recording(at: CGRect(x: 125, y: 100, width: 0, height: 18))
         defer { overlay.apply(nil) }
-        let panel = try show(overlay, at: CGRect(x: 125, y: 100, width: 0, height: 18))
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
         XCTAssertTrue(panel.ignoresMouseEvents)
         XCTAssertFalse(panel.canBecomeKey)
         XCTAssertFalse(panel.canBecomeMain)
         XCTAssertFalse(panel.isAccessibilityElement())
-        XCTAssertTrue(NSApp.keyWindow === keyWindow)
     }
 
     func testTheRedTipFadesUpTheCaret() throws {
-        let overlay = RecordingCaretController()
+        let (overlay, panel) = try recording(at: CGRect(x: 125, y: 100, width: 0, height: 18))
         defer { overlay.apply(nil) }
-        let panel = try show(overlay, at: CGRect(x: 125, y: 100, width: 0, height: 18))
         let view = try XCTUnwrap(panel.contentView)
         let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: image)
@@ -257,10 +261,8 @@ final class RecordingCaretControllerTests: XCTestCase {
 
     func testThePanelFollowsOnlyTheActiveRecording() throws {
         let screen = try XCTUnwrap(NSScreen.screens.first)
-        let keyWindow = NSApp.keyWindow
-        let overlay = RecordingCaretController()
+        let (overlay, panel) = try recording(at: CGRect(x: 125, y: 100, width: 0, height: 18))
         defer { overlay.apply(nil) }
-        let panel = try show(overlay, at: CGRect(x: 125, y: 100, width: 0, height: 18))
         XCTAssertTrue(panel.isVisible)
         XCTAssertEqual(panel.frame, CGRect(x: 124, y: screen.frame.height - 118, width: 2, height: 6))
         overlay.apply(update(caret: CGRect(x: 240, y: 200, width: 9, height: 25)))
@@ -278,6 +280,5 @@ final class RecordingCaretControllerTests: XCTestCase {
         XCTAssertTrue(panel.isVisible)
         overlay.apply(nil)
         XCTAssertFalse(panel.isVisible)
-        XCTAssertTrue(NSApp.keyWindow === keyWindow)
     }
 }

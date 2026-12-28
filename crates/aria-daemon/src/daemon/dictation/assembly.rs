@@ -909,6 +909,7 @@ pub(super) fn build_dictation(
         hold_microphone,
         phones,
         hosting,
+        reserved,
     } = setup;
     let delivery = factory
         .create(timeouts.delivery())
@@ -928,7 +929,7 @@ pub(super) fn build_dictation(
     let engine = select_engine(backend.clone(), files, home)
         .map_err(DictationInitializationError::Transcription)?;
     let (capture, wake) = capture
-        .open()
+        .open(reserved)
         .map_err(DictationInitializationError::Capture)?;
     let capture = Arc::new(capture);
     let wake_control = wake.as_ref().map(WakeWordMonitor::control);
@@ -1083,6 +1084,7 @@ pub(in crate::daemon::dictation) mod tests {
     use aria_voice::stt::{Language, TranscriptionError};
 
     use super::*;
+    use aria_voice::system_transcription::ReservedAudio;
 
     struct Named {
         name: &'static str,
@@ -1456,6 +1458,7 @@ pub(in crate::daemon::dictation) mod tests {
                     hold_microphone: tokio::sync::watch::channel(true).1,
                     phones: None,
                     hosting: Hosting::default(),
+                    reserved: ReservedAudio::default(),
                 },
                 &root,
                 Arc::new(HistoryStore::new()),
@@ -1539,6 +1542,7 @@ pub(in crate::daemon::dictation) mod tests {
             hold_microphone: tokio::sync::watch::channel(true).1,
             phones: None,
             hosting: Hosting::default(),
+            reserved: ReservedAudio::default(),
         };
 
         let outcome = build_dictation(

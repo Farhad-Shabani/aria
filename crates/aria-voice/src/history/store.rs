@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -27,7 +28,9 @@ use crate::transcript_file::{self, EXCERPT_BYTES};
 
 pub(super) mod transcripts;
 
-use transcripts::{EXCERPTS_SCHEMA, REMOVALS_SCHEMA, is_removal_waiting};
+use transcripts::{
+    ERASURES_SCHEMA, EXCERPTS_SCHEMA, REMOVALS_SCHEMA, is_removal_waiting, stored_erasures,
+};
 
 pub const DIRECTORY: &str = ".aria/history";
 pub const DB_FILE: &str = "history.db";
@@ -54,23 +57,29 @@ const AUDIO_WARNING: &str = "The recording could not be saved. Audio recovery is
 const UNREADABLE_WARNING: &str = "Some unreadable history entries were removed.";
 /// The version this daemon writes. It refuses a newer database.
 const SCHEMA_VERSION: u32 = 2;
+const MAX_APPLICATION_NAME_BYTES: usize = 256;
 const AUDIO_GAP: u8 = 1;
 const AUDIO_TRUNCATED: u8 = 2;
 const COLUMNS: &str = "id,created,source,app_name,bundle_id,duration,text,complete,status,error,expires,audio_present,deleting,language,own_voice,project,engine,section,title,transcript,reply,assistant,chat_name,audio_issue";
 /// The ids of the entries a list returns, as `listed`. `?1` is the section,
 /// or NULL for all; `?2` the lowercased search text; `?3` whether each chat
-/// shows once; `?4` the exclusive cursor, or NULL.
+/// shows once; `?4` the exclusive cursor, or NULL. `said` holds the files of
+/// the transcripts that have the search text.
 ///
 /// A chat shows at its newest matching ask, picked before the cursor applies,
 /// so a chat shown on one page shows no older ask on the next. An ask whose
 /// chat this daemon can't read shows on its own, as the decoder reads it.
+///
+/// The app shows an untitled call as "Google Meet call", so that finds it.
 const LISTED: &str = "WITH matching AS (
         SELECT e.id, e.assistant, e.chat_name FROM entries e
         LEFT JOIN chats c ON c.assistant=e.assistant AND c.name=e.chat_name
         WHERE (?1 IS NULL OR e.section=?1)
         AND (?2='' OR instr(lowercase(e.text),?2)>0 OR instr(lowercase(e.reply),?2)>0
             OR instr(lowercase(c.quote),?2)>0 OR instr(lowercase(e.title),?2)>0
-            OR instr(lowercase(e.chat_name),?2)>0 OR instr(lowercase(e.app_name),?2)>0)),
+            OR instr(lowercase(e.chat_name),?2)>0
+            OR instr(lowercase(e.app_name || iif(e.transcript IS NULL, '', ' call')),?2)>0
+            OR e.transcript IN (SELECT path FROM temp.said))),
     newest AS (SELECT MAX(id) AS id FROM matching
         WHERE is_chat(assistant, chat_name) GROUP BY assistant, chat_name),
     listed AS (SELECT m.id FROM matching m
@@ -95,6 +104,12 @@ fn chats_schema() -> String {
 /// Created at each open, so a database an older Aria made gains it. An older
 /// Aria keeps it up to date without reading it.
 const SECTION_INDEX: &str = "CREATE INDEX IF NOT EXISTS entries_by_section ON entries(section)";
+/// The entry of the transcript a chat is about. The chat goes with it, however
+/// the entry is deleted, also by an older Aria, which ignores this column.
+const CHAT_TRANSCRIPT: &str =
+    "ALTER TABLE chats ADD COLUMN transcript INTEGER REFERENCES entries(id) ON DELETE CASCADE";
+const TRANSCRIPT_CHATS_INDEX: &str = "CREATE INDEX IF NOT EXISTS chats_by_transcript
+     ON chats(transcript) WHERE transcript IS NOT NULL";
 /// Finds a chat's asks, for reads and for its delete's cascade.
 const CHAT_INDEX: &str = "CREATE INDEX entries_by_chat
      ON entries(assistant, chat_name) WHERE chat_name IS NOT NULL";
@@ -120,6 +135,10 @@ const RESULTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS results (
         prompt_name TEXT NOT NULL CHECK(length(CAST(prompt_name AS BLOB)) BETWEEN 1 AND 128),
         text TEXT NOT NULL CHECK(length(CAST(text AS BLOB)) BETWEEN 1 AND 131072));
      CREATE INDEX IF NOT EXISTS results_by_entry ON results(entry);";
+/// The title that a result gave its entry. It can quote what the result was made
+/// from, so it goes when the result must. An older Aria ignores this column.
+const RESULT_TITLE: &str = "ALTER TABLE results ADD COLUMN title TEXT
+     CHECK(title IS NULL OR length(CAST(title AS BLOB)) BETWEEN 1 AND 256)";
 /// How many results one entry keeps. A newer one drops the oldest.
 const RESULTS_PER_ENTRY: usize = 20;
 /// How much text all results keep together, across entries.
@@ -191,6 +210,10 @@ impl Rows {
     }
 }
 
+/// Forgets what is kept outside history of the chats about the transcript at a
+/// path.
+type ForgetsChats = dyn Fn(&Store, &Path) -> Result<(), HistoryError> + Send + Sync;
+
 pub struct Store {
     pending: Mutex<Vec<Weak<OnceLock<i64>>>>,
     /// The file, so an error reading kept audio names where it lives.
@@ -201,6 +224,17 @@ pub struct Store {
     /// Held by each operation that makes, ends or removes a transcript file,
     /// so no two act on one file together. Taken before `state`, never after.
     files: Mutex<()>,
+    forgets_chats: OnceLock<Box<ForgetsChats>>,
+}
+
+/// What was taken out of a transcript while its session recorded. A crash loses
+/// it, and the session then does all of it again.
+#[derive(Default)]
+struct LiveErasures {
+    /// Parts of the recording, in samples.
+    spans: Vec<Range<u64>>,
+    /// What was made from the words that went couldn't be deleted yet.
+    is_owed: bool,
 }
 
 struct State {
@@ -209,7 +243,34 @@ struct State {
     /// The transcript entries this store began whose session still records.
     /// Any other entry without a duration lost its session.
     recording: HashSet<u64>,
+    /// How often words were taken out of a transcript, as its table has it.
+    erasures: HashMap<u64, u64>,
+    live_erasures: HashMap<PathBuf, LiveErasures>,
     warning: Option<String>,
+}
+
+/// An entry's text as it was when something read it. What was made from it is
+/// saved only while [`Store::is_current`] holds: it could bring back words that
+/// were taken out since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextMark {
+    entry: u64,
+    erasures: u64,
+}
+
+impl TextMark {
+    pub fn new(entry: u64, erasures: u64) -> Self {
+        Self { entry, erasures }
+    }
+
+    pub fn entry(self) -> u64 {
+        self.entry
+    }
+
+    /// How often words had been taken out of the text.
+    pub fn erasures(self) -> u64 {
+        self.erasures
+    }
 }
 
 pub struct RetryLease {
@@ -245,6 +306,10 @@ pub struct NewAsk<'a> {
     pub request: &'a str,
     /// The text the ask's chat is about, saved with the chat unless it has one.
     pub quote: Option<&'a Quote>,
+    /// The transcript the ask's chat is about. Once that is deleted or words
+    /// are taken out of it, the ask is refused as [`HistoryError::Missing`],
+    /// because its text would bring them back.
+    pub transcript: Option<TextMark>,
     /// Without a reply, supply a failure and no resume ID.
     pub reply: Option<&'a str>,
     pub workdir: &'a Path,
@@ -267,6 +332,13 @@ pub enum HistoryFiles {
 pub enum MaintenanceOutcome {
     Idle,
     Mutated,
+}
+
+/// What an ask's chat is about.
+#[derive(Clone, Copy, Default)]
+struct About<'a> {
+    quote: Option<&'a Quote>,
+    transcript: Option<TextMark>,
 }
 
 impl Store {
@@ -313,21 +385,27 @@ impl Store {
             _ => {}
         }
         // A version bump would lock out older daemons that can ignore this column.
-        let has_audio_issue: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('entries') WHERE name='audio_issue')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_audio_issue {
+        if !has_column(&connection, "entries", "audio_issue")? {
             connection.execute_batch(&format!(
                 "ALTER TABLE entries ADD COLUMN audio_issue INTEGER
                  CHECK(audio_issue IN ({AUDIO_GAP},{AUDIO_TRUNCATED}))"
             ))?;
         }
+        if !has_column(&connection, "chats", "transcript")? {
+            connection.execute_batch(CHAT_TRANSCRIPT)?;
+        }
+        if !has_column(&connection, "results", "title")? {
+            connection.execute_batch(RESULT_TITLE)?;
+        }
+        connection.execute_batch(TRANSCRIPT_CHATS_INDEX)?;
         connection.execute_batch(SECTION_INDEX)?;
         connection.execute_batch(REMOVALS_SCHEMA)?;
         connection.execute_batch(EXCERPTS_SCHEMA)?;
+        connection.execute_batch(ERASURES_SCHEMA)?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        // In memory, so no file outside the database names a transcript.
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+        connection.execute_batch("CREATE TEMP TABLE said(path BLOB PRIMARY KEY) WITHOUT ROWID")?;
         // Search folds case as Rust does, so non-ASCII text matches too.
         connection.create_scalar_function(
             "lowercase",
@@ -355,18 +433,22 @@ impl Store {
             },
         )?;
         remove_plaintext_audio(directory)?;
+        let erasures = stored_erasures(&connection)?;
         let store = Arc::new(Self {
             pending: Mutex::default(),
             database,
             files: Mutex::new(()),
+            forgets_chats: OnceLock::new(),
             state: Mutex::new(State {
                 connection,
                 pinned: HashSet::new(),
                 recording: HashSet::new(),
+                erasures,
+                live_erasures: HashMap::new(),
                 warning: None,
             }),
         });
-        store.maintenance()?;
+        store.maintenance(None)?;
         Ok(store)
     }
 
@@ -376,17 +458,17 @@ impl Store {
         audio: Option<&[f32]>,
     ) -> Result<HistoryEntry, HistoryError> {
         let mut state = self.lock();
-        self.insert_into(&mut state, entry, audio, None, None, None)
+        self.insert_into(&mut state, entry, audio, None, About::default(), None)
     }
 
-    /// `quote` goes on the entry's chat, unless the chat has one already.
+    /// `about` goes on the entry's chat, unless the chat has it already.
     fn insert_into(
         &self,
         state: &mut State,
         mut entry: HistoryEntry,
         audio: Option<&[f32]>,
         resume: Option<&str>,
-        quote: Option<&Quote>,
+        about: About<'_>,
         slot: Option<AskSlot>,
     ) -> Result<HistoryEntry, HistoryError> {
         if let Some(slot) = &slot {
@@ -397,6 +479,11 @@ impl Store {
         }
         validate_entry(&entry)?;
         self.maintain(state)?;
+        if let Some(transcript) = about.transcript
+            && !is_current(state, transcript)?
+        {
+            return Err(HistoryError::Missing);
+        }
         let mut copied = match audio {
             None => None,
             Some(samples) => match state.warning.is_none().then(|| encoded_audio(samples)) {
@@ -415,12 +502,16 @@ impl Store {
             },
         };
         let joining = entry.content.chat().cloned();
-        // Only a chat with no quote yet stores this one.
-        let quote = match (&joining, quote) {
-            (Some(chat), Some(quote)) if quote_of(state, chat)?.is_none() => Some(quote),
-            _ => None,
+        let stored = match &joining {
+            Some(chat) => quote_of(state, chat)?,
+            None => None,
         };
-        let added = stored_bytes(&entry) + quote.map_or(0, |quote| quote.as_str().len());
+        let quote = about.quote.filter(|&quote| stored.as_ref() != Some(quote));
+        let size = |quote: Option<&Quote>| quote.map_or(0, |quote| quote.as_str().len());
+        let added = stored_bytes(&entry)
+            + quote.map_or(0, |quote| {
+                size(Some(quote)).saturating_sub(size(stored.as_ref()))
+            });
         // Free the space before committing: a full database cannot evict anything.
         if let Err(error) = self.make_room(
             state,
@@ -481,12 +572,17 @@ impl Store {
         let chat = entry.content.chat();
         if let Some(chat) = chat {
             transaction.execute(
-                "INSERT INTO chats(assistant,name,quote) VALUES(?1,?2,?3)
-                 ON CONFLICT(assistant,name) DO UPDATE SET quote=COALESCE(quote,excluded.quote)",
+                "INSERT INTO chats(assistant,name,quote,transcript) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(assistant,name) DO UPDATE SET quote=COALESCE(excluded.quote,quote),
+                    transcript=COALESCE(transcript,excluded.transcript)",
                 params![
                     chat.assistant_id.name(),
                     chat.name.as_str(),
-                    quote.map(Quote::as_str)
+                    quote.map(Quote::as_str),
+                    about
+                        .transcript
+                        .map(|transcript| sql_integer(transcript.entry))
+                        .transpose()?,
                 ],
             )?;
         }
@@ -529,6 +625,16 @@ impl Store {
     }
 
     pub fn list(&self, query: &HistoryQuery) -> Result<HistoryPage, HistoryError> {
+        self.list_said(query, &HashSet::new())
+    }
+
+    /// [`Store::list`], which also finds the transcripts at `said`. They have
+    /// the search text past what history keeps of them.
+    pub fn list_said(
+        &self,
+        query: &HistoryQuery,
+        said: &HashSet<PathBuf>,
+    ) -> Result<HistoryPage, HistoryError> {
         if query.query.len() > HistoryQuery::MAX_QUERY_BYTES
             || query.limit == 0
             || query.limit > 100
@@ -541,6 +647,14 @@ impl Store {
         let mut state = self.lock();
         self.maintain(&mut state)?;
         let needle = query.query.to_lowercase();
+        let filling = state.connection.transaction()?;
+        filling.execute("DELETE FROM temp.said", [])?;
+        for path in said {
+            filling
+                .prepare_cached("INSERT INTO temp.said VALUES(?1)")?
+                .execute([path.as_os_str().as_bytes()])?;
+        }
+        filling.commit()?;
         let mut statement = state.connection.prepare(&format!(
             "{LISTED} SELECT {COLUMNS} FROM entries
              WHERE id IN (SELECT id FROM listed ORDER BY id DESC LIMIT ?5)
@@ -613,6 +727,7 @@ impl Store {
             slot,
             request,
             quote,
+            transcript,
             reply,
             workdir,
             resume,
@@ -645,7 +760,8 @@ impl Store {
             deletion_pending: false,
         };
         let mut state = self.lock();
-        self.insert_into(&mut state, entry, None, resume, quote, slot)
+        let about = About { quote, transcript };
+        self.insert_into(&mut state, entry, None, resume, about, slot)
     }
 
     /// The newest asks saved under the assistant session `resume` whose
@@ -712,15 +828,61 @@ impl Store {
         Ok(quote.and_then(stored_quote))
     }
 
-    /// Saves a prompt's reply under `entry`. An entry keeps its newest
-    /// results, and all results share one text budget, so the oldest go first.
+    /// `forget` runs each time words were taken out of a transcript, from
+    /// whatever thread did it. That isn't done until `forget` succeeds. The
+    /// first one given stays.
+    pub fn forgets_chats(
+        &self,
+        forget: impl Fn(&Self, &Path) -> Result<(), HistoryError> + Send + Sync + 'static,
+    ) {
+        self.forgets_chats.get_or_init(|| Box::new(forget));
+    }
+
+    /// Take it before the text is read, so an erasure in between shows.
+    pub fn mark(&self, entry: u64) -> TextMark {
+        mark(&self.lock(), entry)
+    }
+
+    pub fn is_current(&self, mark: TextMark) -> Result<bool, HistoryError> {
+        is_current(&self.lock(), mark)
+    }
+
+    /// Saves a prompt's reply under the entry it was made from. An entry keeps
+    /// its newest results, and all results share one text budget, so the oldest
+    /// go first.
     pub fn save_result(
         &self,
-        entry: u64,
+        made_from: TextMark,
         prompt_name: &str,
         text: &str,
         created_at_ms: u64,
     ) -> Result<(), HistoryError> {
+        self.save(made_from, prompt_name, text, None, created_at_ms)
+            .map(drop)
+    }
+
+    /// As [`Self::save_result`], and titles the entry if it has no title.
+    /// Returns whether it did.
+    pub fn save_titled_result(
+        &self,
+        made_from: TextMark,
+        prompt_name: &str,
+        text: &str,
+        title: &Title,
+        created_at_ms: u64,
+    ) -> Result<bool, HistoryError> {
+        self.save(made_from, prompt_name, text, Some(title), created_at_ms)
+    }
+
+    fn save(
+        &self,
+        made_from: TextMark,
+        prompt_name: &str,
+        text: &str,
+        title: Option<&Title>,
+        created_at_ms: u64,
+    ) -> Result<bool, HistoryError> {
+        let entry = made_from.entry;
         validate_id(entry)?;
         if prompt_name.is_empty() || prompt_name.len() > MAX_PROMPT_NAME_BYTES || text.is_empty() {
             return Err(HistoryError::InvalidRequest);
@@ -730,17 +892,27 @@ impl Store {
         }
         let mut state = self.lock();
         self.maintain(&mut state)?;
-        if load(&state, entry)?.deletion_pending {
+        if !is_current(&state, made_from)? {
             return Err(HistoryError::Missing);
         }
         let transaction = state.connection.unchecked_transaction()?;
+        let is_titled = match title {
+            Some(title) => {
+                transaction.execute(
+                    "UPDATE entries SET title=?1 WHERE id=?2 AND title IS NULL",
+                    params![title.as_str(), sql_integer(entry)?],
+                )? > 0
+            }
+            None => false,
+        };
         transaction.execute(
-            "INSERT INTO results(entry,created,prompt_name,text) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO results(entry,created,prompt_name,text,title) VALUES(?1,?2,?3,?4,?5)",
             params![
                 sql_integer(entry)?,
                 sql_integer(created_at_ms)?,
                 prompt_name,
-                text
+                text,
+                title.filter(|_| is_titled).map(Title::as_str)
             ],
         )?;
         transaction.execute(
@@ -757,7 +929,7 @@ impl Store {
             [RESULTS_TEXT_BYTES as i64],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok(is_titled)
     }
 
     /// An entry's prompt results, newest first.
@@ -879,7 +1051,45 @@ impl Store {
             entries,
             next_before_id,
             quote: quote_of(&state, &query.chat)?,
+            transcript: transcript_of(&state, &query.chat)?,
         })
+    }
+
+    /// The transcript `chat` is about. An erasure deletes the chat, so the text
+    /// it was asked about is the one there is now.
+    pub fn chat_transcript(&self, chat: &ChatKey) -> Result<Option<TextMark>, HistoryError> {
+        let state = self.lock();
+        let transcript = transcript_of(&state, chat)?;
+        Ok(transcript.map(|entry| mark(&state, entry)))
+    }
+
+    /// The newest chat about the transcript of `entry`.
+    pub fn chat_about(&self, entry: u64) -> Result<Option<ChatKey>, HistoryError> {
+        let chat = self
+            .lock()
+            .connection
+            .query_row(
+                "SELECT chats.assistant,chats.name FROM chats JOIN entries
+                 ON entries.assistant=chats.assistant AND entries.chat_name=chats.name
+                 WHERE chats.transcript=?1 ORDER BY entries.id DESC LIMIT 1",
+                [sql_integer(entry)?],
+                read_chat,
+            )
+            .optional()?;
+        Ok(chat.flatten())
+    }
+
+    /// Each chat that has asks.
+    pub fn chats(&self) -> Result<HashSet<ChatKey>, HistoryError> {
+        let state = self.lock();
+        let mut statement = state
+            .connection
+            .prepare("SELECT assistant,name FROM chats")?;
+        let chats = statement
+            .query_map([], read_chat)?
+            .filter_map(Result::transpose)
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(chats)
     }
 
     /// Gives a chat a new name, which its asks follow. Renaming a chat with
@@ -927,6 +1137,24 @@ impl Store {
         &self,
         section: Option<HistorySection>,
     ) -> Result<ClearHistoryResult, HistoryError> {
+        self.clear_where(section, |_| true)
+    }
+
+    /// [`Store::clear`], but keeps each transcript that isn't in `listed`. It
+    /// was saved after the caller looked.
+    pub(crate) fn clear_listed(
+        &self,
+        section: Option<HistorySection>,
+        listed: &HashSet<PathBuf>,
+    ) -> Result<ClearHistoryResult, HistoryError> {
+        self.clear_where(section, |transcript| listed.contains(transcript))
+    }
+
+    fn clear_where(
+        &self,
+        section: Option<HistorySection>,
+        clears: impl Fn(&Path) -> bool,
+    ) -> Result<ClearHistoryResult, HistoryError> {
         let _files = self.lease();
         let mut state = self.lock();
         let clears_transcripts =
@@ -938,6 +1166,9 @@ impl Store {
         let (entries, unreadable) = load_rows(&state, section.map_or(Rows::All, Rows::Section))?;
         let mut doomed = Vec::new();
         for entry in entries {
+            if transcript_path(&entry.content).is_some_and(|transcript| !clears(transcript)) {
+                continue;
+            }
             // A transcript whose removal can't be recorded keeps its row, as in
             // Delete.
             if let Some(transcript) = transcript_path(&entry.content)
@@ -1061,13 +1292,21 @@ impl Store {
     }
 
     /// The full sweep, Mac Audio rows included. Runs when the store opens and
-    /// when the daemon is idle.
-    pub fn maintenance(&self) -> Result<MaintenanceOutcome, HistoryError> {
+    /// when the daemon is idle. A transcript whose file is gone loses its entry,
+    /// unless its file is `restorable` or the entry has more than the file had.
+    /// `None` when nobody knows what is `restorable`, which keeps each entry.
+    pub fn maintenance(
+        &self,
+        restorable: Option<&HashSet<PathBuf>>,
+    ) -> Result<MaintenanceOutcome, HistoryError> {
         let _files = self.lease();
         let before = self.lock().connection.total_changes();
         // Never stops history opening: what it can't finish waits for the next sweep.
         let unfinished = self.finish_pending().err();
-        let gone = self.gone_transcripts()?;
+        let gone = match restorable {
+            Some(restorable) => self.gone_transcripts(restorable)?,
+            None => HashMap::new(),
+        };
         self.finish_interrupted()?;
         let mut state = self.lock();
         self.sweep(&mut state, Rows::All, &gone)?;
@@ -1119,13 +1358,14 @@ impl Store {
             let expires = is_budgeted(entry.content.section());
             // A row goes when its file is gone from a folder that is there. A
             // folder that is away, as on an unmounted volume, keeps its rows.
+            let is_gone = !state.recording.contains(&entry.id)
+                && transcript_path(&entry.content).is_some_and(|transcript| {
+                    gone.get(&entry.id).is_some_and(|seen| seen == transcript)
+                        && transcript_file::is_gone(transcript)
+                });
             if entry.deletion_pending
                 || (expires && now.saturating_sub(entry.created_at_ms) >= TEXT_TTL_MS)
-                || (!state.recording.contains(&entry.id)
-                    && transcript_path(&entry.content).is_some_and(|transcript| {
-                        gone.get(&entry.id).is_some_and(|seen| seen == transcript)
-                            && transcript_file::is_gone(transcript)
-                    }))
+                || (is_gone && !has_more_than_file(state, entry.id)?)
             {
                 self.mark_delete(state, entry.id)?;
                 if self.remove_entry(state, entry.id).is_err() {
@@ -1404,7 +1644,8 @@ fn validate_entry(entry: &HistoryEntry) -> Result<(), HistoryError> {
             .as_ref()
             .is_some_and(|path| !path.is_absolute() || path.as_os_str().len() > 4096)
         || entry.application.as_ref().is_some_and(|app| {
-            app.name.len() > 256 || app.bundle_id.as_ref().is_some_and(|id| id.len() > 256)
+            app.name.len() > MAX_APPLICATION_NAME_BYTES
+                || app.bundle_id.as_ref().is_some_and(|id| id.len() > 256)
         })
     {
         return Err(HistoryError::InvalidRequest);
@@ -1412,7 +1653,7 @@ fn validate_entry(entry: &HistoryEntry) -> Result<(), HistoryError> {
     Ok(())
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -1545,6 +1786,26 @@ fn create_schema(connection: &Database) -> Result<(), HistoryError> {
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;
     Ok(())
+}
+
+fn has_column(connection: &Database, table: &str, column: &str) -> Result<bool, HistoryError> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+        [table, column],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether a transcript's entry has a title, a note or another result, or a
+/// chat, which its file never had.
+fn has_more_than_file(state: &State, id: u64) -> Result<bool, HistoryError> {
+    Ok(state.connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 AND title IS NOT NULL)
+             OR EXISTS(SELECT 1 FROM results WHERE entry=?1)
+             OR EXISTS(SELECT 1 FROM chats WHERE transcript=?1)",
+        [sql_integer(id)?],
+        |row| row.get(0),
+    )?)
 }
 
 // Version 1 tables gained columns without a version bump.
@@ -1738,6 +1999,7 @@ fn stored_code(code: RpcErrorCode) -> i32 {
         RpcErrorCode::PromptWriteFailed => 307,
         RpcErrorCode::ChatNameTaken => 308,
         RpcErrorCode::PromptChanged => 309,
+        RpcErrorCode::AssistantChanged => 310,
         RpcErrorCode::SpeakerModelMissing => 500,
         RpcErrorCode::SpeakerAlreadyEnrolled => 501,
         RpcErrorCode::SpeakerNotEnrolled => 502,
@@ -1748,6 +2010,7 @@ fn stored_code(code: RpcErrorCode) -> i32 {
         RpcErrorCode::SystemTranscriptionPermissionDenied => 801,
         RpcErrorCode::SystemTranscriptionCaptureFailed => 802,
         RpcErrorCode::UnsavedTranscriptMissing => 803,
+        RpcErrorCode::SessionChanged => 804,
         RpcErrorCode::HistoryMissing => 900,
         RpcErrorCode::HistoryAudioUnavailable => 901,
         RpcErrorCode::HistoryUnavailable => 902,
@@ -1755,6 +2018,7 @@ fn stored_code(code: RpcErrorCode) -> i32 {
         RpcErrorCode::HistoryEntryEmpty => 904,
         RpcErrorCode::HistoryTranscriptUnreadable => 905,
         RpcErrorCode::HistoryFull => 906,
+        RpcErrorCode::HistoryChanged => 907,
         RpcErrorCode::Unknown(value) => value,
     }
 }
@@ -1800,6 +2064,7 @@ fn code_from_stored(number: i32) -> Option<RpcErrorCode> {
         307 => RpcErrorCode::PromptWriteFailed,
         308 => RpcErrorCode::ChatNameTaken,
         309 => RpcErrorCode::PromptChanged,
+        310 => RpcErrorCode::AssistantChanged,
         500 => RpcErrorCode::SpeakerModelMissing,
         501 => RpcErrorCode::SpeakerAlreadyEnrolled,
         502 => RpcErrorCode::SpeakerNotEnrolled,
@@ -1810,6 +2075,7 @@ fn code_from_stored(number: i32) -> Option<RpcErrorCode> {
         801 => RpcErrorCode::SystemTranscriptionPermissionDenied,
         802 => RpcErrorCode::SystemTranscriptionCaptureFailed,
         803 => RpcErrorCode::UnsavedTranscriptMissing,
+        804 => RpcErrorCode::SessionChanged,
         900 => RpcErrorCode::HistoryMissing,
         901 => RpcErrorCode::HistoryAudioUnavailable,
         902 => RpcErrorCode::HistoryUnavailable,
@@ -1817,6 +2083,7 @@ fn code_from_stored(number: i32) -> Option<RpcErrorCode> {
         904 => RpcErrorCode::HistoryEntryEmpty,
         905 => RpcErrorCode::HistoryTranscriptUnreadable,
         906 => RpcErrorCode::HistoryFull,
+        907 => RpcErrorCode::HistoryChanged,
         other => RpcErrorCode::Unknown(other),
     })
 }
@@ -2073,6 +2340,41 @@ fn chat_quotes(state: &State) -> Result<HashMap<ChatKey, Quote>, HistoryError> {
     Ok(quotes)
 }
 
+/// `None` for a chat this daemon can't read.
+fn read_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<ChatKey>> {
+    let (assistant, name): (String, String) = (row.get(0)?, row.get(1)?);
+    Ok(chat_key(&assistant, &name))
+}
+
+fn mark(state: &State, entry: u64) -> TextMark {
+    TextMark {
+        entry,
+        erasures: state.erasures.get(&entry).copied().unwrap_or(0),
+    }
+}
+
+fn is_current(state: &State, made_from: TextMark) -> Result<bool, HistoryError> {
+    let is_there: bool = state.connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 AND deleting=0)",
+        [sql_integer(made_from.entry)?],
+        |row| row.get(0),
+    )?;
+    Ok(is_there && mark(state, made_from.entry) == made_from)
+}
+
+fn transcript_of(state: &State, chat: &ChatKey) -> Result<Option<u64>, HistoryError> {
+    let transcript: Option<i64> = state
+        .connection
+        .query_row(
+            "SELECT transcript FROM chats WHERE assistant=?1 AND name=?2",
+            params![chat.assistant_id.name(), chat.name.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(transcript.map(|id| unsigned(id, 0)).transpose()?)
+}
+
 fn quote_of(state: &State, chat: &ChatKey) -> Result<Option<Quote>, HistoryError> {
     let quote: Option<String> = state
         .connection
@@ -2179,7 +2481,7 @@ mod tests {
         &[0.25; 16_000]
     }
 
-    fn query(text: &str, before_id: Option<u64>, limit: usize) -> HistoryQuery {
+    pub(super) fn query(text: &str, before_id: Option<u64>, limit: usize) -> HistoryQuery {
         HistoryQuery {
             section: None,
             query: text.into(),
@@ -2308,6 +2610,7 @@ mod tests {
             slot: None,
             request,
             quote: None,
+            transcript: None,
             reply: Some("reply"),
             workdir: Path::new("/project"),
             resume: None,
@@ -2595,11 +2898,11 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_keeps_its_first_quote_and_its_sessions_recall_it_apart_from_the_budget() {
+    fn a_chat_keeps_its_newest_quote_and_its_sessions_recall_it_apart_from_the_budget() {
         let (_directory, store) = opened();
         let long = Quote::new("a".repeat(40 * 1024)).unwrap();
-        let later = Quote::new("later notes".to_owned()).unwrap();
-        for (question, quote, resume) in [("Shorter?", &long, "s1"), ("Again?", &later, "s2")] {
+        let earlier = Quote::new("earlier notes".to_owned()).unwrap();
+        for (question, quote, resume) in [("Shorter?", &earlier, "s1"), ("Again?", &long, "s2")] {
             store
                 .save_ask(NewAsk {
                     quote: Some(quote),
@@ -2621,8 +2924,56 @@ mod tests {
             store.chat_quote(&chat("notes")).unwrap(),
             Some(long.clone())
         );
-        assert_eq!(store.session_quote("s2").unwrap(), Some(long));
+        assert_eq!(store.session_quote("s1").unwrap(), Some(long));
         assert_eq!(store.session_quote("s3").unwrap(), None);
+    }
+
+    #[test]
+    fn a_chat_goes_with_the_transcript_it_is_about() {
+        let (_directory, store) = opened();
+        let transcript = |name: &str| {
+            store
+                .insert(system_transcription(name, Path::new(name)), None)
+                .unwrap()
+                .id
+        };
+        let (deleted, cleared) = (
+            transcript("/no-folder/one.txt"),
+            transcript("/no-folder/two.txt"),
+        );
+        let quote = Quote::new("the notes".to_owned()).unwrap();
+        let about = |question, entry, name| {
+            store.save_ask(NewAsk {
+                quote: Some(&quote),
+                transcript: Some(TextMark::new(entry, 0)),
+                chat: Some(chat(name)),
+                ..new_ask(question)
+            })
+        };
+        about("When?", deleted, "plans").unwrap();
+        about("Who?", deleted, "people").unwrap();
+        about("Where?", cleared, "places").unwrap();
+        ask(&store, "Why?", Some(chat("other")));
+        assert_eq!(store.chat_about(deleted).unwrap(), Some(chat("people")));
+        assert_eq!(
+            store.chat_transcript(&chat("plans")).unwrap(),
+            Some(TextMark::new(deleted, 0))
+        );
+
+        store.delete(deleted).unwrap();
+        assert_eq!(store.chat_quote(&chat("plans")).unwrap(), None);
+        assert_eq!(store.chat_transcript(&chat("people")).unwrap(), None);
+        assert_eq!(store.chat_about(cleared).unwrap(), Some(chat("places")));
+        let late = about("And then?", deleted, "plans");
+        assert!(matches!(late, Err(HistoryError::Missing)));
+
+        store
+            .clear(Some(HistorySection::SystemTranscription))
+            .unwrap();
+        assert_eq!(
+            questions(&store.list(&query("", None, 100)).unwrap().entries),
+            ["Why?"]
+        );
     }
 
     #[test]
@@ -2762,8 +3113,9 @@ mod tests {
             params![sql_integer(newer.id).unwrap()],
         );
 
-        assert_eq!(store.maintenance().unwrap(), MaintenanceOutcome::Mutated);
-        assert_eq!(store.maintenance().unwrap(), MaintenanceOutcome::Idle);
+        let sweep = || store.maintenance(Some(&HashSet::new())).unwrap();
+        assert_eq!(sweep(), MaintenanceOutcome::Mutated);
+        assert_eq!(sweep(), MaintenanceOutcome::Idle);
 
         let page = store.list(&collapsed("", None, 10)).unwrap();
         assert_eq!(page.warning, None);
@@ -2873,10 +3225,10 @@ mod tests {
         let other = ask(&store, "elsewhere", Some(chat("second")));
         let folder = ask(&store, "folder", None);
         store
-            .save_result(asked.id, "Polish", "Polished.", now_ms())
+            .save_result(store.mark(asked.id), "Polish", "Polished.", now_ms())
             .unwrap();
         store
-            .save_result(other.id, "Polish", "Kept.", now_ms())
+            .save_result(store.mark(other.id), "Polish", "Kept.", now_ms())
             .unwrap();
 
         store.delete_chat(&chat("first")).unwrap();
@@ -3009,7 +3361,7 @@ mod tests {
             [old.id as i64],
         );
 
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
 
         let chats: i64 = store
             .lock()
@@ -3042,6 +3394,33 @@ mod tests {
         assert_eq!(page.entries[0].id, first.id);
         assert_eq!(page.next_before_id, None);
         assert_eq!(listed(&store).len(), 3);
+    }
+
+    #[test]
+    fn a_transcript_said_to_have_the_text_is_listed_with_the_other_matches() {
+        let (_directory, store) = opened();
+        let far = Path::new("/no-folder/far.txt");
+        let insert = |text, path| {
+            store
+                .insert(system_transcription(text, path), None)
+                .unwrap()
+                .id
+        };
+        let transcribed = insert("start of a call", far);
+        insert("another call", Path::new("/no-folder/other.txt"));
+        let dictated = save(&store, "a zebrafish", HistoryStatus::Success, None);
+        let found = |said: &[&Path]| -> Vec<u64> {
+            let said = said.iter().map(|path| path.to_path_buf()).collect();
+            let page = store.list_said(&query("Zebrafish", None, 10), &said);
+            page.unwrap().entries.iter().map(|entry| entry.id).collect()
+        };
+
+        assert_eq!(found(&[far]), [dictated.id, transcribed]);
+        assert_eq!(
+            found(&[]),
+            [dictated.id],
+            "nothing of the last search stays"
+        );
     }
 
     #[test]
@@ -3119,10 +3498,10 @@ mod tests {
         let entry = save(&store, "standup notes", HistoryStatus::Success, None);
 
         store
-            .save_result(entry.id, "Summarize", "Short.", 1)
+            .save_result(store.mark(entry.id), "Summarize", "Short.", 1)
             .unwrap();
         store
-            .save_result(entry.id, "Translate", "Kurz.", 2)
+            .save_result(store.mark(entry.id), "Translate", "Kurz.", 2)
             .unwrap();
 
         let results = store.results(entry.id).unwrap();
@@ -3150,9 +3529,10 @@ mod tests {
         let (_directory, store) = opened();
         let entry = save(&store, "notes", HistoryStatus::Success, None);
 
+        let made_from = store.mark(entry.id);
         for run in 0..=RESULTS_PER_ENTRY {
             store
-                .save_result(entry.id, "Summarize", &format!("run {run}"), 1)
+                .save_result(made_from, "Summarize", &format!("run {run}"), 1)
                 .unwrap();
         }
 
@@ -3166,15 +3546,18 @@ mod tests {
         let (_directory, store) = opened();
         let first = save(&store, "first", HistoryStatus::Success, None);
         let text = "x".repeat(MAX_ENTRY_BYTES);
-        store.save_result(first.id, "Summarize", &text, 1).unwrap();
+        let save_on = |entry, at| {
+            let made_from = store.mark(entry);
+            store.save_result(made_from, "Summarize", &text, at)
+        };
+        save_on(first.id, 1).unwrap();
 
         let fill = RESULTS_TEXT_BYTES / MAX_ENTRY_BYTES;
         for run in 0..fill {
             if run % RESULTS_PER_ENTRY == 0 {
                 save(&store, "more", HistoryStatus::Success, None);
             }
-            let newest = listed(&store)[0].id;
-            store.save_result(newest, "Summarize", &text, 2).unwrap();
+            save_on(listed(&store)[0].id, 2).unwrap();
         }
 
         assert!(store.results(first.id).unwrap().is_empty());
@@ -3185,7 +3568,7 @@ mod tests {
         let (_directory, store) = opened();
 
         assert!(matches!(
-            store.save_result(99, "Summarize", "Short.", 1),
+            store.save_result(store.mark(99), "Summarize", "Short.", 1),
             Err(HistoryError::Missing)
         ));
     }
@@ -3196,10 +3579,10 @@ mod tests {
         let deleted = save(&store, "deleted", HistoryStatus::Success, None);
         let cleared = save(&store, "cleared", HistoryStatus::Success, None);
         store
-            .save_result(deleted.id, "Summarize", "one", 1)
+            .save_result(store.mark(deleted.id), "Summarize", "one", 1)
             .unwrap();
         store
-            .save_result(cleared.id, "Summarize", "two", 1)
+            .save_result(store.mark(cleared.id), "Summarize", "two", 1)
             .unwrap();
 
         let left = |store: &Store| -> i64 {
@@ -3397,10 +3780,12 @@ mod tests {
             (RpcErrorCode::PromptWriteFailed, 307),
             (RpcErrorCode::ChatNameTaken, 308),
             (RpcErrorCode::PromptChanged, 309),
+            (RpcErrorCode::AssistantChanged, 310),
             (RpcErrorCode::HistoryProjectUnavailable, 903),
             (RpcErrorCode::HistoryEntryEmpty, 904),
             (RpcErrorCode::HistoryTranscriptUnreadable, 905),
             (RpcErrorCode::HistoryFull, 906),
+            (RpcErrorCode::HistoryChanged, 907),
             (RpcErrorCode::Unknown(9_999), 9_999),
         ] {
             assert_eq!(stored_code(code), number);
@@ -3785,7 +4170,7 @@ mod tests {
             "UPDATE entries SET expires=1 WHERE id=?1",
             [sql_integer(failed.id).unwrap()],
         );
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
         assert!(has_audio(&store, lease.entry.id));
         assert_eq!(
             store.get(failed.id).unwrap().audio(),
@@ -3991,6 +4376,32 @@ mod tests {
     }
 
     #[test]
+    fn a_result_titles_only_an_entry_without_a_title() {
+        let (_directory, store) = opened();
+        let entry = save(&store, "Ship it.", HistoryStatus::Success, None);
+        let title = |text| Title::new(text).unwrap();
+        let note =
+            |text| store.save_titled_result(store.mark(entry.id), "Note", "x", &title(text), 1);
+        let shown = || store.get(entry.id).unwrap().title;
+
+        let blank = store.save_titled_result(store.mark(entry.id), "Note", "", &title("Blank"), 1);
+        assert!(blank.is_err());
+        assert_eq!(shown(), None, "no note, no title");
+        assert!(note("Friday release").unwrap());
+        assert_eq!(shown(), Some(title("Friday release")));
+        assert!(!note("Another").unwrap());
+        assert_eq!(shown(), Some(title("Friday release")));
+
+        // What Aria once titled every call.
+        store
+            .rename(entry.id, Some(&title("Google Meet call")))
+            .unwrap();
+        assert!(!note("Another").unwrap());
+        assert_eq!(shown(), Some(title("Google Meet call")));
+        assert_eq!(store.results(entry.id).unwrap().len(), 3);
+    }
+
+    #[test]
     fn search_matches_the_application_name() {
         let (_directory, store) = opened();
         let first = save(&store, "CAFÉ [x]", HistoryStatus::Success, None);
@@ -4130,7 +4541,7 @@ mod tests {
                 [50 * 1024 * 1024, sql_integer(*id).unwrap()],
             );
         }
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
         assert!(!has_audio(&store, ids[1]));
         assert_eq!(store.get(ids[1]).unwrap().text, "partial");
         assert_eq!(

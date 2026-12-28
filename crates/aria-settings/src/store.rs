@@ -5,9 +5,12 @@ use aria_kit::synthesis::SpeakingRate;
 use aria_kit::transcription::Language;
 use tokio::sync::watch;
 
-use super::{ApplicationOverrides, Prompts, Settings, Shortcut, StoreError, view};
-use super::{DeliveryMode, Microphone, StreamingSupport};
-use super::{Loaded, Patch, Refusal, Revision, SettingsCache, SettingsError, Written};
+use super::{
+    AfterCall, ApplicationId, ApplicationOverridesPatch, OverrideError, Prompts, Settings, Shortcut,
+};
+use super::{AudioRetention, DeliveryMode, Microphone, StreamingSupport};
+use super::{InvalidValue, Key, Loaded, Patch, Refusal, Revision, SettingsCache, SettingsError};
+use super::{StoreError, Written, view};
 use crate::config::AssistantId;
 use aria_kit::audio::{AutoStop, SilenceDuration};
 use aria_platform::delivery::OutputMode;
@@ -20,8 +23,8 @@ pub struct SettingsSnapshot {
     pub settings: Settings,
     /// Derived from the engine the settings name; never written.
     pub streaming_unavailable: StreamingSupport,
-    /// Where Mac Audio keeps its transcripts: [`crate::TRANSCRIPTS_DIRECTORY`]
-    /// under the home folder.
+    /// Where Aria keeps the transcripts history names:
+    /// [`crate::TRANSCRIPTS_DIRECTORY`] under the home folder.
     pub transcripts_dir: std::path::PathBuf,
 }
 
@@ -44,12 +47,15 @@ pub struct SettingsPatch {
     pub vocabulary_dir: Option<Option<super::Directory>>,
     pub history_enabled: Option<bool>,
     pub history_keep_audio: Option<bool>,
+    pub transcription_language: Option<Language>,
+    pub transcription_audio_retention: Option<AudioRetention>,
+    pub transcription_call_alerts: Option<bool>,
+    pub transcription_after_call: Option<AfterCall>,
     pub assistant_id: Option<AssistantId>,
     pub assistant_models: BTreeMap<AssistantId, String>,
     pub memory_enabled: Option<bool>,
     pub prompts: Option<Prompts>,
-    /// Replaces every entry.
-    pub application_overrides: Option<ApplicationOverrides>,
+    pub application_overrides: Option<ApplicationOverridesPatch>,
     pub aria_key: Option<AriaKey>,
     pub ask_shortcut: Option<Option<Shortcut>>,
     pub prompt_list_shortcut: Option<Option<Shortcut>>,
@@ -93,6 +99,10 @@ impl SettingsStore {
 
     pub fn aria_key(&self) -> watch::Receiver<AriaKey> {
         self.cache.aria_key()
+    }
+
+    pub fn call_note(&self) -> super::CallNoteSettings {
+        self.cache.call_note()
     }
 
     pub fn snapshot(&self) -> Result<SettingsSnapshot, StoreError> {
@@ -142,6 +152,34 @@ impl SettingsStore {
             Written::Applied(_)
             | Written::AppliedRestartKey(_)
             | Written::Refused(Refusal::Conflict { .. }) => Ok(()),
+            Written::Refused(Refusal::FileInvalid(error)) => Err(StoreError::FileInvalid(error)),
+            Written::Refused(Refusal::Invalid(error)) => Err(StoreError::Settings(error)),
+            Written::Refused(Refusal::ChangedRecently) => Err(StoreError::ChangedRecently),
+        }
+    }
+
+    /// Changes no other line. Returns `false` and writes nothing when the file
+    /// can't hold the choice: the ID isn't valid, or there is no room for
+    /// another app.
+    pub fn turn_off_call_alerts(&self, application_id: &str) -> Result<bool, StoreError> {
+        if ApplicationId::new(application_id).is_err() {
+            return Ok(false);
+        }
+        let mut patch = Patch::new();
+        patch.set_below(
+            Key::ApplicationOverrides,
+            vec![application_id.to_owned(), "call_alerts".to_owned()],
+            false.into(),
+        );
+        match self.cache.modify(None, |_| Ok::<_, SettingsError>(patch))? {
+            // Without a revision there is no conflict.
+            Written::Applied(_)
+            | Written::AppliedRestartKey(_)
+            | Written::Refused(Refusal::Conflict { .. }) => Ok(true),
+            Written::Refused(Refusal::Invalid(SettingsError::Invalid {
+                source: InvalidValue::Override(OverrideError::TooManyApplications),
+                ..
+            })) => Ok(false),
             Written::Refused(Refusal::FileInvalid(error)) => Err(StoreError::FileInvalid(error)),
             Written::Refused(Refusal::Invalid(error)) => Err(StoreError::Settings(error)),
             Written::Refused(Refusal::ChangedRecently) => Err(StoreError::ChangedRecently),
@@ -265,12 +303,26 @@ impl SettingsPatch {
             history_keep_audio: self
                 .history_keep_audio
                 .unwrap_or(current.history_keep_audio),
+            transcription_language: self
+                .transcription_language
+                .unwrap_or_else(|| current.transcription_language.clone()),
+            transcription_audio_retention: self
+                .transcription_audio_retention
+                .unwrap_or(current.transcription_audio_retention),
+            transcription_call_alerts: self
+                .transcription_call_alerts
+                .unwrap_or(current.transcription_call_alerts),
+            transcription_after_call: self
+                .transcription_after_call
+                .unwrap_or_else(|| current.transcription_after_call.clone()),
             assistant_id: self.assistant_id.or(current.assistant_id),
             assistant_models,
             memory_enabled: self.memory_enabled.unwrap_or(current.memory_enabled),
             prompts: self.prompts.unwrap_or_else(|| current.prompts.clone()),
             application_overrides: match self.application_overrides {
-                Some(overrides) => overrides.without_inert(output_mode, delivery_mode),
+                Some(patch) => patch
+                    .apply_to(&current.application_overrides)
+                    .without_inert(output_mode, delivery_mode),
                 None => current.application_overrides.clone(),
             },
             aria_key: self.aria_key.unwrap_or(current.aria_key),
@@ -292,7 +344,7 @@ impl SettingsPatch {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Chord, Modifiers, Prompt, PromptId};
+    use super::super::{ApplicationOverrides, Chord, Modifiers, Prompt, PromptId};
     use super::*;
     use aria_platform::hotkey::Combo;
 
@@ -332,6 +384,24 @@ mod tests {
             text.contains("output_mode = \"insert\" # the same on purpose"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn turning_off_call_alerts_changes_one_line_and_says_when_it_cant() {
+        let zoom = "[application_overrides.\"us.zoom.xos\"]\noutput_mode = \"insert\" # mine\n";
+        let written = format!("[dictation]\noutput_mode = \"insert\"\n\n{zoom}");
+        let (_home, path, store) = store_with(&written);
+        assert!(store.turn_off_call_alerts("us.zoom.xos").unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, format!("{written}call_alerts = false\n"));
+        assert!(!store.turn_off_call_alerts("My Game").unwrap());
+
+        let full: String = (0..64)
+            .map(|app| format!("[application_overrides.\"app.{app}\"]\nexcluded = true\n"))
+            .collect();
+        let (_home, path, store) = store_with(&full);
+        assert!(!store.turn_off_call_alerts("us.zoom.xos").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), full);
     }
 
     #[test]
@@ -550,6 +620,7 @@ mod tests {
             slack,
             ApplicationOverride {
                 excluded: false,
+                call_alerts: None,
                 overrides: DictationOverrides {
                     output_mode: Some(OutputMode::Copy),
                     delivery_mode: Some(DeliveryMode::Complete),
@@ -573,7 +644,7 @@ mod tests {
 
         let updated = SettingsPatch {
             output_mode: Some(OutputMode::Copy),
-            application_overrides: Some(apps),
+            application_overrides: Some(apps.into()),
             ..Default::default()
         }
         .apply_to(&current);
@@ -584,6 +655,7 @@ mod tests {
                 .get("com.tinyspeck.slackmacgap"),
             Some(ApplicationOverride {
                 excluded: false,
+                call_alerts: None,
                 overrides: DictationOverrides {
                     output_mode: None,
                     delivery_mode: Some(DeliveryMode::Complete),
@@ -774,7 +846,7 @@ mod tests {
 
         store
             .modify(SettingsPatch {
-                application_overrides: Some(ApplicationOverrides::new(overrides).unwrap()),
+                application_overrides: Some(ApplicationOverrides::new(overrides).unwrap().into()),
                 ..Default::default()
             })
             .unwrap();

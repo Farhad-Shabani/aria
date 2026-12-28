@@ -2,20 +2,23 @@
 //!
 //! The segmentation model predicts active voices per frame. Each voice is
 //! embedded from its active frames; overlapping speech remains mixed audio.
-//! Overlapping chunks vote on frame labels, and voiceprints are grouped
-//! as they arrive so labels are available during recording.
+//! Overlapping chunks vote on frame labels. Voiceprints are grouped as they
+//! arrive, so labels are available during recording, or all at once for a
+//! finished recording.
 
 use std::ops::Range;
 use std::time::Duration;
 
 use crate::segmentation::{Activity, ChunkShape, Segmenter};
 use crate::speaker::diarizer::name_at_enrolled_threshold;
-use crate::speaker::{AnonymousNumbering, Embedder, Label, Profile};
+use crate::speaker::{AnonymousNumbering, Embedder, Label, Profile, normalized};
 
+use super::clustering::cluster;
 use super::grid::FrameGrid;
 use super::timeline::Timeline;
 use super::{Attribution, Merged, Revision, Spoken, Voices};
 use crate::audio::{RecordingReader, canonical_samples};
+use crate::cancel::CancelToken;
 
 /// How far the track advances between chunks. Every frame is then judged by
 /// `chunk / hop` chunks, so halving the hop doubles the cost of the run.
@@ -35,6 +38,18 @@ const MIN_GAP: f64 = 0.5;
 /// embed — about half a second, which is what the embedder asks for. Below
 /// it the mask comes back unembedded anyway.
 const MIN_ACTIVE_FRAMES: usize = 30;
+
+/// The average cosine at which two clusters of a whole recording are one
+/// voice. Chosen on 6 meetings, and checked on 10 more.
+const WHOLE_THRESHOLD: f32 = 0.35;
+
+/// A voice in a whole recording needs one voiceprint per this many chunks,
+/// within [`LEAST_VOICEPRINTS`]. A long recording has more odd ones.
+const CHUNKS_PER_VOICEPRINT: usize = 25;
+const LEAST_VOICEPRINTS: std::ops::RangeInclusive<usize> = 3..=12;
+
+/// A voiceprint less similar than this to every voice names nobody.
+const STRAY_THRESHOLD: f32 = 0.2;
 
 /// Clustering thresholds, adjustable without rerunning model inference.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -250,6 +265,95 @@ impl<S: Segmenter, E: Embedder> PyannoteVoices<S, E> {
             .filter(|label| !named_before.contains(label))
             .collect();
         revision
+    }
+
+    /// Groups every chunk of a finished recording at once, in place of
+    /// [`Self::group`] for each. It finds voices better, because it judges an
+    /// early voiceprint beside later ones. Returns `false`, and names nobody,
+    /// once `cancel` fires.
+    pub fn group_whole(&mut self, chunks: &[Chunk], cancel: &CancelToken) -> bool {
+        let heard: Vec<(&Chunk, &Voiceprint)> = chunks
+            .iter()
+            .flat_map(|chunk| chunk.voices.iter().map(move |voice| (chunk, voice)))
+            .collect();
+        let prints: Vec<&[f32]> = heard
+            .iter()
+            .map(|(_, voice)| voice.values.as_slice())
+            .collect();
+        let Some(clusters) = cluster(&prints, WHOLE_THRESHOLD, cancel) else {
+            return false;
+        };
+        let least = (chunks.len() / CHUNKS_PER_VOICEPRINT)
+            .clamp(*LEAST_VOICEPRINTS.start(), *LEAST_VOICEPRINTS.end());
+        let voice_of = self.people(&prints, &clusters, least);
+
+        for chunk in chunks {
+            self.timeline.judge(self.grid.at(chunk.at), &chunk.frames);
+        }
+        for ((chunk, print), voice) in heard.iter().zip(voice_of) {
+            if let Some(voice) = voice {
+                self.timeline
+                    .vote(voice, self.grid.at(chunk.at), &chunk.frames, print.local);
+            }
+        }
+        // Every voice kept here is a person already.
+        self.grouping.least_voiceprints = 1;
+        true
+    }
+
+    /// Opens a voice for each cluster that is an enrolled person's, has at
+    /// least `least` voiceprints, or is as large as the largest. Returns the
+    /// voice of each voiceprint. One in a smaller cluster goes to the voice it
+    /// is most like, or to nobody.
+    fn people(
+        &mut self,
+        prints: &[&[f32]],
+        clusters: &[usize],
+        least: usize,
+    ) -> Vec<Option<usize>> {
+        let mut centroids: Vec<(Vec<f32>, usize)> = Vec::new();
+        for (&cluster, print) in clusters.iter().zip(prints) {
+            if cluster == centroids.len() {
+                centroids.push((vec![0.0; print.len()], 0));
+            }
+            let (sum, count) = &mut centroids[cluster];
+            for (sum, value) in sum.iter_mut().zip(*print) {
+                *sum += value;
+            }
+            *count += 1;
+        }
+        let largest = centroids.iter().map(|(_, count)| *count).max().unwrap_or(0);
+        let mut directions = Vec::new();
+        let voices: Vec<Option<usize>> = centroids
+            .iter()
+            .map(|(sum, count)| {
+                let direction = normalized(sum.clone())?;
+                let label = match name_at_enrolled_threshold(&self.enrolled, &direction) {
+                    Some(name) => Label::Enrolled(name.clone()),
+                    None if *count >= least.min(largest) => self.numbering.issue(),
+                    None => return None,
+                };
+                // Two clusters of one enrolled person are that person.
+                let known = self.voices.iter().position(|voice| voice.label == label);
+                let voice = known.unwrap_or_else(|| self.open(label, sum));
+                directions.push((voice, direction));
+                Some(voice)
+            })
+            .collect();
+        clusters
+            .iter()
+            .zip(prints)
+            .map(|(&cluster, print)| {
+                voices[cluster].or_else(|| {
+                    directions
+                        .iter()
+                        .map(|(voice, direction)| (*voice, alike(direction, 1, print, 1)))
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                        .filter(|(_, similarity)| *similarity >= STRAY_THRESHOLD)
+                        .map(|(voice, _)| voice)
+                })
+            })
+            .collect()
     }
 
     fn named_voices(&self) -> Vec<Label> {
@@ -648,6 +752,7 @@ mod tests {
     use super::testing::*;
     use super::*;
     use crate::speaker::voices::testing::frames;
+    use crate::speaker::{Role, enrolled_voice};
 
     #[test]
     fn overlapping_chunks_judge_the_same_frame_more_than_once() {
@@ -692,6 +797,67 @@ mod tests {
         voices.skip_to(HOP_SAMPLES);
 
         assert_eq!(voices.retained_from(), HOP_SAMPLES * 3);
+    }
+
+    fn whole(
+        voiceprints: Vec<[f32; 2]>,
+        enrolled: Vec<Profile>,
+    ) -> PyannoteVoices<ScriptedSegmenter, ScriptedEmbedder> {
+        let recording = recording_of(voiceprints.len());
+        let mut voices = track(vec![alone(0); voiceprints.len()], voiceprints);
+        voices.enrolled = enrolled;
+        let chunks: Vec<_> = std::iter::from_fn(|| voices.hear(&recording)).collect();
+        assert!(voices.group_whole(&chunks, &CancelToken::never()));
+        voices
+    }
+
+    fn speakers(voices: &impl Voices, chunks: usize) -> Vec<Option<String>> {
+        let spans: Vec<_> = (0..chunks as u64)
+            .map(|chunk| chunk * HOP_SAMPLES..(chunk + 1) * HOP_SAMPLES)
+            .collect();
+        voices
+            .attribute(&spans)
+            .into_iter()
+            .map(|answer| answer.into_label().map(|label| label.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_whole_recording_names_every_voice_from_its_first_word() {
+        let (one, other) = ([1.0, 0.0], [0.0, 1.0]);
+        let voices = whole(vec![one, other, one, other, one, other], Vec::new());
+
+        let heard = speakers(&voices, 6);
+
+        assert_eq!(heard[0].as_deref(), Some("Speaker 1"));
+        assert_eq!(heard[1].as_deref(), Some("Speaker 2"));
+        assert_eq!(heard[4], heard[0]);
+        assert_eq!(heard[5], heard[1]);
+    }
+
+    #[test]
+    fn a_rare_voiceprint_joins_the_voice_it_is_like_or_nobody() {
+        let one = [1.0, 0.0];
+        let like_one = [0.3, 0.954];
+        let voices = whole(vec![one, one, one, one, like_one], Vec::new());
+        assert_eq!(speakers(&voices, 5)[4].as_deref(), Some("Speaker 1"));
+
+        let unlike = [0.0, 1.0];
+        let voices = whole(vec![one, one, one, one, unlike], Vec::new());
+        assert_eq!(speakers(&voices, 5)[4], None);
+    }
+
+    #[test]
+    fn a_whole_recording_too_short_for_a_rule_still_names_its_voice() {
+        let voices = whole(vec![[1.0, 0.0]], Vec::new());
+        assert_eq!(speakers(&voices, 1)[0].as_deref(), Some("Speaker 1"));
+    }
+
+    #[test]
+    fn a_whole_recording_names_an_enrolled_voice() {
+        let maya = enrolled_voice("Maya", Role::Guest, vec![0.0, 1.0]);
+        let voices = whole(vec![[1.0, 0.0], [0.1, 0.995], [1.0, 0.0]], vec![maya]);
+        assert_eq!(speakers(&voices, 3)[1].as_deref(), Some("Maya"));
     }
 
     #[test]

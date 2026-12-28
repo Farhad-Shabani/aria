@@ -18,9 +18,9 @@ use crate::voice_activity::VoiceActivityError;
 
 #[cfg(feature = "microphone")]
 pub use microphone::{
-    IdleStream, InputDevice, Microphone, MicrophoneBuilder, PreparedMicrophone, WakeWordControl,
-    WakeWordEvent, WakeWordFailure, WakeWordMonitor, WakeWordSuspension,
-    check_fallback_input_device, input_devices, is_available, resolve_input,
+    HeardAt, IdleStream, InputDevice, Microphone, MicrophoneBuilder, PreparedMicrophone,
+    TimedMicrophone, WakeWordControl, WakeWordEvent, WakeWordFailure, WakeWordMonitor,
+    WakeWordSuspension, check_fallback_input_device, input_devices, is_available, resolve_input,
 };
 #[cfg(feature = "microphone")]
 pub use pushed::PushedCapture;

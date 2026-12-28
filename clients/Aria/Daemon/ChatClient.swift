@@ -420,7 +420,10 @@ enum ChatClient {
         case .quote, nil:
             request.start = .with {
                 $0.workdir = target.workdir
-                if let source = context?.source { $0.quote = source.text }
+                if let source = context?.source {
+                    $0.quote = source.text
+                    $0.quotedEntryID = source.entry
+                }
             }
         }
         request.ownVoice = ownVoice
@@ -483,6 +486,9 @@ enum ChatClient {
     /// Runs a prompt on a history entry and types nothing. The result comes back only as its
     /// ticket's REPLIED event. The daemon saves it under the entry when history is on.
     static func runPromptForReply(entry: UInt64, source: PromptSource) async throws -> UInt64 {
+        if case .callNote(let sessionID, let assistant) = source {
+            return try await writeNote(on: sessionID, by: assistant)
+        }
         let sent = replyRequest(entry: entry, source: source)
         return try await DaemonTransport.call { client, options in
             try await Aria_Daemon_V1_ChatService.Client(wrapping: client)
@@ -497,8 +503,40 @@ enum ChatClient {
         switch source {
         case .stored(let id): request.promptID = id
         case .oneOff(let instructions): request.instructions = instructions
+        case .builtInNote: request.builtIn = .note
+        case .callNote: break
         }
         return request
+    }
+
+    static func owedNotes() async throws -> [OwedNote] {
+        try await DaemonTransport.call { client, options in
+            try await Aria_Daemon_V1_ChatService.Client(wrapping: client)
+                .listOwedNotes(request: ClientRequest(message: .init()), options: options) {
+                    try $0.message.notes.map(OwedNote.init)
+                }
+        }
+    }
+
+    /// Sends the call's transcript to `assistant`, or to nobody when the settings name another one.
+    /// `nil` only joins a note being written. The note arrives as a prompt's reply does.
+    static func writeNote(on sessionID: String, by assistant: Aria_Daemon_V1_AssistantId?) async throws -> UInt64 {
+        let sent = Aria_Daemon_V1_WriteNoteRequest.with {
+            $0.sessionID = sessionID
+            if let assistant { $0.assistantID = assistant }
+        }
+        return try await DaemonTransport.call { client, options in
+            try await Aria_Daemon_V1_ChatService.Client(wrapping: client)
+                .writeNote(request: ClientRequest(message: sent), options: options) { try $0.message.ticket }
+        }
+    }
+
+    static func cancelNote(on sessionID: String) async throws {
+        let sent = Aria_Daemon_V1_CancelNoteRequest.with { $0.sessionID = sessionID }
+        try await DaemonTransport.call { client, options in
+            _ = try await Aria_Daemon_V1_ChatService.Client(wrapping: client)
+                .cancelNote(request: ClientRequest(message: sent), options: options) { try $0.message }
+        }
     }
 
     /// `chat`'s asks the daemon runs or has waiting, the running one first.

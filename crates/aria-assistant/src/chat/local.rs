@@ -9,7 +9,7 @@ use aria_provider::{Client, ProviderError};
 use aria_settings::{LocalProvider, Quote, config::AssistantId, rpc::RpcErrorCode};
 use serde_json::{Value, json};
 
-use super::prompt_run::{SCHEMA, answer_text};
+use super::prompt_run::PromptAnswer;
 use super::{
     Assistant, AssistantError, AssistantKind, AssistantModel, AssistantStatus, ModelGroup,
     ModelServer, ModelSource, PromptRun, Session, SessionSpec, SignInError, SignInMethod,
@@ -286,21 +286,22 @@ impl<H: SessionHistory> Assistant for LocalAssistant<H> {
         request: &PromptRun<'_>,
         cancel: &CancelToken,
         timeout: Duration,
-    ) -> Result<String, AssistantError> {
+    ) -> Result<PromptAnswer, AssistantError> {
         let model = request
             .model_id
             .or(self.model.as_deref())
             .ok_or(AssistantError::ModelUnset { fix: NO_MODEL })?;
         let prompt = format!(
-            "{}\nAnswer with one JSON object that matches this schema: {SCHEMA}",
-            request.prompt()
+            "{}\nAnswer with one JSON object that matches this schema: {}",
+            request.prompt(),
+            request.shape.schema()
         );
         let mut body = completion(model, vec![message("user", &prompt)]);
         body["response_format"] = json!({ "type": "json_object" });
         let content = stream(self.client()?, &body, cancel, timeout)?;
         let answer = serde_json::from_str(&content)
             .map_err(|_| AssistantError::Malformed("the answer is not JSON".to_owned()))?;
-        answer_text(answer)
+        request.shape.read(answer)
     }
 }
 
@@ -401,7 +402,7 @@ mod tests {
     use aria_settings::PromptKind;
 
     use super::*;
-    use crate::chat::Step;
+    use crate::chat::{AnswerShape, Step};
 
     /// Answers each connection with `respond(path, body)`, and sends every
     /// request body it read to the returned receiver.
@@ -619,16 +620,44 @@ mod tests {
             kind: PromptKind::Rewrite,
             instructions: "Polish it.",
             transcript: "polish this",
+            shape: AnswerShape::Text,
         };
 
-        let text = local
+        let answer = local
             .run_prompt(&run, &CancelToken::never(), Duration::from_secs(5))
             .unwrap();
 
-        assert_eq!(text, "Polished.");
+        assert_eq!(answer.text, "Polished.");
         let request = requests.recv().unwrap();
         assert_eq!(request["response_format"]["type"], "json_object");
         assert_eq!(request["messages"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_note_asks_the_local_model_for_a_title_and_reads_it() {
+        let (provider, requests) =
+            serve(|_path, _body| streamed(r#"{"text":"Ship it.","title":"Friday release"}"#));
+        let local = LocalAssistant::new(
+            Some(&provider),
+            Some("qwen".to_owned()),
+            ScriptedHistory::empty(),
+        );
+        let run = PromptRun {
+            model_id: None,
+            kind: PromptKind::Compose,
+            instructions: "Write a note.",
+            transcript: "ship it on friday",
+            shape: AnswerShape::TitledText,
+        };
+
+        let answer = local
+            .run_prompt(&run, &CancelToken::never(), Duration::from_secs(5))
+            .unwrap();
+
+        assert_eq!(answer.title.as_deref(), Some("Friday release"));
+        let request = requests.recv().unwrap();
+        let asked = request["messages"][0]["content"].as_str().unwrap();
+        assert!(asked.ends_with(AnswerShape::TitledText.schema()), "{asked}");
     }
 
     #[test]

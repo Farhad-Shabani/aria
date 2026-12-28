@@ -326,7 +326,7 @@ fn is_switch(key: Key, below: &[String]) -> bool {
             below.as_slice(),
             [_, "enabled"] | [_, "chord", "control" | "option" | "shift" | "command"]
         ),
-        Kind::Overrides => matches!(below.as_slice(), [_, "excluded"]),
+        Kind::Overrides => matches!(below.as_slice(), [_, "excluded" | "call_alerts"]),
         Kind::Integer
         | Kind::Number
         | Kind::Text
@@ -500,6 +500,7 @@ fn kind_schema(kind: Kind) -> serde_json::Value {
                     },
                     "delivery_mode": { "type": "string", "enum": DELIVERY_MODES },
                     "excluded": { "type": "boolean", "default": false },
+                    "call_alerts": { "type": "boolean" },
                 },
             },
         }),
@@ -567,6 +568,8 @@ mod tests {
             "{ key_code = 49, shift = true }",
         );
         set(home.path(), "wake.enabled", "off");
+        set(home.path(), "transcription.audio_retention", "24h");
+        set(home.path(), "transcription.after_call", "prompt:note");
         let text = file(home.path());
         assert!(text.contains("rate = 1.5"), "{text}");
         assert!(text.contains("backend = \"kokoro\""), "{text}");
@@ -575,6 +578,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("enabled = false"), "{text}");
+        assert!(text.contains("audio_retention = \"24h\""), "{text}");
+        assert!(text.contains("after_call = \"prompt:note\""), "{text}");
     }
 
     #[test]
@@ -598,6 +603,13 @@ mod tests {
             set(home.path(), "memory.enabled", "maybe"),
             Outcome::Refused(_)
         ));
+        for value in ["polish", "prompt:", "prompt:prompt:polish"] {
+            let Outcome::Refused(refusal) = set(home.path(), "transcription.after_call", value)
+            else {
+                panic!("accepted {value}");
+            };
+            assert!(refusal.fault.message.contains("prompt:<id>"));
+        }
     }
 
     #[test]
@@ -769,6 +781,16 @@ mod tests {
         )
         .expect("runs");
         assert!(!file(home.path()).contains("excluded"));
+
+        set(
+            home.path(),
+            "application_overrides.\"us.zoom.xos\".call_alerts",
+            "off",
+        );
+        assert!(
+            file(home.path())
+                .contains("[application_overrides.\"us.zoom.xos\"]\ncall_alerts = false\n")
+        );
     }
 
     #[test]

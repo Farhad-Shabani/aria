@@ -129,9 +129,9 @@ On a Mac, open **System Settings → Privacy & Security → Screen & System Audi
 Recording**. Turn on Aria, or the app you ran `aria` from. Microphone permission
 doesn't cover your Mac's audio.
 
-Check the model transcription uses in
-[Speakers and model](./transcribe-system-audio.md#speakers-and-model). If a
-transcription stops after it starts, run `aria transcribe status` and check that
+Check your
+[transcription model](./transcribe-system-audio.md#speakers-and-model).
+If transcription stops early, run `aria transcribe status` and check that
 audio plays through your Mac.
 
 ## Check the log

@@ -9,8 +9,8 @@ use super::{DictationOverrides, LlmCleanupTarget, LocalProvider, Settings};
 use aria_kit::synthesis::SpeakingRate;
 
 use super::{
-    AriaKeyName, DeliveryModeName, InvalidValue, Key, Keyed, OutputModeName, Patch, SettingsError,
-    SettingsFile, ShortcutEntry, invalid,
+    AriaKeyName, AudioRetentionName, DeliveryModeName, InvalidValue, Key, Keyed, OutputModeName,
+    Patch, SettingsError, SettingsFile, ShortcutEntry, invalid,
 };
 use crate::config::AssistantId;
 use aria_kit::audio::{AutoStop, SilenceDuration};
@@ -21,6 +21,7 @@ impl Settings {
         let SettingsFile {
             dictation,
             history,
+            system_transcription,
             stt,
             assistant,
             shortcuts,
@@ -108,6 +109,30 @@ impl Settings {
                 })?,
             history_enabled: history.enabled.unwrap_or(defaults.history_enabled),
             history_keep_audio: history.keep_audio.unwrap_or(defaults.history_keep_audio),
+            transcription_language: match &system_transcription.language {
+                Some(language) => language.parse().map_err(|source| {
+                    invalid(
+                        Key::SystemTranscriptionLanguage,
+                        InvalidValue::Language(source),
+                    )
+                })?,
+                None => defaults.transcription_language,
+            },
+            transcription_audio_retention: system_transcription
+                .audio_retention
+                .map_or(defaults.transcription_audio_retention, Into::into),
+            transcription_call_alerts: system_transcription
+                .call_alerts
+                .unwrap_or(defaults.transcription_call_alerts),
+            transcription_after_call: match &system_transcription.after_call {
+                Some(after_call) => after_call.parse().map_err(|source| {
+                    invalid(
+                        Key::SystemTranscriptionAfterCall,
+                        InvalidValue::AfterCall(source),
+                    )
+                })?,
+                None => defaults.transcription_after_call,
+            },
             assistant_id: assistant
                 .id
                 .as_deref()
@@ -190,6 +215,10 @@ pub(super) fn patch(current: &Settings, next: &Settings) -> Result<Patch, Settin
         vocabulary_dir,
         history_enabled,
         history_keep_audio,
+        transcription_language,
+        transcription_audio_retention,
+        transcription_call_alerts,
+        transcription_after_call,
         assistant_id,
         assistant_models,
         memory_enabled,
@@ -273,6 +302,30 @@ pub(super) fn patch(current: &Settings, next: &Settings) -> Result<Patch, Settin
     }
     if *history_keep_audio != current.history_keep_audio {
         patch.set(Key::HistoryKeepAudio, *history_keep_audio);
+    }
+    if *transcription_language != current.transcription_language {
+        patch.set(
+            Key::SystemTranscriptionLanguage,
+            transcription_language.as_str(),
+        );
+    }
+    if *transcription_audio_retention != current.transcription_audio_retention {
+        patch.set_encoded(
+            Key::SystemTranscriptionAudioRetention,
+            &AudioRetentionName::from(*transcription_audio_retention),
+        )?;
+    }
+    if *transcription_call_alerts != current.transcription_call_alerts {
+        patch.set(
+            Key::SystemTranscriptionCallAlerts,
+            *transcription_call_alerts,
+        );
+    }
+    if *transcription_after_call != current.transcription_after_call {
+        patch.set(
+            Key::SystemTranscriptionAfterCall,
+            transcription_after_call.to_string(),
+        );
     }
     if *assistant_id != current.assistant_id {
         match assistant_id {
@@ -392,6 +445,7 @@ fn overrides(
             let id = ApplicationId::new(id).map_err(InvalidValue::Override)?;
             let entry = ApplicationOverride {
                 excluded: entry.excluded,
+                call_alerts: entry.call_alerts,
                 overrides: DictationOverrides {
                     output_mode: entry.output_mode.map(Into::into),
                     delivery_mode: entry.delivery_mode.map(Into::into),
@@ -497,6 +551,10 @@ mod tests {
             assistant_models: [(AssistantId::Codex, "gpt-x".to_owned())].into(),
             history_enabled: false,
             history_keep_audio: true,
+            transcription_language: "fr".parse().expect("a language"),
+            transcription_audio_retention: crate::AudioRetention::WithTranscript,
+            transcription_call_alerts: false,
+            transcription_after_call: crate::AfterCall::Prompt(PromptId::new("reply").expect("id")),
             memory_enabled: true,
             cleanup_backtrack: false,
             cleanup_fillers: false,
@@ -532,6 +590,7 @@ mod tests {
                 ApplicationId::new("com.tinyspeck.slackmacgap").expect("valid"),
                 ApplicationOverride {
                     excluded: true,
+                    call_alerts: Some(true),
                     overrides: DictationOverrides::default(),
                 },
             )])
@@ -574,6 +633,10 @@ mod tests {
             vocabulary_dir,
             history_enabled,
             history_keep_audio,
+            transcription_language,
+            transcription_audio_retention,
+            transcription_call_alerts,
+            transcription_after_call,
             assistant_id,
             assistant_models,
             memory_enabled,
@@ -609,6 +672,8 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("auto_stop_ms = 0"), "{text}");
+        assert!(text.contains("audio_retention = \"linked\""), "{text}");
+        assert!(text.contains("after_call = \"prompt:reply\""), "{text}");
     }
 
     #[test]

@@ -76,6 +76,9 @@ pub enum ChatError {
     #[error("failed to read the history entry")]
     History(#[source] aria_voice::history::HistoryError),
 
+    #[error("the entry lost words while a prompt ran on it")]
+    WordsChanged,
+
     #[error("the chat is still replying; try again once it's done")]
     Replying,
 
@@ -133,6 +136,7 @@ impl From<&ChatError> for RpcErrorCode {
             ChatError::UnknownPrompt
             | ChatError::GuideUnavailable
             | ChatError::Assistant(AssistantError::SkillUnavailable) => Self::PromptMissing,
+            ChatError::WordsChanged => Self::HistoryChanged,
             ChatError::History(error)
             | ChatError::DeleteChat(error)
             | ChatError::RenameChat(error) => Self::from(error),

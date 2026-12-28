@@ -9,16 +9,18 @@ use tonic::{Request, Response, Status};
 use tonic_health::ServingStatus;
 use tonic_health::server::HealthReporter;
 
-use crate::ipc::{HISTORY_HEALTH_SERVICE, protocol, wire};
+use crate::ipc::protocol::{self, OpenedEntry};
+use crate::ipc::{HISTORY_HEALTH_SERVICE, wire};
 use aria_voice::history::{
-    ChatPage, ChatQuery, ClearHistoryResult, HistoryEntry, HistoryError, HistoryPage, HistoryQuery,
-    HistorySection, PromptResult, RetryOptions, Title,
+    ChatPage, ChatQuery, ClearHistoryResult, HistoryContent, HistoryEntry, HistoryError,
+    HistoryPage, HistoryQuery, HistorySection, PromptResult, RetryOptions, Title,
 };
 
 use super::super::dictation::DictationRuntime;
 use super::super::history::{HistoryHealth, HistoryStore};
 use super::super::operation::{Pending, Reply, call, cancellable_call, operation_cancellation};
 use super::super::server::ActivityGuard;
+use super::super::system_transcription::Sessions;
 use super::super::tasks::Supervised;
 
 const MAX_JOBS: usize = 8;
@@ -30,6 +32,7 @@ pub(in crate::daemon) struct HistoryRpc {
 pub(in crate::daemon) struct HistoryWorker {
     commands: mpsc::Receiver<Command>,
     store: Arc<HistoryStore>,
+    sessions: Arc<Sessions>,
     runtime: Arc<DictationRuntime>,
     health: HealthReporter,
     health_rx: watch::Receiver<HistoryHealth>,
@@ -41,9 +44,10 @@ enum Command {
         Reply<HistoryPage, HistoryError>,
         Option<Arc<ActivityGuard>>,
     ),
+    /// Includes the session ID when its transcript can be edited.
     Get(
         u64,
-        Reply<HistoryEntry, HistoryError>,
+        Reply<OpenedEntry, HistoryError>,
         Option<Arc<ActivityGuard>>,
     ),
     Rename(
@@ -80,6 +84,7 @@ enum Command {
 impl HistoryRpc {
     pub(in crate::daemon) fn new(
         store: Arc<HistoryStore>,
+        sessions: Arc<Sessions>,
         runtime: Arc<DictationRuntime>,
         health: HealthReporter,
     ) -> (Self, HistoryWorker) {
@@ -90,6 +95,7 @@ impl HistoryRpc {
             HistoryWorker {
                 commands: receiver,
                 store,
+                sessions,
                 runtime,
                 health,
                 health_rx,
@@ -158,22 +164,31 @@ impl Supervised for HistoryWorker {
                 command = self.commands.recv(), if jobs.len() < MAX_JOBS => {
                     let Some(command) = command else { break; };
                     let store = Arc::clone(&self.store);
+                    let sessions = Arc::clone(&self.sessions);
                     match command {
                         Command::List(query, reply, activity) => reply.answer_with(&mut jobs, "history list", move || {
                             let _activity = activity;
-                            store.list(query)
+                            let said = sessions.transcripts_saying(&query.query);
+                            store.list_said(&query, &said)
                         }),
                         Command::Get(id, reply, activity) => reply.answer_with(&mut jobs, "history get", move || {
                             let _activity = activity;
-                            store.get(id)
+                            let entry = store.get(id)?;
+                            let (session_id, chat) = match &entry.content {
+                                HistoryContent::SystemTranscription { transcript, .. } => {
+                                    (sessions.editable_at(transcript), store.chat_about(id)?)
+                                }
+                                _ => (None, None),
+                            };
+                            Ok(OpenedEntry { entry, session_id, chat })
                         }),
                         Command::Rename(id, title, reply, activity) => reply.answer_with(&mut jobs, "history rename", move || {
                             let _activity = activity;
-                            store.rename(id, title.as_ref())
+                            sessions.rename_entry(id, title.as_ref())
                         }),
                         Command::Delete(id, reply, activity) => reply.answer_with(&mut jobs, "history delete", move || {
                             let _activity = activity;
-                            store.delete(id)
+                            sessions.delete_entry(id)
                         }),
                         Command::Results(id, reply, activity) => reply.answer_with(&mut jobs, "history results", move || {
                             let _activity = activity;
@@ -181,7 +196,7 @@ impl Supervised for HistoryWorker {
                         }),
                         Command::Clear(section, reply, activity) => reply.answer_with(&mut jobs, "history clear", move || {
                             let _activity = activity;
-                            store.clear(section)
+                            sessions.clear(section)
                         }),
                         Command::Chat(query, reply, activity) => reply.answer_with(&mut jobs, "history chat", move || {
                             let _activity = activity;
@@ -198,9 +213,9 @@ impl Supervised for HistoryWorker {
                     }
                 }
                 _ = maintenance.tick(), if jobs.is_empty() => {
-                    let store = Arc::clone(&self.store);
+                    let sessions = Arc::clone(&self.sessions);
                     jobs.spawn_blocking(move || {
-                        if let Err(error) = store.maintenance() {
+                        if let Err(error) = sessions.maintenance() {
                             tracing::warn!(%error, "history maintenance failed");
                         }
                     });
@@ -211,10 +226,10 @@ impl Supervised for HistoryWorker {
         while let Some(command) = self.commands.recv().await {
             match command {
                 Command::List(_, reply, _) => reply.unavailable(),
-                Command::Get(_, reply, _) | Command::Retry(_, _, _, reply, _) => {
+                Command::Get(_, reply, _) => reply.unavailable(),
+                Command::Rename(_, _, reply, _) | Command::Retry(_, _, _, reply, _) => {
                     reply.unavailable();
                 }
-                Command::Rename(_, _, reply, _) => reply.unavailable(),
                 Command::Delete(_, reply, _) => {
                     reply.unavailable();
                 }
@@ -258,7 +273,7 @@ impl wire::history_service_server::HistoryService for HistoryRpc {
         let (command, pending) = call(|reply| Command::Get(id, reply, activity));
         self.submit(METHOD, command, pending)
             .await
-            .map(|entry| Response::new(entry.into()))
+            .map(|opened| Response::new(opened.into()))
     }
 
     async fn delete(

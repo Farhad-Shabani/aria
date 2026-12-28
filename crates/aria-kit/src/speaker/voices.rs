@@ -4,6 +4,7 @@
 //! too little speech or several voices. A voice track instead analyzes audio
 //! independently and assigns labels by each paragraph's audio span.
 
+mod clustering;
 mod grid;
 mod pyannote;
 #[cfg(test)]

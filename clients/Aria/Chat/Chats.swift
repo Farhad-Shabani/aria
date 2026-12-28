@@ -57,6 +57,8 @@ final class Chats: ObservableObject {
         var cancel: (ChatKey) async throws -> Void
         /// A chat's newest saved asks before a cursor.
         var read: (ChatKey, _ before: UInt64?) async throws -> ChatPage
+        /// The chat that a saved ask belongs to.
+        var chat: (_ entry: UInt64) async throws -> ChatKey?
         /// A chat's asks the daemon runs or has waiting, in the order it runs them.
         var pending: (ChatKey) async throws -> [Aria_Daemon_V1_PendingAsk]
     }
@@ -170,7 +172,7 @@ final class Chats: ObservableObject {
 
     var takesFollowUp: Bool {
         guard let shown, let key = shown.key else { return false }
-        return !shown.isReplying && recording != key
+        return !shown.isReplying && recording != key && !shown.asks.contains(where: \.hasLostQuote)
     }
 
     func canSend(_ text: String) -> Bool {
@@ -257,6 +259,29 @@ final class Chats: ObservableObject {
         for key in followed.compactMap(\.key) { listPending(key) }
     }
 
+    enum Fate: Equatable {
+        case kept, deleted
+        case renamed(ChatKey)
+    }
+
+    /// What became of the shown chat in history. A read that fails changes nothing.
+    func fateOfShown() async -> Fate {
+        guard keepsHistory, let shown, let key = shown.key else { return .kept }
+        let saved = shown.asks.compactMap(\.entryID)
+        guard !saved.isEmpty else { return .kept }
+        do {
+            guard try await effects.read(key, nil).asks.isEmpty else { return .kept }
+        } catch { guard error as? HistoryFailure == .missing else { return .kept } }
+        // Its questions still know it under a new name.
+        for entry in saved.reversed() {
+            do {
+                guard let name = try await effects.chat(entry) else { continue }
+                return name != key && self.shown?.key == key ? .renamed(name) : .kept
+            } catch { guard error as? HistoryFailure == .missing else { return .kept } }
+        }
+        return self.shown?.key == key ? .deleted : .kept
+    }
+
     /// History deleted `chat`, so nothing of it stays here.
     func deleted(_ chat: ChatKey) {
         followed.removeAll { $0.key == chat && $0.id != shownID }
@@ -275,6 +300,8 @@ final class Chats: ObservableObject {
     func shows(ticket: UInt64) -> Bool {
         shown?.asks.contains { $0.ticket == ticket } ?? false
     }
+
+    var awaitsTicket: Bool { shown?.asks.contains { $0.isRunning && $0.ticket == nil } ?? false }
 
     func close() {
         for task in [reading, rereading] { task?.cancel() }
@@ -469,6 +496,7 @@ extension Chats.Effects {
             ask: { try await ChatClient.ask(text: $0, in: $1, folder: $2, ownVoice: $3, tapCancels: $4) },
             cancel: { try await ChatClient.cancel(chat: $0) },
             read: { try await HistoryClient.chat($0, before: $1) },
+            chat: { try await HistoryClient.chat(of: $0) },
             pending: { try await ChatClient.pendingAsks(in: $0) })
     }
 }

@@ -69,6 +69,7 @@ pub use session::{
 pub use shell::{LoginShellError, login_shell_path, needs_login_shell_path};
 pub use shutdown::ShutdownError;
 pub use storage::load_storage_key;
+pub(crate) use system_transcription::{OwedNote, RecordingNotice, SessionEvent, UnsavedListing};
 
 pub use inference::Paths as InferencePaths;
 #[cfg(any(test, feature = "test-util"))]
@@ -97,7 +98,8 @@ pub use aria_voice::enrollment::{
 };
 pub use aria_voice::speaker::{Role, SpeakerName, SpeakerNameError};
 pub use aria_voice::speech::{SpeechOutcome, SpeechRequest, SpeechStage};
+pub use aria_voice::system_transcription::sessions::AudioSaving;
 pub use aria_voice::system_transcription::{
-    AUTO_STOP, Ended, ParagraphJoin, SpeakerModel, StopReason, SystemTranscriptionStage,
-    TranscriptLine, TranscriptSaving,
+    AUTO_STOP, Answer, Ended, FlowSnapshot, MicrophoneState, ParagraphJoin, Question, QuestionKind,
+    SpeakerModel, StopReason, SystemTranscriptionStage, TextOnly, TranscriptLine, TranscriptSaving,
 };

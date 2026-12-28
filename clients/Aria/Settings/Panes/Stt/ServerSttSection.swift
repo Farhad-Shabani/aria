@@ -99,7 +99,7 @@ struct ServerSttSection: View {
             Text(failure).foregroundStyle(.failure)
         } else {
             Text(
-                "Recordings stay on your Mac unless you pair a server and turn this on. Transcribe System Audio always runs on this Mac."
+                "Recordings stay on your Mac unless you pair a server and turn this on. Transcriptions of calls and videos always run on your Mac."
             )
         }
     }

@@ -6,16 +6,20 @@ use std::sync::{Arc, OnceLock};
 use aria_platform::sqlite::{AtRest, AtRestError};
 #[cfg(not(test))]
 use aria_voice::history;
+#[cfg(not(test))]
+use aria_voice::system_transcription::sessions::SessionsFolder;
 
 /// Every loader checks every database, so none replaces a lost key that
 /// another one's data still needs. `memory` is the configured memory
 /// directory.
 #[cfg(not(test))]
 pub fn load_storage_key(home: &Path, memory: &Path) -> Result<AtRest, AtRestError> {
-    AtRest::load(&[
+    let mut databases = vec![
         home.join(history::DIRECTORY).join(history::DB_FILE),
         memory.join(aria_assistant::memory::DB_FILE),
-    ])
+    ];
+    databases.extend(SessionsFolder::databases(home));
+    AtRest::load(&databases)
 }
 
 /// A unit-test daemon must never touch the developer's Keychain.

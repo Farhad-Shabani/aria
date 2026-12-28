@@ -1,4 +1,6 @@
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use super::Chord;
 
@@ -63,6 +65,42 @@ impl PromptId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// What runs on a call's transcript once it is final.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AfterCall {
+    #[default]
+    BuiltInNote,
+    /// One of the person's prompts. Nothing runs while it is off, or once it
+    /// is gone.
+    Prompt(PromptId),
+    Nothing,
+}
+
+impl fmt::Display for AfterCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BuiltInNote => f.write_str("note"),
+            Self::Prompt(id) => write!(f, "prompt:{}", id.as_str()),
+            Self::Nothing => f.write_str("none"),
+        }
+    }
+}
+
+impl FromStr for AfterCall {
+    type Err = PromptError;
+
+    fn from_str(value: &str) -> Result<Self, PromptError> {
+        match value {
+            "note" => Ok(Self::BuiltInNote),
+            "none" => Ok(Self::Nothing),
+            _ => {
+                let id = value.strip_prefix("prompt:").ok_or(PromptError::Id)?;
+                PromptId::new(id).map(Self::Prompt)
+            }
+        }
     }
 }
 

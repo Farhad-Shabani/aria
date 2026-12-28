@@ -76,7 +76,7 @@ struct VoiceSection: View {
     }
 
     private static func speakerModelDetail(_ size: String) -> String {
-        "Labels speakers in Mac Audio and lets Aria recognize your voice (\(size))."
+        "Labels speakers in transcriptions and lets Aria recognize your voice (\(size))."
     }
 
     private func row(_ speaker: EnrolledSpeaker) -> some View {

@@ -2,8 +2,8 @@
 
 # Privacy
 
-Aria keeps your voice and text on your computer by default, with no built-in
-analytics. Speech recognition, reading aloud, and history stay on your device.
+By default, your audio and history stay on your computer. Speech recognition
+and reading aloud run there too. Aria has no built-in analytics.
 
 These features send data elsewhere:
 
@@ -13,15 +13,15 @@ These features send data elsewhere:
 | [Text cleanup](#text-cleanup-with-a-local-model) | Dictation text | Local server, may forward | Off |
 | [Chat](#chats) | Request, files, skills | Assistant, maybe cloud | When you ask |
 | [Prompts](#prompts) | Words and prompt | Assistant, maybe cloud | When you run one |
+| [Call notes](#calls) | Transcript | Assistant, maybe cloud | On (Mac) |
 | [Memory](#memory) | Spoken request text | Claude | Off |
 | [Updates](#updates) | IP address, app version | GitHub | On (Mac) |
 
 ## Dictations
 
-Recordings stay in memory while Aria transcribes them. With **Save history**
-on, Aria may keep audio if recording or transcription fails, even with
-**Keep audio for 24 hours** off. Dictation never records other apps' sound. Only
-[Mac Audio](./transcribe-system-audio.md) does.
+Dictation never records other apps' sound. Your recording stays in memory
+during transcription. With **Save history** on, Aria may keep the audio if
+recording or transcription fails, even with **Keep audio for 24 hours** off.
 
 - **Saved entries:** See [History](./history.md#saving) for retention limits.
   Each entry also keeps its
@@ -32,12 +32,43 @@ on, Aria may keep audio if recording or transcription fails, even with
   and watch dictations, excluded from backups. Your iPhone syncs the latest 5
   to your Apple Watch.
 
+## Calls
+
+Aria can detect a [call](./transcribe-calls.md) without listening to or
+recording it. It checks which apps play sound or use a microphone.
+To stop these checks, turn off [call offers](./transcribe-calls.md#settings),
+including any you turned on for individual apps.
+
+- **Browser calls:** Aria reads the active tab's address in your browser's
+  main window to identify Google Meet, Zoom, or Microsoft Teams. It can
+  start checking before you click **Transcribe** and keeps checking during
+  the offer or recording until it recognizes the site. It never saves or
+  sends the address. Reading the address requires
+  [**Device Control and Data Access**](./permissions.md#on-a-mac)
+  (**Accessibility** before macOS 27).
+- **While you record:** A call recording captures what your Mac plays and
+  what your microphone picks up. **Even if you mute yourself in the call,
+  the recording can include your voice and nearby conversations.**
+- **Other audio:** Aria can mistake a [video](./transcribe-system-audio.md)
+  or other audio for a call. While checking, it holds up to 10 minutes of
+  microphone audio in memory. If it finds no call, it discards that audio.
+- **Saved audio:** Recordings stay encrypted on your Mac. By default, Aria
+  deletes the audio when the transcript is ready. If transcription fails,
+  the audio stays for at least 7 days. To change how long recordings stay
+  on your Mac, look for **Keep transcription audio** in the
+  [search bar](./search-bar.md#change-a-setting).
+- **Call notes:** By default, your [assistant](#chats) receives the transcript
+  to write a note. It may use a cloud service. You can
+  [cancel a single note](./transcribe-calls.md#after-the-call). To stop all
+  automatic notes, including pending ones, choose **Nothing** in
+  [call settings](./transcribe-calls.md#settings).
+
 ## Text cleanup {#text-cleanup-with-a-local-model}
 
 When **Clean up text** uses a [local model](./cleanup.md#use-a-local-model),
-Aria sends each dictation's finished text to it. Aria connects only to a
-loopback address on your computer, but that server decides where the text goes
-next. A proxy or cloud model sends it off your computer.
+Aria sends the finished text to a server on your computer using only a
+loopback address. That server decides where the text goes next. A proxy
+or cloud model sends it off your computer.
 
 ## Speech server {#server-inference}
 
@@ -58,19 +89,20 @@ stay on your computer.
 
 ## Clipboard and apps
 
-- **Clipboard:** Copied text is visible to apps and clipboard managers. So is
-  text Aria pastes through the clipboard on Linux or into a Mac terminal. Aria
-  asks clipboard managers to skip it on Mac and Linux, but they may ignore that
-  hint.
-- **Key presses:** Aria watches for your Aria shortcuts. On a Mac, it also
-  watches **Return**, **Esc**, and whether you edit while dictating. It never
-  records or logs what you type.
+- **Clipboard:** Apps and clipboard managers can read text you copy. They can
+  also read text Aria pastes through the clipboard on Linux or into a Mac
+  terminal. On both platforms, clipboard managers may ignore Aria's request
+  to skip that text.
+- **Key presses:** Aria watches for its shortcuts. On a Mac, it also checks
+  for **Return**, **Esc**, and edits during dictation. It never records or
+  logs what you type.
 - **Linux keyboard access:** The [udev rule](./permissions.md#on-linux) for the
   Aria key lets every program you run read every key and send input.
 - **Focused text fields on a Mac:** Aria reads text beside the cursor for
-  spacing, streaming, and inline previews. For [undo](./macos.md#cancel-with-esc),
-  Aria reads the text it typed and, in a terminal, the screen and sometimes its
-  scrollback. Aria skips password fields and never saves or logs what it reads.
+  spacing, streaming, and inline previews. To [undo](./macos.md#cancel-with-esc)
+  a dictation, it reads the text it typed. In a terminal, it also reads the
+  screen and sometimes the scrollback. It skips password fields and never
+  saves or logs what it reads.
 
 ## Chats
 
@@ -86,18 +118,19 @@ Aria sends your request to the assistant you choose.
   `~/.aria/antigravity/` for follow-up questions.
 - **Signing in:** Your assistant keeps your credentials. Aria doesn't save
   sign-in links or one-time codes.
-
 - **Local Provider:** Sends your request to `provider.endpoint`, plus the chat
   so far when history is on. If `provider.endpoint` isn't set on a Mac, Settings
   picks the first server that answers on a common port. That server decides
   where the text goes next.
-- **History and deletion:** With history on, Aria keeps chats for up to 30 days.
-  Clearing history or deleting a chat leaves your assistant's own records.
-- **Prompts in chat:** Aria sends the prompt's instructions with your first
-  message. The prompt doesn't change which project files your assistant
-  can read.
-- **Chats from history:** Aria sends the entry's text and keeps a copy in
-  the chat. If you delete the entry, the copy stays until you delete the chat.
+- **History and deletion:** With history on, chats stay on your computer for
+  up to 30 days. Your assistant keeps its own records even if you clear
+  history or delete a chat or transcript.
+- **Prompts in chat:** Your first message includes the prompt's instructions.
+  The prompt doesn't change which project files your assistant can read.
+- **Chats from history:** Your assistant receives the entry's text. A copy
+  stays in the chat. If a transcript changes, your next question includes
+  the updated text. Deleting a transcript also removes its chats. For other
+  entries, the copy stays until you delete the chat.
 
 ## Prompts
 
@@ -109,8 +142,9 @@ entry's text, such as a whole transcript.
   earlier chats, or Memory. It asks your assistant to turn off tools for
   reading files, searching the web, and running commands.
 
-- **History:** Aria doesn't save prompt recordings in history. With history on,
-  Aria saves a result under its entry and deletes it with that entry.
+- **History:** With history on, each entry keeps its prompt results.
+  Deleting the entry removes its results. Aria never saves prompt
+  recordings in history.
 
 ## Memory
 
@@ -136,6 +170,7 @@ download shows, such as your IP address and app version. To stop it, turn off
 | Aria history, with its audio | Encrypted | Not encrypted |
 | Memory | Encrypted, except `profile.md` | Not encrypted |
 | Transcript files | Not encrypted | Not encrypted |
+| Call and video recordings | Encrypted | Not on Linux |
 | Pairing keys | In your Keychain | Unencrypted `.key` files |
 
 - **Encryption limits:** On a Mac, Aria stores encryption and pairing keys in
@@ -146,10 +181,11 @@ download shows, such as your IP address and app version. To stop it, turn off
   credentials. Only you and administrators can read it. A paired phone can
   change only language, output, delivery, voice filtering, project vocabulary,
   and history settings.
-- **Transcripts:** [Transcripts](./transcribe-system-audio.md#transcript-files)
-  never expire, and deleting a history entry deletes its file. With history off
-  or full, unsaved transcripts wait in `~/.aria/unsaved` until you save or
-  discard them.
+- **Transcripts:** [Text files](./transcribe-system-audio.md#transcript-files)
+  never expire. If history is off or full, they stay in `~/.aria/unsaved`
+  until you save or discard them. Your Mac also stores an encrypted copy and
+  search index. [Deleting a transcript](./history.md#delete-history) in Aria
+  removes the file, copy, and search results.
 - **[Project vocabulary](./project-spellings.md):** By default, Aria reads
   text files in your project. It skips `.gitignore` matches, `.env*` files
   and common key files, but it can't detect every secret. The word list

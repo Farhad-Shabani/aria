@@ -67,6 +67,21 @@ final class SettingsKeyTests: XCTestCase {
         XCTAssertEqual(options.first?.edit, .file(.wakeWordEngine, nil))
     }
 
+    func testAudioRetentionShowsWhenTheRecordingIsDeleted() {
+        let key = SettingsKey.stub(
+            "transcription.audio_retention", .choice(["temporary", "24h", "linked"]),
+            value: .text("24h"), defaultValue: .text("temporary"), isSet: true)
+        guard case .options(let options) = key.control(of: .macAudioRetention).kind else { return XCTFail() }
+        XCTAssertEqual(
+            options.map(\.title),
+            [
+                "Default (Until the transcript is done)", "Until the transcript is done", "24 hours",
+                "As long as the transcript",
+            ])
+        XCTAssertEqual(options.filter(\.isChosen).map(\.title), ["24 hours"])
+        XCTAssertEqual(options.last?.edit, .file(.macAudioRetention, .text("linked")))
+    }
+
     func testTypedTextStaysTextAndANumberMustBeOne() {
         let text = SettingEntry(target: .text(.wakeWordModel), value: "", options: [])
         XCTAssertEqual(text.option(typing: "123")?.edit, .file(.wakeWordModel, .text("123")))

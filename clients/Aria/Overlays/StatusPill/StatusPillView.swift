@@ -28,7 +28,7 @@ struct StatusPillView: View {
             increaseContrast: contrast == .increased)
         let look = showsGlass ? glass.look : nil
         HStack(spacing: 7) {
-            Mark(
+            PillMark(
                 state: state, level: level, voice: pill.voice, capturedOn: pill.capturedOn,
                 isTooQuiet: pill.isTooQuiet)
             if label != nil || state.since != nil {
@@ -220,12 +220,12 @@ private struct FloorGlow: View {
     }
 }
 
-private struct Mark: View {
+struct PillMark: View {
     let state: PillState
     let level: LiveLevel
-    let voice: VoiceEmphasis?
-    let capturedOn: CapturedOn?
-    let isTooQuiet: Bool
+    var voice: VoiceEmphasis?
+    var capturedOn: CapturedOn?
+    var isTooQuiet = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.glassLook) private var look

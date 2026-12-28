@@ -20,7 +20,7 @@ final class PressControllerTests: XCTestCase {
                 return 7
             },
             cancel: { _ in },
-            read: { _, _ in ChatPage(asks: [], older: nil) },
+            read: { _, _ in ChatPage(asks: [], older: nil) }, chat: { _ in nil },
             pending: { _ in [] })
     }
 

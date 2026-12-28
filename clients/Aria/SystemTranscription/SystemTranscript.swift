@@ -40,7 +40,7 @@ struct SystemTranscript: Equatable {
             break
         case .linesRevised:
             revise(from: event.revisedFrom, with: event.revisedLines)
-        case .stopped, .failed, .unspecified, .UNRECOGNIZED:
+        case .stopped, .failed, .flowChanged, .unspecified, .UNRECOGNIZED:
             break
         }
     }
@@ -53,13 +53,22 @@ struct SystemTranscript: Equatable {
 
     var text: String { Self.text(of: lines) }
 
-    /// As the transcript file writes them.
     static func text(of lines: [Line]) -> String {
-        lines.map { line in
-            let stamp = stamp(line.offsetSeconds)
-            return line.speakerLabel.isEmpty ? "\(stamp) \(line.text)" : "\(stamp) \(line.speakerLabel): \(line.text)"
-        }
-        .joined(separator: "\n\n")
+        lines.map { written($0.text, by: $0.speaker, at: $0.offsetSeconds) }.joined(separator: "\n\n")
+    }
+
+    /// As the transcript file writes a line.
+    static func written(_ text: String, by speaker: String?, at seconds: UInt64) -> String {
+        "\(stamp(seconds)) \(named(text, by: speaker))"
+    }
+
+    /// VoiceOver names the speaker on every line, since it can't see the one above.
+    static func spoken(_ text: String, by speaker: String?, at seconds: UInt64) -> String {
+        "\(shortStamp(seconds)), \(named(text, by: speaker))"
+    }
+
+    private static func named(_ text: String, by speaker: String?) -> String {
+        speaker.map { "\($0): \(text)" } ?? text
     }
 
     /// `[HH:MM:SS]`, the transcript file's stamp.
@@ -78,10 +87,19 @@ struct SystemTranscript: Equatable {
     var lineIDs: [Line.ID] { lines.map(\.id) }
 
     func startsSpeaker(_ line: Line) -> Bool {
-        guard !line.speakerLabel.isEmpty, let first = lines.first else { return false }
-        // Ids count up by one and lines leave only from the front, so an id gives its line's place.
-        let before = line.id - first.id - 1
-        return !lines.indices.contains(before) || lines[before].speakerLabel != line.speakerLabel
+        guard !line.speakerLabel.isEmpty else { return false }
+        let place = place(of: line.id)
+        return place == 0 || lines[place - 1].speakerLabel != line.speakerLabel
+    }
+
+    /// IDs only go up, with gaps where a revision dropped lines.
+    private func place(of id: Line.ID) -> Int {
+        var (low, high) = (0, lines.count)
+        while low < high {
+            let middle = (low + high) / 2
+            if lines[middle].id < id { low = middle + 1 } else { high = middle }
+        }
+        return low
     }
 
     private mutating func append(_ event: Aria_Daemon_V1_SystemTranscriptionEvent, at now: Date) {
@@ -150,6 +168,7 @@ struct SystemTranscript: Equatable {
                     id: id, number: number, offsetSeconds: UInt64(max(0, line.offset.seconds)),
                     speakerLabel: line.speakerLabel, text: line.text))
         }
+        offsetSeconds = max(offsetSeconds, lines.last?.offsetSeconds ?? 0)
         nextID = fresh
     }
 

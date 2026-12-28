@@ -6,14 +6,15 @@ use crate::daemon::relay::{
     Invite, PairedPhone, PairedWatch, PhoneText, RelayStage, TypedPhoneText,
 };
 use crate::daemon::{
-    CurrentMicrophone, ExecutableState, PhoneCommand, PhoneRecordingId, PhoneRequest,
+    CurrentMicrophone, ExecutableState, OwedNote, PhoneCommand, PhoneRecordingId, PhoneRequest,
+    RecordingNotice, SessionEvent, UnsavedListing,
 };
 use aria_assistant::chat::{
     AskCall, AssistantKind, AssistantModel, AssistantReadiness, AssistantStatus, BrowserOpener,
     ChatChoice, ChatGuide, ChatReply, ChatStage, ChatStageKind, ChatTarget, CheckedAssistant,
     CliAssistant, CommandLineApp, DeliverCall, FoundModelServer, Instructions, ModelGroup,
-    ModelSource, PendingAsk, PromptCall, PromptChoice, PromptInput, SignInMethod, SignInProgress,
-    Step, Ticket,
+    ModelSource, PendingAsk, PromptCall, PromptChoice, PromptInput, Quoted, SignInMethod,
+    SignInProgress, Step, Ticket,
 };
 use aria_assistant::prompts::{NewSource, PromptContents, PromptDraft, PromptSource, Replacement};
 use aria_kit::audio::{
@@ -23,6 +24,7 @@ use aria_kit::audio::{
 use aria_kit::synthesis::{
     SpeakingRate, SpeakingRateError, SpeechText, SpeechTextError, Voice, VoiceError,
 };
+use aria_platform::app_audio::App;
 #[cfg(target_os = "macos")]
 use aria_platform::delivery::{
     CompositionAction, CompositionEnd, CompositionOutcome, InputMethodCommand,
@@ -32,11 +34,12 @@ use aria_platform::hotkey::{AriaKey, Combo, HotkeyState};
 use aria_settings::config::AssistantId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
 use aria_settings::{
-    ApplicationId, ApplicationOverride, ApplicationOverrides, ChatKey, ChatName, ChatNameError,
-    Chord, ChordError, DeliveryMode, DictationOverrides, LocalProvider, Modifiers, OverrideError,
-    Position, Prompt, PromptError, PromptId, PromptKind, Prompts, Quote, QuoteError, Settings,
-    SettingsFault, SettingsPatch, SettingsSnapshot, SettingsStatus, Shortcut, StreamingSupport,
-    StreamingUnavailable, StreamingUnavailableOutput, UpdateResult,
+    AfterCall, ApplicationId, ApplicationOverride, ApplicationOverrides, ApplicationOverridesPatch,
+    AudioRetention, ChatKey, ChatName, ChatNameError, Chord, ChordError, DeliveryMode,
+    DictationOverrides, LocalProvider, Modifiers, OverrideError, Position, Prompt, PromptError,
+    PromptId, PromptKind, Prompts, Quote, QuoteError, Settings, SettingsFault, SettingsPatch,
+    SettingsSnapshot, SettingsStatus, Shortcut, StreamingSupport, StreamingUnavailable,
+    StreamingUnavailableOutput, UpdateResult,
 };
 use aria_voice::dictation::{
     CaptionSnapshot, CapturedMicrophone, Delivered, DeliveryOutcome, DictationEvent,
@@ -51,11 +54,15 @@ use aria_voice::history::{ChatPage, ChatQuery, ClearHistoryResult, PromptResult}
 use aria_voice::speaker::{Role, SpeakerName, SpeakerNameError};
 use aria_voice::speech::{SpeechOutcome, SpeechRequest, SpeechStage};
 use aria_voice::stt::LanguageCodeError;
-use aria_voice::system_transcription::unsaved::{UnsavedText, UnsavedTranscriptList};
+use aria_voice::system_transcription::sessions::{
+    AudioSaving, FinalPass, NameSource, SavedSession, SavedState, SessionTranscript,
+};
+use aria_voice::system_transcription::unsaved::{CopiedText, UnsavedText};
 use aria_voice::system_transcription::{
-    Ended, LinePlacement, ParagraphJoin, SegmentSpeaker, SpeakerModel, StopReason,
-    SystemAudioLevel, SystemTranscriptionSnapshot, SystemTranscriptionStage,
-    SystemTranscriptionStarted, SystemTranscriptionStopped, TranscriptLine, TranscriptSaving,
+    Answer, CallAlert, Ended, FlowSnapshot, LinePlacement, MicrophoneState, ParagraphJoin,
+    Question, QuestionKind, SegmentSpeaker, SessionStage, Side, SideLevel, SpeakerModel,
+    StopReason, SystemTranscriptionSnapshot, SystemTranscriptionStage, SystemTranscriptionStarted,
+    SystemTranscriptionStopped, TextOnly, TranscriptLine, TranscriptSaving,
 };
 use prost::Message;
 use std::collections::BTreeMap;
@@ -208,7 +215,10 @@ fn grpc_code(code: RpcErrorCode) -> tonic::Code {
         }
         RpcErrorCode::DeliveryTargetChanged
         | RpcErrorCode::DeliveryInterrupted
-        | RpcErrorCode::PromptChanged => tonic::Code::Aborted,
+        | RpcErrorCode::PromptChanged
+        | RpcErrorCode::AssistantChanged
+        | RpcErrorCode::SessionChanged
+        | RpcErrorCode::HistoryChanged => tonic::Code::Aborted,
         RpcErrorCode::Internal
         | RpcErrorCode::CaptureFailed
         | RpcErrorCode::TranscriptionFailed
@@ -632,6 +642,17 @@ impl From<Combo> for wire::ShortcutCombo {
     }
 }
 
+impl WireEnum for wire::BuiltInPrompt {
+    type Domain = PromptChoice;
+
+    fn into_domain(self) -> Option<PromptChoice> {
+        match self {
+            Self::Unspecified => None,
+            Self::Note => Some(PromptChoice::BuiltInNote),
+        }
+    }
+}
+
 impl WireEnum for wire::ShortcutCombo {
     type Domain = Combo;
 
@@ -934,7 +955,8 @@ impl From<AskCall> for wire::AskRequest {
             }),
             ChatChoice::Start { workdir, quote } => Chat::Start(wire::StartChat {
                 workdir: path(workdir),
-                quote: quote.map(|quote| quote.as_str().to_owned()),
+                quoted_entry_id: quote.as_ref().and_then(|quote| quote.entry),
+                quote: quote.map(|quote| quote.text.as_str().to_owned()),
             }),
             ChatChoice::Guided { workdir, guide } => Chat::Guided(wire::GuidedChat {
                 workdir: path(workdir),
@@ -1022,7 +1044,14 @@ fn chat_choice(chat: wire::ask_request::Chat) -> Result<ChatChoice, ProtocolErro
         },
         Chat::Start(start) => ChatChoice::Start {
             workdir: required_ask_workdir(start.workdir)?,
-            quote: start.quote.map(Quote::new).transpose()?,
+            quote: match (start.quote, start.quoted_entry_id) {
+                (Some(text), entry) => Some(Quoted {
+                    text: Quote::new(text)?,
+                    entry: entry.map(history_id).transpose()?,
+                }),
+                (None, Some(_)) => return Err(ProtocolError::MissingBody("quote")),
+                (None, None) => None,
+            },
         },
         Chat::Guided(guided) => ChatChoice::Guided {
             workdir: required_ask_workdir(guided.workdir)?,
@@ -1048,6 +1077,9 @@ impl From<PromptCall> for wire::RunPromptRequest {
                 }
                 PromptChoice::OneOff(instructions) => {
                     wire::run_prompt_request::Prompt::Instructions(instructions.as_str().to_owned())
+                }
+                PromptChoice::BuiltInNote => {
+                    wire::run_prompt_request::Prompt::BuiltIn(wire::BuiltInPrompt::Note as i32)
                 }
             }),
             application_id: call
@@ -1096,6 +1128,9 @@ impl TryFrom<wire::RunPromptRequest> for PromptCall {
             }
             Some(wire::run_prompt_request::Prompt::Instructions(text)) => {
                 PromptChoice::OneOff(Instructions::new(text)?)
+            }
+            Some(wire::run_prompt_request::Prompt::BuiltIn(value)) => {
+                decode_enum::<wire::BuiltInPrompt>(value, "built-in prompt")?
             }
             None => return Err(ProtocolError::MissingBody("prompt")),
         };
@@ -1306,6 +1341,40 @@ impl From<aria_platform::delivery::DeliveryOutcome> for wire::DeliveryOutcome {
         match outcome {
             aria_platform::delivery::DeliveryOutcome::Inserted => Self::Inserted,
             aria_platform::delivery::DeliveryOutcome::Copied => Self::Copied,
+        }
+    }
+}
+
+impl TryFrom<wire::WriteNoteRequest> for (String, Option<AssistantId>) {
+    type Error = ProtocolError;
+
+    fn try_from(request: wire::WriteNoteRequest) -> Result<Self, Self::Error> {
+        let assistant_id = request
+            .assistant_id
+            .map(|id| decode_enum::<wire::AssistantId>(id, "assistant_id"))
+            .transpose()?;
+        Ok((request.session_id, assistant_id))
+    }
+}
+
+impl From<OwedNote> for wire::OwedNote {
+    fn from(note: OwedNote) -> Self {
+        let (ticket, assistant_id) = note.writing.unzip();
+        Self {
+            session_id: note.owed.session_id,
+            entry_id: note.owed.entry,
+            call_name: note.owed.call.unwrap_or_default(),
+            ended_at: Some(wire_time(Duration::from_millis(note.owed.ended_at_ms))),
+            ticket: ticket.map(|ticket| ticket.0),
+            assistant_id: assistant_id.map(|id| wire::AssistantId::from(id).into()),
+        }
+    }
+}
+
+impl From<Vec<OwedNote>> for wire::ListOwedNotesResponse {
+    fn from(notes: Vec<OwedNote>) -> Self {
+        Self {
+            notes: notes.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1588,7 +1657,26 @@ impl From<SystemTranscriptionStarted> for wire::StartSystemTranscriptionResponse
             transcript_path: started.transcript.display().to_string(),
             saving: wire::TranscriptSaving::from(started.saving) as i32,
             speaker_model_missing: speaker_model_missing(started.speaker_model),
+            text_only_reason: text_only_to_wire(started.text_only),
+            session_id: started.session_id.to_string(),
         }
+    }
+}
+
+fn text_only_to_wire(text_only: Option<TextOnly>) -> i32 {
+    let reason = match text_only {
+        None => wire::TextOnlyReason::Unspecified,
+        Some(TextOnly::NotExplained) => wire::TextOnlyReason::NotExplained,
+        Some(TextOnly::StorageUnavailable) => wire::TextOnlyReason::StorageUnavailable,
+    };
+    reason as i32
+}
+
+fn text_only_from_wire(value: i32) -> Option<TextOnly> {
+    match wire::TextOnlyReason::try_from(value) {
+        Ok(wire::TextOnlyReason::NotExplained) => Some(TextOnly::NotExplained),
+        Ok(wire::TextOnlyReason::StorageUnavailable) => Some(TextOnly::StorageUnavailable),
+        Ok(wire::TextOnlyReason::Unspecified) | Err(_) => None,
     }
 }
 
@@ -1625,6 +1713,8 @@ impl TryFrom<wire::StartSystemTranscriptionResponse> for SystemTranscriptionStar
             transcript: response.transcript_path.into(),
             saving,
             speaker_model: speaker_model(response.speaker_model_missing),
+            text_only: text_only_from_wire(response.text_only_reason),
+            session_id: Arc::from(response.session_id),
         })
     }
 }
@@ -1675,6 +1765,18 @@ impl From<SystemTranscriptionSnapshot> for wire::GetSystemTranscriptionStatusRes
                 Ended::Failed(failure) => StatusEnding::ErrorMessage(failure.to_string()),
             }),
             error_code,
+            explanation_needed: snapshot.explanation_needed,
+            audio_saving: match snapshot.audio_saving {
+                None => wire::AudioSaving::Unspecified,
+                Some(AudioSaving::OnTime) => wire::AudioSaving::OnTime,
+                Some(AudioSaving::Late) => wire::AudioSaving::Late,
+                Some(AudioSaving::Incomplete) => wire::AudioSaving::Incomplete,
+            } as i32,
+            text_only_reason: text_only_to_wire(snapshot.text_only),
+            unsupported_language: snapshot.unsupported_language.unwrap_or_default(),
+            low_disk_space: snapshot.is_low_on_space,
+            flow: snapshot.flow.map(wire::SessionFlow::from),
+            call_alert: snapshot.call_alert.map(wire::CallAlert::from),
         }
     }
 }
@@ -1695,6 +1797,154 @@ impl From<wire::GetSystemTranscriptionStatusResponse> for SystemTranscriptionSna
                     Some(Ended::Failed(RpcFailure::new(code, message)))
                 }
             }),
+            explanation_needed: response.explanation_needed,
+            audio_saving: match wire::AudioSaving::try_from(response.audio_saving) {
+                Ok(wire::AudioSaving::OnTime) => Some(AudioSaving::OnTime),
+                Ok(wire::AudioSaving::Late) => Some(AudioSaving::Late),
+                Ok(wire::AudioSaving::Incomplete) => Some(AudioSaving::Incomplete),
+                Ok(wire::AudioSaving::Unspecified) | Err(_) => None,
+            },
+            text_only: text_only_from_wire(response.text_only_reason),
+            unsupported_language: Some(response.unsupported_language)
+                .filter(|language| !language.is_empty()),
+            is_low_on_space: response.low_disk_space,
+            flow: response.flow.map(FlowSnapshot::from),
+            call_alert: response.call_alert.map(CallAlert::from),
+        }
+    }
+}
+
+impl From<FlowSnapshot> for wire::SessionFlow {
+    fn from(flow: FlowSnapshot) -> Self {
+        Self {
+            session_id: flow.session_id.to_string(),
+            app_name: shown(flow.app),
+            call_name: flow.call.map(|name| name.to_string()),
+            paused: flow.is_paused,
+            ended: flow.has_ended,
+            microphone_recorded: flow.has_microphone_audio,
+            apps_unreadable: flow.is_blind,
+            mac_audio_failing: flow.is_mac_audio_failing,
+            microphone: match flow.microphone {
+                MicrophoneState::Unavailable => wire::SessionMicrophone::Unspecified,
+                MicrophoneState::Off => wire::SessionMicrophone::Off,
+                MicrophoneState::Waiting => wire::SessionMicrophone::Waiting,
+                MicrophoneState::On => wire::SessionMicrophone::On,
+                MicrophoneState::Failing => wire::SessionMicrophone::Failing,
+            } as i32,
+            question: flow.question.map(|question| wire::SessionQuestion {
+                id: question.id,
+                kind: match question.kind {
+                    QuestionKind::CallOver => wire::SessionQuestionKind::CallOver,
+                    QuestionKind::AnotherCall => wire::SessionQuestionKind::AnotherCall,
+                    QuestionKind::Slept => wire::SessionQuestionKind::Slept,
+                } as i32,
+                call_name: shown(question.call),
+                can_continue: question.can_continue,
+            }),
+        }
+    }
+}
+
+impl From<wire::SessionFlow> for FlowSnapshot {
+    fn from(flow: wire::SessionFlow) -> Self {
+        Self {
+            session_id: Arc::from(flow.session_id),
+            app: named(flow.app_name),
+            call: flow.call_name.map(Arc::from),
+            microphone: match wire::SessionMicrophone::try_from(flow.microphone) {
+                Ok(wire::SessionMicrophone::Off) => MicrophoneState::Off,
+                Ok(wire::SessionMicrophone::Waiting) => MicrophoneState::Waiting,
+                Ok(wire::SessionMicrophone::On) => MicrophoneState::On,
+                Ok(wire::SessionMicrophone::Failing) => MicrophoneState::Failing,
+                Ok(wire::SessionMicrophone::Unspecified) | Err(_) => MicrophoneState::Unavailable,
+            },
+            is_paused: flow.paused,
+            has_ended: flow.ended,
+            has_microphone_audio: flow.microphone_recorded,
+            is_blind: flow.apps_unreadable,
+            is_mac_audio_failing: flow.mac_audio_failing,
+            question: flow.question.and_then(|question| {
+                let kind = match wire::SessionQuestionKind::try_from(question.kind) {
+                    Ok(wire::SessionQuestionKind::CallOver) => QuestionKind::CallOver,
+                    Ok(wire::SessionQuestionKind::AnotherCall) => QuestionKind::AnotherCall,
+                    Ok(wire::SessionQuestionKind::Slept) => QuestionKind::Slept,
+                    // This build can't put it to anyone.
+                    Ok(wire::SessionQuestionKind::Unspecified) | Err(_) => return None,
+                };
+                Some(Question {
+                    id: question.id,
+                    kind,
+                    call: named(question.call_name),
+                    can_continue: question.can_continue,
+                })
+            }),
+        }
+    }
+}
+
+impl From<CallAlert> for wire::CallAlert {
+    fn from(alert: CallAlert) -> Self {
+        let call_name = alert.call_name().to_owned();
+        let CallAlert { id, app, .. } = alert;
+        Self {
+            id,
+            call_name,
+            app_name: app.name,
+            application_id: ApplicationId::new(app.id)
+                .map(|id| id.as_str().to_owned())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+impl From<wire::CallAlert> for CallAlert {
+    fn from(alert: wire::CallAlert) -> Self {
+        let site = Some(alert.call_name).filter(|name| !name.is_empty() && *name != alert.app_name);
+        Self {
+            id: alert.id,
+            site: site.map(Arc::from),
+            app: App {
+                id: alert.application_id,
+                name: alert.app_name,
+            },
+        }
+    }
+}
+
+fn shown(name: Option<Arc<str>>) -> String {
+    name.map(|name| name.to_string()).unwrap_or_default()
+}
+
+fn named(name: String) -> Option<Arc<str>> {
+    (!name.is_empty()).then(|| Arc::from(name))
+}
+
+impl TryFrom<wire::AnswerSessionRequest> for (String, u32, Answer) {
+    type Error = ProtocolError;
+
+    fn try_from(request: wire::AnswerSessionRequest) -> Result<Self, Self::Error> {
+        let answer = match wire::SessionAnswer::try_from(request.answer) {
+            Ok(wire::SessionAnswer::Continue) => Answer::Continue,
+            Ok(wire::SessionAnswer::StartNew) => Answer::StartNew,
+            Ok(wire::SessionAnswer::End) => Answer::End,
+            Ok(wire::SessionAnswer::Unspecified) | Err(_) => {
+                return Err(ProtocolError::InvalidEnum {
+                    field: "answer",
+                    value: request.answer,
+                });
+            }
+        };
+        Ok((request.session_id, request.question_id, answer))
+    }
+}
+
+impl From<Answer> for wire::SessionAnswer {
+    fn from(answer: Answer) -> Self {
+        match answer {
+            Answer::Continue => Self::Continue,
+            Answer::StartNew => Self::StartNew,
+            Answer::End => Self::End,
         }
     }
 }
@@ -1703,6 +1953,8 @@ fn stop_reason_to_wire(reason: StopReason) -> wire::SystemTranscriptionStopReaso
     match reason {
         StopReason::Asked => wire::SystemTranscriptionStopReason::Asked,
         StopReason::AutoStop => wire::SystemTranscriptionStopReason::AutoStop,
+        StopReason::CallEnded => wire::SystemTranscriptionStopReason::CallEnded,
+        StopReason::Unanswered => wire::SystemTranscriptionStopReason::Unanswered,
     }
 }
 
@@ -1718,18 +1970,98 @@ fn stop_reason_from_wire(value: i32) -> Option<StopReason> {
     match wire::SystemTranscriptionStopReason::try_from(value) {
         Ok(wire::SystemTranscriptionStopReason::Asked) => Some(StopReason::Asked),
         Ok(wire::SystemTranscriptionStopReason::AutoStop) => Some(StopReason::AutoStop),
+        Ok(wire::SystemTranscriptionStopReason::CallEnded) => Some(StopReason::CallEnded),
+        Ok(wire::SystemTranscriptionStopReason::Unanswered) => Some(StopReason::Unanswered),
         Ok(wire::SystemTranscriptionStopReason::Unspecified) | Err(_) => None,
     }
 }
 
-impl TryFrom<wire::StartSystemTranscriptionRequest> for Option<std::path::PathBuf> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Follows {
+    Everything,
+    Calls,
+    /// The call with this alert ID.
+    AlertedCall(u32),
+}
+
+pub(crate) struct SystemTranscriptionStart {
+    pub(crate) output: Option<std::path::PathBuf>,
+    pub(crate) notice: RecordingNotice,
+    pub(crate) follows: Follows,
+}
+
+impl TryFrom<wire::StartSystemTranscriptionRequest> for SystemTranscriptionStart {
     type Error = ProtocolError;
 
     fn try_from(request: wire::StartSystemTranscriptionRequest) -> Result<Self, Self::Error> {
-        request
+        let output = request
             .transcript_path
             .map(|path| absolute_path(&path).ok_or(ProtocolError::InvalidTranscriptPath))
-            .transpose()
+            .transpose()?;
+        Ok(Self {
+            output,
+            notice: match request.explained_version {
+                Some(version) => RecordingNotice::Explained(version),
+                None if request.shows_recording => RecordingNotice::OnScreen,
+                None if request.person_started => RecordingNotice::SeenBefore,
+                None => RecordingNotice::Missing,
+            },
+            follows: match (request.follows_calls, request.call_alert) {
+                (true, Some(id)) => Follows::AlertedCall(id),
+                (true, None) => Follows::Calls,
+                (false, None) => Follows::Everything,
+                (false, Some(_)) => return Err(ProtocolError::AlertWithoutCalls),
+            },
+        })
+    }
+}
+
+/// More sessions than anyone has waiting. Each one costs a write.
+const MAX_SEEN_DEADLINES: usize = 1_000;
+
+pub(crate) struct UnsavedQuery {
+    pub(crate) shows_sessions: bool,
+    pub(crate) seen_deadlines: Vec<String>,
+    pub(crate) text: String,
+}
+
+impl TryFrom<wire::ListUnsavedTranscriptsRequest> for UnsavedQuery {
+    type Error = ProtocolError;
+
+    fn try_from(request: wire::ListUnsavedTranscriptsRequest) -> Result<Self, Self::Error> {
+        if request.query.len() > aria_voice::history::HistoryQuery::MAX_QUERY_BYTES {
+            return Err(ProtocolError::OutOfRange("query"));
+        }
+        if request.seen_deadlines.len() > MAX_SEEN_DEADLINES {
+            return Err(ProtocolError::OutOfRange("seen_deadlines"));
+        }
+        Ok(Self {
+            shows_sessions: request.shows_sessions,
+            seen_deadlines: request.seen_deadlines,
+            text: request.query,
+        })
+    }
+}
+
+pub(crate) struct MicrophoneChange {
+    pub(crate) session_id: String,
+    /// `None` leaves the microphone as it is.
+    pub(crate) is_wanted: Option<bool>,
+    pub(crate) deletes: bool,
+}
+
+impl TryFrom<wire::SetSessionMicrophoneRequest> for MicrophoneChange {
+    type Error = ProtocolError;
+
+    fn try_from(request: wire::SetSessionMicrophoneRequest) -> Result<Self, Self::Error> {
+        if request.on.is_none() && !request.delete_recorded {
+            return Err(ProtocolError::MissingBody("microphone change"));
+        }
+        Ok(Self {
+            session_id: request.session_id,
+            is_wanted: request.on,
+            deletes: request.delete_recorded,
+        })
     }
 }
 
@@ -1744,6 +2076,20 @@ impl TryFrom<wire::ExportUnsavedTranscriptRequest> for (String, std::path::PathB
     }
 }
 
+/// The unsaved transcript's name, and the text the client copied.
+impl TryFrom<wire::DiscardUnsavedTranscriptRequest> for (String, Option<CopiedText>) {
+    type Error = ProtocolError;
+
+    fn try_from(request: wire::DiscardUnsavedTranscriptRequest) -> Result<Self, Self::Error> {
+        let copied = request
+            .copied_sha256
+            .map(|sha256| <[u8; 32]>::try_from(sha256.as_slice()))
+            .transpose()
+            .map_err(|_| ProtocolError::InvalidCopiedText)?;
+        Ok((request.name, copied.map(CopiedText)))
+    }
+}
+
 impl From<UnsavedText> for wire::ReadUnsavedTranscriptResponse {
     fn from(unsaved: UnsavedText) -> Self {
         Self {
@@ -1753,8 +2099,35 @@ impl From<UnsavedText> for wire::ReadUnsavedTranscriptResponse {
     }
 }
 
-impl From<UnsavedTranscriptList> for wire::ListUnsavedTranscriptsResponse {
-    fn from(unsaved: UnsavedTranscriptList) -> Self {
+impl From<SavedSession> for wire::SavedSession {
+    fn from(session: SavedSession) -> Self {
+        Self {
+            id: session.id,
+            started_at: Some(wire_time(Duration::from_millis(session.started_at_ms))),
+            duration: Some(wire_duration(Duration::from_millis(session.duration_ms))),
+            state: match session.state {
+                SavedState::Interrupted => wire::SavedSessionState::Interrupted,
+                SavedState::Finishing => wire::SavedSessionState::Finishing,
+                SavedState::Missing => wire::SavedSessionState::Missing,
+                SavedState::PassFailed => wire::SavedSessionState::PassFailed,
+            } as i32,
+            audio_deadline: session
+                .audio_due_at_ms
+                .map(|due| wire_time(Duration::from_millis(due))),
+            finish_failed: session.finish_failed,
+            entry_id: session.entry,
+        }
+    }
+}
+
+impl From<UnsavedListing> for wire::ListUnsavedTranscriptsResponse {
+    fn from(listing: UnsavedListing) -> Self {
+        let UnsavedListing {
+            unsaved,
+            sessions,
+            editable,
+            said,
+        } = listing;
         Self {
             transcripts: unsaved
                 .transcripts
@@ -1765,29 +2138,164 @@ impl From<UnsavedTranscriptList> for wire::ListUnsavedTranscriptsResponse {
                     duration: Some(wire_duration(Duration::from_millis(
                         transcript.duration_ms(),
                     ))),
+                    has_query: said.contains(transcript.path()),
+                    session_id: transcript
+                        .name()
+                        .strip_suffix(".txt")
+                        .filter(|name| editable.contains(*name))
+                        .map(str::to_owned),
                 })
                 .collect(),
             history_full: unsaved.history_full,
             unsaved_dir: unsaved.unsaved_dir.display().to_string(),
+            sessions_unavailable: sessions.is_none(),
+            sessions: sessions
+                .unwrap_or_default()
+                .into_iter()
+                .map(Into::into)
+                .collect(),
         }
     }
 }
 
-impl From<SystemAudioLevel> for wire::Event {
-    fn from(level: SystemAudioLevel) -> Self {
+impl From<&SessionTranscript> for wire::Transcript {
+    fn from(transcript: &SessionTranscript) -> Self {
         Self {
-            payload: Some(wire::event::Payload::SystemAudioLevel(
-                wire::SystemAudioLevel { level: level.level },
-            )),
+            session_id: transcript.session_id.clone(),
+            started_at: Some(wire_time(Duration::from_millis(transcript.started_at_ms))),
+            duration: Some(wire_duration(Duration::from_millis(transcript.duration_ms))),
+            lines: transcript
+                .document
+                .lines()
+                .iter()
+                .map(|line| wire::SessionLine {
+                    id: line.id,
+                    start: Some(wire_duration(line.from)),
+                    text: line.text.clone(),
+                    speaker_id: line.speaker,
+                    repeat: line.is_repeat,
+                })
+                .collect(),
+            speakers: transcript
+                .document
+                .speakers()
+                .iter()
+                .map(|speaker| wire::SessionSpeaker {
+                    id: speaker.id,
+                    name: speaker.name().to_owned(),
+                    heard_label: speaker.label.clone(),
+                    name_source: match speaker.source() {
+                        NameSource::Number => wire::SpeakerNameSource::Number,
+                        NameSource::Person => wire::SpeakerNameSource::Person,
+                        NameSource::VoiceProfile => wire::SpeakerNameSource::VoiceProfile,
+                    } as i32,
+                })
+                .collect(),
+            file_changed: transcript.is_changed_outside,
+            final_pass: Some(transcript.final_pass.into()),
         }
     }
 }
 
-impl From<SystemTranscriptionStage> for wire::Event {
-    fn from(stage: SystemTranscriptionStage) -> Self {
+impl From<&SessionTranscript> for wire::GetTranscriptResponse {
+    fn from(transcript: &SessionTranscript) -> Self {
+        Self {
+            transcript: Some(transcript.into()),
+        }
+    }
+}
+
+impl From<&SessionTranscript> for wire::RenameSpeakerResponse {
+    fn from(transcript: &SessionTranscript) -> Self {
+        Self {
+            transcript: Some(transcript.into()),
+        }
+    }
+}
+
+impl From<FinalPass> for wire::FinalPass {
+    fn from(pass: FinalPass) -> Self {
+        let state = match pass {
+            FinalPass::Done => wire::FinalPassState::Done,
+            FinalPass::Waiting => wire::FinalPassState::Waiting,
+            FinalPass::Running => wire::FinalPassState::Running,
+            FinalPass::Failed => wire::FinalPassState::Failed,
+        };
+        Self {
+            state: state as i32,
+        }
+    }
+}
+
+impl From<Option<CallAlert>> for wire::Event {
+    fn from(alert: Option<CallAlert>) -> Self {
+        Self {
+            payload: Some(wire::event::Payload::CallAlert(wire::CallAlertChanged {
+                alert: alert.map(wire::CallAlert::from),
+            })),
+        }
+    }
+}
+
+impl From<SideLevel> for wire::Event {
+    fn from(SideLevel { side, level }: SideLevel) -> Self {
+        Self {
+            payload: Some(match side {
+                Side::Theirs => {
+                    wire::event::Payload::SystemAudioLevel(wire::SystemAudioLevel { level })
+                }
+                Side::Yours => {
+                    wire::event::Payload::SessionMicrophoneLevel(wire::SessionMicrophoneLevel {
+                        level,
+                    })
+                }
+            }),
+        }
+    }
+}
+
+impl From<SessionStage> for wire::Event {
+    fn from(stage: SessionStage) -> Self {
         Self {
             payload: Some(wire::event::Payload::SystemTranscription(stage.into())),
         }
+    }
+}
+
+impl From<SessionEvent> for wire::Event {
+    fn from(event: SessionEvent) -> Self {
+        match event {
+            SessionEvent::Stage(stage) => stage.into(),
+            SessionEvent::Level(level) => level.into(),
+            SessionEvent::CallAlert(alert) => alert.into(),
+            SessionEvent::TranscriptChanged(session) => Self {
+                payload: Some(wire::event::Payload::SessionTranscript(
+                    wire::SessionTranscriptChanged {
+                        session_id: session.as_deref().unwrap_or_default().to_owned(),
+                    },
+                )),
+            },
+        }
+    }
+}
+
+impl From<SessionStage> for wire::SystemTranscriptionEvent {
+    fn from(SessionStage { session_id, stage }: SessionStage) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            ..stage.into()
+        }
+    }
+}
+
+impl TryFrom<&wire::SystemTranscriptionEvent> for SessionStage {
+    type Error = ProtocolError;
+
+    fn try_from(event: &wire::SystemTranscriptionEvent) -> Result<Self, Self::Error> {
+        Ok(Self {
+            session_id: Arc::from(event.session_id.as_str()),
+            stage: event.try_into()?,
+        })
     }
 }
 
@@ -1854,14 +2362,33 @@ impl From<SystemTranscriptionStage> for wire::SystemTranscriptionEvent {
                 merged_from_label: from.to_string(),
                 ..Self::default()
             },
-            SystemTranscriptionStage::Stopped { reason, transcript } => Self {
+            SystemTranscriptionStage::FlowChanged(flow) => Self {
+                stage: wire::SystemTranscriptionStage::FlowChanged as i32,
+                flow: Some(flow.into()),
+                ..Self::default()
+            },
+            SystemTranscriptionStage::Stopped {
+                reason,
+                transcript,
+                entry,
+                note_pending,
+                transcript_empty,
+            } => Self {
                 stage: wire::SystemTranscriptionStage::Stopped as i32,
+                entry_id: entry,
+                note_pending,
+                transcript_empty,
                 stop_reason: stop_reason_to_wire(reason) as i32,
                 transcript_path: kept_to_wire(transcript),
                 ..Self::default()
             },
-            SystemTranscriptionStage::Failed { code, transcript } => Self {
+            SystemTranscriptionStage::Failed {
+                code,
+                transcript,
+                entry,
+            } => Self {
                 stage: wire::SystemTranscriptionStage::Failed as i32,
+                entry_id: entry,
                 error_code: error_code_to_wire(code),
                 transcript_path: kept_to_wire(transcript),
                 ..Self::default()
@@ -1943,14 +2470,23 @@ impl TryFrom<&wire::SystemTranscriptionEvent> for SystemTranscriptionStage {
                 from: Arc::from(event.merged_from_label.as_str()),
                 into: Arc::from(event.speaker_label.as_str()),
             }),
+            Ok(wire::SystemTranscriptionStage::FlowChanged) => event
+                .flow
+                .clone()
+                .map(|flow| Self::FlowChanged(flow.into()))
+                .ok_or(ProtocolError::MissingBody("flow")),
             Ok(wire::SystemTranscriptionStage::Stopped) => Ok(Self::Stopped {
                 reason: stop_reason_from_wire(event.stop_reason).unwrap_or(StopReason::Asked),
                 transcript: kept_from_wire(&event.transcript_path),
+                entry: event.entry_id,
+                note_pending: event.note_pending,
+                transcript_empty: event.transcript_empty,
             }),
             Ok(wire::SystemTranscriptionStage::Failed) => error_code_from_wire(event.error_code)
                 .map(|code| Self::Failed {
                     code,
                     transcript: kept_from_wire(&event.transcript_path),
+                    entry: event.entry_id,
                 }),
             Ok(wire::SystemTranscriptionStage::Unspecified) | Err(..) => {
                 Err(ProtocolError::InvalidEnum {
@@ -2262,6 +2798,7 @@ impl From<ChatPage> for wire::GetChatResponse {
             entries: page.entries.into_iter().map(Into::into).collect(),
             next_before_id: page.next_before_id,
             quote: page.quote.map(|quote| quote.as_str().to_owned()),
+            transcript_entry_id: page.transcript,
         }
     }
 }
@@ -2291,6 +2828,7 @@ impl TryFrom<wire::GetChatResponse> for ChatPage {
                 .quote
                 .map(|quote| Quote::new(quote).map_err(|_| ProtocolError::InvalidHistory("quote")))
                 .transpose()?,
+            transcript: page.transcript_entry_id.map(history_id).transpose()?,
         })
     }
 }
@@ -2723,6 +3261,25 @@ impl From<aria_voice::history::HistoryEntry> for wire::HistoryEntry {
                 && !regenerating
                 && !entry.deletion_pending,
             chat,
+            session_id: None,
+            transcript_chat: None,
+        }
+    }
+}
+
+pub(crate) struct OpenedEntry {
+    pub(crate) entry: aria_voice::history::HistoryEntry,
+    /// The session whose transcript can be changed.
+    pub(crate) session_id: Option<String>,
+    pub(crate) chat: Option<ChatKey>,
+}
+
+impl From<OpenedEntry> for wire::HistoryEntry {
+    fn from(opened: OpenedEntry) -> Self {
+        Self {
+            session_id: opened.session_id,
+            transcript_chat: opened.chat.map(Into::into),
+            ..opened.entry.into()
         }
     }
 }
@@ -3083,6 +3640,29 @@ impl WireEnum for wire::DeliveryMode {
     }
 }
 
+impl From<AudioRetention> for wire::AudioRetention {
+    fn from(retention: AudioRetention) -> Self {
+        match retention {
+            AudioRetention::UntilFinal => Self::UntilFinal,
+            AudioRetention::OneDay => Self::OneDay,
+            AudioRetention::WithTranscript => Self::WithTranscript,
+        }
+    }
+}
+
+impl WireEnum for wire::AudioRetention {
+    type Domain = AudioRetention;
+
+    fn into_domain(self) -> Option<Self::Domain> {
+        match self {
+            Self::UntilFinal => Some(AudioRetention::UntilFinal),
+            Self::OneDay => Some(AudioRetention::OneDay),
+            Self::WithTranscript => Some(AudioRetention::WithTranscript),
+            Self::Unspecified => None,
+        }
+    }
+}
+
 impl From<AriaKey> for wire::AriaKey {
     fn from(key: AriaKey) -> Self {
         match key {
@@ -3216,6 +3796,28 @@ impl TryFrom<wire::SettingsSnapshot> for SettingsSnapshot {
                     .transpose()?,
                 history_enabled: settings.history_enabled,
                 history_keep_audio: settings.history_keep_audio,
+                // An older daemon sends none.
+                transcription_language: if settings.transcription_language.is_empty() {
+                    aria_kit::transcription::Language::Automatic
+                } else {
+                    settings.transcription_language.parse()?
+                },
+                transcription_audio_retention: if settings.transcription_audio_retention
+                    == wire::AudioRetention::Unspecified as i32
+                {
+                    AudioRetention::default()
+                } else {
+                    decode_enum::<wire::AudioRetention>(
+                        settings.transcription_audio_retention,
+                        "audio retention",
+                    )?
+                },
+                transcription_call_alerts: settings.transcription_call_alerts,
+                transcription_after_call: if settings.transcription_after_call.is_empty() {
+                    AfterCall::default()
+                } else {
+                    settings.transcription_after_call.parse()?
+                },
                 assistant_id: settings
                     .assistant_id
                     .map(|value| decode_enum::<wire::AssistantId>(value, "assistant_id"))
@@ -3661,6 +4263,16 @@ impl From<SettingsPatch> for wire::SettingsPatch {
                 .map(|path| path.map_or_else(String::new, |path| path.as_str().to_owned())),
             history_enabled: patch.history_enabled,
             history_keep_audio: patch.history_keep_audio,
+            transcription_language: patch
+                .transcription_language
+                .map(|language| language.as_str().to_owned()),
+            transcription_audio_retention: patch
+                .transcription_audio_retention
+                .map(|retention| wire::AudioRetention::from(retention) as i32),
+            transcription_call_alerts: patch.transcription_call_alerts,
+            transcription_after_call: patch
+                .transcription_after_call
+                .map(|after_call| after_call.to_string()),
             assistant_id: patch
                 .assistant_id
                 .map(|assistant_id| wire::AssistantId::from(assistant_id) as i32),
@@ -3828,6 +4440,16 @@ impl From<&SettingsSnapshot> for wire::SettingsSnapshot {
                     .map(|path| path.as_str().to_owned()),
                 history_enabled: snapshot.settings.history_enabled,
                 history_keep_audio: snapshot.settings.history_keep_audio,
+                transcription_language: snapshot
+                    .settings
+                    .transcription_language
+                    .as_str()
+                    .to_owned(),
+                transcription_audio_retention: wire::AudioRetention::from(
+                    snapshot.settings.transcription_audio_retention,
+                ) as i32,
+                transcription_call_alerts: snapshot.settings.transcription_call_alerts,
+                transcription_after_call: snapshot.settings.transcription_after_call.to_string(),
                 assistant_id: snapshot
                     .settings
                     .assistant_id
@@ -3856,6 +4478,8 @@ impl From<&SettingsSnapshot> for wire::SettingsSnapshot {
                     reason: wire::StreamingUnavailable::from(entry.reason) as i32,
                 })
                 .collect(),
+            assistant_in_use: wire::AssistantId::from(snapshot.settings.resolve_assistant_id())
+                as i32,
             assistant_name: snapshot
                 .settings
                 .assistant_id
@@ -3934,6 +4558,21 @@ impl TryFrom<wire::SettingsPatch> for SettingsPatch {
                 .transpose()?,
             history_enabled: patch.history_enabled,
             history_keep_audio: patch.history_keep_audio,
+            transcription_language: patch
+                .transcription_language
+                .as_deref()
+                .map(str::parse)
+                .transpose()?,
+            transcription_audio_retention: patch
+                .transcription_audio_retention
+                .map(|value| decode_enum::<wire::AudioRetention>(value, "audio retention"))
+                .transpose()?,
+            transcription_call_alerts: patch.transcription_call_alerts,
+            transcription_after_call: patch
+                .transcription_after_call
+                .as_deref()
+                .map(str::parse)
+                .transpose()?,
             assistant_id: patch
                 .assistant_id
                 .map(|value| decode_enum::<wire::AssistantId>(value, "assistant_id"))
@@ -3943,7 +4582,7 @@ impl TryFrom<wire::SettingsPatch> for SettingsPatch {
             prompts: patch.prompts.map(Prompts::try_from).transpose()?,
             application_overrides: patch
                 .application_overrides
-                .map(ApplicationOverrides::try_from)
+                .map(ApplicationOverridesPatch::try_from)
                 .transpose()?,
             aria_key: patch
                 .aria_key
@@ -3988,9 +4627,46 @@ impl From<&ApplicationOverrides> for wire::ApplicationOverrides {
                     application_id: id.as_str().to_owned(),
                     overrides: Some(entry.overrides.into()),
                     excluded: entry.excluded,
+                    call_alerts: match entry.call_alerts {
+                        None => wire::ApplicationCallAlerts::Follow,
+                        Some(true) => wire::ApplicationCallAlerts::On,
+                        Some(false) => wire::ApplicationCallAlerts::Off,
+                    } as i32,
                 })
                 .collect(),
         }
+    }
+}
+
+impl From<&ApplicationOverridesPatch> for wire::ApplicationOverrides {
+    fn from(patch: &ApplicationOverridesPatch) -> Self {
+        let mut overrides = Self::from(&patch.overrides);
+        for entry in &mut overrides.entries {
+            if patch
+                .keeps_call_alerts
+                .contains(entry.application_id.as_str())
+            {
+                entry.set_call_alerts(wire::ApplicationCallAlerts::Unspecified);
+            }
+        }
+        overrides
+    }
+}
+
+impl TryFrom<wire::ApplicationOverrides> for ApplicationOverridesPatch {
+    type Error = ProtocolError;
+
+    fn try_from(overrides: wire::ApplicationOverrides) -> Result<Self, Self::Error> {
+        let keeps_call_alerts = overrides
+            .entries
+            .iter()
+            .filter(|entry| entry.call_alerts() == wire::ApplicationCallAlerts::Unspecified)
+            .map(|entry| ApplicationId::new(entry.application_id.clone()))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            overrides: overrides.try_into()?,
+            keeps_call_alerts,
+        })
     }
 }
 
@@ -4008,6 +4684,20 @@ impl TryFrom<wire::ApplicationOverrides> for ApplicationOverrides {
                     .try_into()?;
                 let application_override = ApplicationOverride {
                     excluded: entry.excluded,
+                    call_alerts: match wire::ApplicationCallAlerts::try_from(entry.call_alerts) {
+                        Ok(
+                            wire::ApplicationCallAlerts::Follow
+                            | wire::ApplicationCallAlerts::Unspecified,
+                        ) => None,
+                        Ok(wire::ApplicationCallAlerts::On) => Some(true),
+                        Ok(wire::ApplicationCallAlerts::Off) => Some(false),
+                        Err(_) => {
+                            return Err(ProtocolError::InvalidEnum {
+                                field: "call alerts",
+                                value: entry.call_alerts,
+                            });
+                        }
+                    },
                     overrides,
                 };
                 Ok((
@@ -4511,6 +5201,7 @@ pub(crate) fn error_code_to_wire(code: RpcErrorCode) -> i32 {
         RpcErrorCode::PromptWriteFailed => wire::ErrorCode::PromptWriteFailed,
         RpcErrorCode::ChatNameTaken => wire::ErrorCode::ChatNameTaken,
         RpcErrorCode::PromptChanged => wire::ErrorCode::PromptChanged,
+        RpcErrorCode::AssistantChanged => wire::ErrorCode::AssistantChanged,
         RpcErrorCode::SpeakerModelMissing => wire::ErrorCode::SpeakerModelMissing,
         RpcErrorCode::SpeakerAlreadyEnrolled => wire::ErrorCode::SpeakerAlreadyEnrolled,
         RpcErrorCode::SpeakerNotEnrolled => wire::ErrorCode::SpeakerNotEnrolled,
@@ -4527,6 +5218,7 @@ pub(crate) fn error_code_to_wire(code: RpcErrorCode) -> i32 {
             wire::ErrorCode::SystemTranscriptionCaptureFailed
         }
         RpcErrorCode::UnsavedTranscriptMissing => wire::ErrorCode::UnsavedTranscriptMissing,
+        RpcErrorCode::SessionChanged => wire::ErrorCode::SessionChanged,
         RpcErrorCode::HistoryMissing => wire::ErrorCode::HistoryMissing,
         RpcErrorCode::HistoryAudioUnavailable => wire::ErrorCode::HistoryAudioUnavailable,
         RpcErrorCode::HistoryUnavailable => wire::ErrorCode::HistoryUnavailable,
@@ -4534,6 +5226,7 @@ pub(crate) fn error_code_to_wire(code: RpcErrorCode) -> i32 {
         RpcErrorCode::HistoryEntryEmpty => wire::ErrorCode::HistoryEntryEmpty,
         RpcErrorCode::HistoryTranscriptUnreadable => wire::ErrorCode::HistoryTranscriptUnreadable,
         RpcErrorCode::HistoryFull => wire::ErrorCode::HistoryFull,
+        RpcErrorCode::HistoryChanged => wire::ErrorCode::HistoryChanged,
         RpcErrorCode::Unknown(value) => return value,
     };
     encoded as i32
@@ -4579,6 +5272,7 @@ pub(crate) fn error_code_from_wire(code: i32) -> Result<RpcErrorCode, ProtocolEr
         Ok(wire::ErrorCode::PromptWriteFailed) => RpcErrorCode::PromptWriteFailed,
         Ok(wire::ErrorCode::ChatNameTaken) => RpcErrorCode::ChatNameTaken,
         Ok(wire::ErrorCode::PromptChanged) => RpcErrorCode::PromptChanged,
+        Ok(wire::ErrorCode::AssistantChanged) => RpcErrorCode::AssistantChanged,
         Ok(wire::ErrorCode::SpeakerModelMissing) => RpcErrorCode::SpeakerModelMissing,
         Ok(wire::ErrorCode::SpeakerAlreadyEnrolled) => RpcErrorCode::SpeakerAlreadyEnrolled,
         Ok(wire::ErrorCode::SpeakerNotEnrolled) => RpcErrorCode::SpeakerNotEnrolled,
@@ -4595,6 +5289,7 @@ pub(crate) fn error_code_from_wire(code: i32) -> Result<RpcErrorCode, ProtocolEr
             RpcErrorCode::SystemTranscriptionCaptureFailed
         }
         Ok(wire::ErrorCode::UnsavedTranscriptMissing) => RpcErrorCode::UnsavedTranscriptMissing,
+        Ok(wire::ErrorCode::SessionChanged) => RpcErrorCode::SessionChanged,
         Ok(wire::ErrorCode::HistoryMissing) => RpcErrorCode::HistoryMissing,
         Ok(wire::ErrorCode::HistoryAudioUnavailable) => RpcErrorCode::HistoryAudioUnavailable,
         Ok(wire::ErrorCode::HistoryUnavailable) => RpcErrorCode::HistoryUnavailable,
@@ -4604,6 +5299,7 @@ pub(crate) fn error_code_from_wire(code: i32) -> Result<RpcErrorCode, ProtocolEr
             RpcErrorCode::HistoryTranscriptUnreadable
         }
         Ok(wire::ErrorCode::HistoryFull) => RpcErrorCode::HistoryFull,
+        Ok(wire::ErrorCode::HistoryChanged) => RpcErrorCode::HistoryChanged,
         Ok(wire::ErrorCode::Unspecified) => {
             return Err(ProtocolError::InvalidEnum {
                 field: "error code",
@@ -4642,6 +5338,10 @@ pub enum ProtocolError {
 
     #[error("the transcript path must be absolute and contain no NUL bytes")]
     InvalidTranscriptPath,
+    #[error("a copied text is named by its 32-byte SHA-256")]
+    InvalidCopiedText,
+    #[error("only a session that follows calls can start from a call alert")]
+    AlertWithoutCalls,
     #[error("the assistant working directory must be an absolute path")]
     RelativeWorkdir,
 
@@ -4866,7 +5566,13 @@ mod tests {
             },
             ..SettingsSnapshot::default()
         };
-        assert_eq!(wire::SettingsSnapshot::from(&unchosen).assistant_name, "");
+        let unchosen = wire::SettingsSnapshot::from(&unchosen);
+        assert_eq!(unchosen.assistant_name, "");
+        assert_eq!(
+            unchosen.assistant_in_use(),
+            wire::AssistantId::from(AssistantId::DEFAULT),
+            "someone still gets the text"
+        );
     }
 
     #[test]
@@ -5209,13 +5915,15 @@ mod tests {
     }
 
     #[test]
-    fn the_start_and_status_replies_carry_a_missing_speaker_model() {
+    fn the_start_and_status_replies_say_what_a_session_goes_without() {
         let started = SystemTranscriptionStarted::try_from(
             wire::StartSystemTranscriptionResponse::from(SystemTranscriptionStarted {
                 already_running: false,
                 transcript: "/tmp/transcript.txt".into(),
                 saving: TranscriptSaving::History,
                 speaker_model: SpeakerModel::Missing,
+                text_only: Some(TextOnly::StorageUnavailable),
+                session_id: Arc::from("s"),
             }),
         )
         .expect("the reply should decode");
@@ -5225,11 +5933,34 @@ mod tests {
                 transcript: "/tmp/transcript.txt".into(),
                 speaker_model: SpeakerModel::Missing,
                 ended: None,
+                explanation_needed: Some(1),
+                audio_saving: Some(AudioSaving::Late),
+                text_only: Some(TextOnly::NotExplained),
+                unsupported_language: Some("fr".to_owned()),
+                is_low_on_space: true,
+                flow: None,
+                call_alert: Some(CallAlert {
+                    id: 7,
+                    app: App {
+                        id: "us.zoom.xos".to_owned(),
+                        name: "Zoom".to_owned(),
+                    },
+                    site: None,
+                }),
             }),
         );
 
+        assert_eq!(&*started.session_id, "s");
         assert_eq!(started.speaker_model, SpeakerModel::Missing);
         assert_eq!(status.speaker_model, SpeakerModel::Missing);
+        assert_eq!(started.text_only, Some(TextOnly::StorageUnavailable));
+        assert_eq!(status.explanation_needed, Some(1));
+        assert_eq!(status.audio_saving, Some(AudioSaving::Late));
+        assert_eq!(status.text_only, Some(TextOnly::NotExplained));
+        assert_eq!(status.unsupported_language.as_deref(), Some("fr"));
+        let alert = status.call_alert.expect("the alert");
+        assert_eq!((alert.id, alert.app.name.as_str()), (7, "Zoom"));
+        assert!(status.is_low_on_space);
     }
 
     #[test]
@@ -5241,6 +5972,13 @@ mod tests {
                     transcript: "/tmp/transcript.txt".into(),
                     speaker_model: SpeakerModel::Installed,
                     ended,
+                    explanation_needed: None,
+                    audio_saving: None,
+                    text_only: None,
+                    unsupported_language: None,
+                    is_low_on_space: false,
+                    flow: None,
+                    call_alert: None,
                 },
             ))
             .ended
@@ -5255,7 +5993,35 @@ mod tests {
             ended(Some(Ended::Stopped(StopReason::AutoStop))),
             Some(Ended::Stopped(StopReason::AutoStop))
         );
+        assert_eq!(
+            ended(Some(Ended::Stopped(StopReason::CallEnded))),
+            Some(Ended::Stopped(StopReason::CallEnded))
+        );
         assert_eq!(ended(None), None);
+    }
+
+    #[test]
+    fn a_question_this_build_cannot_ask_is_left_out_and_an_unknown_answer_refused() {
+        let flow = FlowSnapshot::from(wire::SessionFlow {
+            question: Some(wire::SessionQuestion {
+                id: 1,
+                kind: 99,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(flow.question, None);
+
+        for answer in [0, 99] {
+            assert!(
+                <(String, u32, Answer)>::try_from(wire::AnswerSessionRequest {
+                    session_id: "s".into(),
+                    question_id: 1,
+                    answer,
+                })
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -5675,7 +6441,10 @@ mod tests {
             },
             ChatChoice::Start {
                 workdir: "/tmp".into(),
-                quote: Some(Quote::new("the notes".to_owned()).expect("a valid quote")),
+                quote: Some(Quoted {
+                    text: Quote::new("the notes".to_owned()).expect("a valid quote"),
+                    entry: Some(7),
+                }),
             },
         ] {
             let call = ask_call(chat);
@@ -5724,11 +6493,29 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_entry_without_its_quote_is_refused() {
+        let request = wire::AskRequest {
+            chat: Some(wire::ask_request::Chat::Start(wire::StartChat {
+                workdir: "/tmp".to_owned(),
+                quote: None,
+                quoted_entry_id: Some(7),
+            })),
+            ..started_ask()
+        };
+
+        assert!(matches!(
+            AskCall::try_from(request),
+            Err(ProtocolError::MissingBody("quote"))
+        ));
+    }
+
+    #[test]
     fn a_started_chats_invalid_quote_is_refused() {
         let request = wire::AskRequest {
             chat: Some(wire::ask_request::Chat::Start(wire::StartChat {
                 workdir: "/tmp".to_owned(),
                 quote: Some(" \n".to_owned()),
+                quoted_entry_id: None,
             })),
             ..started_ask()
         };
@@ -5817,6 +6604,7 @@ mod tests {
             ask(Chat::Start(wire::StartChat {
                 workdir: "proj".to_owned(),
                 quote: None,
+                quoted_entry_id: None,
             })),
         ] {
             let decoded = AskCall::try_from(relative);
@@ -5986,6 +6774,142 @@ mod tests {
     }
 
     #[test]
+    fn a_transcription_language_crosses_the_wire_and_an_older_daemon_sends_none() {
+        let french: aria_kit::transcription::Language = "fr".parse().unwrap();
+        let patch = SettingsPatch {
+            transcription_language: Some(french.clone()),
+            ..Default::default()
+        };
+        let sent = wire::SettingsPatch::from(patch.clone());
+        assert_eq!(SettingsPatch::try_from(sent).unwrap(), patch);
+        let refused = wire::SettingsPatch {
+            transcription_language: Some("not a language".to_owned()),
+            ..Default::default()
+        };
+        assert!(SettingsPatch::try_from(refused).is_err());
+
+        let snapshot = SettingsSnapshot {
+            settings: Settings {
+                transcription_language: french,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut sent = wire::SettingsSnapshot::from(&snapshot);
+        assert_eq!(SettingsSnapshot::try_from(sent.clone()).unwrap(), snapshot);
+        sent.settings
+            .as_mut()
+            .unwrap()
+            .transcription_language
+            .clear();
+        assert_eq!(
+            SettingsSnapshot::try_from(sent).unwrap(),
+            SettingsSnapshot::default()
+        );
+    }
+
+    #[test]
+    fn what_follows_a_call_crosses_the_wire_and_an_older_daemon_sends_none() {
+        for (transcription_after_call, word) in [
+            (AfterCall::BuiltInNote, "note"),
+            (
+                AfterCall::Prompt(PromptId::new("none").unwrap()),
+                "prompt:none",
+            ),
+            (AfterCall::Nothing, "none"),
+        ] {
+            let patch = SettingsPatch {
+                transcription_after_call: Some(transcription_after_call.clone()),
+                ..Default::default()
+            };
+            let sent = wire::SettingsPatch::from(patch.clone());
+            assert_eq!(sent.transcription_after_call.as_deref(), Some(word));
+            assert_eq!(SettingsPatch::try_from(sent).unwrap(), patch);
+            let snapshot = SettingsSnapshot {
+                settings: Settings {
+                    transcription_after_call,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut sent = wire::SettingsSnapshot::from(&snapshot);
+            assert_eq!(SettingsSnapshot::try_from(sent.clone()).unwrap(), snapshot);
+            sent.settings
+                .as_mut()
+                .unwrap()
+                .transcription_after_call
+                .clear();
+            assert_eq!(
+                SettingsSnapshot::try_from(sent).unwrap(),
+                SettingsSnapshot::default()
+            );
+        }
+        let refused = wire::SettingsPatch {
+            transcription_after_call: Some("not an ID".to_owned()),
+            ..Default::default()
+        };
+        assert!(SettingsPatch::try_from(refused).is_err());
+    }
+
+    #[test]
+    fn audio_retention_keeps_its_wire_numbers_and_only_a_snapshot_may_omit_it() {
+        for (transcription_audio_retention, number) in [
+            (AudioRetention::UntilFinal, 1),
+            (AudioRetention::OneDay, 2),
+            (AudioRetention::WithTranscript, 3),
+        ] {
+            let patch = SettingsPatch {
+                transcription_audio_retention: Some(transcription_audio_retention),
+                ..Default::default()
+            };
+            let sent = wire::SettingsPatch::from(patch.clone());
+            assert_eq!(sent.transcription_audio_retention, Some(number));
+            assert_eq!(SettingsPatch::try_from(sent).unwrap(), patch);
+
+            let snapshot = SettingsSnapshot {
+                settings: Settings {
+                    transcription_audio_retention,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let sent = wire::SettingsSnapshot::from(&snapshot);
+            assert_eq!(
+                sent.settings
+                    .as_ref()
+                    .unwrap()
+                    .transcription_audio_retention,
+                number
+            );
+            assert_eq!(SettingsSnapshot::try_from(sent).unwrap(), snapshot);
+        }
+
+        let absent = SettingsPatch::try_from(wire::SettingsPatch::default()).unwrap();
+        assert_eq!(absent.transcription_audio_retention, None);
+        for refused in [0, 99] {
+            let patch = wire::SettingsPatch {
+                transcription_audio_retention: Some(refused),
+                ..Default::default()
+            };
+            assert!(SettingsPatch::try_from(patch).is_err(), "{refused}");
+        }
+
+        let mut older = wire::SettingsSnapshot::from(&SettingsSnapshot::default());
+        older
+            .settings
+            .as_mut()
+            .unwrap()
+            .transcription_audio_retention = 0;
+        assert_eq!(
+            SettingsSnapshot::try_from(older)
+                .unwrap()
+                .settings
+                .transcription_audio_retention,
+            AudioRetention::UntilFinal
+        );
+    }
+
+    #[test]
     fn mute_sound_preserves_snapshot_value_and_patch_presence_on_the_wire() {
         for mute_sound in [false, true] {
             let snapshot = SettingsSnapshot {
@@ -6139,6 +7063,7 @@ mod tests {
             ApplicationId::new("com.apple.Terminal").unwrap(),
             ApplicationOverride {
                 excluded: true,
+                call_alerts: Some(false),
                 overrides: DictationOverrides {
                     output_mode: Some(OutputMode::InsertAndSubmit),
                     delivery_mode: None,
@@ -6157,8 +7082,23 @@ mod tests {
         let decoded = wire::SettingsSnapshot::from(&snapshot);
         assert_eq!(SettingsSnapshot::try_from(decoded).unwrap(), snapshot);
 
-        for application_overrides in [None, Some(ApplicationOverrides::default()), Some(overrides)]
-        {
+        for application_overrides in [
+            None,
+            Some(ApplicationOverrides::default().into()),
+            Some(ApplicationOverridesPatch {
+                keeps_call_alerts: [ApplicationId::new("com.apple.Notes").unwrap()].into(),
+                overrides: ApplicationOverrides::new(
+                    overrides
+                        .iter()
+                        .map(|(id, entry)| (id.clone(), *entry))
+                        .chain([(
+                            ApplicationId::new("com.apple.Notes").unwrap(),
+                            ApplicationOverride::default(),
+                        )]),
+                )
+                .unwrap(),
+            }),
+        ] {
             let patch = SettingsPatch {
                 application_overrides,
                 ..Default::default()
@@ -6172,6 +7112,7 @@ mod tests {
                 application_id: "com.apple Notes".into(),
                 overrides: Some(wire::DictationOverrides::default()),
                 excluded: false,
+                call_alerts: wire::ApplicationCallAlerts::Follow as i32,
             }],
         };
         assert!(matches!(
@@ -6180,6 +7121,33 @@ mod tests {
                 OverrideError::IdCharacters
             ))
         ));
+    }
+
+    #[test]
+    fn a_client_that_says_nothing_of_call_alerts_leaves_them_as_they_are() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.toml");
+        let zoom = "[application_overrides.\"us.zoom.xos\"]\ncall_alerts = false\n";
+        std::fs::write(&path, zoom).unwrap();
+        let store = aria_settings::SettingsStore::open(&path).unwrap();
+        let older = wire::SettingsPatch {
+            application_overrides: Some(wire::ApplicationOverrides {
+                entries: vec![wire::ApplicationOverride {
+                    application_id: "us.zoom.xos".into(),
+                    excluded: true,
+                    overrides: Some(wire::DictationOverrides::default()),
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        };
+
+        store.modify(older.try_into().unwrap()).unwrap();
+
+        let stored = store.snapshot().unwrap().settings.application_overrides;
+        let zoom = stored.get("us.zoom.xos").unwrap();
+        assert!(zoom.excluded);
+        assert_eq!(zoom.call_alerts, Some(false));
     }
 
     fn wire_list(status: &mut wire::VocabularyStatus) -> &mut wire::VocabularyList {
@@ -6400,13 +7368,77 @@ mod tests {
     }
 
     #[test]
-    fn a_system_audio_level_travels_as_its_own_payload() {
-        let sent = wire::Event::from(SystemAudioLevel { level: 0.25 });
+    fn a_call_alert_names_only_an_app_whose_choice_can_be_stored() {
+        for (id, stored) in [("us.zoom.xos", "us.zoom.xos"), ("My Game", "")] {
+            let alert = CallAlert {
+                id: 7,
+                app: App {
+                    id: id.to_owned(),
+                    name: "Zoom".to_owned(),
+                },
+                site: None,
+            };
+            assert_eq!(wire::CallAlert::from(alert).application_id, stored);
+        }
+    }
 
+    #[test]
+    fn a_call_alert_says_its_calls_name_beside_its_apps() {
+        for (site, call_name) in [(Some("Google Meet"), "Google Meet"), (None, "Brave")] {
+            let alert = CallAlert {
+                id: 7,
+                app: App {
+                    id: "com.brave.Browser".to_owned(),
+                    name: "Brave".to_owned(),
+                },
+                site: site.map(Arc::from),
+            };
+            let sent = wire::CallAlert::from(alert.clone());
+            assert_eq!(
+                (sent.call_name.as_str(), sent.app_name.as_str()),
+                (call_name, "Brave")
+            );
+            assert_eq!(CallAlert::from(sent), alert);
+        }
+        let older = CallAlert::from(wire::CallAlert {
+            app_name: "Brave".to_owned(),
+            ..Default::default()
+        });
+        assert_eq!(older.call_name(), "Brave");
+    }
+
+    #[test]
+    fn only_a_session_that_follows_calls_starts_from_an_alert() {
+        let decode = |follows_calls, call_alert| {
+            SystemTranscriptionStart::try_from(wire::StartSystemTranscriptionRequest {
+                follows_calls,
+                call_alert,
+                ..Default::default()
+            })
+            .map(|start| start.follows)
+        };
+        assert_eq!(decode(false, None).unwrap(), Follows::Everything);
+        assert_eq!(decode(true, None).unwrap(), Follows::Calls);
+        assert_eq!(decode(true, Some(7)).unwrap(), Follows::AlertedCall(7));
+        assert!(matches!(
+            decode(false, Some(7)),
+            Err(ProtocolError::AlertWithoutCalls)
+        ));
+    }
+
+    #[test]
+    fn each_side_of_a_session_has_a_level_of_its_own() {
+        let sent = |side| wire::Event::from(SideLevel { side, level: 0.25 }).payload;
         assert_eq!(
-            sent.payload,
+            sent(Side::Theirs),
             Some(wire::event::Payload::SystemAudioLevel(
                 wire::SystemAudioLevel { level: 0.25 }
+            ))
+        );
+        assert_eq!(
+            sent(Side::Yours),
+            Some(wire::event::Payload::SessionMicrophoneLevel(
+                wire::SessionMicrophoneLevel { level: 0.25 }
             ))
         );
     }
@@ -6414,6 +7446,10 @@ mod tests {
     #[test]
     fn every_system_transcription_stage_survives_the_round_trip() {
         let stages = [
+            SystemTranscriptionStage::FlowChanged(FlowSnapshot::from(wire::SessionFlow {
+                session_id: "s".into(),
+                ..Default::default()
+            })),
             SystemTranscriptionStage::SegmentTranscribed {
                 text: Arc::from("hello"),
                 speaker: SegmentSpeaker::Tentative(Some(Arc::from("Speaker 1"))),
@@ -6481,22 +7517,33 @@ mod tests {
             SystemTranscriptionStage::Stopped {
                 reason: StopReason::Asked,
                 transcript: Some(Arc::from(std::path::Path::new("/tmp/transcript.txt"))),
+                entry: Some(7),
+                note_pending: true,
+                transcript_empty: false,
             },
             SystemTranscriptionStage::Stopped {
                 reason: StopReason::AutoStop,
                 transcript: None,
+                entry: None,
+                note_pending: false,
+                transcript_empty: true,
             },
             SystemTranscriptionStage::Failed {
                 code: RpcErrorCode::SystemTranscriptionPermissionDenied,
                 transcript: None,
+                entry: None,
             },
         ];
 
         for stage in stages {
+            let stage = SessionStage {
+                session_id: Arc::from("s"),
+                stage,
+            };
             let sent = wire::SystemTranscriptionEvent::from(stage.clone());
 
             assert_eq!(
-                SystemTranscriptionStage::try_from(&sent).expect("the stage should decode"),
+                SessionStage::try_from(&sent).expect("the stage should decode"),
                 stage
             );
         }
@@ -6663,6 +7710,7 @@ mod tests {
             (RpcErrorCode::PromptWriteFailed, 307),
             (RpcErrorCode::ChatNameTaken, 308),
             (RpcErrorCode::PromptChanged, 309),
+            (RpcErrorCode::AssistantChanged, 310),
         ] {
             assert_eq!(error_code_to_wire(code), number);
             assert_eq!(error_code_from_wire(number).expect("known"), code);
@@ -7044,6 +8092,14 @@ mod tests {
                 escape_cancels: true,
                 output_mode: Some(OutputMode::Copy),
             },
+            PromptCall {
+                input: PromptInput::Entry(7),
+                prompt: PromptChoice::BuiltInNote,
+                application: None,
+                tap_cancels: false,
+                escape_cancels: false,
+                output_mode: None,
+            },
         ] {
             let decoded =
                 PromptCall::try_from(wire::RunPromptRequest::from(call.clone())).expect("decodes");
@@ -7122,9 +8178,15 @@ mod tests {
     #[test]
     fn system_transcription_output_requires_an_absolute_path() {
         let decode = |path: Option<&str>| {
-            Option::<std::path::PathBuf>::try_from(wire::StartSystemTranscriptionRequest {
+            SystemTranscriptionStart::try_from(wire::StartSystemTranscriptionRequest {
                 transcript_path: path.map(str::to_owned),
+                explained_version: Some(1),
+                follows_calls: false,
+                call_alert: None,
+                shows_recording: false,
+                person_started: false,
             })
+            .map(|start| start.output)
         };
         assert_eq!(decode(None).unwrap(), None);
         assert_eq!(
@@ -7137,6 +8199,24 @@ mod tests {
                 Err(ProtocolError::InvalidTranscriptPath)
             ));
         }
+    }
+
+    #[test]
+    fn only_a_client_that_vouches_for_the_person_gives_notice_of_the_recording() {
+        let notice = |explained_version, shows_recording, person_started| {
+            SystemTranscriptionStart::try_from(wire::StartSystemTranscriptionRequest {
+                explained_version,
+                shows_recording,
+                person_started,
+                ..Default::default()
+            })
+            .unwrap()
+            .notice
+        };
+        assert_eq!(notice(None, false, false), RecordingNotice::Missing);
+        assert_eq!(notice(None, false, true), RecordingNotice::SeenBefore);
+        assert_eq!(notice(None, true, true), RecordingNotice::OnScreen);
+        assert_eq!(notice(Some(2), true, true), RecordingNotice::Explained(2));
     }
 
     #[test]
@@ -7158,6 +8238,27 @@ mod tests {
             decode("notes/meeting.txt"),
             Err(ProtocolError::InvalidTranscriptPath)
         ));
+    }
+
+    #[test]
+    fn an_older_client_discards_whatever_text_an_unsaved_transcript_has() {
+        let decode = |copied_sha256: Option<Vec<u8>>| {
+            <(String, Option<CopiedText>)>::try_from(wire::DiscardUnsavedTranscriptRequest {
+                name: "a.txt".into(),
+                copied_sha256,
+            })
+        };
+        assert_eq!(decode(None).unwrap(), ("a.txt".into(), None));
+        assert_eq!(
+            decode(Some(vec![7; 32])).unwrap().1,
+            Some(CopiedText([7; 32]))
+        );
+        for length in [0, 31, 33] {
+            assert!(matches!(
+                decode(Some(vec![7; length])),
+                Err(ProtocolError::InvalidCopiedText)
+            ));
+        }
     }
 
     #[test]
@@ -7465,10 +8566,12 @@ mod history_tests {
             entries: vec![entry().into()],
             next_before_id,
             quote: Some("the notes".to_owned()),
+            transcript_entry_id: Some(7),
         };
         let read = ChatPage::try_from(page(Some(5))).unwrap();
         assert_eq!((read.entries.len(), read.next_before_id), (1, Some(5)));
         assert_eq!(read.quote.as_ref().map(Quote::as_str), Some("the notes"));
+        assert_eq!(read.transcript, Some(7));
         assert!(
             ChatPage::try_from(wire::GetChatResponse {
                 quote: Some(" ".to_owned()),
@@ -7726,10 +8829,12 @@ mod history_tests {
                 tonic::Code::FailedPrecondition,
             ),
             (RpcErrorCode::HistoryFull, tonic::Code::ResourceExhausted),
+            (RpcErrorCode::HistoryChanged, tonic::Code::Aborted),
             (
                 RpcErrorCode::UnsavedTranscriptMissing,
                 tonic::Code::NotFound,
             ),
+            (RpcErrorCode::SessionChanged, tonic::Code::Aborted),
         ] {
             assert_eq!(
                 error_code_from_wire(error_code_to_wire(code)).expect("known code"),

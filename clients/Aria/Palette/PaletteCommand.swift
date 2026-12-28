@@ -22,6 +22,7 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
         case newPrompt
         /// Instructions typed or spoken for one run on the prompt input.
         case runOneOff(String)
+        case runBuiltInNote
         case addWord(String)
         case listDictionary
         /// A word your dictionary lists. ⌘⌫ removes it.
@@ -34,7 +35,7 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
             case .useGuide, .showHistory, .listOptions, .listModels, .listDictionary: true
             case .showLiveTranscript, .startTranscription, .startDictation, .startAsk, .startChat, .runPrompt,
                 .openSettings, .openSettingsFile, .changeSetting, .openSetup, .showPhonePairing, .chooseModel,
-                .clearHistory, .newPrompt, .runOneOff, .addWord, .listedWord:
+                .clearHistory, .newPrompt, .runOneOff, .runBuiltInNote, .addWord, .listedWord:
                 false
             }
         }
@@ -61,10 +62,10 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
 
     static let liveTranscript = PaletteCommand(
         id: "live-transcript", title: "Live Transcript", symbol: "waveform", number: nil, chord: nil,
-        keywords: ["transcribe", "system audio", "mac audio"], action: .showLiveTranscript)
+        keywords: ["transcribe", "system audio", "mac audio", "call", "meeting"], action: .showLiveTranscript)
     static let newTranscription = PaletteCommand(
-        id: "new-transcription", title: "Transcribe System Audio", symbol: "waveform", number: nil, chord: nil,
-        keywords: ["mac audio"], action: .startTranscription)
+        id: "new-transcription", title: "Transcribe", symbol: "waveform", number: nil, chord: nil,
+        keywords: ["system audio", "mac audio", "call", "meeting"], action: .startTranscription)
     static let newDictation = PaletteCommand(
         id: "new-dictation", title: "New Dictation", symbol: "mic", number: nil, chord: nil,
         action: .startDictation)
@@ -116,6 +117,10 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
     static let newPrompt = PaletteCommand(
         id: "new-prompt", title: "New Prompt…", symbol: "square.and.pencil", number: nil, chord: nil,
         action: .newPrompt)
+    static let builtInNote = PaletteCommand(
+        id: "built-in-note", title: PromptSource.builtInNoteTitle, symbol: "text.alignleft", number: nil, chord: nil,
+        keywords: ["short note", "summary"], action: .runBuiltInNote)
+
     static func oneOff(_ instructions: String) -> PaletteCommand {
         PaletteCommand(
             id: "one-off", title: "Run “\(instructions)”", symbol: "sparkles", number: nil, chord: nil,

@@ -46,6 +46,27 @@ in **Settings → General**.
 | <aria-pill state="undo-refused"></aria-pill> | You held **Esc**, but Aria may not have removed all the text. |
 | <aria-pill state="no-speech"></aria-pill> | Aria didn't hear any speech. |
 
+## When you transcribe a call
+
+Look for the [call](./transcribe-calls.md) pill at the top right of your
+screen. It shows how long you've been recording and lets you open the note
+afterward.
+
+| The pill | What it means |
+|---|---|
+| <aria-pill state="call-offer"></aria-pill> | Click **Transcribe** to start recording. |
+| <aria-pill state="call" clock="688"></aria-pill> | Recording. Click the waveform to read along or the square to stop. |
+| <aria-pill state="call-finishing"></aria-pill> | Finishing the transcript on your Mac. |
+| <aria-pill state="call-writing"></aria-pill> | Click the square within 5 seconds to [cancel the note](./transcribe-calls.md#after-the-call) before your assistant receives the transcript. |
+| <aria-pill state="call-ready"></aria-pill> | Click **Open** to read the note. |
+| <aria-pill state="call-empty"></aria-pill> | Aria couldn't make out any words, or you deleted them all. |
+
+If you see **can't hear your Mac** or **can't hear you**, the transcript
+misses that side of the call until the audio returns.
+
+If the pill says **waiting · Low Power Mode**, turn off **Low Power Mode**
+so your Mac can finish the transcript.
+
 ## When you ask
 
 | The pill | What it means |

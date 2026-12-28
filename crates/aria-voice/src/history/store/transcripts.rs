@@ -7,22 +7,25 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use aria_primitives::error_chain;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
-use rusqlite::params;
+use rusqlite::{Connection, OptionalExtension, params};
 use time::OffsetDateTime;
 
 use super::{
-    CLEANUP_WARNING, State, Store, encode_error, load, section_number, sql_integer, status_number,
-    unsigned, validate_id,
+    About, CLEANUP_WARNING, MAX_APPLICATION_NAME_BYTES, State, Store, encode_error, load,
+    section_number, sql_integer, status_number, unsigned, validate_id,
 };
 use crate::history::{
     HistoryContent, HistoryEntry, HistoryError, HistorySection, HistorySource, HistoryStatus,
 };
-use crate::transcript_file::{self, Creation, FolderIdentity, OpenError, ReadError, Removal};
+use crate::transcript_file::{
+    self, Creation, EXCERPT_BYTES, FolderIdentity, OpenError, ReadError, Removal,
+};
 
 /// Each deleted entry's file still to remove, by path. A row goes in before
 /// the file goes, and leaves only once the file is gone and its folder
@@ -35,6 +38,21 @@ pub(super) const REMOVALS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS file_remova
 /// when its folder couldn't be read. The entry's outcome is already saved.
 pub(super) const EXCERPTS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pending_excerpts (
     entry INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE)";
+
+/// How often words were taken out of a transcript. A chat outlives the daemon,
+/// so this must too.
+pub(super) const ERASURES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS transcript_erasures (
+    entry INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+    count INTEGER NOT NULL)";
+
+pub(super) fn stored_erasures(connection: &Connection) -> rusqlite::Result<HashMap<u64, u64>> {
+    connection
+        .prepare("SELECT entry,count FROM transcript_erasures")?
+        .query_map([], |row| {
+            Ok((unsigned(row.get(0)?, 0)?, unsigned(row.get(1)?, 1)?))
+        })?
+        .collect()
+}
 
 /// Why a transcript entry ended without its session saying how.
 pub const TRANSCRIPTION_INTERRUPTED: &str = "Transcription stopped unexpectedly.";
@@ -148,7 +166,7 @@ impl Store {
             transcript_entry(transcript, created_at_ms),
             None,
             None,
-            None,
+            About::default(),
             None,
         )?;
         state.recording.insert(entry.id);
@@ -197,6 +215,23 @@ impl Store {
         self.remove_entry(&mut state, id)
     }
 
+    /// Saves the name of the call that entry `id` is the transcript of, such as
+    /// "Google Meet".
+    pub fn name_call(&self, id: u64, name: &str) -> Result<(), HistoryError> {
+        if name.is_empty() || name.len() > MAX_APPLICATION_NAME_BYTES {
+            return Err(HistoryError::InvalidRequest);
+        }
+        self.lock().connection.execute(
+            "UPDATE entries SET app_name=?1 WHERE id=?2 AND section=?3",
+            params![
+                name,
+                sql_integer(id)?,
+                section_number(HistorySection::SystemTranscription)
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Ends the entry [`Store::create_transcript`] started with its
     /// session's outcome, then takes the file's excerpt. A blank transcript
     /// takes its file and its entry with it, and returns `None`. A file it
@@ -227,7 +262,7 @@ impl Store {
     }
 
     /// Takes entry `id`'s excerpt from what `ending` found at `transcript`.
-    /// Returns the entry, or `None` once it's gone with its file.
+    /// Returns the entry, or `None` once its file is gone.
     fn settle(
         &self,
         state: &mut State,
@@ -262,11 +297,8 @@ impl Store {
                 self.remove_entry(state, id)?;
                 return Ok(None);
             }
-            Ending::Missing => {
-                self.mark_delete(state, id)?;
-                self.remove_entry(state, id)?;
-                return Ok(None);
-            }
+            // Only the full sweep knows whether it can be restored.
+            Ending::Missing => return Ok(None),
         }
         forget_excerpt(state, id)?;
         load(state, id).map(Some)
@@ -392,13 +424,18 @@ impl Store {
         Ok(())
     }
 
-    /// Each Mac Audio entry whose file is gone, with that file. Checked
-    /// without the lock, so a slow volume stalls only this sweep.
-    pub(super) fn gone_transcripts(&self) -> Result<HashMap<u64, PathBuf>, HistoryError> {
+    /// Each Mac Audio entry whose file is gone and not `restorable`, with that
+    /// file. Checked without the lock, so a slow volume stalls only this sweep.
+    pub(super) fn gone_transcripts(
+        &self,
+        restorable: &HashSet<PathBuf>,
+    ) -> Result<HashMap<u64, PathBuf>, HistoryError> {
         Ok(self
             .transcripts()?
             .into_iter()
-            .filter(|(_, transcript)| transcript_file::is_gone(transcript))
+            .filter(|(_, transcript)| {
+                !restorable.contains(transcript) && transcript_file::is_gone(transcript)
+            })
             .collect())
     }
 
@@ -420,6 +457,260 @@ impl Store {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(transcripts)
+    }
+
+    pub fn transcript_of(&self, id: u64) -> Result<Option<PathBuf>, HistoryError> {
+        validate_id(id)?;
+        let state = self.lock();
+        let path = state
+            .connection
+            .query_row(
+                "SELECT transcript FROM entries WHERE id=?1",
+                [sql_integer(id)?],
+                |row| row.get::<_, Option<Vec<u8>>>(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(path.map(|path| PathBuf::from(OsString::from_vec(path))))
+    }
+
+    pub(crate) fn transcript_paths(&self) -> Result<HashSet<PathBuf>, HistoryError> {
+        Ok(self
+            .transcripts()?
+            .into_iter()
+            .map(|(_, transcript)| transcript)
+            .collect())
+    }
+
+    pub(crate) fn entries_by_transcript(&self) -> Result<HashMap<PathBuf, u64>, HistoryError> {
+        Ok(self
+            .transcripts()?
+            .into_iter()
+            .map(|(entry, transcript)| (transcript, entry))
+            .collect())
+    }
+
+    /// The file of each Mac Audio entry that no session records into. This
+    /// includes an entry whose end couldn't be saved.
+    pub fn ended_transcript_paths(&self) -> Result<HashSet<PathBuf>, HistoryError> {
+        let state = self.lock();
+        let mut statement = state
+            .connection
+            .prepare("SELECT id,transcript FROM entries WHERE transcript IS NOT NULL")?;
+        let entries = statement
+            .query_map([], |row| {
+                Ok((
+                    unsigned(row.get(0)?, 0)?,
+                    PathBuf::from(OsString::from_vec(row.get(1)?)),
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(entries
+            .into_iter()
+            .filter(|(id, _)| !state.recording.contains(id))
+            .map(|(_, transcript)| transcript)
+            .collect())
+    }
+
+    pub(crate) fn delete_transcript(&self, transcript: &Path) -> Result<(), HistoryError> {
+        if let Some(id) = self.entry_at(transcript)? {
+            return self.delete(id).map(drop);
+        }
+        let _files = self.lease();
+        self.remove_transcript(&mut self.lock(), transcript)
+    }
+
+    /// Deletes what an assistant made of a transcript, because words were taken
+    /// out of it: the prompt results, a title that one of them gave, and the
+    /// chats. A run that read them can
+    /// save nothing afterwards. Take them out of the file first, or a run that
+    /// starts now reads them again. After an error, it must run again.
+    pub(crate) fn delete_made_from(&self, transcript: &Path) -> Result<(), HistoryError> {
+        {
+            let _files = self.lease();
+            if let Some(entry) = self.entry_at(transcript)? {
+                let id = sql_integer(entry)?;
+                let mut state = self.lock();
+                let count = state.erasures.entry(entry).or_default();
+                *count += 1;
+                let count = sql_integer(*count)?;
+                let transaction = state.connection.unchecked_transaction()?;
+                transaction.execute(
+                    "INSERT INTO transcript_erasures(entry,count) VALUES(?1,?2)
+                     ON CONFLICT(entry) DO UPDATE SET count=excluded.count",
+                    [id, count],
+                )?;
+                transaction.execute(
+                    "UPDATE entries SET title=NULL WHERE id=?1
+                     AND title IN (SELECT title FROM results WHERE entry=?1)",
+                    [id],
+                )?;
+                transaction.execute("DELETE FROM results WHERE entry=?1", [id])?;
+                transaction.execute("DELETE FROM chats WHERE transcript=?1", [id])?;
+                transaction.commit()?;
+            }
+        }
+        match self.forgets_chats.get() {
+            Some(forget) => forget(self, transcript),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the transcript of `entry` has `words` anywhere, also past what
+    /// [`Self::get`] reads.
+    pub fn transcript_says(&self, entry: u64, words: &str) -> Result<bool, HistoryError> {
+        let transcript = self.transcript_of(entry)?.ok_or(HistoryError::Missing)?;
+        match transcript_file::read_whole(&transcript) {
+            Ok(text) => Ok(text.contains(words)),
+            // Its excerpt is all there is.
+            Err(_) => Ok(self.get(entry)?.text.contains(words)),
+        }
+    }
+
+    /// Notes that a running session has no words of `span`, in samples, any
+    /// more. When its file `had_words` of it, this deletes what was made from
+    /// them.
+    pub(crate) fn erased_live(
+        &self,
+        transcript: &Path,
+        span: Range<u64>,
+        had_words: bool,
+    ) -> Result<(), HistoryError> {
+        let deleted = had_words.then(|| self.delete_made_from(transcript));
+        let mut state = self.lock();
+        let erasures = state
+            .live_erasures
+            .entry(transcript.to_path_buf())
+            .or_default();
+        erasures.spans.push(span);
+        // One deletion takes what was made from any words that went before it.
+        if let Some(deleted) = &deleted {
+            erasures.is_owed = deleted.is_err();
+        }
+        deleted.unwrap_or(Ok(()))
+    }
+
+    /// Whether [`Self::erased_live`] finished all of `spans`. It answers `true`
+    /// only once, since later work can owe a deletion for the same spans.
+    pub(crate) fn take_erased_live(&self, transcript: &Path, spans: &[Range<u64>]) -> bool {
+        self.lock()
+            .live_erasures
+            .remove(transcript)
+            .is_some_and(|erasures| {
+                !erasures.is_owed && spans.iter().all(|span| erasures.spans.contains(span))
+            })
+    }
+
+    /// Takes the excerpt from the file again, after words were taken out of it.
+    /// Removes the entry when the file is blank. While the file is gone, the
+    /// excerpt comes from the text that is `left`.
+    pub(crate) fn transcript_erased(
+        &self,
+        transcript: &Path,
+        left: &str,
+    ) -> Result<(), HistoryError> {
+        let _files = self.lease();
+        let Some(id) = self.entry_at(transcript)? else {
+            return Ok(());
+        };
+        let ending = match read_ending(transcript) {
+            Some(Ending::Missing) => {
+                let excerpt = &left[..left.floor_char_boundary(EXCERPT_BYTES)];
+                Some(Ending::Text(excerpt.to_owned()))
+            }
+            ending => ending,
+        };
+        if let Some(ending @ (Ending::Text(_) | Ending::Blank)) = ending {
+            self.settle(&mut self.lock(), id, transcript, ending)?;
+        }
+        Ok(())
+    }
+
+    /// For a transcript whose file can't be read now. Otherwise the excerpt
+    /// comes from the file.
+    pub(crate) fn change_excerpt(
+        &self,
+        transcript: &Path,
+        change: impl FnOnce(&str) -> String,
+    ) -> Result<(), HistoryError> {
+        let Some(id) = self.entry_at(transcript)? else {
+            return Ok(());
+        };
+        let id = sql_integer(id)?;
+        let state = self.lock();
+        let excerpt: String =
+            state
+                .connection
+                .query_row("SELECT text FROM entries WHERE id=?1", [id], |row| {
+                    row.get(0)
+                })?;
+        let changed = change(&excerpt);
+        let changed = &changed[..changed.floor_char_boundary(EXCERPT_BYTES)];
+        if changed != excerpt {
+            state.connection.execute(
+                "UPDATE entries SET text=?1 WHERE id=?2",
+                params![changed, id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Ends the entry that names `transcript` as a success, or adds one. The
+    /// excerpt comes from the file. Fails with `HistoryError::Full` when there
+    /// is no room to add one.
+    pub(crate) fn publish_transcript(
+        &self,
+        transcript: &Path,
+        created_at_ms: u64,
+        duration_ms: u64,
+    ) -> Result<(), HistoryError> {
+        let _files = self.lease();
+        let id = match self.entry_at(transcript)? {
+            Some(id) => id,
+            None => {
+                let mut state = self.lock();
+                self.insert_into(
+                    &mut state,
+                    transcript_entry(transcript, created_at_ms),
+                    None,
+                    None,
+                    About::default(),
+                    None,
+                )?
+                .id
+            }
+        };
+        end_recording(&self.lock(), id, duration_ms, None)?;
+        if let Some(ending) = read_ending(transcript) {
+            self.settle(&mut self.lock(), id, transcript, ending)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the session that wrote `transcript` ended without a failure.
+    pub(crate) fn has_ended_well(&self, transcript: &Path) -> Result<bool, HistoryError> {
+        Ok(self.lock().connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entries
+                 WHERE transcript=?1 AND status=?2 AND duration IS NOT NULL)",
+            params![
+                transcript.as_os_str().as_bytes(),
+                status_number(HistoryStatus::Success)
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn entry_at(&self, transcript: &Path) -> Result<Option<u64>, HistoryError> {
+        let id = self
+            .lock()
+            .connection
+            .query_row(
+                "SELECT id FROM entries WHERE transcript=?1",
+                [transcript.as_os_str().as_bytes()],
+                |row| unsigned(row.get(0)?, 0),
+            )
+            .optional()?;
+        Ok(id)
     }
 
     /// The files history owns, which no unsaved list may offer, no cleanup
@@ -595,10 +886,10 @@ mod tests {
 
     use aria_platform::sqlite::AtRest;
 
-    use super::super::tests::{listed, opened, save, system_transcription, tamper};
+    use super::super::tests::{listed, opened, query, save, system_transcription, tamper};
     use super::super::{MAX_TRANSCRIPTS, now_ms, section_size, transcript_path};
     use super::*;
-    use crate::history::TranscriptRead;
+    use crate::history::{Title, TranscriptRead};
     use crate::transcript_file::{EXCERPT_BYTES, MAX_READ_BYTES};
 
     /// Records a session that wrote `file`, from its start to its end.
@@ -667,6 +958,29 @@ mod tests {
     }
 
     #[test]
+    fn a_call_keeps_its_name_beside_its_title_and_search_finds_it() {
+        let (directory, store) = opened();
+        let (_, id) = session(&directory, &store);
+        store.name_call(id, "Google Meet").unwrap();
+        store.finish_transcript(id, 1_000, None).unwrap();
+        assert!(store.name_call(id, "").is_err());
+        let store = reopened(&directory, store);
+
+        let entry = store.get(id).unwrap();
+        assert_eq!(entry.title, None);
+        let application = entry.application.unwrap();
+        assert_eq!(application.name, "Google Meet");
+        assert_eq!(application.bundle_id, None);
+        let found = |text| {
+            let entries = store.list(&query(text, None, 10)).unwrap().entries;
+            entries.iter().map(|entry| entry.id).collect::<Vec<_>>()
+        };
+        assert_eq!(found("google meet"), [id]);
+        assert_eq!(found("google meet call"), [id], "as the app shows it");
+        assert!(found("zoom call").is_empty());
+    }
+
+    #[test]
     fn clearing_mac_audio_removes_its_files_and_keeps_dictations() {
         let (directory, store) = opened();
         save(&store, "dictated", HistoryStatus::Success, None);
@@ -683,6 +997,129 @@ mod tests {
         let remaining = listed(&store);
         assert_eq!(remaining.len(), 1);
         assert!(matches!(remaining[0].content, HistoryContent::Dictation(_)));
+    }
+
+    #[test]
+    fn a_title_goes_with_the_note_that_gave_it_and_a_persons_own_stays() {
+        let title = |text| Title::new(text).unwrap();
+        for (mine, left) in [(None, None), (Some("Quartz"), Some("Quartz"))] {
+            let (directory, store) = opened();
+            let file = transcript(directory.path(), "[00:00:01] You: quartz");
+            let entry = linked(&store, &file).id;
+            let shown = || store.get(entry).unwrap().title;
+            let note =
+                |given| store.save_titled_result(store.mark(entry), "Note", "x", &title(given), 1);
+            // A note whose title wasn't taken says nothing about whose it is.
+            if let Some(mine) = mine {
+                store.rename(entry, Some(&title(mine))).unwrap();
+            }
+            note("Quartz").unwrap();
+            store
+                .save_result(store.mark(entry), "Polish", "Quartz.", 2)
+                .unwrap();
+            assert_eq!(shown(), Some(title("Quartz")));
+
+            store.delete_made_from(&file).unwrap();
+
+            assert_eq!(shown(), left.map(title));
+            assert_eq!(note("Clean").unwrap(), mine.is_none());
+        }
+
+        let (directory, store) = opened();
+        let file = transcript(directory.path(), "[00:00:01] You: quartz");
+        let entry = linked(&store, &file).id;
+        store
+            .save_titled_result(store.mark(entry), "Note", "x", &title("Quartz"), 1)
+            .unwrap();
+        store.rename(entry, Some(&title("Mine"))).unwrap();
+        store.delete_made_from(&file).unwrap();
+        assert_eq!(store.get(entry).unwrap().title, Some(title("Mine")));
+    }
+
+    #[test]
+    fn a_database_from_before_note_titles_keeps_its_results_and_titles() {
+        let released = [
+            "DROP INDEX chats_by_transcript",
+            "ALTER TABLE chats DROP COLUMN transcript",
+            "DROP TABLE transcript_erasures",
+        ];
+        for lacks in [&released[..], &[]] {
+            let (directory, store) = opened();
+            let file = transcript(directory.path(), "[00:00:01] You: quartz");
+            let entry = linked(&store, &file).id;
+            let mine = Title::new("Mine").unwrap();
+            store.rename(entry, Some(&mine)).unwrap();
+            store
+                .save_result(store.mark(entry), "Polish", "Quartz.", 1)
+                .unwrap();
+            for change in lacks {
+                tamper(&store, change, []);
+            }
+            tamper(&store, "ALTER TABLE results DROP COLUMN title", []);
+
+            let store = reopened(&directory, store);
+
+            assert_eq!(store.results(entry).unwrap()[0].text, "Quartz.");
+            store.delete_made_from(&file).unwrap();
+            assert_eq!(store.get(entry).unwrap().title, Some(mine));
+            store.rename(entry, None).unwrap();
+            let given = Title::new("Clean").unwrap();
+            let noted = store.save_titled_result(store.mark(entry), "Note", "x", &given, 2);
+            assert!(noted.unwrap());
+            store.delete_made_from(&file).unwrap();
+            assert_eq!(store.get(entry).unwrap().title, None);
+        }
+    }
+
+    #[test]
+    fn a_deletion_that_failed_still_refuses_what_was_made_before_it() {
+        let (directory, store) = opened();
+        let file = transcript(directory.path(), "[00:00:01] heard");
+        let entry = linked(&store, &file).id;
+        let before = store.mark(entry);
+        store.save_result(before, "Polish", "Heard.", 1).unwrap();
+        let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON results
+             BEGIN SELECT RAISE(ABORT,'full'); END";
+        tamper(&store, refuse, []);
+
+        assert!(store.delete_made_from(&file).is_err());
+
+        assert!(store.save_result(before, "Polish", "Again.", 1).is_err());
+        tamper(&store, "DROP TRIGGER refuse", []);
+        store.delete_made_from(&file).unwrap();
+        assert!(store.results(entry).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_was_made_before_words_were_taken_out_is_not_saved_after() {
+        let (directory, store) = opened();
+        let file = transcript(directory.path(), "[00:00:01] heard");
+        let entry = linked(&store, &file).id;
+        let before = store.mark(entry);
+        store.save_result(before, "Polish", "Heard.", 1).unwrap();
+
+        store.delete_made_from(&file).unwrap();
+
+        assert!(store.results(entry).unwrap().is_empty());
+        assert!(matches!(
+            store.save_result(before, "Polish", "Heard.", 1),
+            Err(HistoryError::Missing)
+        ));
+        let title = Title::new("Heard").unwrap();
+        let outdated = store.save_titled_result(before, "Note", "Heard.", &title, 1);
+        assert!(matches!(outdated, Err(HistoryError::Missing)));
+        assert_eq!(store.get(entry).unwrap().title, None);
+        assert!(!store.is_current(before).unwrap());
+        let after = store.mark(entry);
+        store.save_result(after, "Polish", "Clean.", 1).unwrap();
+        drop(store);
+
+        let store = Store::open(directory.path(), &AtRest::for_tests()).unwrap();
+        assert!(!store.is_current(before).unwrap(), "it outlives the daemon");
+        assert!(store.is_current(after).unwrap());
+        store.delete(entry).unwrap();
+        let state = store.lock();
+        assert!(stored_erasures(&state.connection).unwrap().is_empty());
     }
 
     #[test]
@@ -825,7 +1262,7 @@ mod tests {
         let deleted = store.delete(linked.id);
         let waited = file.exists();
         fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
 
         assert!(deleted.unwrap());
         assert!(waited);
@@ -847,7 +1284,7 @@ mod tests {
 
         fs::remove_file(&file).unwrap();
         let before_sweep = listed(&store).len();
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
 
         assert_eq!(before_sweep, 2, "a call leaves the row to the full sweep");
         let remaining = listed(&store);
@@ -866,7 +1303,7 @@ mod tests {
             [linked.id as i64],
         );
 
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
 
         assert_eq!(listed(&store).len(), 1);
         assert!(file.exists());
@@ -930,7 +1367,7 @@ mod tests {
 
         let ended = store.finish_transcript(id, 123_000, None);
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
 
         let ended = ended.unwrap().expect("the entry stays");
         assert_eq!(ended.duration_ms, Some(123_000));
@@ -961,12 +1398,12 @@ mod tests {
         let (directory, store) = opened();
         let file = transcript(directory.path(), "[00:00:01] heard");
         let begun = begin(&store, &file, now_ms()).unwrap();
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
         assert_eq!(store.get(begun.id).unwrap().duration_ms, None);
         // Its session went without ending it.
         store.lock().recording.remove(&begun.id);
 
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
 
         let ended = store.get(begun.id).unwrap();
         assert!(ended.duration_ms.is_some());
@@ -990,7 +1427,7 @@ mod tests {
             .clear(Some(HistorySection::SystemTranscription))
             .unwrap();
         fs::rename(&away, &drive).unwrap();
-        store.maintenance().unwrap();
+        store.maintenance(Some(&HashSet::new())).unwrap();
 
         assert_eq!(cleared.deleted_entries, 1);
         assert!(cleared.cleanup_pending);

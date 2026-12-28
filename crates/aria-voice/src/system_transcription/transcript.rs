@@ -1,20 +1,22 @@
 //! The lines of one session's transcript, which followers and the file share.
 //!
 //! Segments arrive in order and wait. Each sets in turn and joins the lines.
-//! A closed line goes to the file and never changes again, since text that
-//! moves under a reader loses their place. Only the open line changes: it
-//! grows, and may lose the mark that closed it.
+//! A closed line goes to the file and its text never changes again, since text
+//! that moves under a reader loses their place. Only taking back your side
+//! removes one. The open line still changes: it grows, and may lose the mark
+//! that closed it.
 
 use std::io;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use aria_kit::audio::canonical_duration;
 use aria_kit::transcription::SentenceBoundary;
 
 use super::event::{LinePlacement, ParagraphJoin, TranscriptLine};
 use super::labels::Numbers;
 use super::paragraphs::{Paragraph, Paragraphs, Segment};
+use super::side::Side;
 use super::sink::TranscriptFile;
 use crate::dictation::Utterance;
 use crate::speaker::{Label, Merged};
@@ -60,21 +62,27 @@ impl<'a> Transcript<'a> {
         }
     }
 
-    /// Adds the segment an utterance makes, to wait until it sets.
+    /// Adds the segment an utterance makes, to wait until it sets. The audio it
+    /// was decoded from ends at `until`.
     pub(super) fn push(
         &mut self,
+        side: Side,
         utterance: Utterance<'_>,
+        until: u64,
         sentence_ended_before: Option<bool>,
         closing: SentenceBoundary,
         embedding: Option<&[f32]>,
     ) {
         let now = Instant::now();
         self.segments.push(Segment {
+            side,
+            label: utterance.speaker.filter(|_| side == Side::Yours).cloned(),
             text: utterance.text.to_owned(),
             // One clock for the file, the follower and the speaker timeline:
             // the recording's own. A wall clock would drift from the audio
             // the speaker timeline is read on.
-            at: canonical_duration(utterance.at).as_secs(),
+            from: utterance.at,
+            until,
             span: utterance.span,
             arrived_after: now.duration_since(self.arrived),
             sentence_ended_before,
@@ -96,6 +104,12 @@ impl<'a> Transcript<'a> {
         &self.numbers
     }
 
+    /// Whether the session has no words.
+    pub(super) fn is_empty(&self) -> bool {
+        let mut waiting = self.segments[self.set_to..].iter();
+        self.lines.all().next().is_none() && waiting.all(|segment| segment.text.is_empty())
+    }
+
     /// Sets the first waiting segment under `label`, in the track's numbers,
     /// and files the lines that closed. Returns where it shows, and the label
     /// it shows under.
@@ -113,6 +127,38 @@ impl<'a> Transcript<'a> {
             join,
         };
         Ok((placement, label))
+    }
+
+    /// Skips the first waiting segment if it was erased, which leaves nothing
+    /// to set. Returns whether it did.
+    pub(super) fn skip_erased(&mut self) -> bool {
+        let is_erased = self.segments[self.set_to].text.is_empty();
+        self.set_to += usize::from(is_erased);
+        is_erased
+    }
+
+    /// Takes back what your side said in `range`, from the file too when Aria
+    /// made it.
+    pub(super) fn erase_yours(&mut self, range: &Range<u64>) -> io::Result<()> {
+        let waits = self.segments[self.set_to..].iter_mut();
+        for segment in waits.filter(|segment| segment.side == Side::Yours) {
+            if segment.from < range.end && range.start < segment.until {
+                segment.text.clear();
+                self.unsent = true;
+            }
+        }
+        let first = self.lines.erase_yours(range);
+        if let Some(first) = first {
+            self.sent = self.sent.min(first);
+            self.unsent = true;
+        }
+        let had_words = first.is_some_and(|first| first < self.filed);
+        if had_words {
+            self.filed = self.lines.closed().len();
+            self.file.replace(self.lines.closed())?;
+        }
+        self.file.erased(range.clone(), had_words);
+        Ok(())
     }
 
     /// Follows the track's merges, so a shown voice keeps its number. Returns
@@ -147,19 +193,26 @@ impl<'a> Transcript<'a> {
         if !self.unsent {
             return None;
         }
-        let from = self.sent;
-        let lines = self.lines_from(from);
+        let revised = Revised {
+            from: line_number(self.sent),
+            lines: self.lines_from(self.sent),
+        };
         self.mark_sent();
-        Some(Revised {
-            from: line_number(from),
-            lines,
-        })
+        Some(revised)
+    }
+
+    pub(super) fn is_filed(&self) -> bool {
+        self.set_to == self.segments.len() && self.filed == self.lines.all().count()
+    }
+
+    pub(super) fn close_line(&mut self) -> io::Result<()> {
+        self.lines.close();
+        self.file_closed()
     }
 
     /// Closes the last line and files it. Returns every line, for a rewrite.
     pub(super) fn finish(mut self) -> io::Result<Vec<Paragraph>> {
-        self.lines.close();
-        self.file_closed()?;
+        self.close_line()?;
         let lines = std::mem::take(&mut self.lines);
         // Nothing is left for the drop to file.
         self.filed = 0;
@@ -170,7 +223,13 @@ impl<'a> Transcript<'a> {
     fn lines_from(&self, from: usize) -> Vec<TranscriptLine> {
         let (waiting, _) = self.waiting();
         let set = self.lines.all().skip(from);
-        set.chain(waiting.all()).map(line).collect()
+        set.chain(waiting.all())
+            .map(|paragraph| TranscriptLine {
+                at_seconds: paragraph.at,
+                label: shown_name(paragraph.side, paragraph.label.as_ref()),
+                text: Arc::from(paragraph.text.as_str()),
+            })
+            .collect()
     }
 
     /// The waiting segments as lines of their own, cut by pause and size
@@ -178,8 +237,9 @@ impl<'a> Transcript<'a> {
     fn waiting(&self) -> (Paragraphs, ParagraphJoin) {
         let mut waiting = Paragraphs::default();
         let mut join = ParagraphJoin::Starts;
-        for segment in &self.segments[self.set_to..] {
-            join = waiting.add(segment, None);
+        let waits = self.segments[self.set_to..].iter();
+        for segment in waits.filter(|segment| !segment.text.is_empty()) {
+            join = waiting.add(segment, segment.label.as_ref());
         }
         (waiting, join)
     }
@@ -192,6 +252,14 @@ impl<'a> Transcript<'a> {
     }
 }
 
+pub(super) fn shown_name(side: Side, label: Option<&Label>) -> Option<Arc<str>> {
+    side.name_of(label).map(Arc::from)
+}
+
+fn line_number(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}
+
 /// The open line reaches the file however the session ends.
 impl Drop for Transcript<'_> {
     fn drop(&mut self) {
@@ -200,21 +268,6 @@ impl Drop for Transcript<'_> {
             tracing::warn!(%error, "failed to flush the final transcript paragraph");
         }
     }
-}
-
-fn line(paragraph: &Paragraph) -> TranscriptLine {
-    TranscriptLine {
-        at_seconds: paragraph.at,
-        label: paragraph
-            .label
-            .as_ref()
-            .map(|label| Arc::from(label.to_string())),
-        text: Arc::from(paragraph.text.as_str()),
-    }
-}
-
-fn line_number(index: usize) -> u32 {
-    u32::try_from(index).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
@@ -284,7 +337,15 @@ pub(super) mod testing {
     ) -> ParagraphJoin {
         let label = utterance.speaker.cloned();
         let closing = SentenceBoundary::after(utterance.text);
-        transcript.push(utterance, sentence_ended_before, closing, embedding);
+        let until = utterance.at;
+        transcript.push(
+            crate::system_transcription::Side::Theirs,
+            utterance,
+            until,
+            sentence_ended_before,
+            closing,
+            embedding,
+        );
         transcript
             .set_next(label.as_ref())
             .expect("the write succeeds")

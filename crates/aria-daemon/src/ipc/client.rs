@@ -21,7 +21,7 @@ use aria_voice::enrollment::{
 };
 use aria_voice::speech::{SpeechOutcome, SpeechRequest, SpeechStage};
 use aria_voice::system_transcription::{
-    SystemTranscriptionSnapshot, SystemTranscriptionStage, SystemTranscriptionStarted,
+    Answer, SessionStage, SystemTranscriptionSnapshot, SystemTranscriptionStarted,
     SystemTranscriptionStopped,
 };
 use protocol::TransportFailure;
@@ -810,6 +810,9 @@ impl DaemonClient {
     pub(crate) fn system_transcription_start(
         &self,
         transcript_path: Option<String>,
+        explained_version: Option<u32>,
+        person_started: bool,
+        follows_calls: bool,
     ) -> Result<SystemTranscriptionStarted, ClientError> {
         let mut system_transcription =
             wire::system_transcription_service_client::SystemTranscriptionServiceClient::new(
@@ -817,7 +820,14 @@ impl DaemonClient {
             );
         let response = self.call(
             REQUEST_TIMEOUT,
-            wire::StartSystemTranscriptionRequest { transcript_path },
+            wire::StartSystemTranscriptionRequest {
+                transcript_path,
+                explained_version,
+                follows_calls,
+                call_alert: None,
+                shows_recording: false,
+                person_started,
+            },
             |request| system_transcription.start(request),
         )?;
         SystemTranscriptionStarted::try_from(response).map_err(ClientError::from)
@@ -878,6 +888,50 @@ impl DaemonClient {
             |request| system_transcription.stop(request),
         )?;
         Ok(response.into())
+    }
+
+    pub(crate) fn answer_session(
+        &self,
+        session_id: String,
+        question_id: u32,
+        answer: Answer,
+    ) -> Result<(), ClientError> {
+        let mut system_transcription =
+            wire::system_transcription_service_client::SystemTranscriptionServiceClient::new(
+                self.channel.clone(),
+            );
+        self.call(
+            REQUEST_TIMEOUT,
+            wire::AnswerSessionRequest {
+                session_id,
+                question_id,
+                answer: wire::SessionAnswer::from(answer) as i32,
+            },
+            |request| system_transcription.answer_session(request),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn set_session_microphone(
+        &self,
+        session_id: String,
+        on: Option<bool>,
+        delete_recorded: bool,
+    ) -> Result<(), ClientError> {
+        let mut system_transcription =
+            wire::system_transcription_service_client::SystemTranscriptionServiceClient::new(
+                self.channel.clone(),
+            );
+        self.call(
+            REQUEST_TIMEOUT,
+            wire::SetSessionMicrophoneRequest {
+                session_id,
+                on,
+                delete_recorded,
+            },
+            |request| system_transcription.set_session_microphone(request),
+        )?;
+        Ok(())
     }
 
     pub fn system_transcription_status(&self) -> Result<SystemTranscriptionSnapshot, ClientError> {
@@ -1050,7 +1104,7 @@ pub enum DaemonEvent {
     Dictation(DictationStage),
     Chat(ChatStage),
     Speech(SpeechStage),
-    SystemTranscription(SystemTranscriptionStage),
+    SystemTranscription(SessionStage),
     Enrollment(EnrollmentStage),
     Settings(SettingsStatus),
 }
@@ -1065,6 +1119,9 @@ fn decode_event(event: wire::Event) -> Option<Result<DaemonEvent, ClientError>> 
             | wire::event::Payload::RecordingCaret(_)
             | wire::event::Payload::Level(_)
             | wire::event::Payload::SystemAudioLevel(_)
+            | wire::event::Payload::SessionMicrophoneLevel(_)
+            | wire::event::Payload::CallAlert(_)
+            | wire::event::Payload::SessionTranscript(_)
             | wire::event::Payload::Hotkey(_),
         ) => None,
         Some(wire::event::Payload::Dictation(event)) => match DictationStage::try_from(&event) {
@@ -1107,7 +1164,7 @@ fn decode_event(event: wire::Event) -> Option<Result<DaemonEvent, ClientError>> 
             Some(Ok(DaemonEvent::Settings(status.into())))
         }
         Some(wire::event::Payload::SystemTranscription(event)) => {
-            match SystemTranscriptionStage::try_from(&event) {
+            match SessionStage::try_from(&event) {
                 Ok(stage) => Some(Ok(DaemonEvent::SystemTranscription(stage))),
                 Err(error) => {
                     tracing::debug!(%error, "skipping an unrecognized stage");

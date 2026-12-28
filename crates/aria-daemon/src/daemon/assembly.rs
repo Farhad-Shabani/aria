@@ -15,10 +15,7 @@ use aria_settings::{SettingsStore, StoreError};
 use aria_voice::config::SpeakerConfig;
 use aria_voice::enrollment::{Enroller, EnrollmentEventEmitter, Speakers};
 use aria_voice::microphone::Gate;
-use aria_voice::system_transcription::{
-    EVENT_THREAD, SystemTranscriptionEvent, SystemTranscriptionEventEmitter,
-    SystemTranscriptionStage,
-};
+use aria_voice::system_transcription::{EVENT_THREAD, ReservedAudio};
 
 use std::sync::Arc;
 
@@ -26,7 +23,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::capture::MicrophoneFollower;
 use super::chat;
-use super::chat::ChatRuntime;
+use super::chat::{ChatRecords, ChatRuntime};
 use super::context::Context;
 use super::dictation;
 use super::dictation::{DictationInitializationError, DictationRuntime, DictationSetup};
@@ -52,7 +49,9 @@ use super::speech;
 use super::speech::SpeechRuntime;
 use super::storage::StorageKey;
 use super::subscriptions::Subscriptions;
-use super::system_transcription::SystemTranscriptionState;
+use super::system_transcription::{
+    SessionEvent, SessionEventEmitter, Sessions, SystemTranscriptionState,
+};
 use super::tasks::RuntimeTasks;
 use super::wake::WakeTrigger;
 
@@ -187,8 +186,20 @@ fn compose(
         &context.home.join(aria_voice::history::DIRECTORY),
         Arc::clone(&key),
     ));
+    let chat_records = Arc::new(ChatRecords::open(&context.settings_path));
+    let session_events = session_event_emitter(Arc::clone(&subscriptions));
+    let sessions = Arc::new(Sessions::new(
+        context.home.clone(),
+        Arc::clone(&key),
+        Arc::clone(&history_store),
+        Arc::clone(&settings),
+        Arc::clone(&chat_records),
+        session_events.clone(),
+    ));
     let microphone = Gate::new();
+    let reserved = ReservedAudio::default();
     let relay_microphone = Arc::clone(&microphone);
+    let pass_microphone = Arc::clone(&microphone);
     let tasks = RuntimeTasks::new();
     let dictionary = Arc::new(Dictionary::new(vocabulary_directory.join(dictionary::FILE)));
     let (vocabulary, mut vocabulary_worker) = Runtime::new(
@@ -216,8 +227,11 @@ fn compose(
             cache: &cache,
             startup: &startup,
             history_store: &history_store,
+            chat_records: &chat_records,
+            session_events: &session_events,
             key: &key,
             health: &health,
+            reserved: &reserved,
         },
         wake_word,
         microphone,
@@ -276,6 +290,7 @@ fn compose(
     };
     let (history, history_actor) = HistoryRpc::new(
         Arc::clone(&history_store),
+        Arc::clone(&sessions),
         Arc::clone(&dictation_runtime),
         health.clone(),
     );
@@ -313,20 +328,36 @@ fn compose(
             instance,
         })
     });
+    let system_transcription = SystemTranscriptionState::spawn(
+        context.lifetime,
+        context.home.clone(),
+        Arc::clone(&cache),
+        Arc::clone(&settings),
+        session_events,
+        Arc::clone(&vocabulary),
+        Arc::clone(&history_store),
+        sessions,
+        pass_microphone,
+        reserved,
+    );
+    let following = Arc::downgrade(&system_transcription);
+    dictation_runtime.spare_call(move || Some(following.upgrade()?.call()?.id));
+    let call_alert_settings = system_transcription.call_alert_settings();
+    let call_note_settings = system_transcription
+        .notes()
+        .settings_follower(cache.status());
     let services = Services {
         history,
         dictation: DictationRpc::new(dictation, dictation_runtime),
         speech: SpeechRpc::new(speech),
-        chat: ChatRpc::new(chat, chat_runtime, context.lifetime, &tasks),
-        system_transcription: SystemTranscriptionRpc::new(Arc::new(SystemTranscriptionState::new(
+        chat: ChatRpc::new(
+            chat,
+            chat_runtime,
+            system_transcription.notes(),
             context.lifetime,
-            context.home.clone(),
-            Arc::clone(&cache),
-            Arc::clone(&settings),
-            system_transcription_event_emitter(Arc::clone(&subscriptions)),
-            Arc::clone(&vocabulary),
-            Arc::clone(&history_store),
-        ))),
+            &tasks,
+        ),
+        system_transcription: SystemTranscriptionRpc::new(system_transcription),
         settings: settings_rpc,
         #[cfg(target_os = "macos")]
         input_method: InputMethodRpc::new(
@@ -358,6 +389,8 @@ fn compose(
         settings_poll,
         engine,
         microphone: microphone_follower,
+        call_alert_settings,
+        call_note_settings,
     };
     Ok(Server::new(
         socket,
@@ -386,8 +419,11 @@ struct Dependencies<'a> {
     /// The settings as the daemon started with them.
     startup: &'a CheckedSettings,
     history_store: &'a Arc<HistoryStore>,
+    chat_records: &'a Arc<ChatRecords>,
+    session_events: &'a SessionEventEmitter,
     key: &'a Arc<StorageKey>,
     health: &'a tonic_health::server::HealthReporter,
+    reserved: &'a ReservedAudio,
 }
 
 /// Everything the daemon runs for as long as it lives: a runtime behind each
@@ -436,18 +472,17 @@ fn speech_event_emitter(
 
 /// Levels skip the event thread and drop on a full queue, as dictation's do:
 /// a late level is worth less than none.
-fn system_transcription_event_emitter(
-    subscriptions: Arc<Subscriptions>,
-) -> SystemTranscriptionEventEmitter {
-    let stages = EventEmitter::subscribed_by(EVENT_THREAD, {
+fn session_event_emitter(subscriptions: Arc<Subscriptions>) -> SessionEventEmitter {
+    let events = EventEmitter::subscribed_by(EVENT_THREAD, {
         let subscriptions = Arc::clone(&subscriptions);
-        move |stage: SystemTranscriptionStage| {
-            subscriptions.broadcast_system_transcription(stage);
+        move |event| match event {
+            SessionEvent::Stage(stage) => subscriptions.broadcast_session(&stage),
+            event => subscriptions.broadcast(event),
         }
     });
     EventEmitter::forwarded_by(move |event| match event {
-        SystemTranscriptionEvent::Stage(stage) => stages.emit(stage),
-        SystemTranscriptionEvent::Level(level) => subscriptions.broadcast_lossy(level),
+        SessionEvent::Level(level) => subscriptions.broadcast_lossy(level),
+        event => events.emit(event),
     })
 }
 
@@ -494,8 +529,11 @@ fn eager_workers(
         cache,
         startup,
         history_store,
+        chat_records,
+        session_events,
         key,
         health,
+        reserved,
     } = *dependencies;
     let DaemonConfig {
         dictation: dictation_config,
@@ -537,6 +575,7 @@ fn eager_workers(
             hold_microphone: cache.hold_microphone(),
             phones: Some(Arc::clone(&phone_microphone)),
             hosting: context.hosting.clone(),
+            reserved: reserved.clone(),
         },
         Arc::clone(&microphone),
     )
@@ -554,15 +593,19 @@ fn eager_workers(
     Ok(Workers {
         dictation: Arc::new(dictation),
         speech: Arc::new(speech),
-        chat: Arc::new(ChatRuntime::new(
-            context,
-            Arc::clone(subscriptions),
-            Arc::clone(settings),
-            Arc::clone(cache),
-            Arc::clone(history_store),
-            Arc::clone(key),
-            Some(memory_wake),
-        )),
+        chat: Arc::new(
+            ChatRuntime::new(
+                context,
+                Arc::clone(subscriptions),
+                Arc::clone(settings),
+                Arc::clone(cache),
+                Arc::clone(history_store),
+                Arc::clone(key),
+                Arc::clone(chat_records),
+                session_events.clone(),
+            )
+            .waking_memory(memory_wake),
+        ),
         speaker: Arc::new(SpeakerRuntime::new(
             Some(speakers),
             Some(enroller),
@@ -592,8 +635,11 @@ fn deferred_workers(
         cache,
         startup,
         history_store,
+        chat_records,
+        session_events,
         key,
         health: _,
+        reserved: _,
     } = *dependencies;
     // Reading and forgetting profiles is filesystem work, so a daemon with no
     // microphone of its own still answers those.
@@ -625,7 +671,8 @@ fn deferred_workers(
             Arc::clone(cache),
             Arc::clone(history_store),
             Arc::clone(key),
-            None,
+            Arc::clone(chat_records),
+            session_events.clone(),
         )),
         // An on-demand daemon builds its microphone for the one press it
         // serves, so there is none to enroll through.
@@ -688,15 +735,19 @@ mod tests {
     async fn a_full_queue_drops_levels_but_not_the_session() {
         use crate::daemon::subscriptions::EVENT_BUFFER;
         use crate::ipc::wire;
-        use aria_voice::system_transcription::{StopReason, SystemAudioLevel};
+        use aria_voice::system_transcription::{SessionStage, SystemTranscriptionStage};
+        use aria_voice::system_transcription::{Side, SideLevel, StopReason};
         use std::time::Duration;
         use tokio_stream::StreamExt;
 
         let subscriptions = Arc::new(Subscriptions::new());
         let mut stream = subscriptions.subscribe().expect("a subscription");
-        let events = system_transcription_event_emitter(Arc::clone(&subscriptions));
+        let events = session_event_emitter(Arc::clone(&subscriptions));
         for _level in 0..=EVENT_BUFFER {
-            events.emit(SystemAudioLevel { level: 0.5 });
+            events.emit(SessionEvent::Level(SideLevel {
+                side: Side::Theirs,
+                level: 0.5,
+            }));
         }
         for _level in 0..EVENT_BUFFER {
             let event = stream.next().await.expect("a level").expect("no error");
@@ -705,10 +756,16 @@ mod tests {
                 Some(wire::event::Payload::SystemAudioLevel(_))
             ));
         }
-        events.emit(SystemTranscriptionStage::Stopped {
-            reason: StopReason::Asked,
-            transcript: None,
-        });
+        events.emit(SessionEvent::Stage(SessionStage {
+            session_id: Arc::from("s"),
+            stage: SystemTranscriptionStage::Stopped {
+                reason: StopReason::Asked,
+                transcript: None,
+                entry: None,
+                note_pending: false,
+                transcript_empty: true,
+            },
+        }));
         let next = tokio::time::timeout(Duration::from_secs(5), stream.next())
             .await
             .expect("the stage arrives")

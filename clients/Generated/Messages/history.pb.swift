@@ -605,12 +605,23 @@ public nonisolated struct Aria_Daemon_V1_GetChatResponse: Sendable {
   /// Clears the value of `quote`. Subsequent reads from it will return its default value.
   public mutating func clearQuote() {self._quote = nil}
 
+  /// The transcript's entry, when the chat is about one.
+  public var transcriptEntryID: UInt64 {
+    get {_transcriptEntryID ?? 0}
+    set {_transcriptEntryID = newValue}
+  }
+  /// Returns true if `transcriptEntryID` has been explicitly set.
+  public var hasTranscriptEntryID: Bool {self._transcriptEntryID != nil}
+  /// Clears the value of `transcriptEntryID`. Subsequent reads from it will return its default value.
+  public mutating func clearTranscriptEntryID() {self._transcriptEntryID = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _nextBeforeID: UInt64? = nil
   fileprivate var _quote: String? = nil
+  fileprivate var _transcriptEntryID: UInt64? = nil
 }
 
 /// A prompt's reply, saved under the history entry it ran on. Results don't
@@ -654,7 +665,7 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
     set {_uniqueStorage()._id = newValue}
   }
 
-  /// Absent until someone names the entry.
+  /// Absent until someone names the entry, or Aria's note on a call does.
   public var title: String {
     get {_storage._title ?? String()}
     set {_uniqueStorage()._title = newValue}
@@ -693,6 +704,9 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
     set {_uniqueStorage()._source = newValue}
   }
 
+  /// The app a DICTATION went to. For the SYSTEM_TRANSCRIPTION of a call, what
+  /// the call was in, such as "Google Meet", without a bundle ID. Absent when a
+  /// transcript is of no call, or of one whose end the daemon missed.
   public var application: Aria_Daemon_V1_HistoryApplication {
     get {_storage._application ?? Aria_Daemon_V1_HistoryApplication()}
     set {_uniqueStorage()._application = newValue}
@@ -838,6 +852,28 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
   /// Clears the value of `chat`. Subsequent reads from it will return its default value.
   public mutating func clearChat() {_uniqueStorage()._chat = nil}
 
+  /// The recorded session SystemTranscriptionService.GetTranscript reads. Set by
+  /// Get only, and absent when the session has no lines to edit.
+  public var sessionID: String {
+    get {_storage._sessionID ?? String()}
+    set {_uniqueStorage()._sessionID = newValue}
+  }
+  /// Returns true if `sessionID` has been explicitly set.
+  public var hasSessionID: Bool {_storage._sessionID != nil}
+  /// Clears the value of `sessionID`. Subsequent reads from it will return its default value.
+  public mutating func clearSessionID() {_uniqueStorage()._sessionID = nil}
+
+  /// The newest chat about a SYSTEM_TRANSCRIPTION entry's transcript. Set by Get
+  /// only.
+  public var transcriptChat: Aria_Daemon_V1_ChatKey {
+    get {_storage._transcriptChat ?? Aria_Daemon_V1_ChatKey()}
+    set {_uniqueStorage()._transcriptChat = newValue}
+  }
+  /// Returns true if `transcriptChat` has been explicitly set.
+  public var hasTranscriptChat: Bool {_storage._transcriptChat != nil}
+  /// Clears the value of `transcriptChat`. Subsequent reads from it will return its default value.
+  public mutating func clearTranscriptChat() {_uniqueStorage()._transcriptChat = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// Required for SYSTEM_TRANSCRIPTION and CHAT. Absent for a DICTATION
@@ -859,7 +895,7 @@ public nonisolated struct Aria_Daemon_V1_HistoryEntry: @unchecked Sendable {
 /// A system transcription's transcript file. The entry's `text` is the file's
 /// first KiB, which search covers. Get reads up to 1 MiB of the file instead.
 /// Only Delete and Clear end the entry, and they delete the file as well:
-/// Mac Audio entries never expire or make room for others. An entry whose
+/// transcription entries never expire or make room for others. An entry whose
 /// session still runs has no `duration` and an empty `text`.
 public nonisolated struct Aria_Daemon_V1_HistoryTranscript: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -1405,7 +1441,7 @@ nonisolated extension Aria_Daemon_V1_GetChatRequest: SwiftProtobuf.Message, Swif
 
 nonisolated extension Aria_Daemon_V1_GetChatResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetChatResponse"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}entries\0\u{3}next_before_id\0\u{1}quote\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}entries\0\u{3}next_before_id\0\u{1}quote\0\u{3}transcript_entry_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1416,6 +1452,7 @@ nonisolated extension Aria_Daemon_V1_GetChatResponse: SwiftProtobuf.Message, Swi
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.entries) }()
       case 2: try { try decoder.decodeSingularUInt64Field(value: &self._nextBeforeID) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self._quote) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self._transcriptEntryID) }()
       default: break
       }
     }
@@ -1435,6 +1472,9 @@ nonisolated extension Aria_Daemon_V1_GetChatResponse: SwiftProtobuf.Message, Swi
     try { if let v = self._quote {
       try visitor.visitSingularStringField(value: v, fieldNumber: 3)
     } }()
+    try { if let v = self._transcriptEntryID {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1442,6 +1482,7 @@ nonisolated extension Aria_Daemon_V1_GetChatResponse: SwiftProtobuf.Message, Swi
     if lhs.entries != rhs.entries {return false}
     if lhs._nextBeforeID != rhs._nextBeforeID {return false}
     if lhs._quote != rhs._quote {return false}
+    if lhs._transcriptEntryID != rhs._transcriptEntryID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1498,7 +1539,7 @@ nonisolated extension Aria_Daemon_V1_PromptResult: SwiftProtobuf.Message, SwiftP
 
 nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HistoryEntry"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{1}section\0\u{3}create_time\0\u{1}duration\0\u{1}source\0\u{1}application\0\u{3}project_directory\0\u{1}text\0\u{3}transcription_complete\0\u{1}transcript\0\u{1}reply\0\u{3}result_count\0\u{3}engine_id\0\u{1}language\0\u{1}status\0\u{1}error\0\u{1}warning\0\u{3}audio_availability\0\u{3}audio_expire_time\0\u{1}regenerating\0\u{3}deletion_pending\0\u{3}can_regenerate\0\u{1}chat\0\u{3}recording_issue\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}title\0\u{1}section\0\u{3}create_time\0\u{1}duration\0\u{1}source\0\u{1}application\0\u{3}project_directory\0\u{1}text\0\u{3}transcription_complete\0\u{1}transcript\0\u{1}reply\0\u{3}result_count\0\u{3}engine_id\0\u{1}language\0\u{1}status\0\u{1}error\0\u{1}warning\0\u{3}audio_availability\0\u{3}audio_expire_time\0\u{1}regenerating\0\u{3}deletion_pending\0\u{3}can_regenerate\0\u{1}chat\0\u{3}recording_issue\0\u{3}session_id\0\u{3}transcript_chat\0")
 
   fileprivate class _StorageClass {
     var _id: UInt64 = 0
@@ -1524,6 +1565,8 @@ nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftP
     var _deletionPending: Bool = false
     var _canRegenerate: Bool = false
     var _chat: Aria_Daemon_V1_ChatKey? = nil
+    var _sessionID: String? = nil
+    var _transcriptChat: Aria_Daemon_V1_ChatKey? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1557,6 +1600,8 @@ nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftP
       _deletionPending = source._deletionPending
       _canRegenerate = source._canRegenerate
       _chat = source._chat
+      _sessionID = source._sessionID
+      _transcriptChat = source._transcriptChat
     }
   }
 
@@ -1626,6 +1671,8 @@ nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftP
             _storage._details = .recordingIssue(v)
           }
         }()
+        case 26: try { try decoder.decodeSingularStringField(value: &_storage._sessionID) }()
+        case 27: try { try decoder.decodeSingularMessageField(value: &_storage._transcriptChat) }()
         default: break
         }
       }
@@ -1718,6 +1765,12 @@ nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftP
       try { if case .recordingIssue(let v)? = _storage._details {
         try visitor.visitSingularEnumField(value: v, fieldNumber: 25)
       } }()
+      try { if let v = _storage._sessionID {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 26)
+      } }()
+      try { if let v = _storage._transcriptChat {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 27)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1750,6 +1803,8 @@ nonisolated extension Aria_Daemon_V1_HistoryEntry: SwiftProtobuf.Message, SwiftP
         if _storage._deletionPending != rhs_storage._deletionPending {return false}
         if _storage._canRegenerate != rhs_storage._canRegenerate {return false}
         if _storage._chat != rhs_storage._chat {return false}
+        if _storage._sessionID != rhs_storage._sessionID {return false}
+        if _storage._transcriptChat != rhs_storage._transcriptChat {return false}
         return true
       }
       if !storagesAreEqual {return false}

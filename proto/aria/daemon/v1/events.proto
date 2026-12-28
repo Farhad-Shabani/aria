@@ -39,6 +39,9 @@ message Event {
     SettingsStatus settings = 10;
     SystemAudioLevel system_audio_level = 11;
     RecordingCaret recording_caret = 12;
+    SessionMicrophoneLevel session_microphone_level = 13;
+    CallAlertChanged call_alert = 14;
+    SessionTranscriptChanged session_transcript = 15;
   }
 }
 

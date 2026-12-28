@@ -60,8 +60,8 @@ trash button in **Settings → General → Storage**, or run `aria models remove
 parakeet`. A model your settings use has no trash button and can't be removed.
 Choose a deleted model again to download it.
 
-Parakeet keeps its trash button even when
-[Mac Audio](./transcribe-system-audio.md#speakers-and-model) uses it. If you
-delete it then, the next transcription fails.
+Before deleting Parakeet, check which model
+[calls and videos](./transcribe-system-audio.md#speakers-and-model) use.
+If they need Parakeet, the next transcription won't start without it.
 
 Next, [choose a microphone](./microphone.md).

@@ -1,18 +1,6 @@
-import AppKit
-import SwiftUI
 import XCTest
 
 @testable import Aria
-
-private struct ConsentHost: View {
-    @State var asked: AskedEdit?
-    let agree: () -> Void
-
-    var body: some View {
-        Color.clear.frame(width: 400, height: 300)
-            .asksConsent(for: $asked, \.consent) { _ in agree() }
-    }
-}
 
 @MainActor
 final class PaletteSettingsTests: XCTestCase {
@@ -58,19 +46,6 @@ final class PaletteSettingsTests: XCTestCase {
         _ = controller.press(Self.tab)
         XCTAssertEqual(changes, [])
         XCTAssertEqual(controller.model.query, "captions")
-    }
-
-    func testReturnOnSettingsOpensTheWindowWithOrWithoutASlash() {
-        for query in ["settings", "/settings"] {
-            var opened: [SettingsPaneRequest.Destination?] = []
-            let controller = PaletteController.stub(openSettings: { opened.append($0) })
-            controller.model.query = query
-            XCTAssertEqual(controller.returnTitle, "Open")
-            XCTAssertEqual(controller.actions.first { $0.key == .tab }?.title, "Search Settings", query)
-            controller.chooseSelected()
-            XCTAssertEqual(opened, [nil], query)
-            XCTAssertNil(controller.model.listing)
-        }
     }
 
     func testReturnFlipsASwitchInPlace() async throws {
@@ -136,36 +111,6 @@ final class PaletteSettingsTests: XCTestCase {
         XCTAssertNil(store.apply(asked.edit, hasConsent: true))
         try await waitForViews { transport.sentUpdates.count == 1 }
         XCTAssertTrue(transport.sentUpdates[0].patch.memoryEnabled)
-    }
-
-    func testASecondReturnAgreesToNothingAndEscCancels() async throws {
-        for (key, characters, isClosed) in [(UInt16(36), "\r", false), (53, "\u{1B}", true)] {
-            var agreed = 0
-            let asked = AskedEdit(edit: .daemon(\.memoryEnabled, true), consent: .memory)
-            let host = NSHostingView(rootView: ConsentHost(asked: asked) { agreed += 1 })
-            let window = NSWindow(
-                contentRect: NSRect(x: -10000, y: -10000, width: 400, height: 300), styleMask: [.borderless],
-                backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            defer { window.close() }
-            window.contentView = host
-            window.orderBack(nil)
-            try await waitForViews { window.attachedSheet != nil }
-            let sheet = try XCTUnwrap(window.attachedSheet)
-            XCTAssertTrue(
-                sheet.contentView?.texts.contains { $0.contains("Command-Return") } == true, "it says which key agrees")
-
-            sheet.sendEvent(Self.key(characters, [], code: key))
-
-            if isClosed {
-                try await waitForViews { window.attachedSheet == nil }
-            } else {
-                try await Task.sleep(for: .milliseconds(100))
-                XCTAssertNotNil(window.attachedSheet)
-                window.endSheet(sheet)
-            }
-            XCTAssertEqual(agreed, 0)
-        }
     }
 
     func testATypedValueIsSavedAndARefusalSaysWhy() async throws {
@@ -264,9 +209,7 @@ final class PaletteSettingsTests: XCTestCase {
     }
 
     func testTheModelListRemembersItOpenedFromAssistant() async throws {
-        var opened: [SettingsPaneRequest.Destination?] = []
-        let (controller, _) = try await openSettings(
-            .stub(), daemon: .with { $0.assistantID = .codex }, openSettings: { opened.append($0) })
+        let (controller, _) = try await openSettings(.stub(), daemon: .with { $0.assistantID = .codex })
         controller.model.show(section: .settings(.pane(.general)))
         XCTAssertEqual(select("assistant", in: controller)?.action, .listModels)
         controller.chooseSelected()
@@ -287,9 +230,6 @@ final class PaletteSettingsTests: XCTestCase {
         XCTAssertEqual(controller.model.section, .settings(.pane(.general)))
         XCTAssertEqual(controller.model.query, "assistant")
         XCTAssertEqual(controller.model.selected?.command?.title, "Assistant")
-        controller.chooseSelected()
-        XCTAssertTrue(controller.press(PaletteTests.key(",", .command)))
-        XCTAssertEqual(opened, [.row(.assistant)])
     }
 
     func testEscGoesBackToTheRowThatWasClickedNotTheOneTheKeysWereOn() async throws {
@@ -372,15 +312,6 @@ final class PaletteSettingsTests: XCTestCase {
         XCTAssertTrue(controller.press(Self.key("\u{1B}", .command)))
         XCTAssertTrue(controller.model.escape(), "the search bar was already at the empty main search")
         XCTAssertTrue(transport.sentUpdates.isEmpty)
-    }
-
-    func testCommandCommaOpensTheWindowAtTheSetting() async throws {
-        var opened: [SettingsPaneRequest.Destination?] = []
-        let (controller, _) = try await openSettings(
-            .stub(), daemon: .with { $0.sttLanguage = "en" }, openSettings: { opened.append($0) })
-        _ = select("language", in: controller)
-        XCTAssertTrue(controller.press(PaletteTests.key(",", .command)))
-        XCTAssertEqual(opened, [.row(.language)])
     }
 
     func testCommandCommaDoesNothingOnAKeyTheWindowDoesNotShow() async throws {

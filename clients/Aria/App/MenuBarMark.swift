@@ -37,7 +37,7 @@ enum MenuBarMark {
         switch state {
         case .switching: return switchingAlpha
         case .stopped: return stoppedAlpha
-        case .ready, .listening, .transcribingSystemAudio, .working, .done, .attention, .updateAvailable: return 1
+        case .ready, .listening, .systemTranscription, .working, .done, .attention, .updateAvailable: return 1
         }
     }
 
@@ -50,12 +50,14 @@ enum MenuBarMark {
             for bar in SmallMark.bars {
                 fill(Path(roundedRect: bar, cornerRadius: SmallMark.barCorner, style: .continuous), in: context)
             }
-        case .transcribingSystemAudio:
-            fill(SmallMark.disc, in: context)
-            context.setBlendMode(.clear)
-            for index in -1...1 { fill(SmallMark.dot(index), in: context) }
-            context.setBlendMode(.normal)
-        case .working:
+        case .systemTranscription(.hearing):
+            recordingDisc(in: context)
+        case .systemTranscription(.paused):
+            pausedRing(in: context)
+        case .systemTranscription(.asking(let isHearing)):
+            if isHearing { recordingDisc(in: context) } else { pausedRing(in: context) }
+            badge(in: context)
+        case .working, .systemTranscription(.finishing):
             ring(in: context)
             for index in -1...1 { fill(SmallMark.dot(index), in: context) }
         case .done:
@@ -63,10 +65,28 @@ enum MenuBarMark {
             stroke(SmallMark.check, width: SmallMark.checkWidth, in: context)
         case .attention, .updateAvailable:
             ringAndRibbon(in: context)
-            context.setBlendMode(.clear)
-            fill(SmallMark.badgeGap, in: context)
-            context.setBlendMode(.normal)
-            fill(SmallMark.badge, in: context)
+            badge(in: context)
+        }
+    }
+
+    private static func badge(in context: CGContext) {
+        context.setBlendMode(.clear)
+        fill(SmallMark.badgeGap, in: context)
+        context.setBlendMode(.normal)
+        fill(SmallMark.badge, in: context)
+    }
+
+    private static func recordingDisc(in context: CGContext) {
+        fill(SmallMark.disc, in: context)
+        context.setBlendMode(.clear)
+        for index in -1...1 { fill(SmallMark.dot(index), in: context) }
+        context.setBlendMode(.normal)
+    }
+
+    private static func pausedRing(in context: CGContext) {
+        ring(in: context)
+        for bar in SmallMark.pauseBars {
+            fill(Path(roundedRect: bar, cornerRadius: SmallMark.barCorner, style: .continuous), in: context)
         }
     }
 

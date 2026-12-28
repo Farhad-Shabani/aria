@@ -24,7 +24,7 @@ use super::checked::{
 use super::keys::{Kind, WAKE_BACKENDS};
 use super::limits::MAX_CHAT_TIMEOUT;
 use super::{ApplicationOverrides, Chord, Modifiers, Prompts, Settings, Shortcut};
-use super::{DeliveryMode, MAX_DICTATION_TIMEOUT};
+use super::{AudioRetention, DeliveryMode, MAX_DICTATION_TIMEOUT};
 use super::{InvalidValue, Key, MAX_SETTINGS_BYTES, ParseError, SettingsError};
 use crate::config::{
     DEFAULT_ASSISTANT_TIMEOUT, DEFAULT_DELIVERY_TIMEOUT, DEFAULT_OVERALL_TIMEOUT,
@@ -470,6 +470,10 @@ pub struct SystemTranscription {
     pub backend: Option<String>,
     pub model: Option<PathBuf>,
     pub device: Option<DeviceName>,
+    pub(crate) language: Option<String>,
+    pub(crate) audio_retention: Option<AudioRetentionName>,
+    pub(crate) call_alerts: Option<bool>,
+    pub(crate) after_call: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -576,6 +580,7 @@ pub struct ApplicationOverrideEntry {
     pub(crate) delivery_mode: Option<DeliveryModeName>,
     #[serde(default)]
     pub(crate) excluded: bool,
+    pub(crate) call_alerts: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -732,6 +737,36 @@ impl From<DeliveryMode> for DeliveryModeName {
         match mode {
             DeliveryMode::Streaming => Self::Streaming,
             DeliveryMode::Complete => Self::Complete,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioRetentionName {
+    #[serde(rename = "temporary")]
+    UntilFinal,
+    #[serde(rename = "24h")]
+    OneDay,
+    #[serde(rename = "linked")]
+    WithTranscript,
+}
+
+impl From<AudioRetentionName> for AudioRetention {
+    fn from(retention: AudioRetentionName) -> Self {
+        match retention {
+            AudioRetentionName::UntilFinal => Self::UntilFinal,
+            AudioRetentionName::OneDay => Self::OneDay,
+            AudioRetentionName::WithTranscript => Self::WithTranscript,
+        }
+    }
+}
+
+impl From<AudioRetention> for AudioRetentionName {
+    fn from(retention: AudioRetention) -> Self {
+        match retention {
+            AudioRetention::UntilFinal => Self::UntilFinal,
+            AudioRetention::OneDay => Self::OneDay,
+            AudioRetention::WithTranscript => Self::WithTranscript,
         }
     }
 }
@@ -910,6 +945,7 @@ impl From<&ApplicationOverrides> for Keyed<ApplicationOverrideEntry> {
             .map(|(id, entry)| {
                 let super::ApplicationOverride {
                     excluded,
+                    call_alerts,
                     overrides:
                         super::DictationOverrides {
                             output_mode,
@@ -920,6 +956,7 @@ impl From<&ApplicationOverrides> for Keyed<ApplicationOverrideEntry> {
                     output_mode: output_mode.map(Into::into),
                     delivery_mode: delivery_mode.map(Into::into),
                     excluded,
+                    call_alerts,
                 };
                 (id.as_str().to_owned(), entry)
             })
@@ -1109,6 +1146,7 @@ impl SettingsFile {
             capture,
             wake,
             assistant_timeout,
+            call_note: crate::CallNote::from_settings(settings),
         })
     }
 
@@ -1405,6 +1443,17 @@ impl SettingsFile {
 
     pub(crate) fn hold_microphone(&self) -> bool {
         self.dictation.hold_microphone.unwrap_or(true)
+    }
+
+    pub(crate) fn call_alerts(&self) -> super::CallAlertSettings {
+        super::CallAlertSettings {
+            by_default: self.system_transcription.call_alerts.unwrap_or(true),
+            apps: self
+                .application_overrides
+                .iter()
+                .filter_map(|(id, entry)| Some((id.to_owned(), entry.call_alerts?)))
+                .collect(),
+        }
     }
 
     /// The folder project vocabulary reads, `None` while it is off.
@@ -1954,6 +2003,24 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_call_is_followed_by_the_built_in_note_a_prompt_or_nothing() {
+        use crate::{AfterCall, PromptId, Settings};
+        let prompt = |id| AfterCall::Prompt(PromptId::new(id).expect("an ID"));
+        for (stored, after_call) in [
+            ("note", AfterCall::BuiltInNote),
+            ("none", AfterCall::Nothing),
+            ("prompt:polish", prompt("polish")),
+            ("prompt:note", prompt("note")),
+            ("prompt:none", prompt("none")),
+        ] {
+            let text = format!("[transcription]\nafter_call = \"{stored}\"\n");
+            let settings = Settings::from_file(&load(&text).settings).expect("valid");
+            assert_eq!(settings.transcription_after_call, after_call);
+            assert_eq!(settings.transcription_after_call.to_string(), stored);
+        }
+    }
+
+    #[test]
     fn a_prompt_without_enabled_is_on() {
         let loaded = load("[prompts.p]\nname = \"P\"\nkind = \"rewrite\"\nfile = \"/p.md\"\n");
 
@@ -2312,6 +2379,12 @@ pub(super) mod tests {
                 1,
             ),
             ("[tts]\nrate = 9.0\n".to_owned(), Key::TtsRate, 2, 1),
+            (
+                "[transcription]\nafter_call = \"prompt:long_note\"\n".to_owned(),
+                Key::SystemTranscriptionAfterCall,
+                2,
+                1,
+            ),
             (
                 "[assistant]\nid = \"nobody\"\n".to_owned(),
                 Key::AssistantId,

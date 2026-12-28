@@ -23,7 +23,7 @@ use aria_kit::audio::{RecordingReader, canonical_duration, canonical_samples};
 use aria_kit::backend::BackendError;
 use aria_kit::cancel::CancelToken;
 use aria_kit::speaker::{
-    Admission, Gate, GateOutcome, Released, SpeakerTracker, Timeline, TurnFeed,
+    Admission, Decision, Gate, GateOutcome, Released, SpeakerTracker, Timeline, TurnFeed,
 };
 use aria_kit::transcription::{Heard, HeardUpdate};
 use aria_kit::voice_activity::{LEAD_IN_FRAMES, SpeechMap, VoiceActivityDetector};
@@ -100,6 +100,9 @@ pub(crate) struct Ended {
     pub(crate) events: Vec<Event>,
     /// Every word typed was the owner's, judged on a whole recording.
     pub(crate) own_voice: bool,
+    /// The gate dropped a segment, so the recording can hold words that are in
+    /// neither `events` nor any event before.
+    pub(crate) has_dropped_words: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -419,6 +422,7 @@ pub(crate) struct Hearing<'scope> {
     /// were decoded from silence.
     spoken: bool,
     unspoken: usize,
+    has_dropped_words: bool,
     trusted: Vec<String>,
     /// The last timeline shown, so each one shows once.
     shown: Option<Arc<Timeline>>,
@@ -428,6 +432,9 @@ pub(crate) struct Hearing<'scope> {
     retained_from: u64,
     decoded_to: u64,
     pending: bool,
+    /// No later words start before here. When the engine gives words no times,
+    /// this is only the start of their audio.
+    finalized_to: u64,
 }
 
 impl<'scope> Hearing<'scope> {
@@ -500,12 +507,14 @@ impl<'scope> Hearing<'scope> {
             gate: Gate::new(admission, from),
             events: VecDeque::new(),
             unspoken: 0,
+            has_dropped_words: false,
             trusted: Vec::new(),
             shown: None,
             done: false,
             retained_from: from,
             decoded_to: from,
             pending: false,
+            finalized_to: from,
         })
     }
 
@@ -588,11 +597,43 @@ impl<'scope> Hearing<'scope> {
 
     /// The longest the recording has gone without speech, as far as the
     /// speech detector has scored. `None` without a working speech map.
-    pub(crate) fn longest_quiet(&self) -> Option<Duration> {
+    /// `spoken_to` is where speech in the session's other recording last ended.
+    pub(crate) fn longest_quiet(&self, spoken_to: Option<u64>) -> Option<Duration> {
+        let speech = self.speech()?;
+        let quiet = match spoken_to {
+            None => speech.longest_quiet(),
+            Some(spoken_to) => speech
+                .reached()
+                .saturating_sub(spoken_to.max(speech.quiet_from())),
+        };
+        Some(canonical_duration(quiet))
+    }
+
+    pub(crate) fn spoken_to(&self) -> Option<u64> {
+        self.speech().map(|speech| speech.quiet_from())
+    }
+
+    /// No segment still to come starts before here.
+    pub(crate) fn settled_to(&self) -> u64 {
+        let undecided = self.gate.undecided_from().unwrap_or(u64::MAX);
+        let queued = self.events.iter().filter_map(|event| match event {
+            Event::Released(released) => Some(released.heard.window.start),
+            Event::Timeline(_) | Event::Preview(_) | Event::Idle => None,
+        });
+        let undecided = queued.fold(undecided, u64::min);
+        // The decoder keeps audio long after its words are final.
+        let known_to = self.retained_from.max(self.finalized_to);
+        let unheard = self.speech().map_or(known_to, |speech| {
+            let next = speech.utterance_after(known_to);
+            next.map_or(speech.reached(), |next| next.start())
+        });
+        undecided.min(unheard.max(known_to))
+    }
+
+    fn speech(&self) -> Option<Arc<SpeechMap>> {
         self.turns.as_ref()?;
-        let snapshot = self.board.snapshot();
-        let speech = &*snapshot.speech;
-        (!speech.is_broken()).then(|| canonical_duration(speech.longest_quiet()))
+        let speech = self.board.snapshot().speech;
+        (!speech.is_broken()).then_some(speech)
     }
 
     /// Waits for both threads, and decides what is still held.
@@ -602,6 +643,7 @@ impl<'scope> Hearing<'scope> {
             turns,
             mut gate,
             unspoken,
+            has_dropped_words,
             trusted,
             ..
         } = self;
@@ -632,18 +674,17 @@ impl<'scope> Hearing<'scope> {
             .and_then(|snapshot| snapshot.timeline.clone());
         let speech = snapshot.as_ref().map(|snapshot| &*snapshot.speech);
         let timeline = verdict(speech, last.as_deref(), admission)?;
-        let (released, own_voice) = match (admission, timeline) {
-            (Admission::OwnerOnly, Some(timeline)) => (
-                gate.decide(timeline, speech).released,
-                timeline.admitted_is_owner(),
-            ),
+        let (decision, own_voice) = match (admission, timeline) {
+            (Admission::OwnerOnly, Some(timeline)) => {
+                (gate.decide(timeline, speech), timeline.admitted_is_owner())
+            }
             // What waited for the speech map to reach it goes out now.
             (Admission::Spoken, timeline) => {
                 let unheard = Timeline::default();
                 let timeline = timeline.unwrap_or(&unheard);
-                (gate.decide(timeline, speech).released, false)
+                (gate.decide(timeline, speech), false)
             }
-            (Admission::OwnerOnly | Admission::Everyone, _) => (Vec::new(), false),
+            (Admission::OwnerOnly | Admission::Everyone, _) => (Decision::default(), false),
         };
         let transcript = match gate.finish() {
             GateOutcome::Unresolved | GateOutcome::MixedWithReleased => {
@@ -662,12 +703,13 @@ impl<'scope> Hearing<'scope> {
         let events = last
             .map(Event::Timeline)
             .into_iter()
-            .chain(released.into_iter().map(Event::Released))
+            .chain(decision.released.into_iter().map(Event::Released))
             .collect();
         Ok(Ended {
             transcript,
             events,
             own_voice,
+            has_dropped_words: has_dropped_words || !decision.dropped.is_empty(),
         })
     }
 
@@ -688,6 +730,11 @@ impl<'scope> Hearing<'scope> {
             HeardUpdate::Finalized(_) if !self.spoken => self.unspoken += 1,
             HeardUpdate::Provisional { .. } if !self.spoken => {}
             HeardUpdate::Finalized(heard) => {
+                let end = heard
+                    .span
+                    .as_ref()
+                    .map_or(heard.window.start, |span| span.end);
+                self.finalized_to = self.finalized_to.max(end);
                 // Read only to rebuild a transcript that started with words decoded from silence.
                 if self.unspoken > 0 {
                     self.trusted.push(heard.segment.as_str().to_owned());
@@ -720,6 +767,7 @@ impl<'scope> Hearing<'scope> {
             .unwrap_or(&unheard);
         let speech = snapshot.map(|snapshot| &*snapshot.speech);
         let decision = self.gate.decide(timeline, speech);
+        self.has_dropped_words |= !decision.dropped.is_empty();
         if let Some(preview) = decision.preview {
             self.events.push_back(Event::Preview(preview));
         }
@@ -1299,6 +1347,8 @@ mod tests {
             Admission::Everyone,
             |mut hearing| {
                 while !matches!(hearing.next().unwrap(), Some(Event::Released(_))) {}
+                let end = 3 * SECOND / 2;
+                assert!(hearing.settled_to() >= end, "though its audio is kept");
                 // The decoder stalls; quiet audio keeps arriving, as a live
                 // microphone's does.
                 writer.push(&[0.0; SECOND as usize]);
@@ -1369,22 +1419,24 @@ mod tests {
         );
         let recording = RecordingReader::from_samples(&audio);
 
-        let written = hearing(script, recording, None, Admission::Spoken, |mut hearing| {
-            let mut written = Vec::new();
-            while let Some(event) = hearing.next().unwrap() {
-                if let Event::Released(released) = event {
-                    written.push(released.heard.segment.as_str().to_owned());
+        let (written, has_dropped_words) =
+            hearing(script, recording, None, Admission::Spoken, |mut hearing| {
+                let mut written = Vec::new();
+                while let Some(event) = hearing.next().unwrap() {
+                    if let Event::Released(released) = event {
+                        written.push(released.heard.segment.as_str().to_owned());
+                    }
                 }
-            }
-            let ended = hearing.finish().unwrap();
-            written.extend(ended.events.into_iter().filter_map(|event| match event {
-                Event::Released(released) => Some(released.heard.segment.as_str().to_owned()),
-                Event::Timeline(_) | Event::Preview(_) | Event::Idle => None,
-            }));
-            written
-        });
+                let ended = hearing.finish().unwrap();
+                written.extend(ended.events.into_iter().filter_map(|event| match event {
+                    Event::Released(released) => Some(released.heard.segment.as_str().to_owned()),
+                    Event::Timeline(_) | Event::Preview(_) | Event::Idle => None,
+                }));
+                (written, ended.has_dropped_words)
+            });
 
         assert_eq!(written, ["hello", "hum", "end"]);
+        assert!(has_dropped_words);
     }
 
     #[test]

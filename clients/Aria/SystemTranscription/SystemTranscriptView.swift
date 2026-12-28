@@ -4,16 +4,6 @@ import SwiftUI
 /// reader stays at the end. The newest line rests above the bottom edge, so
 /// the reader's eyes stay off the edge of the page.
 struct SystemTranscriptView: View {
-    private enum Metrics {
-        /// Larger than body, to read at a glance while something else has the eyes.
-        static let text = Font.title3
-        static let lineSpacing: CGFloat = 4
-        /// Above a new speaker's line. Each line's highlight inset already parts it from the next.
-        static let speakerGap: CGFloat = 12
-        static let stampWidth: CGFloat = 52
-        static let stampSpacing: CGFloat = 12
-    }
-
     /// How near the end still counts as at the end.
     private static let endSlack: CGFloat = 8
     /// How much of the visible height stays empty below the newest line.
@@ -21,11 +11,12 @@ struct SystemTranscriptView: View {
     private static let endID = "end"
 
     let transcript: SystemTranscript
-    let isRunning: Bool
+    let placeholder: String
     let marked: Set<SystemTranscript.Line.ID>
     /// The marked line to keep in view.
     let focus: SystemTranscript.Line.ID?
     let select: (_ line: SystemTranscript.Line.ID, _ extending: Bool) -> Void
+    @Environment(\.transcriptStyle) private var style
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPinnedToEnd = true
     @State private var isReaderScrolling = false
@@ -39,7 +30,7 @@ struct SystemTranscriptView: View {
                         let startsSpeaker = transcript.startsSpeaker(line)
                         let isFirst = line.id == transcript.lines.first?.id
                         row(line, startsSpeaker: startsSpeaker, isSelected: marked.contains(line.id))
-                            .padding(.top, startsSpeaker && !isFirst ? Metrics.speakerGap : 0)
+                            .padding(.top, startsSpeaker && !isFirst ? style.speakerGap : 0)
                             .id(line.id)
                     }
                     Color.clear
@@ -47,14 +38,13 @@ struct SystemTranscriptView: View {
                         .id(Self.endID)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, PageLayout.textInset - PaletteBlockHighlight.inset)
+                .padding(.horizontal, PageLayout.textInset - PaneBlockHighlight.inset)
                 .paletteScrollBar()
             }
-            .contentMargins(.vertical, PaletteBlockHighlight.verticalMargin, for: .scrollContent)
+            .contentMargins(.vertical, PaneBlockHighlight.verticalMargin, for: .scrollContent)
             .overlay {
                 if transcript.lines.isEmpty {
-                    ContentUnavailableView(
-                        isRunning ? "Transcribing Your Mac’s Audio…" : "Nothing Transcribed", systemImage: "waveform")
+                    ContentUnavailableView(placeholder, systemImage: "waveform")
                 }
             }
             // Only the reader's own scrolling moves the pin. The scroll view also shifts as it
@@ -94,33 +84,14 @@ struct SystemTranscriptView: View {
     private var isFollowing: Bool { isPinnedToEnd && focus == nil }
 
     private func row(_ line: SystemTranscript.Line, startsSpeaker: Bool, isSelected: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Metrics.stampSpacing) {
-            Text(SystemTranscript.shortStamp(line.offsetSeconds))
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(PaneInk.dim)
-                .frame(width: Metrics.stampWidth, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                if startsSpeaker {
-                    Text(line.speakerLabel)
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(PaneInk.dim)
-                }
-                Text(line.text)
-                    .font(Metrics.text)
-                    .lineSpacing(Metrics.lineSpacing)
-            }
+        TranscriptLineRow(seconds: line.offsetSeconds, isSelected: isSelected) {
+            if startsSpeaker { Text(line.speakerLabel) }
+        } words: {
+            Text(line.text)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(PaletteBlockHighlight(isFocused: isSelected))
-        .contentShape(Rectangle())
         .onTapGesture { select(line.id, NSEvent.modifierFlags.contains(.shift)) }
-        // VoiceOver names the speaker on every line, since it can't see the one above.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            line.speakerLabel.isEmpty
-                ? "\(SystemTranscript.shortStamp(line.offsetSeconds)), \(line.text)"
-                : "\(SystemTranscript.shortStamp(line.offsetSeconds)), \(line.speakerLabel): \(line.text)"
-        )
+        .accessibilityLabel(line.spoken)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityAction { select(line.id, false) }
     }
@@ -129,4 +100,9 @@ struct SystemTranscriptView: View {
         guard !transcript.lines.isEmpty else { return }
         proxy.scrollTo(Self.endID, anchor: .bottom)
     }
+}
+
+extension SystemTranscript.Line {
+    var speaker: String? { speakerLabel.isEmpty ? nil : speakerLabel }
+    var spoken: String { SystemTranscript.spoken(text, by: speaker, at: offsetSeconds) }
 }

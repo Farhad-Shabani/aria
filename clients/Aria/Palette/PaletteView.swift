@@ -5,7 +5,7 @@ struct PaletteView: View {
     @ObservedObject var systemTranscription: SystemTranscriptionStatus
     let setup: SetupStatus
     let history: HistoryState
-    let unsaved: UnsavedTranscripts
+    @ObservedObject var unsaved: UnsavedTranscripts
 
     var body: some View {
         Group {
@@ -36,8 +36,12 @@ struct PaletteView: View {
                     transcript: transcript)
             }
         }
-        .environment(\.audioLevel, systemTranscription.isRunning ? systemTranscription.level : nil)
+        .environment(\.audioLevel, systemTranscription.isHearing ? systemTranscription.level : nil)
         .environment(\.noticeStyle, AnyShapeStyle(PaneFailure()))
+        // Every page is inside this view, so each error is announced once.
+        .onChange(of: unsaved.error) { _, error in
+            if let error { NSAccessibility.announce(error) }
+        }
         .frame(width: PalettePanel.size.width, height: PalettePanel.size.height)
     }
 }

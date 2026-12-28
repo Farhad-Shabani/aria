@@ -39,14 +39,6 @@ final class DaemonProcessTests: XCTestCase {
         )
     }
 
-    private func scratchDefaults() -> UserDefaults {
-        let suite = "AriaTests.\(name)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        return defaults
-    }
-
     func testStartMethodFollowsTheAgent() throws {
         XCTAssertEqual(try DaemonProcess.startMethod(agentStatus: .enabled, jobLoaded: true, override: nil), .kickstart)
         XCTAssertEqual(try DaemonProcess.startMethod(agentStatus: .enabled, jobLoaded: false, override: nil), .register)

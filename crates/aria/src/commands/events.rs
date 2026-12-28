@@ -58,7 +58,7 @@ pub(super) fn run() -> anyhow::Result<()> {
                 SpeechStage::Cancelled => outln!("speech cancelled"),
                 SpeechStage::Failed(code) => outln!("speech failed {}", code.label()),
             },
-            DaemonEvent::SystemTranscription(stage) => match stage {
+            DaemonEvent::SystemTranscription(session) => match session.stage {
                 SystemTranscriptionStage::Started { .. } => {
                     outln!("transcription started")
                 }
@@ -85,6 +85,23 @@ pub(super) fn run() -> anyhow::Result<()> {
                     ..
                 } => {
                     outln!("transcription stopped itself: no speech")
+                }
+                SystemTranscriptionStage::Stopped {
+                    reason: StopReason::CallEnded,
+                    ..
+                } => {
+                    outln!("transcription stopped: the call ended")
+                }
+                SystemTranscriptionStage::Stopped {
+                    reason: StopReason::Unanswered,
+                    ..
+                } => {
+                    outln!("transcription stopped itself: no answer")
+                }
+                SystemTranscriptionStage::FlowChanged(flow) => {
+                    let paused = if flow.is_paused { " paused" } else { "" };
+                    let asks = flow.question.map_or("", |_| " asks");
+                    outln!("transcription flow{paused}{asks}")
                 }
                 SystemTranscriptionStage::Failed { code, .. } => {
                     outln!("transcription failed {}", code.label())

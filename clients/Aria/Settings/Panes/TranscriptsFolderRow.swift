@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Where Mac Audio saves transcripts: Aria’s own folder, which never moves.
 struct TranscriptsFolderRow: View {
     /// Absolute, as the daemon sends it.
     let folder: String

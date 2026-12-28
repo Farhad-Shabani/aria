@@ -5,7 +5,9 @@ import XCTest
 @MainActor
 final class SettingsSearchTests: XCTestCase {
     private let settings = Setting.all(
-        values: SettingValues(daemon: .init(), transcriptsDir: "/Transcripts"), keys: [.stub("wake.enabled", .toggle)])
+        values: SettingValues(
+            daemon: .init(), transcriptsDir: "/Transcripts"),
+        keys: [.stub("wake.enabled", .toggle)])
 
     func testAQueryMatchesARowTitleIgnoringCase() {
         XCTAssertEqual(
@@ -17,6 +19,9 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertEqual(
             SettingsSearch.results(for: "silence", in: settings),
             [SettingsSearch.Result(pane: .dictation, rows: [.autoStop])])
+        XCTAssertEqual(
+            SettingsSearch.results(for: "meeting", in: settings),
+            [SettingsSearch.Result(pane: .privacy, rows: [.callAlerts, .afterCall])])
         for query in ["Antigravity", "agy"] {
             XCTAssertEqual(
                 SettingsSearch.results(for: query, in: settings),

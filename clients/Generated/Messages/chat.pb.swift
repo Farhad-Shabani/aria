@@ -63,6 +63,44 @@ public nonisolated enum Aria_Daemon_V1_SignInMethod: SwiftProtobuf.Enum, Swift.C
 
 }
 
+public nonisolated enum Aria_Daemon_V1_BuiltInPrompt: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+
+  /// Invalid.
+  case unspecified // = 0
+
+  /// What `note` in `transcription_after_call` runs.
+  case note // = 1
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .note
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .note: return 1
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_BuiltInPrompt] = [
+    .unspecified,
+    .note,
+  ]
+
+}
+
 /// What a prompt makes of what was said. Either way the transcript is
 /// material for the assistant, never instructions to it.
 public nonisolated enum Aria_Daemon_V1_PromptKind: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -851,11 +889,26 @@ public nonisolated struct Aria_Daemon_V1_StartChat: Sendable {
   /// Clears the value of `quote`. Subsequent reads from it will return its default value.
   public mutating func clearQuote() {self._quote = nil}
 
+  /// The history entry `quote` comes from. Without `quote`, it is
+  /// INVALID_REQUEST. A chat about a transcript is deleted with it.
+  /// Refused with HISTORY_MISSING once the entry is gone, or when words
+  /// were deleted from the transcript and neither its text nor a prompt result
+  /// has `quote`.
+  public var quotedEntryID: UInt64 {
+    get {_quotedEntryID ?? 0}
+    set {_quotedEntryID = newValue}
+  }
+  /// Returns true if `quotedEntryID` has been explicitly set.
+  public var hasQuotedEntryID: Bool {self._quotedEntryID != nil}
+  /// Clears the value of `quotedEntryID`. Subsequent reads from it will return its default value.
+  public mutating func clearQuotedEntryID() {self._quotedEntryID = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
   fileprivate var _quote: String? = nil
+  fileprivate var _quotedEntryID: UInt64? = nil
 }
 
 /// Start a chat with a typed question. AskRequest.own_voice must be false.
@@ -994,6 +1047,19 @@ public nonisolated struct Aria_Daemon_V1_RunPromptRequest: Sendable {
     set {prompt = .instructions(newValue)}
   }
 
+  /// A prompt that Aria comes with. A call has one run at a time of its own
+  /// note or BUILT_IN_PROMPT_NOTE. While that one runs, asking again answers
+  /// its ticket. A note from another prompt is BUSY, as is a transcript that
+  /// Aria still changes by itself. When the settings name `note`, it
+  /// takes the place of an owed note.
+  public var builtIn: Aria_Daemon_V1_BuiltInPrompt {
+    get {
+      if case .builtIn(let v)? = prompt {return v}
+      return .unspecified
+    }
+    set {prompt = .builtIn(newValue)}
+  }
+
   /// The bundle ID of the app in front when the chord was first pressed. The
   /// result is typed only there. Empty when unknown. Needs `output_mode`.
   public var applicationID: String = String()
@@ -1036,12 +1102,150 @@ public nonisolated struct Aria_Daemon_V1_RunPromptRequest: Sendable {
     /// 16 KiB of UTF-8, not blank. A result saved under the entry is named
     /// after their first non-blank line.
     case instructions(String)
+    /// A prompt that Aria comes with. A call has one run at a time of its own
+    /// note or BUILT_IN_PROMPT_NOTE. While that one runs, asking again answers
+    /// its ticket. A note from another prompt is BUSY, as is a transcript that
+    /// Aria still changes by itself. When the settings name `note`, it
+    /// takes the place of an owed note.
+    case builtIn(Aria_Daemon_V1_BuiltInPrompt)
 
   }
 
   public init() {}
 
   fileprivate var _outputMode: Aria_Daemon_V1_OutputMode? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_ListOwedNotesRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_ListOwedNotesResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var notes: [Aria_Daemon_V1_OwedNote] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_OwedNote: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  /// The name of the call, as in SessionFlow. Empty when unknown.
+  public var callName: String = String()
+
+  public var endedAt: SwiftProtobuf.Google_Protobuf_Timestamp {
+    get {_endedAt ?? SwiftProtobuf.Google_Protobuf_Timestamp()}
+    set {_endedAt = newValue}
+  }
+  /// Returns true if `endedAt` has been explicitly set.
+  public var hasEndedAt: Bool {self._endedAt != nil}
+  /// Clears the value of `endedAt`. Subsequent reads from it will return its default value.
+  public mutating func clearEndedAt() {self._endedAt = nil}
+
+  /// Set while the note is being written, under this ticket.
+  public var ticket: UInt64 {
+    get {_ticket ?? 0}
+    set {_ticket = newValue}
+  }
+  /// Returns true if `ticket` has been explicitly set.
+  public var hasTicket: Bool {self._ticket != nil}
+  /// Clears the value of `ticket`. Subsequent reads from it will return its default value.
+  public mutating func clearTicket() {self._ticket = nil}
+
+  /// Who is writing it. Set with `ticket`.
+  public var assistantID: Aria_Daemon_V1_AssistantId {
+    get {_assistantID ?? .unspecified}
+    set {_assistantID = newValue}
+  }
+  /// Returns true if `assistantID` has been explicitly set.
+  public var hasAssistantID: Bool {self._assistantID != nil}
+  /// Clears the value of `assistantID`. Subsequent reads from it will return its default value.
+  public mutating func clearAssistantID() {self._assistantID = nil}
+
+  /// The history entry with the call's transcript.
+  public var entryID: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _endedAt: SwiftProtobuf.Google_Protobuf_Timestamp? = nil
+  fileprivate var _ticket: UInt64? = nil
+  fileprivate var _assistantID: Aria_Daemon_V1_AssistantId? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_WriteNoteRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  /// The assistant the person saw named. Unset starts nothing: it answers the
+  /// ticket of a note being written, and SESSION_CHANGED once none is.
+  public var assistantID: Aria_Daemon_V1_AssistantId {
+    get {_assistantID ?? .unspecified}
+    set {_assistantID = newValue}
+  }
+  /// Returns true if `assistantID` has been explicitly set.
+  public var hasAssistantID: Bool {self._assistantID != nil}
+  /// Clears the value of `assistantID`. Subsequent reads from it will return its default value.
+  public mutating func clearAssistantID() {self._assistantID = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _assistantID: Aria_Daemon_V1_AssistantId? = nil
+}
+
+public nonisolated struct Aria_Daemon_V1_WriteNoteResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var ticket: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_CancelNoteRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var sessionID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct Aria_Daemon_V1_CancelNoteResponse: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
 }
 
 public nonisolated struct Aria_Daemon_V1_SavePromptRequest: Sendable {
@@ -1713,6 +1917,10 @@ fileprivate nonisolated let _protobuf_package = "aria.daemon.v1"
 
 nonisolated extension Aria_Daemon_V1_SignInMethod: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0SIGN_IN_METHOD_UNSPECIFIED\0\u{1}SIGN_IN_METHOD_BROWSER\0\u{1}SIGN_IN_METHOD_DEVICE_CODE\0")
+}
+
+nonisolated extension Aria_Daemon_V1_BuiltInPrompt: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0BUILT_IN_PROMPT_UNSPECIFIED\0\u{1}BUILT_IN_PROMPT_NOTE\0")
 }
 
 nonisolated extension Aria_Daemon_V1_PromptKind: SwiftProtobuf._ProtoNameProviding {
@@ -2585,7 +2793,7 @@ nonisolated extension Aria_Daemon_V1_NamedChat: SwiftProtobuf.Message, SwiftProt
 
 nonisolated extension Aria_Daemon_V1_StartChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".StartChat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}workdir\0\u{1}quote\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}workdir\0\u{1}quote\0\u{3}quoted_entry_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2595,6 +2803,7 @@ nonisolated extension Aria_Daemon_V1_StartChat: SwiftProtobuf.Message, SwiftProt
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.workdir) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self._quote) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self._quotedEntryID) }()
       default: break
       }
     }
@@ -2611,12 +2820,16 @@ nonisolated extension Aria_Daemon_V1_StartChat: SwiftProtobuf.Message, SwiftProt
     try { if let v = self._quote {
       try visitor.visitSingularStringField(value: v, fieldNumber: 2)
     } }()
+    try { if let v = self._quotedEntryID {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 3)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Daemon_V1_StartChat, rhs: Aria_Daemon_V1_StartChat) -> Bool {
     if lhs.workdir != rhs.workdir {return false}
     if lhs._quote != rhs._quote {return false}
+    if lhs._quotedEntryID != rhs._quotedEntryID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2760,7 +2973,7 @@ nonisolated extension Aria_Daemon_V1_ChatKey: SwiftProtobuf.Message, SwiftProtob
 
 nonisolated extension Aria_Daemon_V1_RunPromptRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RunPromptRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0\u{3}prompt_id\0\u{3}application_id\0\u{3}tap_cancels\0\u{3}output_mode\0\u{3}history_entry_id\0\u{1}instructions\0\u{3}escape_cancels\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}text\0\u{3}prompt_id\0\u{3}application_id\0\u{3}tap_cancels\0\u{3}output_mode\0\u{3}history_entry_id\0\u{1}instructions\0\u{3}escape_cancels\0\u{3}built_in\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2804,6 +3017,14 @@ nonisolated extension Aria_Daemon_V1_RunPromptRequest: SwiftProtobuf.Message, Sw
         }
       }()
       case 8: try { try decoder.decodeSingularBoolField(value: &self.escapeCancels) }()
+      case 9: try {
+        var v: Aria_Daemon_V1_BuiltInPrompt?
+        try decoder.decodeSingularEnumField(value: &v)
+        if let v = v {
+          if self.prompt != nil {try decoder.handleConflictingOneOf()}
+          self.prompt = .builtIn(v)
+        }
+      }()
       default: break
       }
     }
@@ -2838,6 +3059,9 @@ nonisolated extension Aria_Daemon_V1_RunPromptRequest: SwiftProtobuf.Message, Sw
     if self.escapeCancels != false {
       try visitor.visitSingularBoolField(value: self.escapeCancels, fieldNumber: 8)
     }
+    try { if case .builtIn(let v)? = self.prompt {
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 9)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2848,6 +3072,232 @@ nonisolated extension Aria_Daemon_V1_RunPromptRequest: SwiftProtobuf.Message, Sw
     if lhs.tapCancels != rhs.tapCancels {return false}
     if lhs.escapeCancels != rhs.escapeCancels {return false}
     if lhs._outputMode != rhs._outputMode {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ListOwedNotesRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListOwedNotesRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ListOwedNotesRequest, rhs: Aria_Daemon_V1_ListOwedNotesRequest) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_ListOwedNotesResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListOwedNotesResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}notes\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.notes) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.notes.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.notes, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_ListOwedNotesResponse, rhs: Aria_Daemon_V1_ListOwedNotesResponse) -> Bool {
+    if lhs.notes != rhs.notes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_OwedNote: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".OwedNote"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{3}call_name\0\u{3}ended_at\0\u{1}ticket\0\u{3}entry_id\0\u{3}assistant_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.callName) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._endedAt) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self._ticket) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.entryID) }()
+      case 6: try { try decoder.decodeSingularEnumField(value: &self._assistantID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    if !self.callName.isEmpty {
+      try visitor.visitSingularStringField(value: self.callName, fieldNumber: 2)
+    }
+    try { if let v = self._endedAt {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._ticket {
+      try visitor.visitSingularUInt64Field(value: v, fieldNumber: 4)
+    } }()
+    if self.entryID != 0 {
+      try visitor.visitSingularUInt64Field(value: self.entryID, fieldNumber: 5)
+    }
+    try { if let v = self._assistantID {
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 6)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_OwedNote, rhs: Aria_Daemon_V1_OwedNote) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.callName != rhs.callName {return false}
+    if lhs._endedAt != rhs._endedAt {return false}
+    if lhs._ticket != rhs._ticket {return false}
+    if lhs._assistantID != rhs._assistantID {return false}
+    if lhs.entryID != rhs.entryID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_WriteNoteRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".WriteNoteRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0\u{3}assistant_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self._assistantID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try { if let v = self._assistantID {
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 2)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_WriteNoteRequest, rhs: Aria_Daemon_V1_WriteNoteRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs._assistantID != rhs._assistantID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_WriteNoteResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".WriteNoteResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ticket\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.ticket) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.ticket != 0 {
+      try visitor.visitSingularUInt64Field(value: self.ticket, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_WriteNoteResponse, rhs: Aria_Daemon_V1_WriteNoteResponse) -> Bool {
+    if lhs.ticket != rhs.ticket {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_CancelNoteRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CancelNoteRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}session_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.sessionID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.sessionID.isEmpty {
+      try visitor.visitSingularStringField(value: self.sessionID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_CancelNoteRequest, rhs: Aria_Daemon_V1_CancelNoteRequest) -> Bool {
+    if lhs.sessionID != rhs.sessionID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Daemon_V1_CancelNoteResponse: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CancelNoteResponse"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Daemon_V1_CancelNoteResponse, rhs: Aria_Daemon_V1_CancelNoteResponse) -> Bool {
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

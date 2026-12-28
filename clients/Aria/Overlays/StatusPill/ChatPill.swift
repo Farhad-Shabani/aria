@@ -5,28 +5,31 @@ struct ChatPill: Equatable {
         let step: Aria_Daemon_V1_ChatStep
         let skill: String
         let since: Date
+        /// A run shown elsewhere may still learn that this ticket is its own.
+        var isUnclaimed: Bool
     }
 
     private var asks: [UInt64: PendingAsk] = [:]
 
-    var count: Int { asks.count }
-
     var fallback: (state: PillState, run: RunID)? {
+        let asks = asks.filter { !$0.value.isUnclaimed }
         guard let (ticket, oldest) = asks.min(by: { $0.key < $1.key }) else { return nil }
         var step = oldest.step.label(skill: oldest.skill)
-        if count > 1 {
-            step += " · +\(count - 1)"
+        if asks.count > 1 {
+            step += " · +\(asks.count - 1)"
         }
         return (.asking(step, since: oldest.since), .ticket(ticket))
     }
 
-    /// Drops an ask that something else shows from here on.
-    mutating func forget(_ ticket: UInt64) {
-        asks[ticket] = nil
+    /// Drops the asks that something else shows from here on.
+    mutating func settle(shownElsewhere: (UInt64) -> Bool, awaitsTicket: Bool) {
+        asks = asks.filter { !shownElsewhere($0.key) }
+        guard !awaitsTicket else { return }
+        for ticket in asks.keys { asks[ticket]?.isUnclaimed = false }
     }
 
     /// `nil` is the stream going away, and every ask with it.
-    mutating func apply(_ event: Aria_Daemon_V1_ChatEvent?, now: Date = Date()) {
+    mutating func apply(_ event: Aria_Daemon_V1_ChatEvent?, now: Date = Date(), isUnclaimed: Bool = false) {
         guard let event else {
             asks = [:]
             return
@@ -34,11 +37,14 @@ struct ChatPill: Equatable {
         switch event.stage {
         case .working:
             asks[event.ticket] = PendingAsk(
-                step: event.step, skill: event.skill, since: asks[event.ticket]?.since ?? now)
+                step: event.step, skill: event.skill, since: asks[event.ticket]?.since ?? now,
+                isUnclaimed: asks[event.ticket]?.isUnclaimed ?? isUnclaimed)
         case .replied, .failed: asks[event.ticket] = nil
         default: break
         }
     }
+
+    func isUnclaimed(_ ticket: UInt64) -> Bool? { asks[ticket]?.isUnclaimed }
 
     static func ending(_ chat: Aria_Daemon_V1_ChatEvent) -> PillChange? {
         PillState(ended: chat).map { .outcome($0, run: .ticket(chat.ticket)) }

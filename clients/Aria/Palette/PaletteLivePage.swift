@@ -20,7 +20,7 @@ struct PaletteLivePage: View {
                 }
                 let marked = controller.model.lineSelection.marked(in: systemTranscription.transcript.lineIDs)
                 SystemTranscriptView(
-                    transcript: systemTranscription.transcript, isRunning: systemTranscription.isRunning,
+                    transcript: systemTranscription.transcript, placeholder: placeholder,
                     marked: Set(marked?.lines ?? []), focus: marked?.focus, select: controller.selectLine)
             }
         } bottom: {
@@ -31,21 +31,15 @@ struct PaletteLivePage: View {
                     NoticeText(notice: error.message)
                 } else if let notice = history.notice {
                     Text(notice)
-                } else if systemTranscription.failure != nil || systemTranscription.wasAutoStopped {
+                } else if let failure = systemTranscription.failure {
                     HStack(spacing: 8) {
-                        if let failure = systemTranscription.failure {
-                            TranscriptionFailureNote(failure: failure, dismiss: systemTranscription.dismissFailure)
-                        } else {
-                            Text(SystemTranscriptionStatus.autoStopNote)
-                        }
+                        TranscriptionFailureNote(failure: failure, dismiss: systemTranscription.dismissFailures)
                         if let file = systemTranscription.transcriptFile {
                             TranscriptFileNote(file: file, isRunning: false)
                         }
                     }
                 } else if let file = systemTranscription.transcriptFile {
                     TranscriptFileNote(file: file, isRunning: systemTranscription.isRunning)
-                } else {
-                    Text(SystemTranscriptionStatus.savingNote)
                 }
             } actions: {
                 PaletteFooterActions(
@@ -53,7 +47,6 @@ struct PaletteLivePage: View {
             }
         }
         .announcingNotes(of: history)
-        .announcingStopFailure(of: systemTranscription)
     }
 
     private var header: some View {
@@ -62,6 +55,10 @@ struct PaletteLivePage: View {
         } detail: {
             SystemTranscriptionClock(systemTranscription)
         }
+    }
+
+    private var placeholder: String {
+        systemTranscription.isRunning ? systemTranscription.emptyLabel : "Nothing Transcribed"
     }
 }
 

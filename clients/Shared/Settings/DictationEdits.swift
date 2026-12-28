@@ -117,6 +117,10 @@ extension Aria_Daemon_V1_SettingsPatch {
         if hasVocabularyDir { patch.vocabularyDir = vocabularyDir }
         if hasHistoryEnabled { patch.historyEnabled = historyEnabled }
         if hasHistoryKeepAudio { patch.historyKeepAudio = historyKeepAudio }
+        if hasTranscriptionLanguage { patch.transcriptionLanguage = transcriptionLanguage }
+        if hasTranscriptionCallAlerts { patch.transcriptionCallAlerts = transcriptionCallAlerts }
+        if hasTranscriptionAudioRetention { patch.transcriptionAudioRetention = transcriptionAudioRetention }
+        if hasTranscriptionAfterCall { patch.transcriptionAfterCall = transcriptionAfterCall }
         if hasAssistantID { patch.assistantID = assistantID }
         for entry in assistantModels {
             patch.assistantModels.removeAll { $0.assistantID == entry.assistantID }
@@ -166,6 +170,10 @@ extension Aria_Daemon_V1_SettingsPatch {
         }
         if hasHistoryEnabled { settings.historyEnabled = historyEnabled }
         if hasHistoryKeepAudio { settings.historyKeepAudio = historyKeepAudio }
+        if hasTranscriptionLanguage { settings.transcriptionLanguage = transcriptionLanguage }
+        if hasTranscriptionCallAlerts { settings.transcriptionCallAlerts = transcriptionCallAlerts }
+        if hasTranscriptionAudioRetention { settings.transcriptionAudioRetention = transcriptionAudioRetention }
+        if hasTranscriptionAfterCall { settings.transcriptionAfterCall = transcriptionAfterCall }
         if hasAssistantID { settings.assistantID = assistantID }
         for entry in assistantModels {
             settings.assistantModels.removeAll { $0.assistantID == entry.assistantID }

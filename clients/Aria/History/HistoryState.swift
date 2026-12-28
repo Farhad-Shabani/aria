@@ -108,9 +108,15 @@ final class HistoryState: ObservableObject {
         if isOpen { refresh() }
     }
 
-    /// A Mac Audio session's entry appears as it starts and takes its excerpt as it ends.
+    /// A transcription's entry appears when the session starts. Its excerpt comes when the session
+    /// ends.
     func systemTranscriptionChanged() {
         if isOpen { refresh() }
+    }
+
+    /// A row can still show words that were deleted elsewhere.
+    func transcriptChanged() {
+        if isOpen, deletingID == nil { refresh(preservingError: true) }
     }
 
     /// A filter set during a clear waits for the refresh that ends it.
@@ -246,11 +252,15 @@ final class HistoryState: ObservableObject {
         put(detail.copyText)
     }
 
-    /// `nil` when the results couldn't be read. `error` says why.
+    /// `nil` when it couldn't be read.
+    func entry(_ id: UInt64) async -> HistoryItem? { try? await effects.get(id) }
+
+    /// `nil` when the results couldn't be read. `error` says why, unless the read was cancelled.
     func thread(of entry: UInt64) async -> [PromptResult]? {
         do {
             return try await effects.thread(entry)
         } catch {
+            guard !Task.isCancelled else { return nil }
             self.error = error as? HistoryFailure ?? .failed
             return nil
         }
@@ -306,7 +316,12 @@ final class HistoryState: ObservableObject {
         renameTask?.cancel()
         renameTask = Task {
             do {
-                let renamed = try await effects.rename(id, title)
+                var renamed = try await effects.rename(id, title)
+                // The reply to a rename leaves these out.
+                if detail?.id == id {
+                    renamed.sessionID = detail?.sessionID
+                    renamed.transcriptChat = detail?.transcriptChat
+                }
                 guard !Task.isCancelled else { return }
                 if let index = items.firstIndex(where: { $0.id == id }) { results?.items[index] = renamed }
                 if detail?.id == id { detail = renamed }
@@ -336,6 +351,7 @@ final class HistoryState: ObservableObject {
                 for index in items.indices where items[index].chat == chat {
                     results?.items[index].chat = key
                 }
+                if detail?.transcriptChat == chat { detail?.transcriptChat = key }
                 renamed(key)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -384,7 +400,8 @@ final class HistoryState: ObservableObject {
         }
     }
 
-    func delete(_ id: UInt64) {
+    /// `ended` runs after the call, with why it failed. It doesn't run once history closes.
+    func delete(_ id: UInt64, ended: @escaping (HistoryFailure?) -> Void = { _ in }) {
         guard !isClearing, deletingID == nil, regeneratingID != id else { return }
         deletingID = id
         deleteTask = Task {
@@ -394,11 +411,14 @@ final class HistoryState: ObservableObject {
                 guard !Task.isCancelled else { return }
                 results?.items.removeAll { $0.id == id }
                 if openedID == id { closeEntry() }
+                ended(nil)
                 refresh()
             } catch {
                 guard !Task.isCancelled else { return }
-                self.error = error as? HistoryFailure ?? .failed
+                let failure = error as? HistoryFailure ?? .failed
+                self.error = failure
                 if openedID == id { openEntry(id) }
+                ended(failure)
             }
         }
     }
@@ -413,6 +433,8 @@ final class HistoryState: ObservableObject {
                 try await effects.deleteChat(chat)
                 guard !Task.isCancelled else { return }
                 results?.items.removeAll { $0.chat == chat }
+                if detail?.chat == chat { closeEntry() }
+                if detail?.transcriptChat == chat { detail?.transcriptChat = nil }
                 deleted()
                 refresh()
             } catch {
@@ -424,7 +446,9 @@ final class HistoryState: ObservableObject {
         }
     }
 
-    func clear() {
+    /// `ended` runs after the call, also when it failed, since it may still have deleted some. It
+    /// doesn't run once history closes.
+    func clear(ended: @escaping () -> Void = {}) {
         guard canClear else { return }
         isClearing = true
         listGeneration += 1
@@ -451,11 +475,15 @@ final class HistoryState: ObservableObject {
                     ? "History cleared. Aria will finish removing some recordings later." : nil
                 notice = clearNotice
                 refresh()
+                ended()
             } catch {
                 guard !Task.isCancelled else { return }
                 isClearing = false
-                self.error = error as? HistoryFailure ?? .clearUncertain
+                let failure = error as? HistoryFailure ?? .clearUncertain
+                // Clear isn't offered during a call or a retry, so a chat's reply is in the way.
+                self.error = failure == .busy ? .clearReplying : failure
                 refresh(preservingError: true)
+                ended()
             }
         }
     }

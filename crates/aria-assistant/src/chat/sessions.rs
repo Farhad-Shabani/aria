@@ -74,9 +74,16 @@ impl SessionStore {
     }
 
     pub fn forget(&self, key: &SessionKey) -> Result<(), RecordError> {
+        self.forget_matching(|candidate| candidate == key)
+    }
+
+    pub(super) fn forget_matching(
+        &self,
+        forget: impl Fn(&SessionKey) -> bool,
+    ) -> Result<(), RecordError> {
         let _lock = lock(&self.lock);
         let mut records = read_records::<SessionRecord>(&self.path, RECORD)?;
-        records.retain(|record| record.key != *key);
+        records.retain(|record| !forget(&record.key));
         write_records(&self.path, RECORD, &records)
     }
 }

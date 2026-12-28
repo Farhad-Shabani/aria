@@ -7,6 +7,7 @@
 //! The track's numbers tell its voices apart and are never shown as they
 //! are. [`Numbers`] gives each voice the number a reader sees.
 
+use super::side::Side;
 use crate::speaker::{self, Attribution, Label, Merged};
 
 /// Each segment's speaker, by its place in the session.
@@ -14,6 +15,9 @@ use crate::speaker::{self, Attribution, Label, Merged};
 pub(super) struct Speakers {
     /// The speaker tracker's label for each segment.
     heard: Vec<Option<Label>>,
+    /// The voice track hears only their side, so your segments keep the speaker
+    /// tracker's label.
+    sides: Vec<Side>,
     /// Whether each segment follows the one before it closely enough to be
     /// one utterance.
     follows: Vec<bool>,
@@ -26,7 +30,8 @@ pub(super) struct Speakers {
 }
 
 impl Speakers {
-    pub(super) fn push(&mut self, heard: Option<Label>, follows: bool) {
+    pub(super) fn push(&mut self, side: Side, heard: Option<Label>, follows: bool) {
+        self.sides.push(side);
         self.heard.push(heard);
         self.follows.push(follows);
     }
@@ -54,9 +59,17 @@ impl Speakers {
         });
     }
 
-    /// Whether the track may still name the segment's voice.
-    pub(super) fn is_pending(&self, index: usize) -> bool {
-        self.answered.get(index) == Some(&Attribution::Pending)
+    /// Whether the segment's label is settled, even when it names nobody.
+    pub(super) fn is_named(&self, index: usize) -> bool {
+        self.is_yours(index)
+            || self
+                .answered
+                .get(index)
+                .is_some_and(|answer| *answer != Attribution::Pending)
+    }
+
+    fn is_yours(&self, index: usize) -> bool {
+        self.sides.get(index) == Some(&Side::Yours)
     }
 
     /// The voice the track names for a segment it answered, or a
@@ -80,8 +93,10 @@ impl Speakers {
     /// order the tracker numbers were first heard.
     fn translation(&self) -> Vec<(u32, Label)> {
         let mut tally: Vec<((u32, &Label), usize)> = Vec::new();
-        for (heard, answer) in self.heard.iter().zip(&self.answered) {
-            let (Some(Label::Anonymous(number)), Attribution::Named(named)) = (heard, answer)
+        let answered = self.heard.iter().zip(&self.sides).zip(&self.answered);
+        for ((heard, side), answer) in answered {
+            let (Some(Label::Anonymous(number)), Side::Theirs, Attribution::Named(named)) =
+                (heard, side, answer)
             else {
                 continue;
             };
@@ -111,8 +126,8 @@ impl Speakers {
                 | Attribution::Unnamed => None,
             })
             .fold(self.numbers_issued, u32::max);
-        for heard in self.heard.iter().flatten() {
-            let Label::Anonymous(number) = heard else {
+        for (heard, side) in self.heard.iter().zip(&self.sides) {
+            let (Some(Label::Anonymous(number)), Side::Theirs) = (heard, side) else {
                 continue;
             };
             if !translation.iter().any(|(mapped, _)| mapped == number) {
@@ -124,9 +139,9 @@ impl Speakers {
     }
 }
 
-/// The numbers voices are shown under: from 1, in the order voices are
-/// kept. The track cannot count them, since it numbers every voice it
-/// opens, and only a transcript knows which of them reach a line.
+/// The numbers voices are shown under: from 1, in the order voices are kept.
+/// The track cannot count them, since it numbers every voice it opens, and only
+/// a transcript knows which of them reach a line.
 ///
 /// A number once kept stays with its voice.
 #[derive(Debug, Default, Clone)]
@@ -190,6 +205,9 @@ impl Reader<'_> {
     /// The track's answer, or else the tracker's label in the track's
     /// numbers.
     pub(super) fn label(&self, index: usize) -> Option<Label> {
+        if self.speakers.is_yours(index) {
+            return self.speakers.heard[index].clone();
+        }
         let answer = self.speakers.answer(index);
         answer.or_else(|| self.translated(self.speakers.heard.get(index)?.as_ref()?))
     }
@@ -198,6 +216,9 @@ impl Reader<'_> {
     /// nobody. The tracker's label, in the track's numbers, for one it has
     /// not.
     pub(super) fn label_by_track(&self, index: usize) -> Option<Label> {
+        if self.speakers.is_yours(index) {
+            return self.speakers.heard[index].clone();
+        }
         if index < self.speakers.answered() {
             return self.speakers.answer(index);
         }
@@ -224,7 +245,7 @@ mod tests {
     fn speakers(heard: &[Option<u32>], named: &[Option<u32>]) -> Speakers {
         let mut speakers = Speakers::default();
         for heard in heard {
-            speakers.push(heard.map(Label::Anonymous), false);
+            speakers.push(Side::Theirs, heard.map(Label::Anonymous), false);
         }
         speakers.name(
             0,
@@ -285,8 +306,8 @@ mod tests {
     #[test]
     fn a_stand_in_number_skips_every_number_the_track_issued() {
         let mut speakers = Speakers::default();
-        speakers.push(Some(Label::Anonymous(1)), false);
-        speakers.push(Some(Label::Anonymous(2)), false);
+        speakers.push(Side::Theirs, Some(Label::Anonymous(1)), false);
+        speakers.push(Side::Theirs, Some(Label::Anonymous(2)), false);
         // The track opened voices 2 and 3, too rarely heard to name yet.
         speakers.name(0, Vec::from([Attribution::Named(Label::Anonymous(1))]), 3);
 
@@ -335,7 +356,7 @@ mod tests {
     fn an_enrolled_name_stands_for_itself() {
         let alex = Label::Enrolled(SpeakerName::new("alex").expect("a usable name"));
         let mut speakers = Speakers::default();
-        speakers.push(Some(alex.clone()), false);
+        speakers.push(Side::Theirs, Some(alex.clone()), false);
 
         assert_eq!(speakers.reader().label(0), Some(alex));
     }

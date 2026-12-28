@@ -37,6 +37,7 @@ struct PaletteCommandsPage: View {
             commandList
                 .confirmingDeletion(of: $controller.deletion, perform: controller.delete)
                 .confirmingDeletion(of: $controller.chatDeletion, perform: controller.deleteChat)
+                .confirmingDeletion(of: $controller.sessionDeletion, perform: controller.delete)
                 .asksConsent(for: $controller.changingServer, { .modelServer("\($0.name) on \($0.source)") }) {
                     controller.saveModel($0, changeServer: true)
                 }
@@ -56,7 +57,7 @@ struct PaletteCommandsPage: View {
                         if !actions.isEmpty {
                             BarDivider()
                         }
-                        PaletteFooterButton(
+                        PanelFooterButton(
                             title: primaryAction, key: .return,
                             alternateKey: controller.tabChoosesSelected ? .tab : nil
                         ) { controller.chooseSelected() }
@@ -69,12 +70,12 @@ struct PaletteCommandsPage: View {
         .confirmationDialog(
             "Clear All History?", isPresented: $controller.model.isConfirmingClear, titleVisibility: .visible
         ) {
-            Button("Clear All History", role: .destructive) { history.clear() }
+            Button("Clear All History", role: .destructive) { controller.clearHistory() }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(
-                "All saved dictations, transcripts, and chats will be deleted, with their recordings "
-                    + "and transcript files. This can’t be undone. Your history setting won’t change."
+                "All dictations, transcripts, and chats will be deleted for good, with their files, recordings, "
+                    + "notes, and prompt results. Unsaved transcripts and your assistant’s own records of chats stay."
             )
         }
         .confirmationDialog(
@@ -139,11 +140,6 @@ struct PaletteCommandsPage: View {
         .onChange(of: chats.lastOutcome) { _, outcome in
             if let outcome { announce(outcome.announcement) }
         }
-        .onChange(of: systemTranscription.didFailToStart) { _, didFail in
-            guard didFail else { return }
-            announce(SystemTranscriptionStatus.startFailure)
-        }
-        .announcingStopFailure(of: systemTranscription)
         .task(id: controller.model.isListingMicrophones) {
             if controller.model.isListingMicrophones { await microphones.run() }
         }
@@ -179,6 +175,9 @@ struct PaletteCommandsPage: View {
                     .help("Esc goes back.")
             } else if controller.model.listing == .dictionary {
                 PaletteTag(title: "Dictionary", symbol: PaletteCommand.dictionary.symbol)
+                    .help("Esc goes back.")
+            } else if controller.model.listing == .missingTranscripts {
+                PaletteTag(title: "Missing Transcripts", symbol: HistorySection.systemTranscription.symbol)
                     .help("Esc goes back.")
             } else if let section = controller.model.section {
                 PaletteTag(title: section.title, symbol: nil)
@@ -271,6 +270,7 @@ struct PaletteCommandsPage: View {
         if controller.model.listing == .settings { return "Search settings" }
         if case .options = controller.model.listing { return controller.model.optionsHint ?? "Search options" }
         if controller.model.listing == .dictionary { return "Search your dictionary" }
+        if controller.model.listing == .missingTranscripts { return "Search missing transcripts" }
         if controller.model.input != nil { return "Search prompts" }
         if controller.model.section != nil { return "Search" }
         if controller.model.commandSearch.searchesCommandsOnly { return "Search commands, prompts, and skills" }
@@ -288,14 +288,16 @@ struct PaletteCommandsPage: View {
                 show: { controller.run(command) }, stop: { controller.stopTranscription() })
         case .command(let command):
             PaletteCommandRow(command: command, isSelected: isSelected) { controller.run(command) }
+                .disabled(command.action == .startTranscription && systemTranscription.isStarting)
         case .entry(let entry) where entry.id == controller.model.renamingID:
             PaletteEntryRow(
                 entry: entry, symbol: entry.kind.symbol, isSelected: isSelected,
-                titleField: PaletteTitleField(controller: controller, placeholder: entry.preview)
+                titleField: PaletteTitleField(controller: controller, placeholder: entry.untitledName)
             ) {}
         case .entry(let entry):
             PaletteEntryRow(
                 entry: entry, symbol: entry.kind.symbol, isSelected: isSelected,
+                origin: controller.model.missingSession(of: entry.id)?.title,
                 name: controller.model.liveName(of: entry),
                 replying: chats.replying(quoting: entry.id) != nil
                     ? PaletteReplyingBadge { controller.openReplying(quoting: entry.id) } : nil,
@@ -315,7 +317,21 @@ struct PaletteCommandsPage: View {
         case .result(let result):
             PaletteResultRow(result: result, isSelected: isSelected) { controller.choose(item) }
         case .unsaved(let transcript):
-            PaletteUnsavedRow(transcript: transcript, isSelected: isSelected) { controller.choose(item) }
+            PaletteUnsavedRow(
+                title: UnsavedTranscripts.title,
+                detail: unsaved.saveNote(on: transcript)
+                    + transcript.startedAt.formatted(date: .abbreviated, time: .shortened), isSelected: isSelected
+            ) { controller.choose(item) }
+        case .session(let session):
+            PaletteUnsavedRow(
+                title: session.title, detail: session.rowDetail(now: .now), isFinishing: session.isFinishing,
+                isSelected: isSelected
+            ) { controller.choose(item) }
+            .onChange(of: session, initial: true) { controller.sawDeadline(of: session) }
+        case .missingTranscripts(let count):
+            PaletteUnsavedRow(title: SavedSession.missingTitle(count: count), detail: "", isSelected: isSelected) {
+                controller.choose(item)
+            }
         }
     }
 
@@ -385,8 +401,10 @@ struct PaletteCommandsPage: View {
             NoticeText(notice: SystemTranscriptionStatus.startFailure)
         } else if systemTranscription.didFailToStop {
             NoticeText(notice: SystemTranscriptionStatus.stopFailure)
-        } else if systemTranscription.wasAutoStopped {
-            Text(SystemTranscriptionStatus.autoStopNote)
+        } else if let failure = systemTranscription.requestFailure {
+            NoticeText(notice: failure)
+        } else if let error = unsaved.error {
+            NoticeText(notice: error)
         } else if let failure = controller.model.promptFailure {
             NoticeText(notice: failure.message)
         } else if let notice = controller.model.dictionaryNotice {
@@ -408,7 +426,7 @@ struct PaletteCommandsPage: View {
         } else if let failure = systemTranscription.failure, history.error == nil, history.notice == nil,
             !history.isClearing
         {
-            TranscriptionFailureNote(failure: failure, dismiss: systemTranscription.dismissFailure)
+            TranscriptionFailureNote(failure: failure, dismiss: systemTranscription.dismissFailures)
         } else if !controller.model.keepsHistory {
             Text(LocalizedStringKey(PaletteModel.historyOffNotice))
         } else if let error = history.error {
@@ -437,7 +455,7 @@ private struct FinishSetupButton: View {
                 Text(SettingsPane.finishSetup.title)
                 CountBadge(count: steps).controlSize(.small)
             }
-            .frame(minHeight: PaletteBarMetrics.pillHeight)
+            .frame(minHeight: PaneMetrics.pillHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

@@ -15,13 +15,16 @@ struct PaletteLiveRow: View {
     @State private var isHoveringRecord = false
 
     var body: some View {
-        PaletteRow(symbol: "waveform", isSelected: isSelected, isSymbolAnimating: true, action: show) {
+        PaletteRow(
+            symbol: "waveform", isSelected: isSelected, isSymbolAnimating: systemTranscription.isHearing, action: show
+        ) {
             HStack(spacing: 10) {
                 heard
                 SystemTranscriptionClock(systemTranscription).paletteRowDetail()
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Live Transcript")
+            .accessibilityValue(systemTranscription.flow?.heldLabel ?? "")
             .accessibilityHint("Shows the transcript.")
         } accessory: {
             recordButton.padding(.trailing, -Self.recordGlyphInset)
@@ -40,19 +43,23 @@ struct PaletteLiveRow: View {
         .animation(reduceMotion ? nil : .smooth, value: line?.id)
     }
 
-    /// Red while recording, as a recorder's is. Hovering turns it into a stop symbol.
     @ViewBuilder
     private var recordButton: some View {
-        if systemTranscription.isStopping {
+        if systemTranscription.isFinishing {
             ProgressView().controlSize(.small).frame(width: Self.recordSide, height: Self.recordSide)
-                .accessibilityLabel("Stopping")
+                .accessibilityLabel("Finishing")
         } else {
+            let isHearing = systemTranscription.isHearing
             Button(action: stop) {
                 Image(systemName: isHoveringRecord ? "stop.circle.fill" : "record.circle")
                     .font(.title3)
                     // The system's red is too pale to stand out on light glass.
-                    .foregroundStyle(scheme == .light ? Color(red: 0.78, green: 0, blue: 0.08) : .red)
-                    .symbolEffect(.pulse, options: .repeating, isActive: !reduceMotion && !isHoveringRecord)
+                    .foregroundStyle(
+                        !isHearing ? .secondary : scheme == .light ? Color(red: 0.78, green: 0, blue: 0.08) : .red
+                    )
+                    .symbolEffect(
+                        .pulse, options: .repeating, isActive: isHearing && !reduceMotion && !isHoveringRecord
+                    )
                     .frame(width: Self.recordSide, height: Self.recordSide)
                     .contentShape(Circle())
             }

@@ -107,6 +107,11 @@ fn next_reading(fork: &mut RecordingReader, scale: Scale) -> Option<Reading> {
     })
 }
 
+/// How loud `samples` are, from 0 to 1.
+pub(crate) fn level_of(samples: &[f32], scale: Scale) -> f32 {
+    loudness(rms(samples), scale)
+}
+
 fn rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
         return 0.0;

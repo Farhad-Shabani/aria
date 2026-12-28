@@ -15,8 +15,9 @@ use super::{
     Login, Program, Reply, Run, Tools, browser_app, progress, provider_failure, run_directory,
 };
 use crate::chat::{
-    AssistantError, AssistantModel, SessionSpec, Step, StepSink, models, process::Output,
-    prompt_run,
+    AssistantError, AssistantModel, SessionSpec, Step, StepSink, models,
+    process::Output,
+    prompt_run::{AnswerShape, PromptAnswer},
 };
 pub(in crate::chat) static PROGRAM: Program = Program {
     kind: browser_app(
@@ -155,7 +156,7 @@ pub(super) fn run_chat(
     turn.input = user_event(&skills::chat_message(guides.as_ref(), &turn.input)).into();
     let mut report = progress(&PROGRAM, steps, |line| step(line, guides.as_ref()));
     turn.execute(command, Some(&mut report), |output| {
-        parse(output, Tools::Reading, spec.resume)
+        chat_reply(output, spec.resume)
     })
 }
 
@@ -164,15 +165,13 @@ pub(super) fn run_prompt(
     binary: &Path,
     user_home: &Path,
     directory: &Path,
-    model: Option<&str>,
-) -> Result<String, AssistantError> {
+    (model, shape): (Option<&str>, AnswerShape),
+) -> Result<PromptAnswer, AssistantError> {
     let workspace = Workspace::new(directory)?;
     let mut command = workspace.command(binary, user_home, None, model)?;
-    command.args(["--json-schema", prompt_run::SCHEMA]);
+    command.args(["--json-schema", shape.schema()]);
     turn.input = user_event(&turn.input).into();
-    turn.execute(command, None, |output| {
-        parse(output, Tools::Off, None).map(|reply| reply.text)
-    })
+    turn.execute(command, None, |output| prompt_answer(output, shape))
 }
 
 // A checkout used as cwd or --add-dir can start hooks and MCP servers.
@@ -371,7 +370,24 @@ fn malformed() -> AssistantError {
     AssistantError::Malformed("invalid Antigravity turn".into())
 }
 
-fn parse(output: &Output, tools: Tools, resume: Option<&str>) -> Result<Reply, AssistantError> {
+fn chat_reply(output: &Output, resume: Option<&str>) -> Result<Reply, AssistantError> {
+    let end = parse(output, Tools::Reading, resume)?;
+    Ok(Reply {
+        text: end
+            .response
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(malformed)?,
+        session_id: end.conversation_id,
+    })
+}
+
+fn prompt_answer(output: &Output, shape: AnswerShape) -> Result<PromptAnswer, AssistantError> {
+    let end = parse(output, Tools::Off, None)?;
+    shape.read(end.structured_output.ok_or_else(malformed)?)
+}
+
+/// The end of a turn that succeeded with only the `tools` it may use.
+fn parse(output: &Output, tools: Tools, resume: Option<&str>) -> Result<End, AssistantError> {
     let mut events = output
         .stdout
         .lines()
@@ -423,6 +439,7 @@ fn parse(output: &Output, tools: Tools, resume: Option<&str>) -> Result<Reply, A
                     || result.error.is_some();
                 if result
                     .denied_actions
+                    .as_ref()
                     .is_some_and(|actions| !actions.is_empty())
                     || (tool_error && failed)
                 {
@@ -441,19 +458,7 @@ fn parse(output: &Output, tools: Tools, resume: Option<&str>) -> Result<Reply, A
                 {
                     return Err(malformed());
                 }
-                let text = match tools {
-                    Tools::Off => {
-                        prompt_run::answer_text(result.structured_output.ok_or_else(malformed)?)?
-                    }
-                    Tools::Reading => result
-                        .response
-                        .filter(|text| !text.trim().is_empty())
-                        .ok_or_else(malformed)?,
-                };
-                return Ok(Reply {
-                    text,
-                    session_id: conversation_id,
-                });
+                return Ok(result);
             }
         }
     }
@@ -548,7 +553,7 @@ mod tests {
                 status: ExitStatus::from_raw(status),
                 stdout: format!("{init}\n{body}"),
             };
-            output.reply(parse(&output, Tools::Off, None))
+            output.reply(prompt_answer(&output, AnswerShape::Text))
         };
         assert_eq!(run(end, 0).unwrap().text, "ok");
         assert!(
@@ -587,7 +592,7 @@ mod tests {
                 status: ExitStatus::from_raw(0),
                 stdout,
             };
-            output.reply(parse(&output, Tools::Reading, Some("A")))
+            output.reply(chat_reply(&output, Some("A")))
         };
         let reply = run("read_file", "SUCCESS", "[]").unwrap();
         assert_eq!(reply.text, "recovered");
@@ -698,7 +703,8 @@ case "$*" in
   *--json-schema*)
     test ! -d guides-*
     echo '{"event":"init","conversation_id":"P","init":{"agent":"aria","permission_mode":"strict"}}'
-    echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"P","num_turns":1,"structured_output":{"text":"prompt"}}}'
+    printf '%s' "$*" > "$0.prompt"
+    echo '{"event":"result","result":{"status":"SUCCESS","conversation_id":"P","num_turns":1,"structured_output":{"text":"prompt","title":"Friday release"}}}'
     ;;
   *)
     : > "$0.path"
@@ -744,16 +750,21 @@ esac"#,
             assert_eq!(fs::read_to_string(home.join("agy.guide"))?, body);
             assert!(!Path::new(path.trim()).exists());
         }
-        assistant.run_prompt(
+        let answer = assistant.run_prompt(
             &PromptRun {
                 model_id: None,
                 kind: PromptKind::Rewrite,
                 instructions: "Shorten.",
                 transcript: "Hello there.",
+                shape: AnswerShape::TitledText,
             },
             &never,
             timeout,
         )?;
+        assert_eq!(answer.text, "prompt");
+        assert_eq!(answer.title.as_deref(), Some("Friday release"));
+        let asked = fs::read_to_string(home.join("agy.prompt"))?;
+        assert!(asked.contains(AnswerShape::TitledText.schema()));
         assert!(!fs::read_to_string(home.join("agy.agent"))?.contains("Write a letter"));
         assert!(!fs::read_to_string(home.join("agy.input"))?.contains("Aria guides"));
 
@@ -882,9 +893,10 @@ esac"#,
             kind: PromptKind::Rewrite,
             instructions: "Convert to uppercase. Do not add punctuation.",
             transcript: "green pear",
+            shape: AnswerShape::Text,
         };
         ensure!(
-            assistant.run_prompt(&prompt, &never, timeout)? == "GREEN PEAR",
+            assistant.run_prompt(&prompt, &never, timeout)?.text == "GREEN PEAR",
             "wrong structured answer"
         );
         let read = format!(
@@ -898,7 +910,7 @@ esac"#,
             ..prompt
         };
         ensure!(
-            assistant.run_prompt(&blocked, &never, timeout)? == "NONE",
+            assistant.run_prompt(&blocked, &never, timeout)?.text == "NONE",
             "prompt isolation failed"
         );
         Ok(())

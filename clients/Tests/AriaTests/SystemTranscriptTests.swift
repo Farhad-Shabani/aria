@@ -61,6 +61,29 @@ final class SystemTranscriptTests: XCTestCase {
         XCTAssertEqual(Array(transcript.lineIDs.prefix(2)), held.map(\.id), "a replaced line keeps its id")
     }
 
+    /// This happens when the person deletes what their microphone recorded.
+    func testARevisionCanStartAtALineThatHadSet() {
+        var transcript = SystemTranscript()
+        transcript.apply(
+            revision(
+                from: 0,
+                [
+                    ("Speaker 1", "Hello."), ("Your Microphone", "Hi."), ("Speaker 1", "Shall we?"),
+                    ("Your Microphone", "Yes."), ("Speaker 2", "Go on."),
+                ]), at: start)
+
+        transcript.apply(revision(from: 1, [("Speaker 1", "Shall we?"), ("Speaker 2", "Go on.")]), at: start)
+
+        XCTAssertEqual(transcript.lines.map(\.text), ["Hello.", "Shall we?", "Go on."])
+        XCTAssertEqual(transcript.lines.map(\.number), [0, 1, 2])
+
+        transcript.apply(revision(from: 3, [("Speaker 2", "Now."), ("Speaker 1", "Fine.")]), at: start)
+        XCTAssertEqual(transcript.lines.map(transcript.startsSpeaker), [true, false, true, false, true])
+
+        transcript.apply(revision(from: 0, []), at: start)
+        XCTAssertEqual(transcript.lines, [], "only the microphone had words")
+    }
+
     func testARevisionOfLinesThisFollowerNeverHeldTouchesOnlyTheLinesItHolds() {
         var transcript = SystemTranscript()
         transcript.apply(segment("Late.", line: 5, speakerLabel: "Speaker 1"), at: start)
@@ -209,6 +232,17 @@ final class SystemTranscriptTests: XCTestCase {
         transcript.apply(segment("and tell sales", line: 7, speakerLabel: "Speaker 1"), at: start)
 
         XCTAssertEqual(transcript.lines.map(\.text), ["We should ship it on Monday and tell sales"])
+    }
+
+    func testReconnectingAfterTheOnlyLineWasErasedClearsWhatCopyTakes() {
+        var transcript = SystemTranscript()
+        transcript.apply(segment("Private.", line: 0, speakerLabel: "You"), at: start)
+        transcript.markStreamDown()
+        transcript.apply(revision(from: 0, []), at: start)
+        XCTAssertTrue(transcript.text.isEmpty)
+
+        transcript.apply(segment("Next.", line: 0, speakerLabel: "Speaker 1"), at: start)
+        XCTAssertEqual(transcript.text, "[00:00:00] Next.")
     }
 
     func testAFollowerThatJoinsMidParagraphStillOpensALine() {

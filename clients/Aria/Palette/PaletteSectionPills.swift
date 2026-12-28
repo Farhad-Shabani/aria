@@ -32,31 +32,9 @@ struct PaletteSectionPills: View {
     }
 
     private func pill(_ section: PaletteSection?) -> some View {
-        let isSelected = section == selected
-        let title = list.title(of: section)
-        return Button {
-            choose(section)
-        } label: {
-            HStack(spacing: 6) {
-                if let section, let icon = section.icon {
-                    icon.accessibilityHidden(true)
-                    if isSelected, list.namesSelected { Text(section.pillTitle).padding(.trailing, 4) }
-                } else {
-                    Text(section?.title ?? "All")
-                }
-            }
-            .foregroundStyle(isSelected ? AnyShapeStyle(.background) : AnyShapeStyle(PaneInk.onChip))
-            .font(.callout)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .frame(minWidth: 40)
-            .frame(height: PaletteBarMetrics.pillHeight)
-            .background(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(PaneInk.chip), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .help(title)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        PanePill(
+            title: list.title(of: section), shortTitle: section?.pillTitle ?? "All", icon: section?.icon,
+            isSelected: section == selected, namesSelected: list.namesSelected
+        ) { choose(section) }
     }
 }

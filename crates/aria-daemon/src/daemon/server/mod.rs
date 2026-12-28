@@ -42,7 +42,7 @@ use super::shutdown::ShutdownSignal;
 use super::speaker::SpeakerActor;
 use super::speech::SpeechActor;
 use super::subscriptions::Subscriptions;
-use super::system_transcription::SystemTranscriptionState;
+use super::system_transcription::{CallAlertFollower, CallNoteFollower, SystemTranscriptionState};
 use super::tasks::RuntimeTasks;
 use super::wake::WakeTrigger;
 
@@ -93,6 +93,8 @@ pub(super) struct Actors {
     pub(super) settings_poll: aria_settings::SettingsPoll,
     pub(super) engine: Option<super::dictation::EngineFollower>,
     pub(super) microphone: Option<super::capture::MicrophoneFollower>,
+    pub(super) call_alert_settings: CallAlertFollower,
+    pub(super) call_note_settings: CallNoteFollower,
 }
 
 impl Server {
@@ -166,6 +168,8 @@ impl Server {
         tasks.supervise(actors.chat);
         tasks.supervise(actors.settings);
         tasks.supervise(actors.settings_status);
+        tasks.supervise(actors.call_alert_settings);
+        tasks.supervise(actors.call_note_settings);
         tasks.supervise(actors.speaker);
         tasks.supervise(actors.vocabulary);
         actors.history.announce().await;
@@ -450,7 +454,7 @@ async fn drain(
     // The session joins its own threads, so it goes to the blocking pool —
     // and it starts here rather than after the drain, so the two wind down
     // together and the grace period covers both.
-    let stopping = tokio::task::spawn_blocking(move || system_transcription.stop());
+    let stopping = tokio::task::spawn_blocking(move || system_transcription.shut_down());
     // Open event streams would otherwise hold the drain until the grace
     // period expires on every stop.
     subscriptions.close_all();

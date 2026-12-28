@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -5,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 use aria_kit::audio::RecordingReader;
+use aria_platform::MAC_APP_BUNDLE_ID;
 use aria_platform::delivery::Caret;
 use aria_platform::sqlite::AtRestError;
 use aria_primitives::error_chain;
@@ -15,10 +17,9 @@ use aria_voice::dictation::{
     PressOutcome, TargetApplication, Utterance,
 };
 use aria_voice::history::{
-    AskSlot, AudioAvailability, ChatPage, ChatQuery, ClearHistoryResult, DictationContent,
-    HistoryContent, HistoryEntry, HistoryError, HistoryPage, HistoryQuery, HistorySection,
-    HistoryStatus, MAX_ENTRY_BYTES, MaintenanceOutcome, NewAsk, PromptResult, RetryLease, Store,
-    Title,
+    AskSlot, AudioAvailability, ChatPage, ChatQuery, DictationContent, HistoryContent,
+    HistoryEntry, HistoryError, HistoryPage, HistoryQuery, HistoryStatus, MAX_ENTRY_BYTES,
+    MaintenanceOutcome, NewAsk, PromptResult, RetryLease, Store, TextMark, Title,
 };
 use aria_voice::system_transcription::unsaved::{UnsavedError, UnsavedFolder};
 use aria_voice::system_transcription::{
@@ -26,8 +27,6 @@ use aria_voice::system_transcription::{
 };
 
 use super::storage::StorageKey;
-
-const MAC_APP_BUNDLE_ID: &str = "io.github.farhad-shabani.aria.mac";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::daemon) enum HistoryHealth {
@@ -86,13 +85,14 @@ impl HistoryStore {
         });
     }
 
-    fn observe_error(&self, error: &HistoryError) {
+    /// Notes what a use of [`Self::storage`] failed with.
+    pub(super) fn observe_error(&self, error: &HistoryError) {
         if matches!(error, HistoryError::Unavailable | HistoryError::Storage(_)) {
             self.set_health(HistoryHealth::Unavailable);
         }
     }
 
-    fn read_store<T>(
+    pub(super) fn read_store<T>(
         &self,
         op: impl FnOnce(&Store) -> Result<T, HistoryError>,
     ) -> Result<T, HistoryError> {
@@ -103,7 +103,7 @@ impl HistoryStore {
         result
     }
 
-    fn write_store<T>(
+    pub(super) fn write_store<T>(
         &self,
         op: impl FnOnce(&Arc<Store>) -> Result<T, HistoryError>,
     ) -> Result<T, HistoryError> {
@@ -120,11 +120,6 @@ impl HistoryStore {
     #[cfg(test)]
     pub(super) fn new() -> Self {
         Self::open(Path::new(""), Arc::new(StorageKey::for_tests()))
-    }
-
-    #[cfg(test)]
-    pub(super) fn storage_for_tests(&self) -> Result<Arc<Store>, HistoryError> {
-        self.storage()
     }
 
     pub(super) fn ensure_open(&self) -> Result<(), HistoryError> {
@@ -181,7 +176,7 @@ impl HistoryStore {
         result
     }
 
-    fn storage(&self) -> Result<Arc<Store>, HistoryError> {
+    pub(super) fn storage(&self) -> Result<Arc<Store>, HistoryError> {
         if let Some(store) = self.opened() {
             return Ok(store);
         }
@@ -207,7 +202,7 @@ impl HistoryStore {
         }
     }
 
-    fn opened(&self) -> Option<Arc<Store>> {
+    pub(super) fn opened(&self) -> Option<Arc<Store>> {
         self.storage
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -237,8 +232,18 @@ impl HistoryStore {
         self.read_store(|store| store.chat_quote(chat))
     }
 
+    #[cfg(test)]
     pub(super) fn list(&self, query: HistoryQuery) -> Result<HistoryPage, HistoryError> {
-        let mut page = self.read_store(|store| store.list(&query))?;
+        self.list_said(&query, &HashSet::new())
+    }
+
+    /// The transcripts at `said` have the query's text.
+    pub(super) fn list_said(
+        &self,
+        query: &HistoryQuery,
+        said: &HashSet<PathBuf>,
+    ) -> Result<HistoryPage, HistoryError> {
+        let mut page = self.read_store(|store| store.list_said(query, said))?;
         // Reporting a saved warning consumes it, so one failure does not pin a
         // banner over whatever the store later finds on its own.
         if let Some(message) = self
@@ -270,19 +275,74 @@ impl HistoryStore {
         self.write_store(|store| store.rename(id, title))
     }
 
-    pub(super) fn delete(&self, id: u64) -> Result<(), HistoryError> {
-        self.write_store(|store| store.delete(id).map(|_| ()))
-    }
-
-    pub(super) fn clear(
-        &self,
-        section: Option<HistorySection>,
-    ) -> Result<ClearHistoryResult, HistoryError> {
-        self.write_store(|store| store.clear(section))
-    }
-
     pub(super) fn chat(&self, query: &ChatQuery) -> Result<ChatPage, HistoryError> {
         self.read_store(|store| store.chat(query))
+    }
+
+    /// `None` also when history can't be read, or has no ask of the chat.
+    pub(super) fn chat_transcript(&self, chat: &ChatKey) -> Option<TextMark> {
+        let read = self.read_store(|store| store.chat_transcript(chat));
+        read.unwrap_or_else(|error| {
+            tracing::warn!(error = %error_chain(&error), "what a chat is about can't be read");
+            None
+        })
+    }
+
+    /// The transcript a quote comes from, or `None` when `entry` isn't one and
+    /// no reply in a chat about one.
+    /// Fails as [`HistoryError::Missing`] when the entry is gone, or when an
+    /// erasure may have taken the quoted words out of it.
+    pub(super) fn quoted_transcript(
+        &self,
+        entry: u64,
+        quote: &Quote,
+    ) -> Result<Option<TextMark>, HistoryError> {
+        self.read_store(|store| {
+            let mark = store.mark(entry);
+            let is_transcript = store.transcript_of(entry)?.is_some();
+            if !store.is_current(mark)? {
+                return Err(HistoryError::Missing);
+            }
+            if !is_transcript {
+                let entry = store.get(entry)?;
+                let Some(chat) = entry.content.chat() else {
+                    return Ok(None);
+                };
+                let transcript = store.chat_transcript(chat)?;
+                // An erasure takes the chat along, so a reply that is still there
+                // has none of the erased words.
+                return match store.is_current(mark)? {
+                    true => Ok(transcript),
+                    false => Err(HistoryError::Missing),
+                };
+            }
+            // Without an erasure, any quote is safe. A client can still show an
+            // older text, from before a speaker was renamed or a final pass, or a
+            // result nobody saved.
+            let was_erased = mark.erasures() > 0;
+            if was_erased
+                && !store.transcript_says(entry, quote.as_str())?
+                && !store
+                    .results(entry)?
+                    .iter()
+                    .any(|result| result.text.contains(quote.as_str()))
+            {
+                return Err(HistoryError::Missing);
+            }
+            Ok(Some(mark))
+        })
+    }
+
+    pub(super) fn mark(&self, entry: u64) -> Result<TextMark, HistoryError> {
+        self.read_store(|store| Ok(store.mark(entry)))
+    }
+
+    pub(super) fn is_current(&self, mark: TextMark) -> Result<bool, HistoryError> {
+        self.read_store(|store| store.is_current(mark))
+    }
+
+    pub(super) fn chat_about(&self, entry: u64) -> Result<Option<ChatKey>, HistoryError> {
+        self.read_store(|store| store.chat_about(entry))
     }
 
     pub(super) fn rename_chat(&self, chat: &ChatKey, name: &ChatName) -> Result<(), HistoryError> {
@@ -297,27 +357,48 @@ impl HistoryStore {
         self.read_store(|store| store.results(entry))
     }
 
-    /// Saves a prompt's reply under `entry`. Like `save`, a failure is logged
-    /// and kept as a warning, never returned to the run.
+    /// Saves a prompt's reply under the entry it was made from, and `title` if
+    /// the entry has none. Returns whether it took `title`. A failure is also
+    /// logged and kept as a warning.
     pub(super) fn save_result(
         &self,
-        entry: u64,
+        made_from: TextMark,
         prompt_name: &str,
         text: &str,
+        title: Option<&Title>,
         created_at_ms: u64,
-    ) {
-        let saved =
-            self.write_store(|store| store.save_result(entry, prompt_name, text, created_at_ms));
-        if let Err(error) = saved {
-            tracing::warn!(error = %error_chain(&error), "prompt result could not be saved");
+    ) -> Result<bool, HistoryError> {
+        let saved = self.write_store(|store| match title {
+            Some(title) => {
+                store.save_titled_result(made_from, prompt_name, text, title, created_at_ms)
+            }
+            None => store
+                .save_result(made_from, prompt_name, text, created_at_ms)
+                .map(|()| false),
+        });
+        saved.inspect_err(|error| {
+            tracing::warn!(error = %error_chain(error), "prompt result could not be saved");
             self.warn(format!(
                 "A prompt result could not be saved to history: {error}"
             ));
+        })
+    }
+
+    /// Without it, the entry shows as any call's.
+    pub(super) fn name_call(&self, id: u64, name: &str) {
+        let named = self.write_store(|store| store.name_call(id, name));
+        if let Err(error) = named {
+            tracing::warn!(id, error = %error_chain(&error), "a call's name could not be saved");
         }
     }
 
-    pub(super) fn maintenance(&self) -> Result<MaintenanceOutcome, HistoryError> {
-        let result = self.storage().and_then(|store| store.maintenance());
+    pub(super) fn maintenance(
+        &self,
+        restorable: Option<&HashSet<PathBuf>>,
+    ) -> Result<MaintenanceOutcome, HistoryError> {
+        let result = self
+            .storage()
+            .and_then(|store| store.maintenance(restorable));
         match &result {
             Ok(MaintenanceOutcome::Mutated) => self.set_health(HistoryHealth::Healthy),
             Ok(MaintenanceOutcome::Idle) => {}
@@ -347,19 +428,22 @@ impl HistoryStore {
         }
     }
 
-    pub(super) fn save_ask(&self, ask: NewAsk<'_>) -> Option<u64> {
+    /// Fails as [`HistoryError::Missing`] once the transcript the ask's chat is
+    /// about is deleted.
+    pub(super) fn save_ask(&self, ask: NewAsk<'_>) -> Result<u64, HistoryError> {
         let saved = self.write_store(|store| store.save_ask(ask));
         match saved {
             Ok(entry) => {
                 if let Some(message) = entry.warning {
                     self.warn(message);
                 }
-                Some(entry.id)
+                Ok(entry.id)
             }
+            Err(HistoryError::Missing) => Err(HistoryError::Missing),
             Err(error) => {
                 tracing::warn!(error = %error_chain(&error), "an ask could not be saved to history");
                 self.warn(format!("An ask could not be saved to history: {error}"));
-                None
+                Err(error)
             }
         }
     }
@@ -570,7 +654,7 @@ mod tests {
     use aria_platform::delivery::Application;
     use aria_settings::Settings;
     use aria_voice::dictation::{DictationRequest, ProjectLookup, StopMode, TranscriptRoute};
-    use aria_voice::history::HistorySource;
+    use aria_voice::history::{HistorySection, HistorySource};
     use aria_voice::stt::TranscriptionError;
 
     fn store(directory: &Path) -> Arc<HistoryStore> {
@@ -1177,7 +1261,7 @@ mod tests {
         let record = history.finish(&mut recording, ended(Ok(())));
         let warning_recorded = saved.warning.lock().unwrap().is_some();
 
-        let maintenance = saved.maintenance().unwrap();
+        let maintenance = saved.maintenance(None).unwrap();
         let _ = saved.list(HistoryQuery {
             section: None,
             query: String::new(),

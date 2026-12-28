@@ -26,7 +26,9 @@ service SystemTranscriptionService {
   rpc ReadUnsaved(ReadUnsavedTranscriptRequest) returns (ReadUnsavedTranscriptResponse);
   // Delete an unsaved transcript. One already gone counts as deleted.
   // Refused with HISTORY_UNAVAILABLE while history can't open, since only
-  // history knows the files it names.
+  // history knows the files it names. Refused with UNSAVED_TRANSCRIPT_MISSING
+  // once the text the caller copied is gone, because the transcript has a
+  // newer one. See `copied_sha256`.
   rpc DiscardUnsaved(DiscardUnsavedTranscriptRequest) returns (DiscardUnsavedTranscriptResponse);
   // Stream an unsaved transcript for the caller to write at `destination`,
   // a file it can write, then DiscardUnsaved. Refused with INVALID_REQUEST
@@ -35,6 +37,43 @@ service SystemTranscriptionService {
   // is gone, and HISTORY_UNAVAILABLE while history can't open. Chunks
   // arrive in order. The text is whole only once the stream ends with OK.
   rpc ExportUnsaved(ExportUnsavedTranscriptRequest) returns (stream ExportUnsavedTranscriptResponse);
+  // Start writing an interrupted session's transcript from its saved audio.
+  // Answers once the work begins. ListUnsaved shows FINISHING until it ends.
+  // Refused with BUSY while a session records or another one finishes, and
+  // UNSAVED_TRANSCRIPT_MISSING once the session is gone.
+  rpc FinishSession(FinishSessionRequest) returns (FinishSessionResponse);
+  // Put a session's missing transcript back in history, or among the
+  // unsaved transcripts when history won't save it.
+  rpc RestoreSession(RestoreSessionRequest) returns (RestoreSessionResponse);
+  // Delete a session's audio, transcript, and history entry. One already
+  // gone counts as deleted. Refused with BUSY while it records.
+  rpc DeleteSession(DeleteSessionRequest) returns (DeleteSessionResponse);
+  // An ended session's lines and speakers. Fails with
+  // UNSAVED_TRANSCRIPT_MISSING when the session has none.
+  rpc GetTranscript(GetTranscriptRequest) returns (GetTranscriptResponse);
+  // Name a speaker, and answer the transcript after it. Refused with
+  // INVALID_REQUEST for a speaker that isn't there or a file someone changed
+  // outside Aria, and BUSY while other work holds the session.
+  rpc RenameSpeaker(RenameSpeakerRequest) returns (RenameSpeakerResponse);
+  // Try a failed final pass again. It runs when nothing else needs the
+  // machine. Fails with HISTORY_AUDIO_UNAVAILABLE once the audio is gone.
+  rpc RetryFinalPass(RetryFinalPassRequest) returns (RetryFinalPassResponse);
+  // Record nothing until ContinueSession. The transcript marks how long the
+  // pause lasted. Refused with SESSION_CHANGED once that session isn't the one
+  // running, as is ContinueSession.
+  rpc PauseSession(PauseSessionRequest) returns (PauseSessionResponse);
+  rpc ContinueSession(ContinueSessionRequest) returns (ContinueSessionResponse);
+  // Answer the running session's open question. Refused with SESSION_CHANGED
+  // once it closed, and with INVALID_REQUEST for an answer it doesn't take.
+  rpc AnswerSession(AnswerSessionRequest) returns (AnswerSessionResponse);
+  // Adds the person's microphone to the running session, or removes it.
+  // Refused with UNSUPPORTED when the session can't record it, and with
+  // SESSION_CHANGED once that session ended. A request with `delete_recorded`
+  // works on an ended session too, unless it adds the microphone.
+  rpc SetSessionMicrophone(SetSessionMicrophoneRequest) returns (SetSessionMicrophoneResponse);
+  // Stops alerts for the app behind a CallAlert, also one that is gone by now.
+  // Refused with SESSION_CHANGED for an ID this daemon doesn't know.
+  rpc TurnOffCallAlerts(TurnOffCallAlertsRequest) returns (TurnOffCallAlertsResponse);
 }
 
 message StartSystemTranscriptionRequest {
@@ -42,6 +81,29 @@ message StartSystemTranscriptionRequest {
   // timestamped file in `~/.aria/transcripts`, or in `~/.aria/unsaved` when
   // history won't save it.
   optional string transcript_path = 1;
+  // The version of the recording explanation this client showed the person,
+  // from `explanation_needed`. Absent when it showed none. Any other version is
+  // refused with INVALID_REQUEST.
+  optional uint32 explained_version = 2;
+  // This client shows which app the session follows and puts its questions to
+  // the person. The session then follows the call, records the person's
+  // microphone while the call lasts, and ends with it. Without this it records
+  // everything the Mac plays and no microphone, asks nothing, and runs until
+  // Stop or auto-stop.
+  bool follows_calls = 3;
+  // The ID of the CallAlert the person answered. Aria then takes that app to be
+  // in a call without more proof. Only with `follows_calls`. Refused with
+  // SESSION_CHANGED once that call is known to be over.
+  optional uint32 call_alert = 4;
+  // This client shows what the session records for as long as it runs. The
+  // session then keeps audio without the explanation, which the person still
+  // counts as not having seen.
+  bool shows_recording = 5;
+  // A person started this session and knows that Aria keeps its audio. That
+  // counts only once they saw the recording explanation. A start without this,
+  // `explained_version`, and `shows_recording`, as from a script or an older
+  // client, keeps only the text.
+  bool person_started = 6;
 }
 
 message StartSystemTranscriptionResponse {
@@ -51,6 +113,21 @@ message StartSystemTranscriptionResponse {
   // The session runs without the speaker model, so its transcript labels no
   // speakers.
   bool speaker_model_missing = 4;
+  // Why the session keeps no audio. Unspecified when it keeps audio, or from
+  // a daemon that never does.
+  TextOnlyReason text_only_reason = 5;
+  // Empty from an older daemon that doesn't assign session IDs.
+  string session_id = 6;
+}
+
+// Why a session keeps no audio, so a crash loses what wasn't written yet.
+enum TextOnlyReason {
+  TEXT_ONLY_REASON_UNSPECIFIED = 0;
+  // The start had none of `explained_version`, `shows_recording`, and
+  // `person_started`, or the person hasn't seen the recording explanation.
+  TEXT_ONLY_REASON_NOT_EXPLAINED = 1;
+  // Aria's encrypted storage can't open, as while the Keychain is locked.
+  TEXT_ONLY_REASON_STORAGE_UNAVAILABLE = 2;
 }
 
 // What keeps a session's transcript once it ends.
@@ -60,20 +137,68 @@ enum TranscriptSaving {
   TRANSCRIPT_SAVING_HISTORY = 1;
   // Unsaved, because history is off.
   TRANSCRIPT_SAVING_HISTORY_OFF = 2;
-  // Unsaved, because Mac Audio history is full.
+  // Unsaved, because history holds the most transcriptions it can.
   TRANSCRIPT_SAVING_HISTORY_FULL = 3;
   // The file the caller named. History never names it.
   TRANSCRIPT_SAVING_OUTPUT = 4;
 }
 
-message ListUnsavedTranscriptsRequest {}
+message ListUnsavedTranscriptsRequest {
+  // This client shows `sessions`. The daemon then leaves the transcript of a
+  // cut-short session out of `transcripts`, where discarding it would also
+  // delete the audio that can finish it.
+  bool shows_sessions = 1;
+  // The sessions whose `audio_deadline` the person has had on screen. The
+  // daemon deletes an interrupted session's audio only a day after that. More
+  // than 1,000 are refused with INVALID_REQUEST.
+  repeated string seen_deadlines = 2;
+  // Text to look for in the transcripts, in any case. See `has_query`.
+  string query = 3;
+}
 
 message ListUnsavedTranscriptsResponse {
   repeated UnsavedTranscript transcripts = 1;
-  // Whether Mac Audio history is full, which is why a session with history
-  // on runs unsaved. False while history can't open.
+  // Whether history holds the most transcriptions it can, which is why a
+  // session with history on runs unsaved. False while history can't open.
   bool history_full = 2;
   string unsaved_dir = 3;
+  // Sessions the person can finish or restore, oldest first.
+  repeated SavedSession sessions = 4;
+  // Aria's storage can't open. `sessions` is then empty, even if there are
+  // some.
+  bool sessions_unavailable = 5;
+}
+
+// A session whose transcript is cut short or gone, and that Aria can bring
+// back from what it saved.
+message SavedSession {
+  string id = 1;
+  google.protobuf.Timestamp started_at = 2;
+  // How much of it Aria saved.
+  google.protobuf.Duration duration = 3;
+  SavedSessionState state = 4;
+  // When its audio is due to be deleted. Absent when it stays.
+  google.protobuf.Timestamp audio_deadline = 5;
+  bool finish_failed = 6;
+  // The history entry of its transcript, which ListHistory lists too. Absent
+  // when it has none.
+  optional uint64 entry_id = 7;
+}
+
+enum SavedSessionState {
+  SAVED_SESSION_STATE_UNSPECIFIED = 0;
+  // Cut short. FinishSession writes its transcript from the saved audio.
+  SAVED_SESSION_STATE_INTERRUPTED = 1;
+  // FinishSession is at work on it, or Aria is still putting its whole text in
+  // its file.
+  SAVED_SESSION_STATE_FINISHING = 2;
+  // Its transcript or history entry is gone, and nobody deleted it in Aria.
+  // RestoreSession puts it back. With an `entry_id`, only the file is gone, and
+  // the entry keeps its title, results, and chats.
+  SAVED_SESSION_STATE_MISSING = 3;
+  // Its final pass failed, or hasn't run and its audio is due soon. The live
+  // transcript stands, and RetryFinalPass tries again until `audio_deadline`.
+  SAVED_SESSION_STATE_PASS_FAILED = 4;
 }
 
 message UnsavedTranscript {
@@ -83,6 +208,11 @@ message UnsavedTranscript {
   google.protobuf.Timestamp started_at = 2;
   // How long the session wrote to it.
   google.protobuf.Duration duration = 3;
+  // The session GetTranscript reads. Absent when it has no lines.
+  optional string session_id = 4;
+  // The transcript has the request's `query`. A new one may take a moment
+  // to be searchable.
+  bool has_query = 5;
 }
 
 message ReadUnsavedTranscriptRequest {
@@ -97,6 +227,9 @@ message ReadUnsavedTranscriptResponse {
 
 message DiscardUnsavedTranscriptRequest {
   string name = 1;
+  // The SHA-256 of the bytes ExportUnsaved sent, 32 bytes long. The daemon
+  // then discards only that text. Absent discards whatever text there is.
+  optional bytes copied_sha256 = 2;
 }
 
 message DiscardUnsavedTranscriptResponse {}
@@ -110,6 +243,218 @@ message ExportUnsavedTranscriptRequest {
 message ExportUnsavedTranscriptResponse {
   // At most 64 KiB.
   bytes chunk = 1;
+}
+
+message FinishSessionRequest {
+  string session_id = 1;
+}
+
+message FinishSessionResponse {}
+
+message RestoreSessionRequest {
+  string session_id = 1;
+}
+
+message RestoreSessionResponse {}
+
+message DeleteSessionRequest {
+  string session_id = 1;
+}
+
+message DeleteSessionResponse {}
+
+message PauseSessionRequest {
+  string session_id = 1;
+}
+
+message PauseSessionResponse {}
+
+message ContinueSessionRequest {
+  string session_id = 1;
+}
+
+message ContinueSessionResponse {}
+
+message AnswerSessionRequest {
+  string session_id = 1;
+  uint32 question_id = 2;
+  SessionAnswer answer = 3;
+}
+
+message AnswerSessionResponse {}
+
+message SessionFlow {
+  string session_id = 1;
+  // The app the session follows and records alone. Empty while it records
+  // everything the Mac plays. Aria can't tell when one call in it gives way
+  // to the next, whose words would then join this transcript.
+  string app_name = 2;
+  bool paused = 3;
+  SessionQuestion question = 4;
+  // The session records no more and writes its last words. STOPPED or FAILED
+  // comes next. Nothing can be paused or answered.
+  bool ended = 5;
+  // While the session is paused or a question holds it, what the microphone
+  // does once the session goes on. It can be set then too.
+  SessionMicrophone microphone = 6;
+  // Aria can't read which apps use audio. So it can't tell a call, and leaves
+  // the microphone off unless the person adds it.
+  bool apps_unreadable = 7;
+  // What the Mac plays can't be heard now. Aria keeps trying, and records the
+  // microphone.
+  bool mac_audio_failing = 8;
+  // The microphone recorded something that can be deleted, also after it was
+  // turned off.
+  bool microphone_recorded = 9;
+  // The name of the call the session follows, also while it records other apps
+  // beside it: the website the call is on, or its app. Absent outside a call.
+  optional string call_name = 11;
+}
+
+enum SessionMicrophone {
+  // This session can't record it, as one that keeps no audio. The same from a
+  // daemon that never does.
+  SESSION_MICROPHONE_UNSPECIFIED = 0;
+  SESSION_MICROPHONE_OFF = 1;
+  SESSION_MICROPHONE_ON = 2;
+  // It should be on and can't be opened. Aria keeps trying, and records the
+  // other side.
+  SESSION_MICROPHONE_FAILING = 3;
+  // It is open, and Aria isn't sure of a call yet. What it hears waits in
+  // memory. Aria keeps it once it hears the call, and drops it if there is
+  // none.
+  SESSION_MICROPHONE_WAITING = 4;
+}
+
+message SetSessionMicrophoneRequest {
+  string session_id = 1;
+  // Holds for the rest of the session, whatever the call does. Unset leaves the
+  // microphone as it is, which needs `delete_recorded`.
+  optional bool on = 2;
+  // Deletes what the microphone recorded so far: its audio and its lines. A
+  // file the caller of Start named keeps the lines it has.
+  bool delete_recorded = 3;
+}
+
+message SetSessionMicrophoneResponse {}
+
+message SessionQuestion {
+  // Never used twice in a session.
+  uint32 id = 1;
+  SessionQuestionKind kind = 2;
+  // The name of the call it is about, as in SessionFlow. Empty for SLEPT
+  // without a call.
+  string call_name = 3;
+  // Whether CONTINUE is an answer. Without it, Aria can't record what the
+  // session followed apart from the new call.
+  bool can_continue = 4;
+}
+
+enum SessionQuestionKind {
+  SESSION_QUESTION_KIND_UNSPECIFIED = 0;
+  // The call may be over. Recording goes on meanwhile.
+  SESSION_QUESTION_KIND_CALL_OVER = 1;
+  // A call began in another app. Nothing is recorded until the answer.
+  SESSION_QUESTION_KIND_ANOTHER_CALL = 2;
+  // The Mac slept. Nothing is recorded until the answer.
+  SESSION_QUESTION_KIND_SLEPT = 3;
+}
+
+enum SessionAnswer {
+  SESSION_ANSWER_UNSPECIFIED = 0;
+  // Go on in this transcript with what the session followed.
+  SESSION_ANSWER_CONTINUE = 1;
+  // End the session, and start another one that follows calls.
+  SESSION_ANSWER_START_NEW = 2;
+  SESSION_ANSWER_END = 3;
+}
+
+message GetTranscriptRequest {
+  string session_id = 1;
+}
+
+message GetTranscriptResponse {
+  Transcript transcript = 1;
+}
+
+// What Aria heard in one session, with the names the person gave.
+message Transcript {
+  string session_id = 1;
+  google.protobuf.Timestamp started_at = 2;
+  google.protobuf.Duration duration = 3;
+  // In the order they were said.
+  repeated SessionLine lines = 4;
+  // Every speaker the lines name.
+  repeated SessionSpeaker speakers = 5;
+  // Someone changed the transcript's file outside Aria, so no speaker can be
+  // named. Aria would overwrite what they wrote.
+  bool file_changed = 8;
+  FinalPass final_pass = 9;
+}
+
+// Aria transcribes a session's whole recording again once it ends. The new
+// transcript replaces the live one and keeps every name the person gave. Lines
+// get new IDs, and so do speakers it hears as another voice.
+message FinalPass {
+  FinalPassState state = 1;
+}
+
+enum FinalPassState {
+  FINAL_PASS_STATE_UNSPECIFIED = 0;
+  FINAL_PASS_STATE_DONE = 1;
+  // It starts once nothing else needs the machine.
+  FINAL_PASS_STATE_WAITING = 2;
+  FINAL_PASS_STATE_RUNNING = 3;
+  FINAL_PASS_STATE_FAILED = 4;
+}
+
+message RetryFinalPassRequest {
+  string session_id = 1;
+}
+
+message RetryFinalPassResponse {}
+
+message SessionLine {
+  // Never used twice in a session.
+  uint32 id = 1;
+  // Where it starts in the session.
+  google.protobuf.Duration start = 2;
+  string text = 4;
+  // Absent when unknown.
+  optional uint32 speaker_id = 5;
+  // It only repeats what the others said, which the microphone heard from the
+  // loudspeakers. The transcript's file and search leave it out.
+  bool repeat = 11;
+}
+
+message SessionSpeaker {
+  // Never used twice in a session.
+  uint32 id = 1;
+  // What to show: the person's name for it, or `heard_label`.
+  string name = 2;
+  // What Aria called it, such as "Speaker 1" or an enrolled name.
+  string heard_label = 3;
+  SpeakerNameSource name_source = 4;
+}
+
+enum SpeakerNameSource {
+  SPEAKER_NAME_SOURCE_UNSPECIFIED = 0;
+  // Nobody named it. It has a number.
+  SPEAKER_NAME_SOURCE_NUMBER = 1;
+  SPEAKER_NAME_SOURCE_PERSON = 2;
+  SPEAKER_NAME_SOURCE_VOICE_PROFILE = 3;
+}
+
+message RenameSpeakerRequest {
+  string session_id = 1;
+  uint32 speaker_id = 2;
+  // One line of at most 64 characters. Empty goes back to `heard_label`, and
+  // the same words as the label confirm it.
+  string name = 3;
+}
+
+message RenameSpeakerResponse {
+  Transcript transcript = 1;
 }
 
 message StopSystemTranscriptionRequest {}
@@ -142,6 +487,70 @@ message GetSystemTranscriptionStatusResponse {
   // Why it failed. Set only with `error_message`, and UNSPECIFIED from a
   // daemon that does not say.
   ErrorCode error_code = 6;
+  // The version of the recording explanation to show before the first
+  // session that keeps audio. Absent once the person saw it, or from a
+  // daemon that keeps no audio.
+  optional uint32 explanation_needed = 7;
+  // How saving the running session's audio goes. Unspecified while none
+  // runs, or when it keeps no audio.
+  AudioSaving audio_saving = 8;
+  // Why the running session keeps no audio. Unspecified while none runs, or
+  // when it keeps audio.
+  TextOnlyReason text_only_reason = 9;
+  // A session runs, and less than 1 GB is free on a disk it writes to: the one
+  // with its transcript, or the one with its saved audio.
+  bool low_disk_space = 10;
+  // The language the settings ask for, when the running session's model
+  // doesn't support it. The session detects the language instead. Empty
+  // otherwise.
+  string unsupported_language = 11;
+  // Absent while no session runs.
+  SessionFlow flow = 12;
+  // Absent while a session records, and while no app is in a call Aria may offer
+  // to transcribe.
+  CallAlert call_alert = 14;
+}
+
+// An app plays sound and uses the microphone, as in a call. Aria tells that
+// without hearing any of it, so it can be wrong. Nothing is recorded.
+message CallAlert {
+  // The same for as long as the call lasts, as far as Aria can tell.
+  uint32 id = 1;
+  string app_name = 2;
+  // The app's bundle ID, for its ApplicationOverride. Empty when it has none
+  // that can be stored.
+  string application_id = 3;
+  // The name to show for the call, as in SessionFlow: the website the call is
+  // on, or its app. It can change from the app to the website under the same
+  // `id`. Empty from an older daemon; show `app_name` then. The choice in
+  // TurnOffCallAlerts is for the app, so name that by `app_name`.
+  string call_name = 4;
+}
+
+// Sent whenever GetStatus would answer another `call_alert`.
+message CallAlertChanged {
+  CallAlert alert = 1;
+}
+
+message TurnOffCallAlertsRequest {
+  // The CallAlert's ID.
+  uint32 call_alert = 1;
+}
+
+message TurnOffCallAlertsResponse {
+  // The choice is in the app's ApplicationOverride. False when the settings
+  // can't hold it, as for an app without a usable ID. The choice then lasts
+  // until the daemon exits.
+  bool saved = 1;
+}
+
+enum AudioSaving {
+  AUDIO_SAVING_UNSPECIFIED = 0;
+  AUDIO_SAVING_ON_TIME = 1;
+  // Nothing was written for 5 s or longer. The audio waits in memory.
+  AUDIO_SAVING_LATE = 2;
+  // Some audio is lost, or saving stopped. The transcript goes on.
+  AUDIO_SAVING_INCOMPLETE = 3;
 }
 
 message SystemTranscriptionEvent {
@@ -149,8 +558,8 @@ message SystemTranscriptionEvent {
   // The segment just transcribed; only for SEGMENT_TRANSCRIBED.
   string text = 2;
   // The speaker the segment is shown under. Empty when unknown. With
-  // `tentative_speaker`, the speaker tracker's guess, for a follower that
-  // prints segments as they arrive. A follower that holds lines shows a
+  // `tentative_speaker`, the speaker tracker's provisional name, for a follower
+  // that prints segments as they arrive. A follower that holds lines shows a
   // tentative segment with no speaker.
   string speaker_label = 3;
   // Meaningful only when stage is SYSTEM_TRANSCRIPTION_STAGE_FAILED.
@@ -190,6 +599,28 @@ message SystemTranscriptionEvent {
   // Only for STOPPED. Unspecified from a daemon that does not say, which a
   // client reads as ASKED.
   SystemTranscriptionStopReason stop_reason = 15;
+  // Only for FLOW_CHANGED. Its session_id matches this event's.
+  SessionFlow flow = 16;
+  // Only for STOPPED. The client can request a note with ChatService.WriteNote
+  // once the transcript is final.
+  bool note_pending = 17;
+  // Only for STOPPED and FAILED: the history entry with the transcript. Absent
+  // when history has none.
+  optional uint64 entry_id = 18;
+  // Events from two sessions can overlap while one finishes writing.
+  // Empty from an older daemon that runs only one session at a time.
+  string session_id = 19;
+  // Only for STOPPED. No words remain, including after deletion. False while
+  // the final pass could still recover words, or from an older daemon.
+  bool transcript_empty = 20;
+}
+
+// A session's saved transcript changed or went: its final pass ended, or
+// someone named a speaker or deleted something. GetTranscript answers what it
+// is now.
+message SessionTranscriptChanged {
+  // Empty when it can be any session's, as after clearing history.
+  string session_id = 1;
 }
 
 // Why a system transcription that did not fail ended.
@@ -199,6 +630,10 @@ enum SystemTranscriptionStopReason {
   SYSTEM_TRANSCRIPTION_STOP_REASON_ASKED = 1;
   // The session heard no speech for too long and ended itself.
   SYSTEM_TRANSCRIPTION_STOP_REASON_AUTO_STOP = 2;
+  // The call it followed ended.
+  SYSTEM_TRANSCRIPTION_STOP_REASON_CALL_ENDED = 3;
+  // A question held recording, and nobody answered it for too long.
+  SYSTEM_TRANSCRIPTION_STOP_REASON_UNANSWERED = 4;
 }
 
 // One line of a live transcript: one paragraph.
@@ -215,6 +650,11 @@ message TranscriptLine {
 // the subscription.
 message SystemAudioLevel {
   // 0 at the noise floor, 1 at loud audio.
+  float level = 1;
+}
+
+// How loud the person's microphone is in a session, as SystemAudioLevel.
+message SessionMicrophoneLevel {
   float level = 1;
 }
 
@@ -239,7 +679,10 @@ enum SystemTranscriptionStage {
   // GetStatus instead.
   SYSTEM_TRANSCRIPTION_STAGE_STARTED = 5;
   // Waiting text has set. `revised_lines` replace every line a follower holds
-  // from `revised_from` on, and earlier lines never change. A subscriber that
+  // from `revised_from` on. Earlier lines change only once the person deletes
+  // what their microphone recorded. A subscriber that
   // attaches while a session runs gets one first, holding the newest lines.
   SYSTEM_TRANSCRIPTION_STAGE_LINES_REVISED = 6;
+  // `flow` replaces the one before it. One follows STARTED.
+  SYSTEM_TRANSCRIPTION_STAGE_FLOW_CHANGED = 7;
 }

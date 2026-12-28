@@ -58,21 +58,12 @@ final class ChatPillTests: XCTestCase {
         XCTAssertEqual(asks.fallback?.state, .asking("reading · +1", since: epoch + 1))
     }
 
-    func testAForgottenChatLeavesThePill() {
-        var asks = ChatPill()
-        asks.apply(event(.working, ticket: 1))
-
-        asks.forget(1)
-
-        XCTAssertNil(asks.fallback?.state)
-    }
-
     func testReplyAndFailureRetireTheirTicket() {
         var asks = ChatPill()
         asks.apply(event(.working, ticket: 1))
         asks.apply(event(.working, ticket: 2))
         asks.apply(event(.replied, ticket: 1))
-        XCTAssertEqual(asks.count, 1)
+        XCTAssertEqual(asks.fallback?.run, .ticket(2))
         asks.apply(event(.failed, ticket: 2))
         XCTAssertNil(asks.fallback?.state)
     }
@@ -81,6 +72,6 @@ final class ChatPillTests: XCTestCase {
         var asks = ChatPill()
         asks.apply(event(.working, ticket: 1))
         asks.apply(nil)
-        XCTAssertEqual(asks.count, 0)
+        XCTAssertNil(asks.fallback)
     }
 }

@@ -4,8 +4,11 @@ import AppKit
 final class RecordingCaretController {
     private var state = RecordingCaretState()
     private lazy var tip = RecordingCaretView()
-    private lazy var panel = CaretPanel(content: tip)
+    private lazy var panel = makePanel(tip)
+    private let makePanel: (NSView) -> CaretPanel
     private var expiry: Task<Void, Never>?
+
+    init(makePanel: @escaping (NSView) -> CaretPanel = { CaretPanel(content: $0) }) { self.makePanel = makePanel }
 
     deinit {
         expiry?.cancel()

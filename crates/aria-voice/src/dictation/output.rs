@@ -1,13 +1,17 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aria_platform::app_audio;
+use aria_platform::system_audio::{self, Process, TapReader};
+use aria_primitives::error_chain;
 use cidre::core_audio::{self as ca, aggregate_device_keys as aggregate, hardware};
 use cidre::{cf, ns, os};
 
 /// Silences other apps while it lives. This process stays audible for its
-/// cues. Processes using the microphone when it starts, such as a call, stay
+/// cues. Apps using the microphone when it starts, such as a call, stay
 /// audible.
 pub(super) struct OutputMute {
     restore: Option<Box<dyn FnOnce() + Send>>,
@@ -20,9 +24,11 @@ impl fmt::Debug for OutputMute {
 }
 
 impl OutputMute {
-    pub(super) fn acquire() -> Option<Self> {
+    /// `in_call` is the ID of an app whose call goes on, which can use no
+    /// microphone while the person is muted there.
+    pub(super) fn acquire(in_call: Option<&str>) -> Option<Self> {
         let started = Instant::now();
-        match OtherAppsMuted::start() {
+        match mute_other_apps(in_call) {
             Ok(muted) => {
                 tracing::debug!(
                     elapsed_ms = started.elapsed().as_millis(),
@@ -81,7 +87,7 @@ impl OutputSlot {
     /// and waits up to `MUTE_WAIT` for it.
     pub(super) fn mute(
         slot: &Arc<Mutex<Self>>,
-        acquire: fn() -> Option<OutputMute>,
+        acquire: impl FnOnce() -> Option<OutputMute> + Send + 'static,
         recording: super::RecordingId,
     ) {
         let (muted, waiting) = mpsc::channel();
@@ -132,6 +138,8 @@ fn lock(slot: &Mutex<OutputSlot>) -> MutexGuard<'_, OutputSlot> {
 enum MuteError {
     #[error("CoreAudio refused: {0}")]
     Native(#[from] os::Error),
+    #[error("{}", error_chain(.0))]
+    Processes(#[from] system_audio::Error),
     /// Excluding an unknown process excludes nothing, so the tap would mute
     /// Aria's own cues too.
     #[error("CoreAudio doesn't know this process yet")]
@@ -141,52 +149,35 @@ enum MuteError {
 /// A process tap mutes only while a running device reads it, so a private
 /// aggregate device holds the tap and runs. Both belong to this process, so
 /// the sound comes back if it dies.
-struct OtherAppsMuted {
-    // Drop order: stop reading before the tap goes.
-    reader: Option<hardware::StartedDevice<ca::AggregateDevice>>,
-    _tap: ca::TapGuard,
+fn mute_other_apps(in_call: Option<&str>) -> Result<TapReader, MuteError> {
+    let tap = tap_all_but_spared(in_call)?;
+    let mut reader = TapReader::new(aggregate_reading(&tap)?, tap);
+    reader.start(None)?;
+    Ok(reader)
 }
 
-impl OtherAppsMuted {
-    fn start() -> Result<Self, MuteError> {
-        let tap = tap_all_but_spared()?;
-        let reader = aggregate_reading(&tap)?;
-        Ok(Self {
-            reader: Some(ca::device_start(reader, None)?),
-            _tap: tap,
-        })
-    }
-}
-
-impl Drop for OtherAppsMuted {
-    fn drop(&mut self) {
-        // `stop` reports a failure that the device's own drop would assert on.
-        if let Some(reader) = self.reader.take()
-            && let Err(error) = reader.stop()
-        {
-            tracing::warn!(%error, "could not stop reading the muted apps' sound");
-        }
-    }
-}
-
-fn tap_all_but_spared() -> Result<ca::TapGuard, MuteError> {
+fn tap_all_but_spared(in_call: Option<&str>) -> Result<ca::TapGuard, MuteError> {
     let pid = ns::ProcessInfo::current().process_id();
     let process = ca::Process::with_pid(pid)?;
     if process.0 == ca::Obj::UNKNOWN {
         return Err(MuteError::UnknownProcess);
     }
     once_more_if_stale(|| {
-        let mut listed = Vec::new();
-        for other in processes()? {
-            let Some(input) = microphone_use(other.is_running_input()) else {
-                continue;
-            };
-            listed.push(ListedProcess {
-                object: other.0.0,
+        let (processes, inputs): (Vec<_>, Vec<_>) = Process::list()?
+            .into_iter()
+            .filter_map(|other| Some((other, microphone_use(other.records())?)))
+            .unzip();
+        let listed: Vec<_> = processes
+            .iter()
+            .zip(inputs)
+            .zip(app_audio::app_ids(&processes))
+            .map(|((process, input), app)| ListedProcess {
+                object: process.object(),
                 input,
-            });
-        }
-        let spared: Vec<_> = spared(process.0.0, listed)
+                app,
+            })
+            .collect();
+        let spared: Vec<_> = spared(process.0.0, in_call, &listed)
             .into_iter()
             .map(ns::Number::with_u32)
             .collect();
@@ -211,66 +202,25 @@ fn once_more_if_stale<T>(
     }
 }
 
-/// `ca::Process::list` keeps the length it sized before reading, so a process
-/// that quits in between would leave its last entries unwritten.
-#[allow(
-    unsafe_code,
-    reason = "reads CoreAudio's process list with the size it reports back"
-)]
-fn processes() -> os::Result<Vec<ca::Process>> {
-    let address = ca::PropSelector::HW_PROCESS_OBJ_LIST.global_addr();
-    let system = *ca::System::OBJ;
-    let mut size = system.prop_size(&address)?;
-    let mut objects = vec![0_u32; size as usize / size_of::<u32>()];
-    // SAFETY: `objects` owns `size` writable bytes. CoreAudio writes at most
-    // that many and stores in `size` how many it wrote.
-    unsafe {
-        AudioObjectGetPropertyData(
-            system,
-            &address,
-            0,
-            std::ptr::null(),
-            &mut size,
-            objects.as_mut_ptr().cast(),
-        )
-    }
-    .result()?;
-    objects.truncate(size as usize / size_of::<u32>());
-    Ok(objects
-        .into_iter()
-        .map(|object| ca::Process(ca::Obj(object)))
-        .collect())
-}
-
-#[allow(unsafe_code, reason = "declares a CoreAudio function")]
-unsafe extern "C" {
-    fn AudioObjectGetPropertyData(
-        object: ca::Obj,
-        address: *const ca::PropAddr,
-        qualifier_size: u32,
-        qualifier: *const std::ffi::c_void,
-        size: *mut u32,
-        data: *mut std::ffi::c_void,
-    ) -> os::Status;
-}
-
 /// None for a process that quit after the listing: it has no sound to spare.
-fn microphone_use(answer: os::Result<bool>) -> Option<Input> {
+fn microphone_use(answer: Result<Option<bool>, system_audio::Error>) -> Option<Input> {
     match answer {
-        Ok(true) => Some(Input::Running),
-        Ok(false) => Some(Input::Stopped),
-        Err(error) if error == ca::hardware_err::BAD_OBJ => None,
+        Ok(Some(true)) => Some(Input::Running),
+        Ok(Some(false)) => Some(Input::Stopped),
+        Ok(None) => None,
         Err(error) => {
-            tracing::warn!(%error, "could not tell whether a process uses the microphone; leaving it audible");
+            tracing::warn!(error = %error_chain(&error), "could not tell whether a process uses the microphone; leaving it audible");
             Some(Input::Unknown)
         }
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct ListedProcess {
     object: u32,
     input: Input,
+    /// `None` when that isn't known.
+    app: Option<String>,
 }
 
 /// Unknown is spared, so a failed query can't silence a call.
@@ -281,15 +231,20 @@ enum Input {
     Unknown,
 }
 
-fn spared(this_process: u32, listed: impl IntoIterator<Item = ListedProcess>) -> Vec<u32> {
-    let mut spared = vec![this_process];
-    spared.extend(
-        listed
-            .into_iter()
-            .filter(|listed| listed.input != Input::Stopped && listed.object != this_process)
-            .map(|listed| listed.object),
-    );
-    spared
+/// One app can record in one process and play in another.
+fn spared(this_process: u32, in_call: Option<&str>, listed: &[ListedProcess]) -> Vec<u32> {
+    let others = || listed.iter().filter(|other| other.object != this_process);
+    let audible: HashSet<_> = others()
+        .filter(|other| other.input != Input::Stopped)
+        .filter_map(|other| other.app.as_deref())
+        .chain(in_call)
+        .collect();
+    let is_spared = |other: &&ListedProcess| {
+        let is_of_audible = |app: &str| audible.contains(app);
+        other.input != Input::Stopped || other.app.as_deref().is_some_and(is_of_audible)
+    };
+    let spared = others().filter(is_spared).map(|other| other.object);
+    std::iter::once(this_process).chain(spared).collect()
 }
 
 /// The output device drives the IO cycle; a tap alone never runs it.
@@ -332,32 +287,51 @@ fn aggregate_reading(tap: &ca::TapGuard) -> os::Result<ca::AggregateDevice> {
 mod tests {
     use super::*;
 
+    fn listed(object: u32, input: Input, app: &str) -> ListedProcess {
+        ListedProcess {
+            object,
+            input,
+            app: Some(app.to_owned()),
+        }
+    }
+
     #[test]
-    fn the_mute_spares_this_process_and_apps_using_the_microphone() {
+    fn the_mute_spares_this_process_and_every_process_of_an_app_that_records() {
         let listed = [
-            ListedProcess {
-                object: 7,
-                input: Input::Running,
-            },
-            ListedProcess {
-                object: 20,
-                input: Input::Running,
-            },
-            ListedProcess {
-                object: 30,
-                input: Input::Stopped,
-            },
+            listed(7, Input::Running, "aria"),
+            listed(20, Input::Running, "browser"),
+            listed(21, Input::Stopped, "browser"),
+            listed(30, Input::Stopped, "music"),
+            listed(31, Input::Stopped, "aria"),
         ];
 
-        assert_eq!(spared(7, listed), [7, 20]);
+        assert_eq!(spared(7, None, &listed), [7, 20, 21]);
+    }
+
+    #[test]
+    fn the_mute_spares_a_call_whose_app_let_go_of_the_microphone() {
+        let listed = [
+            listed(20, Input::Stopped, "meetings"),
+            listed(30, Input::Stopped, "music"),
+        ];
+
+        assert_eq!(spared(7, Some("meetings"), &listed), [7, 20]);
     }
 
     #[test]
     fn a_failed_microphone_query_leaves_the_process_audible() {
-        let input = microphone_use(Err(ca::hardware_err::UNKNOWN_PROP)).unwrap();
-        let listed = [ListedProcess { object: 40, input }];
+        let input = microphone_use(Err(system_audio::Error::Failed {
+            operation: "read microphone use",
+            source: None,
+        }))
+        .unwrap();
+        let listed = [ListedProcess {
+            object: 40,
+            input,
+            app: None,
+        }];
 
-        assert_eq!(spared(7, listed), [7, 40]);
+        assert_eq!(spared(7, None, &listed), [7, 40]);
     }
 
     #[test]
@@ -402,14 +376,9 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_quit_after_the_listing_is_left_out() {
-        assert_eq!(microphone_use(Err(ca::hardware_err::BAD_OBJ)), None);
-    }
-
-    #[test]
     #[ignore = "mutes this Mac's sound; run by hand with music playing"]
     fn other_apps_go_quiet_for_five_seconds() {
-        let muted = OtherAppsMuted::start().unwrap();
+        let muted = mute_other_apps(None).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(5));
         drop(muted);
     }

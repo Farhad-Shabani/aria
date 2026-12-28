@@ -27,11 +27,8 @@ enum SmallMark {
 
     /// Listening's three level bars, 2 points wide, the middle one tallest.
     /// Their heights land on whole points, so their ends stay sharp at 1×.
-    static let bars = [(-3.5, 4.0), (0, 6.0), (3.5, 4.0)].map { offset, height in
-        CGRect(
-            x: center.x + (offset - 1) * point, y: center.y - height / 2 * point,
-            width: 2 * point, height: height * point)
-    }
+    static let bars = [(-3.5, 4.0), (0, 6.0), (3.5, 4.0)].map(bar)
+    static let pauseBars = [(-2.0, 6.0), (2.0, 6.0)].map(bar)
     static let barCorner = 0.75 * point
 
     /// One of three dots across the opening, `index` −1, 0 or 1.
@@ -50,6 +47,12 @@ enum SmallMark {
     static let badgeGap = circle(radius: 19, at: badgeCenter)
     private static let badgeCenter = CGPoint(x: 101, y: 27)
     private static let center = CGPoint(x: MarkTuning.center, y: MarkTuning.center)
+
+    private static func bar(offset: Double, height: Double) -> CGRect {
+        CGRect(
+            x: center.x + (offset - 1) * point, y: center.y - height / 2 * point,
+            width: 2 * point, height: height * point)
+    }
 
     private static func scaled(_ point: CGPoint) -> CGPoint {
         CGPoint(x: center.x + (point.x - center.x) * scale, y: center.y + (point.y - center.y) * scale)

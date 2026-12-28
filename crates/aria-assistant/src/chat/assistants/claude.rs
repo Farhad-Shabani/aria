@@ -10,7 +10,8 @@ use serde::Deserialize;
 
 use super::{Login, Program, Reply, Run, Tools, browser_app, progress, provider_failure};
 use crate::chat::{
-    AssistantError, AssistantModel, SessionSpec, Step, StepSink, models, prompt_run,
+    AssistantError, AssistantModel, SessionSpec, Step, StepSink, models,
+    prompt_run::{AnswerShape, PromptAnswer},
 };
 
 pub(in crate::chat) static PROGRAM: Program = Program {
@@ -134,11 +135,16 @@ fn chat_command(binary: &Path, spec: &SessionSpec<'_>) -> Command {
 }
 
 /// `structured_output` carries the answer.
-pub(super) fn prompt_command(binary: &Path, workdir: &Path, model_id: Option<&str>) -> Command {
+pub(super) fn prompt_command(
+    binary: &Path,
+    workdir: &Path,
+    model_id: Option<&str>,
+    shape: AnswerShape,
+) -> Command {
     let mut command = PROGRAM.command(binary);
     command
         .args(["-p", "--output-format", "json"])
-        .args(["--json-schema", prompt_run::SCHEMA])
+        .args(["--json-schema", shape.schema()])
         .arg("--no-session-persistence");
     confine(&mut command, Tools::Off);
     command.current_dir(workdir);
@@ -276,7 +282,10 @@ enum PromptEnvelope {
 
 /// `--output-format json` writes one envelope. The answer is its
 /// `structured_output`; `result` holds the same object as a string.
-pub(super) fn parse_prompt(stdout: &str) -> Result<String, AssistantError> {
+pub(super) fn parse_prompt(
+    stdout: &str,
+    shape: AnswerShape,
+) -> Result<PromptAnswer, AssistantError> {
     let envelope: PromptEnvelope = serde_json::from_str(stdout.trim())
         .map_err(|_| AssistantError::Malformed("the output is not an envelope".to_owned()))?;
     let PromptEnvelope::Result {
@@ -294,7 +303,7 @@ pub(super) fn parse_prompt(stdout: &str) -> Result<String, AssistantError> {
     let answer = structured_output.ok_or_else(|| {
         AssistantError::Malformed("the result has no structured output".to_owned())
     })?;
-    prompt_run::answer_text(answer)
+    shape.read(answer)
 }
 
 #[derive(Deserialize)]
@@ -520,11 +529,12 @@ mod tests {
             Path::new("claude"),
             Path::new("/run"),
             None,
+            AnswerShape::Text,
         ));
 
         for expected in [
             ["--output-format", "json"],
-            ["--json-schema", prompt_run::SCHEMA],
+            ["--json-schema", AnswerShape::Text.schema()],
             ["--tools", ""],
         ] {
             assert!(args.windows(2).any(|pair| pair == expected), "{args:?}");
@@ -543,7 +553,25 @@ mod tests {
     fn a_claude_prompt_run_reads_the_structured_output() {
         let stdout = r#"{"type":"result","subtype":"success","is_error":false,"result":"{\"text\":\"ignored\"}","structured_output":{"text":"Send it by Friday."},"session_id":"s"}"#;
 
-        assert_eq!(parse_prompt(stdout).expect("text"), "Send it by Friday.");
+        let answer = parse_prompt(stdout, AnswerShape::Text).expect("text");
+        assert_eq!(answer.text, "Send it by Friday.");
+    }
+
+    #[test]
+    fn a_claude_note_asks_for_a_title_and_reads_it() {
+        let args = argv(&prompt_command(
+            Path::new("claude"),
+            Path::new("/run"),
+            None,
+            AnswerShape::TitledText,
+        ));
+        let schema = ["--json-schema", AnswerShape::TitledText.schema()];
+        assert!(args.windows(2).any(|pair| pair == schema), "{args:?}");
+
+        let stdout = r#"{"type":"result","is_error":false,"structured_output":{"text":"Ship it.","title":"Friday release"}}"#;
+        let answer = parse_prompt(stdout, AnswerShape::TitledText).unwrap();
+        assert_eq!(answer.text, "Ship it.");
+        assert_eq!(answer.title.as_deref(), Some("Friday release"));
     }
 
     #[test]
@@ -555,7 +583,10 @@ mod tests {
             "",
         ] {
             assert!(
-                matches!(parse_prompt(stdout), Err(AssistantError::Malformed(_))),
+                matches!(
+                    parse_prompt(stdout, AnswerShape::Text),
+                    Err(AssistantError::Malformed(_))
+                ),
                 "{stdout}"
             );
         }

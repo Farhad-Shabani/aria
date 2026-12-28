@@ -7,11 +7,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use aria_settings::rpc::RpcFailure;
-use aria_voice::system_transcription::unsaved::UnsavedError;
+use aria_voice::system_transcription::unsaved::{CopiedText, UnsavedError};
+use aria_voice::system_transcription::{Answer, SessionFlow};
 use tokio::sync::mpsc;
 use tokio_stream::{Stream, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status};
 
+use crate::ipc::protocol::{Follows, MicrophoneChange, SystemTranscriptionStart, UnsavedQuery};
 use crate::ipc::wire;
 
 use super::super::system_transcription::SystemTranscriptionState;
@@ -42,10 +44,19 @@ impl wire::system_transcription_service_server::SystemTranscriptionService
         request: Request<wire::StartSystemTranscriptionRequest>,
     ) -> Result<Response<wire::StartSystemTranscriptionResponse>, Status> {
         const METHOD: &str = "SystemTranscriptionService/Start";
-        let output = Option::<PathBuf>::try_from(request.into_inner())
+        let start = SystemTranscriptionStart::try_from(request.into_inner())
             .map_err(|error| super::invalid_request(METHOD, &error))?;
         let state = Arc::clone(&self.state);
-        match super::blocking(METHOD, move || state.start(output)).await? {
+        match super::blocking(METHOD, move || {
+            let flow = match start.follows {
+                Follows::Everything => SessionFlow::hearing_everything(),
+                Follows::Calls => state.call_flow()?,
+                Follows::AlertedCall(id) => state.alerted_flow(id)?,
+            };
+            state.start(start.output, start.notice, flow)
+        })
+        .await?
+        {
             Ok(started) => {
                 super::served(METHOD);
                 Ok(Response::new(started.into()))
@@ -83,11 +94,17 @@ impl wire::system_transcription_service_server::SystemTranscriptionService
 
     async fn list_unsaved(
         &self,
-        _request: Request<wire::ListUnsavedTranscriptsRequest>,
+        request: Request<wire::ListUnsavedTranscriptsRequest>,
     ) -> Result<Response<wire::ListUnsavedTranscriptsResponse>, Status> {
         const METHOD: &str = "SystemTranscriptionService/ListUnsaved";
+        let query = UnsavedQuery::try_from(request.into_inner())
+            .map_err(|error| super::invalid_request(METHOD, &error))?;
         let state = Arc::clone(&self.state);
-        match super::blocking(METHOD, move || state.unsaved()).await? {
+        match super::blocking(METHOD, move || {
+            state.unsaved(query.shows_sessions, &query.seen_deadlines, &query.text)
+        })
+        .await?
+        {
             Ok(unsaved) => {
                 super::served(METHOD);
                 Ok(Response::new(unsaved.into()))
@@ -119,13 +136,197 @@ impl wire::system_transcription_service_server::SystemTranscriptionService
         request: Request<wire::DiscardUnsavedTranscriptRequest>,
     ) -> Result<Response<wire::DiscardUnsavedTranscriptResponse>, Status> {
         const METHOD: &str = "SystemTranscriptionService/DiscardUnsaved";
-        let request = request.into_inner();
-        let name = request.name;
+        let (name, copied) = <(String, Option<CopiedText>)>::try_from(request.into_inner())
+            .map_err(|error| super::invalid_request(METHOD, &error))?;
         let state = Arc::clone(&self.state);
-        match super::blocking(METHOD, move || state.discard_unsaved(&name)).await? {
+        let discard = move || state.discard_unsaved(&name, copied.as_ref());
+        match super::blocking(METHOD, discard).await? {
             Ok(()) => {
                 super::served(METHOD);
                 Ok(Response::new(wire::DiscardUnsavedTranscriptResponse {}))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn finish_session(
+        &self,
+        request: Request<wire::FinishSessionRequest>,
+    ) -> Result<Response<wire::FinishSessionResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/FinishSession";
+        let session_id = request.into_inner().session_id;
+        let state = Arc::clone(&self.state);
+        match super::blocking(METHOD, move || state.finish_session(&session_id)).await? {
+            Ok(()) => {
+                super::served(METHOD);
+                Ok(Response::new(wire::FinishSessionResponse {}))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn restore_session(
+        &self,
+        request: Request<wire::RestoreSessionRequest>,
+    ) -> Result<Response<wire::RestoreSessionResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/RestoreSession";
+        let session_id = request.into_inner().session_id;
+        let state = Arc::clone(&self.state);
+        match super::blocking(METHOD, move || state.restore_session(&session_id)).await? {
+            Ok(()) => {
+                super::served(METHOD);
+                Ok(Response::new(wire::RestoreSessionResponse {}))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn delete_session(
+        &self,
+        request: Request<wire::DeleteSessionRequest>,
+    ) -> Result<Response<wire::DeleteSessionResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/DeleteSession";
+        let session_id = request.into_inner().session_id;
+        let state = Arc::clone(&self.state);
+        match super::blocking(METHOD, move || state.delete_session(&session_id)).await? {
+            Ok(()) => {
+                super::served(METHOD);
+                Ok(Response::new(wire::DeleteSessionResponse {}))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn pause_session(
+        &self,
+        request: Request<wire::PauseSessionRequest>,
+    ) -> Result<Response<wire::PauseSessionResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/PauseSession";
+        let session_id = request.into_inner().session_id;
+        let state = Arc::clone(&self.state);
+        match super::blocking(METHOD, move || state.pause(&session_id)).await? {
+            Ok(()) => {
+                super::served(METHOD);
+                Ok(Response::new(wire::PauseSessionResponse {}))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn set_session_microphone(
+        &self,
+        request: Request<wire::SetSessionMicrophoneRequest>,
+    ) -> Result<Response<wire::SetSessionMicrophoneResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/SetSessionMicrophone";
+        let change = MicrophoneChange::try_from(request.into_inner())
+            .map_err(|error| super::invalid_request(METHOD, &error))?;
+        let state = Arc::clone(&self.state);
+        let set =
+            move || state.set_microphone(&change.session_id, change.is_wanted, change.deletes);
+        match super::blocking(METHOD, set).await? {
+            Ok(()) => {
+                super::served(METHOD);
+                Ok(Response::new(wire::SetSessionMicrophoneResponse {}))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn continue_session(
+        &self,
+        request: Request<wire::ContinueSessionRequest>,
+    ) -> Result<Response<wire::ContinueSessionResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/ContinueSession";
+        let session_id = request.into_inner().session_id;
+        let state = Arc::clone(&self.state);
+        match super::blocking(METHOD, move || state.go_on(&session_id)).await? {
+            Ok(()) => {
+                super::served(METHOD);
+                Ok(Response::new(wire::ContinueSessionResponse {}))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn answer_session(
+        &self,
+        request: Request<wire::AnswerSessionRequest>,
+    ) -> Result<Response<wire::AnswerSessionResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/AnswerSession";
+        let (session_id, question, answer) =
+            <(String, u32, Answer)>::try_from(request.into_inner())
+                .map_err(|error| super::invalid_request(METHOD, &error))?;
+        let state = Arc::clone(&self.state);
+        match super::blocking(METHOD, move || state.answer(&session_id, question, answer)).await? {
+            Ok(()) => {
+                super::served(METHOD);
+                Ok(Response::new(wire::AnswerSessionResponse {}))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn turn_off_call_alerts(
+        &self,
+        request: Request<wire::TurnOffCallAlertsRequest>,
+    ) -> Result<Response<wire::TurnOffCallAlertsResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/TurnOffCallAlerts";
+        let id = request.into_inner().call_alert;
+        let state = Arc::clone(&self.state);
+        match super::blocking(METHOD, move || state.turn_off_call_alerts(id)).await? {
+            Ok(saved) => {
+                super::served(METHOD);
+                Ok(Response::new(wire::TurnOffCallAlertsResponse { saved }))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn get_transcript(
+        &self,
+        request: Request<wire::GetTranscriptRequest>,
+    ) -> Result<Response<wire::GetTranscriptResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/GetTranscript";
+        let session_id = request.into_inner().session_id;
+        let state = Arc::clone(&self.state);
+        match super::blocking(METHOD, move || state.transcript(&session_id)).await? {
+            Ok(answer) => {
+                super::served(METHOD);
+                Ok(Response::new((&answer).into()))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn rename_speaker(
+        &self,
+        request: Request<wire::RenameSpeakerRequest>,
+    ) -> Result<Response<wire::RenameSpeakerResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/RenameSpeaker";
+        let request = request.into_inner();
+        let state = Arc::clone(&self.state);
+        let rename =
+            move || state.rename_speaker(&request.session_id, request.speaker_id, &request.name);
+        match super::blocking(METHOD, rename).await? {
+            Ok(answer) => {
+                super::served(METHOD);
+                Ok(Response::new((&answer).into()))
+            }
+            Err(failure) => Err(super::failed(METHOD, failure)),
+        }
+    }
+
+    async fn retry_final_pass(
+        &self,
+        request: Request<wire::RetryFinalPassRequest>,
+    ) -> Result<Response<wire::RetryFinalPassResponse>, Status> {
+        const METHOD: &str = "SystemTranscriptionService/RetryFinalPass";
+        let session_id = request.into_inner().session_id;
+        let state = Arc::clone(&self.state);
+        match super::blocking(METHOD, move || state.retry_pass(&session_id)).await? {
+            Ok(()) => {
+                super::served(METHOD);
+                Ok(Response::new(wire::RetryFinalPassResponse {}))
             }
             Err(failure) => Err(super::failed(METHOD, failure)),
         }
@@ -208,6 +409,26 @@ fn send_chunks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::host::DaemonLifetime;
+    use crate::daemon::system_transcription::state;
+    use wire::system_transcription_service_server::SystemTranscriptionService as _;
+
+    #[tokio::test]
+    async fn a_list_that_names_too_many_sessions_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let service =
+            SystemTranscriptionRpc::new(state(directory.path(), DaemonLifetime::OnDemand));
+        let list = |count: usize| {
+            service.list_unsaved(Request::new(wire::ListUnsavedTranscriptsRequest {
+                seen_deadlines: vec!["2026-11-25T10-00-00Z-1a2b3c4d".to_owned(); count],
+                ..Default::default()
+            }))
+        };
+
+        assert!(list(1_000).await.is_ok());
+        let refused = list(1_001).await.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    }
 
     #[test]
     fn an_export_sends_the_whole_file_in_bounded_chunks() {

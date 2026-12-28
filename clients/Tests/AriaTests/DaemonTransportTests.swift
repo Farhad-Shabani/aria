@@ -17,6 +17,10 @@ final class DaemonTransportTests: XCTestCase {
         try FileManager.default.removeItem(at: directory)
     }
 
+    func testTestsLeaveTheRunningAriaAlone() {
+        XCTAssertFalse(RuntimeFiles.daemonSocketURL.path.hasPrefix(NSHomeDirectory()))
+    }
+
     func testNothingListeningIsUnavailable() async {
         let socket = directory.appendingPathComponent("absent.sock")
         do {

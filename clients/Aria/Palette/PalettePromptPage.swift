@@ -20,9 +20,9 @@ struct PalettePromptPage: View {
                     Text(note)
                 }
             } actions: {
-                PaletteFooterButton(title: "Cancel", key: .escape) { controller.escape() }
+                PanelFooterButton(title: "Cancel", key: .escape) { controller.escape() }
                 BarDivider()
-                PaletteFooterButton(title: "Save", key: .save) { controller.saveDraft() }
+                PanelFooterButton(title: "Save", key: .save) { controller.saveDraft() }
                     .disabled(draft.problem != nil)
             }
         }

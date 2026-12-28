@@ -48,7 +48,8 @@ while you speak depends on the server's model. If the server can't be reached,
 the dictation stops, with no local fallback.
 
 Reading aloud, the wake word, and voice profiles stay on your desktop.
-[Mac Audio](./transcribe-system-audio.md) needs its own local model.
+Aria transcribes [calls](./transcribe-calls.md) and
+[videos](./transcribe-system-audio.md) on your Mac.
 
 ## Switch back
 

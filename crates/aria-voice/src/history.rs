@@ -1,10 +1,11 @@
 mod store;
 
+pub(crate) use store::now_ms;
 pub use store::transcripts::TRANSCRIPTION_INTERRUPTED;
 pub(crate) use store::transcripts::{CreateError, OwnedFiles};
 pub use store::{
     AskSlot, DB_FILE, DIRECTORY, HistoryFiles, MAX_ENTRY_BYTES, MaintenanceOutcome, NewAsk,
-    RetryLease, Store,
+    RetryLease, Store, TextMark,
 };
 
 use aria_primitives::Cause;
@@ -305,6 +306,8 @@ pub struct ChatPage {
     pub next_before_id: Option<u64>,
     /// The text the chat is about, when it started from one.
     pub quote: Option<Quote>,
+    /// The entry of the transcript the chat is about.
+    pub transcript: Option<u64>,
 }
 
 pub struct HistoryPage {

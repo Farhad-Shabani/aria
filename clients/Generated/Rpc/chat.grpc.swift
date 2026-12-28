@@ -217,6 +217,45 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
                 type: .unary
             )
         }
+        /// Namespace for "ListOwedNotes" metadata.
+        public enum ListOwedNotes: Sendable {
+            /// Request type for "ListOwedNotes".
+            public typealias Input = Aria_Daemon_V1_ListOwedNotesRequest
+            /// Response type for "ListOwedNotes".
+            public typealias Output = Aria_Daemon_V1_ListOwedNotesResponse
+            /// Descriptor for "ListOwedNotes".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.ChatService"),
+                method: "ListOwedNotes",
+                type: .unary
+            )
+        }
+        /// Namespace for "WriteNote" metadata.
+        public enum WriteNote: Sendable {
+            /// Request type for "WriteNote".
+            public typealias Input = Aria_Daemon_V1_WriteNoteRequest
+            /// Response type for "WriteNote".
+            public typealias Output = Aria_Daemon_V1_WriteNoteResponse
+            /// Descriptor for "WriteNote".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.ChatService"),
+                method: "WriteNote",
+                type: .unary
+            )
+        }
+        /// Namespace for "CancelNote" metadata.
+        public enum CancelNote: Sendable {
+            /// Request type for "CancelNote".
+            public typealias Input = Aria_Daemon_V1_CancelNoteRequest
+            /// Response type for "CancelNote".
+            public typealias Output = Aria_Daemon_V1_CancelNoteResponse
+            /// Descriptor for "CancelNote".
+            public static let descriptor = GRPCCore.MethodDescriptor(
+                service: GRPCCore.ServiceDescriptor(fullyQualifiedService: "aria.daemon.v1.ChatService"),
+                method: "CancelNote",
+                type: .unary
+            )
+        }
         /// Namespace for "SavePrompt" metadata.
         public enum SavePrompt: Sendable {
             /// Request type for "SavePrompt".
@@ -286,6 +325,9 @@ public enum Aria_Daemon_V1_ChatService: Sendable {
             RenameChat.descriptor,
             Resolve.descriptor,
             RunPrompt.descriptor,
+            ListOwedNotes.descriptor,
+            WriteNote.descriptor,
+            CancelNote.descriptor,
             SavePrompt.descriptor,
             GetPrompt.descriptor,
             RemovePrompt.descriptor,
@@ -674,6 +716,86 @@ extension Aria_Daemon_V1_ChatService {
             deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_AskResponse>,
             options: GRPCCore.CallOptions,
             onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_AskResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "ListOwedNotes" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > The call notes still to write, the oldest call first, without those whose
+        /// > last run failed. A note is owed from the end of a call until it is written
+        /// > or cancelled, also across a restart, and for 7 days at most. The daemon
+        /// > starts none by itself.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_ListOwedNotesRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_ListOwedNotesRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_ListOwedNotesResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func listOwedNotes<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_ListOwedNotesRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_ListOwedNotesRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ListOwedNotesResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListOwedNotesResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "WriteNote" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Write a call's note: run what `transcription_after_call` says now on its
+        /// > transcript, as RunPrompt runs a prompt on a history entry. It sends the
+        /// > whole transcript to the assistant, so call it only while the person sees
+        /// > who gets it and can cancel. One being written answers its ticket. A run
+        /// > that fails can be tried again here. Refused with BUSY until the transcript
+        /// > is final, SESSION_CHANGED when the session is owed no note,
+        /// > ASSISTANT_CHANGED when `assistant_id` isn't who would get it, and
+        /// > INVALID_REQUEST when the settings say none.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_WriteNoteRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_WriteNoteRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_WriteNoteResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func writeNote<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_WriteNoteRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_WriteNoteRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_WriteNoteResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_WriteNoteResponse>) async throws -> Result
+        ) async throws -> Result where Result: Sendable
+
+        /// Call the "CancelNote" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > The person wants no note on that call. Ends one being written. Also
+        /// > succeeds for a session that is owed none.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_CancelNoteRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_CancelNoteRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_CancelNoteResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        func cancelNote<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_CancelNoteRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_CancelNoteRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_CancelNoteResponse>,
+            options: GRPCCore.CallOptions,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_CancelNoteResponse>) async throws -> Result
         ) async throws -> Result where Result: Sendable
 
         /// Call the "SavePrompt" method.
@@ -1326,6 +1448,119 @@ extension Aria_Daemon_V1_ChatService {
             )
         }
 
+        /// Call the "ListOwedNotes" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > The call notes still to write, the oldest call first, without those whose
+        /// > last run failed. A note is owed from the end of a call until it is written
+        /// > or cancelled, also across a restart, and for 7 days at most. The daemon
+        /// > starts none by itself.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_ListOwedNotesRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_ListOwedNotesRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_ListOwedNotesResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func listOwedNotes<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_ListOwedNotesRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_ListOwedNotesRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_ListOwedNotesResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListOwedNotesResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_ChatService.Method.ListOwedNotes.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "WriteNote" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > Write a call's note: run what `transcription_after_call` says now on its
+        /// > transcript, as RunPrompt runs a prompt on a history entry. It sends the
+        /// > whole transcript to the assistant, so call it only while the person sees
+        /// > who gets it and can cancel. One being written answers its ticket. A run
+        /// > that fails can be tried again here. Refused with BUSY until the transcript
+        /// > is final, SESSION_CHANGED when the session is owed no note,
+        /// > ASSISTANT_CHANGED when `assistant_id` isn't who would get it, and
+        /// > INVALID_REQUEST when the settings say none.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_WriteNoteRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_WriteNoteRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_WriteNoteResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func writeNote<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_WriteNoteRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_WriteNoteRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_WriteNoteResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_WriteNoteResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_ChatService.Method.WriteNote.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
+        /// Call the "CancelNote" method.
+        ///
+        /// > Source IDL Documentation:
+        /// >
+        /// > The person wants no note on that call. Ends one being written. Also
+        /// > succeeds for a session that is owed none.
+        ///
+        /// - Parameters:
+        ///   - request: A request containing a single `Aria_Daemon_V1_CancelNoteRequest` message.
+        ///   - serializer: A serializer for `Aria_Daemon_V1_CancelNoteRequest` messages.
+        ///   - deserializer: A deserializer for `Aria_Daemon_V1_CancelNoteResponse` messages.
+        ///   - options: Options to apply to this RPC.
+        ///   - handleResponse: A closure which handles the response and returns its result to
+        ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+        ///       already finished.
+        /// - Returns: The result of `handleResponse`.
+        public func cancelNote<Result>(
+            request: GRPCCore.ClientRequest<Aria_Daemon_V1_CancelNoteRequest>,
+            serializer: some GRPCCore.MessageSerializer<Aria_Daemon_V1_CancelNoteRequest>,
+            deserializer: some GRPCCore.MessageDeserializer<Aria_Daemon_V1_CancelNoteResponse>,
+            options: GRPCCore.CallOptions = .defaults,
+            onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_CancelNoteResponse>) async throws -> Result = { response in
+                try response.message
+            }
+        ) async throws -> Result where Result: Sendable {
+            try await self.client.unary(
+                request: request,
+                descriptor: Aria_Daemon_V1_ChatService.Method.CancelNote.descriptor,
+                serializer: serializer,
+                deserializer: deserializer,
+                options: options,
+                onResponse: handleResponse
+            )
+        }
+
         /// Call the "SavePrompt" method.
         ///
         /// > Source IDL Documentation:
@@ -1928,6 +2163,104 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
             request: request,
             serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_RunPromptRequest>(),
             deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_AskResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "ListOwedNotes" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > The call notes still to write, the oldest call first, without those whose
+    /// > last run failed. A note is owed from the end of a call until it is written
+    /// > or cancelled, also across a restart, and for 7 days at most. The daemon
+    /// > starts none by itself.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_ListOwedNotesRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func listOwedNotes<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_ListOwedNotesRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListOwedNotesResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.listOwedNotes(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_ListOwedNotesRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_ListOwedNotesResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "WriteNote" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Write a call's note: run what `transcription_after_call` says now on its
+    /// > transcript, as RunPrompt runs a prompt on a history entry. It sends the
+    /// > whole transcript to the assistant, so call it only while the person sees
+    /// > who gets it and can cancel. One being written answers its ticket. A run
+    /// > that fails can be tried again here. Refused with BUSY until the transcript
+    /// > is final, SESSION_CHANGED when the session is owed no note,
+    /// > ASSISTANT_CHANGED when `assistant_id` isn't who would get it, and
+    /// > INVALID_REQUEST when the settings say none.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_WriteNoteRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func writeNote<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_WriteNoteRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_WriteNoteResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.writeNote(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_WriteNoteRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_WriteNoteResponse>(),
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "CancelNote" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > The person wants no note on that call. Ends one being written. Also
+    /// > succeeds for a session that is owed none.
+    ///
+    /// - Parameters:
+    ///   - request: A request containing a single `Aria_Daemon_V1_CancelNoteRequest` message.
+    ///   - options: Options to apply to this RPC.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func cancelNote<Result>(
+        request: GRPCCore.ClientRequest<Aria_Daemon_V1_CancelNoteRequest>,
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_CancelNoteResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        try await self.cancelNote(
+            request: request,
+            serializer: GRPCProtobuf.ProtobufSerializer<Aria_Daemon_V1_CancelNoteRequest>(),
+            deserializer: GRPCProtobuf.ProtobufDeserializer<Aria_Daemon_V1_CancelNoteResponse>(),
             options: options,
             onResponse: handleResponse
         )
@@ -2573,6 +2906,116 @@ extension Aria_Daemon_V1_ChatService.ClientProtocol {
             metadata: metadata
         )
         return try await self.runPrompt(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "ListOwedNotes" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > The call notes still to write, the oldest call first, without those whose
+    /// > last run failed. A note is owed from the end of a call until it is written
+    /// > or cancelled, also across a restart, and for 7 days at most. The daemon
+    /// > starts none by itself.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func listOwedNotes<Result>(
+        _ message: Aria_Daemon_V1_ListOwedNotesRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_ListOwedNotesResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_ListOwedNotesRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.listOwedNotes(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "WriteNote" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > Write a call's note: run what `transcription_after_call` says now on its
+    /// > transcript, as RunPrompt runs a prompt on a history entry. It sends the
+    /// > whole transcript to the assistant, so call it only while the person sees
+    /// > who gets it and can cancel. One being written answers its ticket. A run
+    /// > that fails can be tried again here. Refused with BUSY until the transcript
+    /// > is final, SESSION_CHANGED when the session is owed no note,
+    /// > ASSISTANT_CHANGED when `assistant_id` isn't who would get it, and
+    /// > INVALID_REQUEST when the settings say none.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func writeNote<Result>(
+        _ message: Aria_Daemon_V1_WriteNoteRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_WriteNoteResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_WriteNoteRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.writeNote(
+            request: request,
+            options: options,
+            onResponse: handleResponse
+        )
+    }
+
+    /// Call the "CancelNote" method.
+    ///
+    /// > Source IDL Documentation:
+    /// >
+    /// > The person wants no note on that call. Ends one being written. Also
+    /// > succeeds for a session that is owed none.
+    ///
+    /// - Parameters:
+    ///   - message: request message to send.
+    ///   - metadata: Additional metadata to send, defaults to empty.
+    ///   - options: Options to apply to this RPC, defaults to `.defaults`.
+    ///   - handleResponse: A closure which handles the response and returns its result to
+    ///       the caller. Returning from the closure will cancel the RPC if it hasn't
+    ///       already finished.
+    /// - Returns: The result of `handleResponse`.
+    public func cancelNote<Result>(
+        _ message: Aria_Daemon_V1_CancelNoteRequest,
+        metadata: GRPCCore.Metadata = [:],
+        options: GRPCCore.CallOptions = .defaults,
+        onResponse handleResponse: @Sendable @escaping (GRPCCore.ClientResponse<Aria_Daemon_V1_CancelNoteResponse>) async throws -> Result = { response in
+            try response.message
+        }
+    ) async throws -> Result where Result: Sendable {
+        let request = GRPCCore.ClientRequest<Aria_Daemon_V1_CancelNoteRequest>(
+            message: message,
+            metadata: metadata
+        )
+        return try await self.cancelNote(
             request: request,
             options: options,
             onResponse: handleResponse
