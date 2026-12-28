@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
-use tokio_stream::{Stream, wrappers::ReceiverStream};
+use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status};
 
 use crate::ipc::wire;
@@ -61,12 +61,9 @@ impl wire::dictation_service_server::DictationService for DictationRpc {
         #[cfg(feature = "latency-bench")]
         aria_kit::marks::requested();
 
-        let (stages, receiver) = mpsc::channel(STAGE_CAPACITY);
-        let events = self.runtime.emitter_for_call({
-            let stages = stages.clone();
-            move |stage| {
-                let _ = stages.try_send(Ok(stage.into()));
-            }
+        let (stages, progress) = mpsc::channel(STAGE_CAPACITY);
+        let events = self.runtime.emitter_for_call(move |stage| {
+            let _ = stages.try_send(Ok(stage.into()));
         });
         let pending = self
             .dictation
@@ -75,9 +72,8 @@ impl wire::dictation_service_server::DictationService for DictationRpc {
             .map_err(|error| super::failed(METHOD, &error))?;
 
         // The worker owns `pending`: dropping it cancels the press, which is
-        // what a client hanging up should do. The stream ends once every
-        // sender is gone — this one, and the emitter thread's, which lives
-        // as long as the press does.
+        // what a client hanging up should do.
+        let (answer, answered) = mpsc::channel(1);
         tokio::spawn(async move {
             let _activity = activity;
             tokio::select! {
@@ -89,12 +85,13 @@ impl wire::dictation_service_server::DictationService for DictationRpc {
                         }
                         Err(error) => Err(super::failed(METHOD, &error)),
                     };
-                    let _ = stages.send(message).await;
+                    let _ = answer.send(message).await;
                 }
-                () = stages.closed() => {}
+                () = answer.closed() => {}
             }
         });
-        Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))
+        let messages = ReceiverStream::new(progress).chain(ReceiverStream::new(answered));
+        Ok(Response::new(Box::pin(messages)))
     }
 
     async fn stop(
