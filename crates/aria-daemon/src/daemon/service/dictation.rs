@@ -90,8 +90,6 @@ impl wire::dictation_service_server::DictationService for DictationRpc {
                 () = answer.closed() => {}
             }
         });
-        // Stages cross their own thread, and an error ends the stream, so the
-        // outcome waits until that thread is done. It ends with the press.
         let messages = ReceiverStream::new(progress).chain(ReceiverStream::new(answered));
         Ok(Response::new(Box::pin(messages)))
     }
