@@ -30,6 +30,9 @@ struct PaletteView: View {
                 if let draft = Binding($controller.model.draft) {
                     PalettePromptPage(controller: controller, draft: draft)
                 }
+            case .stats:
+                PaletteStatsPage(
+                    controller: controller, stats: controller.stats, settings: controller.allSettings)
             case .unsaved(let transcript):
                 PaletteUnsavedPage(
                     controller: controller, unsaved: unsaved, systemTranscription: systemTranscription,

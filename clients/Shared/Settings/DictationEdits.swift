@@ -121,6 +121,7 @@ extension Aria_Daemon_V1_SettingsPatch {
         if hasTranscriptionCallAlerts { patch.transcriptionCallAlerts = transcriptionCallAlerts }
         if hasTranscriptionAudioRetention { patch.transcriptionAudioRetention = transcriptionAudioRetention }
         if hasTranscriptionAfterCall { patch.transcriptionAfterCall = transcriptionAfterCall }
+        if hasStatsEnabled { patch.statsEnabled = statsEnabled }
         if hasAssistantID { patch.assistantID = assistantID }
         for entry in assistantModels {
             patch.assistantModels.removeAll { $0.assistantID == entry.assistantID }
@@ -174,6 +175,7 @@ extension Aria_Daemon_V1_SettingsPatch {
         if hasTranscriptionCallAlerts { settings.transcriptionCallAlerts = transcriptionCallAlerts }
         if hasTranscriptionAudioRetention { settings.transcriptionAudioRetention = transcriptionAudioRetention }
         if hasTranscriptionAfterCall { settings.transcriptionAfterCall = transcriptionAfterCall }
+        if hasStatsEnabled { settings.statsEnabled = statsEnabled }
         if hasAssistantID { settings.assistantID = assistantID }
         for entry in assistantModels {
             settings.assistantModels.removeAll { $0.assistantID == entry.assistantID }

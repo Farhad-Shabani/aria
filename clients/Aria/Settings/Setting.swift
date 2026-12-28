@@ -19,7 +19,7 @@ struct Setting: Equatable, Identifiable, Searchable {
             }
         }
 
-        var symbol: String {
+        var symbol: Symbol {
             switch self {
             case .pane(let pane): pane.symbol
             case .file: "doc.text"
@@ -31,7 +31,7 @@ struct Setting: Equatable, Identifiable, Searchable {
     let title: String
     /// Nil for a page itself, which no section holds.
     let section: Section?
-    let symbol: String
+    let symbol: Symbol
     let keywords: [String]
     let control: SettingControl
 
@@ -69,7 +69,7 @@ struct Setting: Equatable, Identifiable, Searchable {
         title = pane.title
         section = nil
         symbol = pane.symbol
-        keywords = []
+        keywords = pane.keywords
         control = SettingControl(kind: .changesElsewhere(value: nil))
     }
 

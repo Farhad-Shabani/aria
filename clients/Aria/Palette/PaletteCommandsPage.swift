@@ -493,12 +493,12 @@ private struct PaletteTag: View {
     private static let maxWidth: CGFloat = 160
 
     let title: String
-    let symbol: String?
+    let symbol: Symbol?
 
     var body: some View {
         HStack(spacing: 4) {
             if let symbol {
-                Image(systemName: symbol).accessibilityHidden(true)
+                Image(symbol).accessibilityHidden(true)
             }
             Text(title).lineLimit(1)
         }

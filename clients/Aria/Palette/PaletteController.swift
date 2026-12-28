@@ -37,6 +37,7 @@ final class PaletteController: ObservableObject {
     /// `nil` until the app tracks it.
     private(set) var phonePairing: PhonePairing?
     let allSettings: AllSettings
+    let stats: StatsState
     /// Shared with the Settings window. The palette refreshes it only while it lists the microphones.
     var microphones: Microphones { allSettings.microphones }
     var listSkills: () async throws -> [ChatGuide] = ChatClient.listChatSkills
@@ -62,6 +63,7 @@ final class PaletteController: ObservableObject {
     private var gesture = PaletteGesture()
     private var chordChange: AnyCancellable?
     private var historySettingChange: AnyCancellable?
+    private var statsOfferChange: AnyCancellable?
     private var assistantChange: AnyCancellable?
     private var modelChange: AnyCancellable?
     private var systemTranscriptionChange: AnyCancellable?
@@ -116,7 +118,8 @@ final class PaletteController: ObservableObject {
         prompts: PromptHotkeys, ask: PressController, systemTranscription: SystemTranscriptionStatus,
         history: HistoryState, chats: Chats, unsaved: UnsavedTranscripts, endedSessions: EndedSessions,
         transcriptChats: TranscriptChats, events: DaemonEvents, setup: SetupStatus,
-        allSettings: AllSettings, announcements: ReleaseAnnouncements, reader: TranscriptReader = .live(),
+        allSettings: AllSettings, stats: StatsState, announcements: ReleaseAnnouncements,
+        reader: TranscriptReader = .live(),
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void,
         openSetup: @escaping @MainActor () -> Void,
         delivered: @escaping @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void,
@@ -142,6 +145,7 @@ final class PaletteController: ObservableObject {
         self.openedByShortcut = openedByShortcut
         self.setup = setup
         self.allSettings = allSettings
+        self.stats = stats
         self.delivered = delivered
         self.readPromptFile = readPromptFile
         self.promptChanges = promptChanges
@@ -326,6 +330,10 @@ final class PaletteController: ObservableObject {
             .sink { [weak self] chord in
                 Task { @MainActor in self?.chord.bind(chord) }
             }
+        statsOfferChange = settings.$snapshot
+            .map { [weak settings] _ in settings?.offersStats ?? false }
+            .removeDuplicates()
+            .sink { [weak self] offersStats in self?.model.replace(offersStats: offersStats) }
         historySettingChange = settings.$snapshot
             .compactMap { [weak settings] _ in settings?.confirmed?.historyEnabled }
             .removeDuplicates()
@@ -455,6 +463,8 @@ final class PaletteController: ObservableObject {
             openSetup()
         case .showPhonePairing:
             model.show(.phonePairing)
+        case .showStats:
+            model.show(.stats)
         case .openSettingsFile:
             openSettingsFile()
         case .listOptions(let id):
@@ -1067,7 +1077,8 @@ final class PaletteController: ObservableObject {
             isLoadingDetail: history.isLoadingDetail, chat: chats.shown, chatTakesFollowUp: chats.takesFollowUp,
             replying: selectedReplying, history: history.work, hasFrontApp: frontApp != nil,
             phonePairingStatus: phonePairing?.status ?? .loading,
-            canSwitchPhonePairing: phonePairing?.canSwitch ?? false, isEditingDictionary: dictionaryEdit != nil,
+            canSwitchPhonePairing: phonePairing?.canSwitch ?? false, stats: stats.phase,
+            isEditingDictionary: dictionaryEdit != nil,
             isChangingUnsaved: unsaved.isChanging, dictation: dictation.phase,
             needsRestart: allSettings.notices.contains(.restartNeeded),
             canRestart: poller.map { $0.state != .working } ?? false, tabs: tabs, linkedChat: linkedChat,
@@ -1118,6 +1129,8 @@ final class PaletteController: ObservableObject {
             showSettings(.pane(.phone))
             _ = allSettings.apply(.phonePairing(true))
         case .turnOffPhonePairing: _ = allSettings.apply(.phonePairing(false))
+        case .turnOnStats: _ = allSettings.apply(.daemon(\.statsEnabled, true))
+        case .reloadStats: stats.reload()
         case .openSettings(let destination): showSettings(destination)
         case .restartToApply:
             Task { [poller] in await poller?.restartToApply() }
@@ -1196,6 +1209,9 @@ final class PaletteController: ObservableObject {
     private func followPointer(_ follows: Bool) {
         if model.followsPointer != follows { model.followsPointer = follows }
     }
+
+    /// Give the current page first chance at the app's Settings shortcut.
+    func takesMenuKey(_ event: NSEvent?) -> Bool { event.map(panel.takesMenuKey) ?? false }
 
     func press(_ event: NSEvent) -> Bool {
         if PanelKey.returnToSearch.matches(event) {

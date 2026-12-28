@@ -48,6 +48,7 @@ final class DictationEditsTests: XCTestCase {
         patch.transcriptionLanguage = "de"
         patch.transcriptionCallAlerts = false
         patch.transcriptionAfterCall = "none"
+        patch.statsEnabled = true
         patch.muteSound = true
         patch.holdMicrophone = false
         patch.returnSends = true

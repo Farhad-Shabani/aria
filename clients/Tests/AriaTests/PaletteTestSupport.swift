@@ -9,7 +9,7 @@ extension PaletteController {
         systemTranscription: SystemTranscriptionStatus? = nil, unsaved: UnsavedTranscripts? = nil,
         transcriptChats: TranscriptChats? = nil, endedSessions: EndedSessions? = nil,
         dictation: PaletteDictation = PaletteDictation(),
-        allSettings: AllSettings = .stub(), reader: TranscriptReader = .stub(),
+        allSettings: AllSettings = .stub(), stats: StatsState? = nil, reader: TranscriptReader = .stub(),
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void = { _ in }
     ) -> PaletteController {
         let app = AppDelegate()
@@ -19,7 +19,7 @@ extension PaletteController {
             history: history ?? app.history, chats: chats ?? app.chats, unsaved: unsaved ?? app.unsavedTranscripts,
             endedSessions: endedSessions ?? app.endedSessions, transcriptChats: transcriptChats ?? app.transcriptChats,
             events: DaemonEvents(),
-            setup: app.setupStatus, allSettings: allSettings,
+            setup: app.setupStatus, allSettings: allSettings, stats: stats ?? app.stats,
             announcements: app.announcements, reader: reader, openSettings: openSettings, openSetup: {},
             delivered: { _ in },
             openedByShortcut: {}, dictation: dictation)

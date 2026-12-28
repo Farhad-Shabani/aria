@@ -22,6 +22,7 @@ struct PaletteActions {
     var hasFrontApp = false
     var phonePairingStatus = PhonePairing.Status.loading
     var canSwitchPhonePairing = false
+    var stats = StatsState.Phase.loading
     /// One edit at a time, so a held key doesn't send the same one again.
     var isEditingDictionary = false
     /// Covers unsaved transcripts and saved sessions.
@@ -80,6 +81,16 @@ struct PaletteActions {
                 return [PaletteAction(kind: .turnOnPhonePairing, isInFooter: true, isEnabled: canSwitchPhonePairing)]
             case .loading, .daemonOff, .failed, .restarting:
                 return []
+            }
+        case .stats:
+            let page = PaletteAction(kind: .openSettings(.pane(.stats)), isInFooter: true)
+            // Settings has no Stats page while stats are off or empty, so this shows the switch.
+            let setting = PaletteAction(kind: .openSettings(.row(.keepUsageStats)), isInFooter: true)
+            switch stats {
+            case .loaded(.off): return [setting, PaletteAction(kind: .turnOnStats, isInFooter: true)]
+            case .loaded(.empty): return [setting]
+            case .failed: return [page, PaletteAction(kind: .reloadStats, isInFooter: true)]
+            case .loading, .loaded(.available): return [page]
             }
         case .unsaved(let transcript):
             return [
@@ -224,7 +235,7 @@ struct PaletteActions {
             guard let tabs else { return .type(quote.text) }
             // A stray Return must not type a whole call.
             return tabs.result.map { .type($0.text) }
-        case .commands, .liveTranscript, .phonePairing, .prompt, .unsaved:
+        case .commands, .liveTranscript, .phonePairing, .stats, .prompt, .unsaved:
             return nil
         }
     }
@@ -270,7 +281,7 @@ struct PaletteActions {
         case .result:
             guard let result, case .replied(let reply) = result.state else { return nil }
             quote = Quote(text: reply, entry: result.input.id, source: .result)
-        case .commands, .chat, .liveTranscript, .phonePairing, .prompt, .unsaved:
+        case .commands, .chat, .liveTranscript, .phonePairing, .stats, .prompt, .unsaved:
             return nil
         }
         return quote.text.contains { !$0.isWhitespace } ? quote : nil
@@ -299,7 +310,7 @@ struct PaletteActions {
         case .result:
             if case .running? = result?.state { return .off(hint: "Ask about this result") }
             return followUpQuote.map(askField(quoting:))
-        case .commands, .liveTranscript, .phonePairing, .prompt, .unsaved:
+        case .commands, .liveTranscript, .phonePairing, .stats, .prompt, .unsaved:
             return nil
         }
     }
@@ -324,7 +335,7 @@ struct PaletteActions {
         case .chat:
             guard case .on? = askField, !model.isRenaming else { return nil }
             return model.canDictate ? .dictation : .sendFollowUp
-        case .entry, .liveTranscript, .phonePairing, .prompt, .result, .unsaved:
+        case .entry, .liveTranscript, .phonePairing, .stats, .prompt, .result, .unsaved:
             return nil
         }
     }
@@ -359,7 +370,7 @@ struct PaletteActions {
             case .openSettings, .openSettingsFile, .openSetup, .newPrompt: "Open"
             case .changeSetting(_, let title): title
             case .clearHistory: "Clear…"
-            case .showHistory, .showPhonePairing, .listOptions, .listModels: "Show"
+            case .showHistory, .showPhonePairing, .showStats, .listOptions, .listModels: "Show"
             case .chooseModel: "Set as Default"
             case .addWord: "Add"
             case .listDictionary: "Show"

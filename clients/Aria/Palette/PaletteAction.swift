@@ -31,6 +31,8 @@ struct PaletteAction: Identifiable, Equatable {
         case copyPairingCode(PairingInvite, expiresAt: Date)
         case turnOnPhonePairing
         case turnOffPhonePairing
+        case turnOnStats
+        case reloadStats
         case openSettings(SettingsPaneRequest.Destination)
         case restartToApply
         case addWord(String)
@@ -70,6 +72,8 @@ struct PaletteAction: Identifiable, Equatable {
         case .deleteChat: "delete-chat"
         case .turnOnPhonePairing: "turn-on-phone-pairing"
         case .turnOffPhonePairing: "turn-off-phone-pairing"
+        case .turnOnStats: "turn-on-stats"
+        case .reloadStats: "reload-stats"
         case .openSettings: "open-settings"
         case .restartToApply: "restart-to-apply"
         case .addWord: "add-word"
@@ -103,6 +107,8 @@ struct PaletteAction: Identifiable, Equatable {
         case .copyPairingCode: "Copy Code"
         case .turnOnPhonePairing: "Turn On"
         case .turnOffPhonePairing: "Turn Off"
+        case .turnOnStats: "Turn On"
+        case .reloadStats: "Try Again"
         case .openSettings: "Open in Settings"
         case .restartToApply: SettingsAttention.restartTitle
         case .addWord: "Add to Dictionary"
@@ -133,6 +139,8 @@ struct PaletteAction: Identifiable, Equatable {
         case .deleteChat: .delete
         case .turnOnPhonePairing: .turnOn
         case .turnOffPhonePairing: .delete
+        case .turnOnStats: .turnOn
+        case .reloadStats: .retry
         case .openSettings: .settings
         case .restartToApply: .restart
         case .addWord: .addWord

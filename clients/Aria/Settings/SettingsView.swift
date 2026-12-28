@@ -14,6 +14,7 @@ struct SettingsView: View {
     let setupState: SetupState
     let voices: VoiceProfiles
     let serverStt: ServerStt
+    @ObservedObject var stats: StatsState
     @ObservedObject var settingsHealth: SettingsHealth
     @ObservedObject var paneRequest: SettingsPaneRequest
     @StateObject private var assistantCatalog = AssistantCatalog()
@@ -25,12 +26,17 @@ struct SettingsView: View {
         SetupItem.all(setup: setupStatus, health: settingsHealth, poller: poller)
     }
 
+    private var showsStats: Bool {
+        settings.offersStats && settings.snapshot?.statsEnabled == true && !stats.phase.hasNothingToShow
+    }
+
     var body: some View {
         SidebarWindow {
             SettingsSidebar(
                 selection: Binding(get: { history.current.pane }, set: { history.open(.pane($0)) }),
                 daemon: poller.state,
                 items: setupItems,
+                showsStats: showsStats,
                 reveal: reveal,
                 focusRequest: $focusRequest
             )
@@ -64,18 +70,11 @@ struct SettingsView: View {
             if let revealed, !page.shows(revealed) { self.revealed = nil }
             if let focusRequest, !page.shows(focusRequest) { self.focusRequest = nil }
         }
-        .onChange(of: history.current.pane) { leaveFinishSetupIfDone() }
-        .onChange(of: setupItems.isEmpty, initial: true) { leaveFinishSetupIfDone() }
-        .onChange(of: paneRequest.destination, initial: true) { _, destination in
-            switch destination {
-            case .pane(let pane): history.open(.pane(pane))
-            case .row(let row):
-                reveal(row)
-                focusRequest = row
-            case nil: return
-            }
-            paneRequest.destination = nil
-        }
+        .onChange(of: history.current.pane) { leaveMissingPane() }
+        .onChange(of: setupItems.isEmpty, initial: true) { leaveMissingPane() }
+        .onChange(of: showsStats) { leaveMissingPane() }
+        .onChange(of: paneRequest.destination, initial: true) { openRequestedPage() }
+        .task { await stats.run() }
         .task { await settings.sync() }
         .task { await assistantCatalog.load() }
         // Recheck readiness when the CLI, phone, or settings file changes the assistant or model.
@@ -90,6 +89,8 @@ struct SettingsView: View {
         // Returning from System Settings or closing the setup window both
         // make this window key, and either may have finished a step.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            // `aria stats reset` sends no event.
+            stats.reload()
             Task {
                 await settings.sync()
                 await setupStatus.refresh()
@@ -131,6 +132,7 @@ struct SettingsView: View {
     private func page(_ pane: SettingsPane) -> some View {
         let openPrompt = { history.open(.item(.prompts, id: $0)) }
         switch pane {
+        case .stats: StatsSettings(stats: stats)
         case .finishSetup:
             FinishSetupSettings(
                 items: setupItems, download: modelDownload, downloaded: setupStatus.refresh,
@@ -160,10 +162,25 @@ struct SettingsView: View {
             AppsSettings(settings: settings, selected: selection(for: .apps)) {
                 history.open(.item(.apps, id: $0))
             }
-        case .privacy: PrivacySettings(settings: settings)
+        case .privacy: PrivacySettings(settings: settings, stats: stats)
         case .phone: PhoneSettings(pairing: phonePairing, settings: settings)
         case .about: AboutSettings(updates: updates)
         }
+    }
+
+    private func openRequestedPage() {
+        switch paneRequest.destination {
+        case .pane(.stats) where !showsStats: focus(on: .keepUsageStats)
+        case .pane(let pane): history.open(.pane(pane))
+        case .row(let row): focus(on: row)
+        case nil: return
+        }
+        paneRequest.destination = nil
+    }
+
+    private func focus(on row: SettingsRow) {
+        reveal(row)
+        focusRequest = row
     }
 
     private func reveal(_ row: SettingsRow) {
@@ -171,12 +188,15 @@ struct SettingsView: View {
         revealed = row
     }
 
-    /// Finish Setting Up Aria with nothing left in it is an empty page.
-    /// General takes its place, even when Back or a pane request opens it.
-    private func leaveFinishSetupIfDone() {
-        if setupItems.isEmpty && history.current.pane == .finishSetup {
-            history.replace(with: .pane(.general))
-        }
+    /// Back can revisit a pane that no longer exists.
+    private func leaveMissingPane() {
+        let isMissing =
+            switch history.current.pane {
+            case .stats: !showsStats
+            case .finishSetup: setupItems.isEmpty
+            default: false
+            }
+        if isMissing { history.replace(with: .pane(.general)) }
     }
 
     private func selection(for pane: SettingsPane) -> Binding<String?> {

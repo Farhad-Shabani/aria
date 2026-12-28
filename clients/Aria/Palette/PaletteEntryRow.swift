@@ -2,7 +2,7 @@ import SwiftUI
 
 struct PaletteEntryRow: View {
     let entry: HistoryItem
-    let symbol: String
+    let symbol: Symbol
     let isSelected: Bool
     /// Shown before the row's time. `nil` shows where the entry came from.
     var origin: String?

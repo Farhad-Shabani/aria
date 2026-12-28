@@ -10,7 +10,7 @@ struct PaletteResultPage: View {
             Text(run.result?.promptName ?? "Prompt")
         } detail: {
             if let input = run.result?.input {
-                Label(input.name, systemImage: input.kind.symbol)
+                Label(input.name, symbol: input.kind.symbol)
             }
         } content: {
             content

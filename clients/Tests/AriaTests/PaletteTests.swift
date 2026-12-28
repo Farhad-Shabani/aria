@@ -1732,7 +1732,7 @@ final class PaletteTests: XCTestCase {
             history: app.history, chats: app.chats, unsaved: app.unsavedTranscripts,
             endedSessions: app.endedSessions,
             transcriptChats: app.transcriptChats, events: DaemonEvents(),
-            setup: app.setupStatus, allSettings: .stub(),
+            setup: app.setupStatus, allSettings: .stub(), stats: app.stats,
             announcements: app.announcements,
             openSettings: { _ in }, openSetup: {}, delivered: { _ in }, openedByShortcut: {},
             readPromptFile: { .text(read($0)) }, promptChanges: PromptChanges(send: save))

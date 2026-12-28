@@ -8,13 +8,14 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
         case startChat(String, guide: ChatGuide? = nil)
         case useGuide(ChatGuide)
         case runPrompt(id: String)
-        /// `nil` opens the pane Settings last showed.
+        /// `nil` opens the window without picking a page.
         case openSettings(SettingsPaneRequest.Destination?)
         case openSettingsFile
         case listOptions(Setting.ID)
         case changeSetting(SettingEdit, title: String)
         case openSetup
         case showPhonePairing
+        case showStats
         case listModels
         case chooseModel(ModelChoice)
         case showHistory(HistorySection)
@@ -34,8 +35,8 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
             switch self {
             case .useGuide, .showHistory, .listOptions, .listModels, .listDictionary: true
             case .showLiveTranscript, .startTranscription, .startDictation, .startAsk, .startChat, .runPrompt,
-                .openSettings, .openSettingsFile, .changeSetting, .openSetup, .showPhonePairing, .chooseModel,
-                .clearHistory, .newPrompt, .runOneOff, .runBuiltInNote, .addWord, .listedWord:
+                .openSettings, .openSettingsFile, .changeSetting, .openSetup, .showPhonePairing, .showStats,
+                .chooseModel, .clearHistory, .newPrompt, .runOneOff, .runBuiltInNote, .addWord, .listedWord:
                 false
             }
         }
@@ -43,7 +44,7 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
 
     let id: String
     let title: String
-    let symbol: String
+    let symbol: Symbol
     /// The digit key that runs it while nothing is typed. Only the first nine
     /// prompts have one.
     let number: Int?
@@ -181,6 +182,9 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
     static let pairPhone = PaletteCommand(
         id: "pair-phone", title: "Pair Your iPhone", symbol: SettingsPane.phone.symbol, number: nil, chord: nil,
         keywords: ["phone", "pairing", "qr code"], action: .showPhonePairing)
+    static let stats = PaletteCommand(
+        id: "stats", title: SettingsPane.stats.title, symbol: SettingsPane.stats.symbol, number: nil, chord: nil,
+        keywords: SettingsPane.stats.keywords, action: .showStats)
     static let chooseMicrophone = PaletteCommand(
         id: "choose-microphone", title: "Choose Microphone…", symbol: "mic", number: nil, chord: nil,
         keywords: ["microphone", "input", "airpods"], action: .listOptions(.row(.microphone)))
@@ -205,7 +209,7 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
 }
 
 extension ChatGuide {
-    var symbol: String {
+    var symbol: Symbol {
         switch self {
         case .prompt: "text.bubble"
         case .skill: "sparkles"

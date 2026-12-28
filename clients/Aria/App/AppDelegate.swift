@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let updates = UpdateController()
     let history = HistoryState(effects: HistoryClient.effects)
     let chats = Chats(effects: .live)
+    let stats = StatsState(effects: .live)
 
     private static let setupOfferedKey = "setupOffered"
 
@@ -55,6 +56,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var writerChange: AnyCancellable?
     private var promptsChange: AnyCancellable?
     private var runsChange: AnyCancellable?
+    private var statsSettingChange: AnyCancellable?
+    private var statsDateChange: AnyCancellable?
     private(set) lazy var allSettings = AllSettings(
         voices: voices, setup: setupStatus, engineChange: sttEngineChange, microphones: Microphones(),
         health: settingsHealth,
@@ -63,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         prompts: promptHotkeys, ask: askShortcut, systemTranscription: systemTranscriptionStatus, history: history,
         chats: chats, unsaved: unsavedTranscripts, endedSessions: endedSessions, transcriptChats: transcriptChats,
         events: events,
-        setup: setupStatus, allSettings: allSettings, announcements: announcements,
+        setup: setupStatus, allSettings: allSettings, stats: stats, announcements: announcements,
         openSettings: { [weak self] destination in
             guard let self else { return }
             if let destination { settingsPaneRequest.destination = destination }
@@ -86,10 +89,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
         events.onChat { [weak self] event in
             self?.chats.apply(event)
+            if event?.stage == .replied { self?.stats.reload() }
             guard let event, event.hasHistoryEntryID else { return }
             self?.history.askSaved()
         }
-        events.onStreamOpened { [weak chats] in chats?.reconnected() }
+        events.onStreamOpened { [weak chats, weak stats] in
+            chats?.reconnected()
+            stats?.reload()
+        }
         events.onSessionTranscript { [weak self] session in
             guard let self else { return }
             palette.transcriptChanged(of: session)
@@ -110,11 +117,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         events.onDictation { [weak self] event in
             guard let event, [.delivered, .failed, .cancelled].contains(event.stage) else { return }
             self?.history.dictationEnded()
+            if event.stage == .delivered { self?.stats.reload() }
         }
         events.onSystemTranscription { [weak self] event in
             guard let event, [.started, .stopped, .failed].contains(event.stage) else { return }
             self?.history.systemTranscriptionChanged()
+            if event.stage == .stopped { self?.stats.reload() }
         }
+        statsDateChange = Publishers.MergeMany(
+            [.NSCalendarDayChanged, .NSSystemTimeZoneDidChange].map {
+                NotificationCenter.default.publisher(for: $0)
+            }
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak stats] _ in stats?.reload() }
     }
 
     private func followCalls() {
@@ -182,6 +198,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         .receive(on: DispatchQueue.main)
         .sink { [weak status] _ in MainActor.assumeIsolated { status?.elsewhereChanged() } }
+        statsSettingChange = settings.$snapshot
+            .compactMap { $0 }
+            .sink { [weak self, weak settings] shown in
+                self?.stats.settingChanged(
+                    isOn: shown.statsEnabled, isConfirmedOn: settings?.confirmed?.statsEnabled ?? false)
+            }
         promptHotkeys.track(settings)
         allSettings.track(settings)
         palette.track(settings)

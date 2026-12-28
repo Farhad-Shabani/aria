@@ -21,7 +21,7 @@ enum HistorySection: Equatable, Sendable, CaseIterable {
         }
     }
 
-    var symbol: String {
+    var symbol: Symbol {
         switch self {
         case .dictation: "mic"
         case .systemTranscription: "waveform"
@@ -84,7 +84,7 @@ struct HistoryItem: Identifiable, Equatable, Sendable {
             }
         }
 
-        var symbol: String { section.symbol }
+        var symbol: Symbol { section.symbol }
     }
 
     enum TranscriptRead: Equatable, Sendable {
