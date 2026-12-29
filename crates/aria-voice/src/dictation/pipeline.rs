@@ -974,7 +974,7 @@ where
             .boost()
             .apply(&self.transcription, &cancel)
             .map_err(started)?;
-        let operation = match settings.delivery_mode {
+        let mut operation = match settings.delivery_mode {
             DeliveryMode::Streaming => self
                 .transcription
                 .start_with(&settings.stt_language, &cancel),
@@ -986,6 +986,10 @@ where
                 .start_for_completion(&settings.stt_language, &cancel),
         }
         .map_err(started)?;
+        // What waits here may be another person's words.
+        if streaming && !settings.own_voice_only {
+            operation.continue_after_conflicts();
+        }
         let delegated = operation.served_by().is_some();
         if (!settings.own_voice_only || streaming)
             && let Some(engine) = operation.served_by()

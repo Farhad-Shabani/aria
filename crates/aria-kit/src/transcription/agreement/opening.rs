@@ -205,15 +205,13 @@ impl Alignment<'_> {
 }
 
 impl Opening {
-    pub(super) fn partial_spelling(
-        &self,
-        waiting: &[Word],
-        said: &[Word],
-    ) -> Option<(usize, usize)> {
-        self.pairs.iter().find_map(|&(row, at)| {
+    /// The waiting words that `said` spells out only in part, as "two nine"
+    /// for `209`.
+    pub(super) fn partial_spellings(&self, waiting: &[Word], said: &[Word]) -> Vec<usize> {
+        let is_partial = |row: usize, at: usize| {
             let old = &waiting[row];
             if !old.covers(&said[at]) || old.says_same(&said[at]) {
-                return None;
+                return false;
             }
             // A substitution can pair the last surviving part with the entire
             // spelling, leaving the other parts as apparent insertions.
@@ -222,8 +220,10 @@ impl Opening {
                 .iter()
                 .take_while(|word| old.covers(word))
                 .count();
-            (old.includes_fragments(&said[from..from + count]) == count).then_some((row, from))
-        })
+            old.includes_fragments(&said[from..from + count]) == count
+        };
+        let partial = self.pairs.iter().filter(|&&(row, at)| is_partial(row, at));
+        partial.map(|&(row, _)| row).collect()
     }
 
     pub(super) fn delivered(
@@ -771,6 +771,24 @@ impl Spellings {
                         })
                         .or_else(|| {
                             said_in_pieces(&decode[column], &expected[row..])
+                                .map(|count| (count, 1, false))
+                        })
+                        .or_else(|| {
+                            was_parts[row]
+                                .joined_from(&said_parts[column..])
+                                .filter(|&count| {
+                                    let pieces = &decode[column..column + count];
+                                    pieces.iter().all(|word| word.shares_audio(&expected[row]))
+                                })
+                                .map(|count| (1, count, false))
+                        })
+                        .or_else(|| {
+                            said_parts[column]
+                                .joined_from(&was_parts[row..])
+                                .filter(|&count| {
+                                    let pieces = &expected[row..row + count];
+                                    pieces.iter().all(|word| word.shares_audio(&decode[column]))
+                                })
                                 .map(|count| (count, 1, false))
                         })
                 } else {

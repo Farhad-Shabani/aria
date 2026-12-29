@@ -2,6 +2,7 @@ use super::*;
 use crate::transcription::{ClosingMark, MarkedWord, SegmentCorrector, VocabularyMatcher};
 
 mod boundary;
+mod doubt;
 
 fn heard(list: &[&str]) -> Vec<Word> {
     list.iter().map(|word| Word::new(*word, None)).collect()
@@ -1486,19 +1487,21 @@ fn a_revision_of_delivered_words_adds_no_extension(
 }
 
 #[rstest::rstest]
-#[case::hyphen(&["double"], "double-dash")]
-#[case::opening_on_an_earlier_word(&["e", "z", "e"], "e.z.e.n")]
-fn an_ambiguous_extension_blocks_completion_instead_of_silently_skipping_to_now(
+#[case::hyphen(&["double"], "double-dash", "-dash now")]
+#[case::opening_on_an_earlier_word(&["e", "z", "e"], "e.z.e.n", ".n now")]
+fn an_extension_of_delivered_words_types_only_its_rest(
     #[case] delivered: &[&str],
     #[case] joined: &str,
+    #[case] rest: &str,
 ) {
     let mut agreement = Agreement::default();
     confirmed(&mut agreement, spoken_at(&said_after_open(delivered)));
     let later = spoken_at(&[("open", 0.0, 0.4), (joined, 0.5, 1.6), ("now", 1.7, 2.0)]);
-    assert!(confirmed(&mut agreement, later).is_none());
-    assert!(agreement.take_tail(None).is_none());
-    let error = agreement.check_resolved().unwrap_err();
-    assert_eq!(unresolved_review(&error), format!("{joined} now"));
+    assert_eq!(
+        text_of(confirmed(&mut agreement, later)).as_deref(),
+        Some(rest)
+    );
+    assert!(agreement.check_resolved().is_ok());
 }
 
 fn said_after_open<'a>(delivered: &[&'a str]) -> Vec<(&'a str, f32, f32)> {
@@ -1909,10 +1912,8 @@ fn a_collapsed_number_cannot_supply_missing_digits_but_keeps_the_words_for_revie
     );
 
     assert!(agreement.take_tail(None).is_none());
-    assert_eq!(
-        agreement.conflict().unwrap().review.as_str(),
-        "5551234 when you land."
-    );
+    let error = agreement.check_resolved().unwrap_err();
+    assert_eq!(unresolved_review(&error), "5551234 when you land.");
     let complete = spoken_at(&[
         ("Call", 0.0, 0.2),
         ("me", 0.2, 0.3),
@@ -2405,93 +2406,27 @@ fn a_split_reading_can_resolve_a_join_without_a_word_at_its_midpoint() {
 }
 
 #[test]
-fn a_second_contradiction_retracts_support_even_when_the_old_dispute_is_missing() {
+fn a_second_contradiction_cannot_settle_the_first() {
     let mut agreement = disputed_date();
     let sooner = spoken_from(0., &["please", "cancel"]);
     agreement.agree(spoken_at(&sooner), None);
     assert!(agreement.preview().is_empty());
     assert!(agreement.take_tail(None).is_none());
     let error = agreement.check_resolved().unwrap_err();
-    assert_eq!(unresolved_review(&error), "cancel");
-}
-
-#[test]
-fn later_disputes_cannot_erase_or_settle_earlier_ones() {
-    let mut agreement = disputed_date();
-    let later = spoken_at(&[("evening", 0.6, 0.8)]);
-    agreement.dispute(9_600..12_800, 2, &later);
-    assert_eq!(agreement.preview(), "book");
-    let correction = spoken_from(0., &["please", "book", "Thursday"]);
-    let _ = confirmed(&mut agreement, spoken_at(&correction));
-    assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("book"));
-    assert!(agreement.check_resolved().is_err());
-}
-
-#[test]
-fn continuing_past_a_dispute_delivers_later_speech_but_never_a_complete_transcript() {
-    let mut state = AgreementState::new(cadence(5_000), WindowOpening::Anywhere);
-    state.continue_after_conflicts();
-    state.buffer.agreement = disputed_date();
-    state.decoded_end = 12_800;
-    let mut recording = recorded(&vec![8_192; 16_000]);
-    let mut ordinals = Ordinals::default();
-    let cancel = CancelToken::never();
-    let mut delivered = Vec::new();
-    let boundary = Pull {
-        previews: false,
-        horizon: Horizon::EndsAt(12_800),
-    };
-    let first = state
-        .next_within(
-            &mut recording,
-            &mut ordinals,
-            &cancel,
-            boundary,
-            |_| unreachable!(),
-        )
-        .unwrap();
-    let Some(Pulled::Update(ChunkStep {
-        update: Some(TranscriptUpdate::Finalized(prefix)),
-        transcript: None,
-    })) = first
-    else {
-        panic!("missing supported prefix")
-    };
-    assert_eq!(prefix.as_str(), "book");
-    assert_eq!(prefix.source_window(), Some(0..12_800));
-    let error = loop {
-        let pull = Pull {
-            previews: false,
-            horizon: Horizon::Unbounded,
-        };
-        match state.next_within(&mut recording, &mut ordinals, &cancel, pull, |_| {
-            Ok(Hypothesis::new("later"))
-        }) {
-            Ok(Some(Pulled::Update(step))) => {
-                assert!(step.transcript.is_none());
-                if let Some(TranscriptUpdate::Finalized(out)) = step.update {
-                    delivered.push(out.into_text());
-                }
-            }
-            Err(error) => break error,
-            _ => panic!("completion without reporting the dispute"),
-        }
-    };
-    assert_eq!(delivered, ["later"]);
     assert_eq!(unresolved_review(&error), "Thursday");
 }
 
 #[test]
 fn omitting_a_later_word_cannot_restore_a_contradicted_date() {
     let mut agreement = disputed_date();
-    assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("book"));
+    assert!(agreement.take_tail(None).is_none());
     assert!(agreement.preview().is_empty());
     let error = agreement.check_resolved().unwrap_err();
     assert_eq!(unresolved_review(&error), "Thursday");
 }
 
 #[test]
-fn a_closing_repeat_cannot_retract_the_supported_words_before_a_conflict() {
+fn a_closing_repeat_cannot_settle_a_conflict() {
     let mut next = disputed_date().next_buffer_keeping_waiting(3_200, 0);
     let late = Decoded::new(spoken_at(&[("please", 0., 0.85)]), None);
     let rest = next
@@ -2505,8 +2440,7 @@ fn a_closing_repeat_cannot_retract_the_supported_words_before_a_conflict() {
         )
         .unwrap_or_else(|_| panic!("timed lookback"));
     next.agree_decoded(rest, None);
-    assert_eq!(next.preview(), "book");
-    assert_eq!(text_of(next.take_tail(None)).as_deref(), Some("book"));
+    assert!(next.take_tail(None).is_none());
     assert!(next.check_resolved().is_err());
 }
 
@@ -2525,7 +2459,7 @@ fn touching_a_disputed_date_does_not_settle_it_even_on_repetition() {
     ]);
     later[2].span.as_mut().unwrap().start -= 1;
     assert!(confirmed(&mut agreement, later).is_none());
-    assert_eq!(text_of(agreement.take_tail(None)).as_deref(), Some("book"));
+    assert!(agreement.take_tail(None).is_none());
     assert!(agreement.check_resolved().is_err());
 }
 
@@ -2754,12 +2688,12 @@ fn a_contradiction_survives_empty_updates_but_a_fresh_reading_can_resolve_it() {
 
 #[rstest::rstest]
 #[case::hyphenated("follow", "up", "follow-up", Some("up with them on Friday"))]
-#[case::unsupported_symbol("log", "out", "log:in", None)]
-#[case::percent("4", "5", "4-5%", None)]
-#[case::option("dry", "run", "--dry-run", None)]
-#[case::empty_part("dry", "run", "dry--run", None)]
-#[case::trailing_dash("dry", "run", "dry-run-", None)]
-#[case::mixed_suffix("log", "out", "log-in2", None)]
+#[case::other_symbol("log", "out", "log:in", Some(":in with them on Friday"))]
+#[case::percent("4", "5", "4-5%", Some("-5% with them on Friday"))]
+#[case::option("dry", "run", "--dry-run", Some("-run with them on Friday"))]
+#[case::empty_part("dry", "run", "dry--run", Some("--run with them on Friday"))]
+#[case::trailing_dash("dry", "run", "dry-run-", Some("-run- with them on Friday"))]
+#[case::mixed_suffix("log", "out", "log-in2", Some("-in2 with them on Friday"))]
 #[case::unresolved_digits("four", "five", "415-555-0101.", None)]
 fn a_growing_decode_cannot_confirm_an_unresolved_join(
     #[case] last: &'static str,

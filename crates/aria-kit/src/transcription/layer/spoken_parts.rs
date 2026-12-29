@@ -1,14 +1,16 @@
 use super::super::sentences::ends_sentence;
 use super::{is_capital, number_words, symbol_words};
 
-const OPEN_MARKS: [char; 7] = ['"', '\'', '(', '[', '{', '“', '‘'];
-const CLOSE_MARKS: [char; 12] = [',', ';', ':', '!', '?', '"', '\'', ')', ']', '}', '”', '’'];
+pub(super) const OPEN_MARKS: [char; 7] = ['"', '\'', '(', '[', '{', '“', '‘'];
+pub(super) const CLOSE_MARKS: [char; 12] =
+    [',', ';', ':', '!', '?', '"', '\'', ')', ']', '}', '”', '’'];
 
 /// A written word cut into the parts a speaker says: `QA2-step` is "qa",
 /// "2", "-", "step". A number word up to twenty is its digits and a
 /// symbol's name is its symbol, so "one" is `1` and "dash" is `-`.
 ///
-/// Ordinary words never split: "cannot" is not "can" and "not". After
+/// Ordinary words never split into parts: "cannot" is one. Only
+/// [`Self::joined_from`] matches it with "can" and "not". After
 /// trimming punctuation, a symbol without a spoken name rules out the word.
 pub(in crate::transcription) struct SpokenParts {
     parts: Vec<Part>,
@@ -105,6 +107,58 @@ impl SpokenParts {
             word: word.to_owned(),
             blocks_join: ends_sentence(word),
         }
+    }
+
+    /// Whether this is a number or a symbol, by name or written.
+    pub(in crate::transcription) fn is_number_or_symbol(&self) -> bool {
+        let is_unspelled = |text: &str| !text.contains(char::is_alphabetic);
+        !self.parts.is_empty()
+            && (self.texts().all(is_unspelled)
+                || number_words::is_number_word(&self.word.to_lowercase()))
+    }
+
+    /// How many of `words`, two or more, this word joins without a gap, as
+    /// `mymail.example.com` does "my" and `mail.example.com`.
+    pub(in crate::transcription) fn joined_from(&self, words: &[Self]) -> Option<usize> {
+        let mut whole = self.texts().flat_map(str::chars).peekable();
+        for (at, word) in words.iter().enumerate() {
+            if word.parts.is_empty() {
+                return None;
+            }
+            for character in word.texts().flat_map(str::chars) {
+                if whole.next() != Some(character) {
+                    return None;
+                }
+            }
+            if whole.peek().is_none() {
+                return (at > 0).then_some(at + 1);
+            }
+        }
+        None
+    }
+
+    /// How many of `words`, from the first, spell the end of this word, as "one"
+    /// and "zero" do for `HD-4410`. Several runs can, as "five" and "five five" do
+    /// for `1555`: then the longest within the first `sure` words, or else the
+    /// shortest.
+    pub(in crate::transcription) fn end_said_in(&self, words: &[Self], sure: usize) -> usize {
+        let whole: String = self.texts().collect();
+        let mut said = String::new();
+        let mut count = 0;
+        for (at, word) in words.iter().enumerate() {
+            said.extend(word.texts());
+            if word.parts.is_empty() || said.len() > whole.len() {
+                break;
+            }
+            if whole.ends_with(&said) && (count == 0 || at < sure) {
+                count = at + 1;
+            }
+        }
+        count
+    }
+
+    pub(super) fn texts(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().map(|part| part.text.as_str())
     }
 
     /// Whether `word` alone says this word, as "one" says `1` or "1point5" says `1.5`.

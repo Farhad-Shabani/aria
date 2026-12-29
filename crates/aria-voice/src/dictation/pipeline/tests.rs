@@ -655,6 +655,52 @@ fn unresolved_speech_releases_deferred_words_without_a_sentence_end_or_return() 
 }
 
 #[test]
+fn a_streaming_press_types_past_a_disputed_word_but_never_submits() {
+    let (capture, writer) = live_capture(SPEECH);
+    let engine = Hypotheses(move |audio| {
+        let mut next = writer.lock().unwrap();
+        if audio.len() >= 40_000 {
+            if let Some(push) = next.take() {
+                push.finish();
+            }
+        } else if let Some(push) = next.as_mut() {
+            push.push(SPEECH);
+        }
+        let through = audio.len() as f32 / 16_000.;
+        Ok(match audio.len() {
+            0..24_000 => timed("code for", &[(0., 0.2), (0.2, 0.4)]),
+            24_000..32_000 => timed("code 49% is", &[(0., 0.2), (0.2, 0.5), (0.5, through)]),
+            _ => timed(
+                "code 49% is ready",
+                &[(0., 0.2), (0.2, 0.5), (0.5, 1.4), (1.4, through)],
+            ),
+        })
+    });
+    let log = CallLog::default();
+    let pipeline = DictationPipeline::new(
+        capture,
+        Transcription::agreement(Cadence::from_millis(500, 20_000), engine),
+        log.cursor(),
+    )
+    .saving_history(log.history());
+
+    let result = pipeline.run(settings(
+        DeliveryMode::Streaming,
+        OutputMode::InsertAndSubmit,
+    ));
+
+    assert!(matches!(
+        result,
+        Err(DictationError::TranscriptionIncomplete(_))
+    ));
+    let entries = log.entries();
+    assert_eq!(delivered(&entries), "code for is ready");
+    assert!(entries.iter().all(|entry| {
+        !entry.starts_with("completed") && entry != "submit" && entry != "return"
+    }));
+}
+
+#[test]
 fn streaming_delivery_never_decodes_the_whole_press() {
     let windows: Arc<Mutex<Vec<usize>>> = Arc::default();
     let log = CallLog::default();

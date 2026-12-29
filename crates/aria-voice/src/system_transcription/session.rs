@@ -1457,6 +1457,9 @@ mod tests {
                         return Ok(Hypothesis::new(""));
                     }
                     let mut next = writer.lock().unwrap();
+                    if next.is_none() && audio.len() < 32_000 {
+                        return Ok(Hypothesis::new(""));
+                    }
                     if audio.len() < 32_000 {
                         next.as_mut().unwrap().push(&[0.5; 8_000]);
                     } else if let Some(mut push) = next.take() {
@@ -1465,8 +1468,8 @@ mod tests {
                         push.finish();
                     }
                     Ok(match audio.len() {
-                        8_000 | 16_000 => timed("code four", &[(0., 0.2), (0.2, 0.4)]),
-                        24_000 => timed("code four five", &[(0., 0.2), (0.2, 0.4), (0.4, 1.2)]),
+                        8_000 | 16_000 => timed("code for", &[(0., 0.2), (0.2, 0.4)]),
+                        24_000 => timed("code for five", &[(0., 0.2), (0.2, 0.4), (0.4, 1.2)]),
                         _ => timed("code 49%", &[(0., 0.2), (0.2, 1.6)]),
                     })
                 }),
@@ -1516,7 +1519,7 @@ mod tests {
             );
             drop(sink);
             let written = std::fs::read_to_string(path).unwrap();
-            assert!(written.contains("code four"), "{side:?}: {written}");
+            assert!(written.contains("code for"), "{side:?}: {written}");
             assert!(written.contains("later speech"), "{side:?}: {written}");
             assert!(!written.contains("49%"), "{side:?}: {written}");
             assert!(result.unwrap().has_disputed_words, "{side:?}");

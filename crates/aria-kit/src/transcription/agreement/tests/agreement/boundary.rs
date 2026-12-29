@@ -170,19 +170,14 @@ fn a_joined_spelling_needs_evidence_for_the_letters_after_delivery(
     let mut agreement = before_revision(&out, &before);
     assert!(confirmed(&mut agreement, spoken_at(&later)).is_none());
     assert!(agreement.take_tail(None).is_none());
-    assert_eq!(
-        agreement.conflict().unwrap().review.as_str(),
-        format!("{joined} next")
-    );
+    let error = agreement.check_resolved().unwrap_err();
+    assert_eq!(unresolved_review(&error), format!("{joined} next"));
 
     let mut separate = out;
     separate.extend([(last, through, through + 0.25), next]);
-    agreement.agree(spoken_at(&separate), None);
+    let rest = text_of(agreement.agree(spoken_at(&separate), None).0);
+    assert_eq!(rest, Some(format!("{last} next")));
     assert!(agreement.check_resolved().is_ok());
-    assert_eq!(
-        agreement.take_tail(None).unwrap().as_str(),
-        format!("{last} next")
-    );
 }
 
 #[test]
@@ -204,12 +199,9 @@ fn a_join_cannot_reuse_an_initial_already_heard_separately() {
     assert!(agreement.check_resolved().is_err());
     assert!(agreement.take_tail(None).is_none());
     let separate = [out[0], out[1], ("A", 0.4, 0.6), joined[2]];
-    agreement.agree(spoken_at(&separate), None);
+    let rest = text_of(agreement.agree(spoken_at(&separate), None).0);
+    assert_eq!(rest.as_deref(), Some("A next"));
     assert!(agreement.check_resolved().is_ok());
-    assert_eq!(
-        text_of(agreement.take_tail(None)).as_deref(),
-        Some("A next")
-    );
 }
 
 #[test]

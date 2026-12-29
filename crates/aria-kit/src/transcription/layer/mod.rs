@@ -9,6 +9,8 @@ mod backtrack;
 pub use backtrack::Backtrack;
 mod built_in_words;
 mod claim;
+mod content;
+pub(super) use content::Content;
 mod corrector;
 pub use corrector::{SegmentCorrector, Sourced, SourcedEnd, StreamEnd};
 mod deferred;
@@ -27,9 +29,11 @@ pub(super) use numbers::{
     SpokenWords, WrittenNumber, continues_written_number, is_number_prefix, open_number_start,
     retains_meridiem_period, split_number_start, trailing_number_start,
 };
+mod remainder;
 mod removal;
 mod repeats;
 mod spoken_parts;
+pub(super) use remainder::remainder_after;
 pub use repeats::RemoveRepeats;
 pub(super) use spoken_parts::SpokenParts;
 mod symbol_words;
