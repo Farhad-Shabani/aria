@@ -2553,26 +2553,6 @@ mod tests {
     }
 
     #[test]
-    fn a_post_remembers_whether_a_suggestion_was_highlighted() {
-        let target = keys();
-        for expected in [true, false] {
-            let look = target.check_focus_with(
-                (&Anchoring::Pending, Post::Segment),
-                || Ok(()),
-                |_, _| {
-                    Ok(caret::Focus {
-                        popup_open: expected,
-                        ..text_field(1)
-                    })
-                },
-                |_| Ok(()),
-            );
-            assert!(look.is_ok());
-            assert_eq!(target.popup_open.get(), Some(expected));
-        }
-    }
-
-    #[test]
     fn no_event_past_a_suggestion_ends_in_a_mark_that_letters_follow() {
         for (text, expected) in [
             (

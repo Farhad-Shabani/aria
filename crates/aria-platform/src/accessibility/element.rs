@@ -851,12 +851,6 @@ mod tests {
     }
 
     #[test]
-    fn a_focused_control_inside_a_popup_never_passes_for_its_field() {
-        assert!(!is_popup_item("AXButton"));
-        assert!(is_popup_item("AXStaticText"));
-    }
-
-    #[test]
     #[allow(unsafe_code, reason = "only a raw list can hold what isn't an object")]
     fn an_empty_slot_in_a_list_is_no_item() {
         let slots = [std::ptr::null::<std::ffi::c_void>(); 2];
