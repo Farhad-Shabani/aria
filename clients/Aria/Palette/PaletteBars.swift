@@ -4,7 +4,7 @@ enum PaletteBarMetrics {
     /// The list's padding, where a row's highlight starts.
     static let listInset = PaneMetrics.inset
     /// Where a row's symbol column starts. The bars line up with it.
-    static let leading = listInset + PaletteRowMetrics.padding
+    static let leading = PaneMetrics.contentInset
     static let textStart = leading + PaletteRowMetrics.symbolWidth + PaletteRowMetrics.columnSpacing
     static let headerHeight = PaneLayout.palette.barHeight
     static let buttonSide = headerHeight - listInset * 2
@@ -74,22 +74,5 @@ extension View {
             .frame(width: PaletteBarMetrics.buttonSide, height: PaletteBarMetrics.buttonSide)
             .background(fill, in: Circle())
             .contentShape(Circle())
-    }
-}
-
-private struct PageFade: View {
-    private static let reach = PaletteBarMetrics.listInset
-
-    var body: some View {
-        VStack(spacing: 0) {
-            LinearGradient(
-                stops: [.init(color: .clear, location: 0.5), .init(color: .black, location: 1)],
-                startPoint: .top, endPoint: .bottom
-            )
-            .frame(height: Self.reach)
-            Color.black
-            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: Self.reach)
-        }
     }
 }

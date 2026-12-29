@@ -7,34 +7,65 @@ enum CallMetrics {
     static let markInset: CGFloat = 9
     static let dot: CGFloat = 6
     static let pillControl: CGFloat = 21
-    static let barControl: CGFloat = 22
     static let words = Font.callout.weight(.medium)
-    static let button = Font.subheadline.weight(.medium)
-    static let title = Font.callout.weight(.semibold)
-    static let text = Font.body
     static let small = Font.footnote
     static let symbol = Font.caption2.weight(.bold)
-    static let pageInset: CGFloat = 16
-    static let footerInset: CGFloat = 8
-    static let footerHeight = PaneMetrics.pillHeight + footerInset
     static let margin: CGFloat = 12
 
-    /// A button needs less room at the round end. In the bar, words end where the page's text does.
-    static func wordInset(in form: CallForm) -> CGFloat { form == .pill ? 13 : pageInset }
-    static func control(in form: CallForm) -> CGFloat { form == .pill ? pillControl : barControl }
-    static func inset(in form: CallForm) -> CGFloat {
-        ((form == .pill ? pillHeight : PaneLayout.call.barHeight) - control(in: form)) / 2
+    static func height(of form: CallForm) -> CGFloat {
+        switch form {
+        case .pill: pillHeight
+        case .open(let size): size.layout.barHeight
+        }
     }
+
+    static func wordInset(in form: CallForm) -> CGFloat {
+        switch form {
+        case .pill: 13
+        case .open(let size): size.wordInset
+        }
+    }
+
+    static func control(in form: CallForm) -> CGFloat {
+        switch form {
+        case .pill: pillControl
+        case .open(let size): size.control
+        }
+    }
+
+    static func button(in form: CallForm) -> Font {
+        (form == .open(.large) ? Font.callout : .subheadline).weight(.medium)
+    }
+
+    static func inset(in form: CallForm) -> CGFloat { (height(of: form) - control(in: form)) / 2 }
 }
 
-enum CallForm {
-    case pill, bar
+enum CallForm: Equatable {
+    case pill
+    case open(CallPageSize)
+}
+
+enum CallPageSize {
+    case corner, large
+
+    var other: CallPageSize { self == .corner ? .large : .corner }
+
+    var layout: PaneLayout { self == .corner ? .call : .palette }
+    var transcript: TranscriptStyle { self == .corner ? .panel : .page }
+
+    var title: Font { self == .corner ? .callout.weight(.semibold) : .headline }
+    var symbol: Font { self == .corner ? CallMetrics.symbol : .title3 }
+    var footerControl: ControlSize { self == .corner ? .small : .regular }
+
+    var control: CGFloat { self == .corner ? 22 : layout.barHeight - 2 * PaneMetrics.inset }
+    var wordInset: CGFloat { self == .corner ? TranscriptStyle.panel.inset : edge }
+    var edge: CGFloat { self == .corner ? TranscriptStyle.panel.inset - 2 : PaneMetrics.contentInset }
+    var footerInset: CGFloat { self == .corner ? 8 : PaneMetrics.inset }
+    var footerHeight: CGFloat { PaneMetrics.pillHeight + footerInset }
 }
 
 extension TranscriptStyle {
     static let panel = TranscriptStyle(
-        text: CallMetrics.text,
-        speaker: CallMetrics.button.weight(.semibold),
-        stamp: CallMetrics.small, lineSpacing: 3, speakerGap: 6, stampWidth: 46, stampSpacing: 8,
-        inset: CallMetrics.pageInset)
+        text: .body, speaker: .subheadline.weight(.semibold), stamp: CallMetrics.small,
+        lineSpacing: 3, speakerGap: 6, stampWidth: 46, stampSpacing: 8, inset: 16)
 }

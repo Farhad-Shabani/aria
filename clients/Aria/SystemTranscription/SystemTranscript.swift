@@ -20,14 +20,11 @@ struct SystemTranscript: Equatable {
     }
 
     private(set) var lines: [Line] = []
-    /// The furthest offset any event reported, in seconds into the recording.
-    private(set) var offsetSeconds: UInt64 = 0
     private var nextID = 0
     private var lastSegmentAt: Date?
     private var hasMissedEvents = false
 
     mutating func apply(_ event: Aria_Daemon_V1_SystemTranscriptionEvent, at now: Date) {
-        offsetSeconds = max(offsetSeconds, event.offsetSeconds)
         switch event.stage {
         case .started:
             self = SystemTranscript()
@@ -168,7 +165,6 @@ struct SystemTranscript: Equatable {
                     id: id, number: number, offsetSeconds: UInt64(max(0, line.offset.seconds)),
                     speakerLabel: line.speakerLabel, text: line.text))
         }
-        offsetSeconds = max(offsetSeconds, lines.last?.offsetSeconds ?? 0)
         nextID = fresh
     }
 

@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import XCTest
 
@@ -20,6 +21,8 @@ final class CallPanelTests: XCTestCase {
     @MainActor
     private final class Desk {
         let screen = CGRect(x: -10_000, y: -10_000, width: 1_000, height: 800)
+        var otherScreen: CGRect?
+        var mainDisplay: CGDirectDisplayID = 1
         var hasScreenBeside = false
         var isMouseDown = false
         var saved: CallPanelPlace?
@@ -30,6 +33,15 @@ final class CallPanelTests: XCTestCase {
         private var completions: [@MainActor () -> Void] = []
         private(set) var slideBack: AsyncStream<Void>.Continuation?
         private var isFinished = false
+
+        func display(for window: NSWindow?) -> CGDirectDisplayID {
+            guard let frame = window?.frame else { return mainDisplay }
+            return otherScreen?.contains(CGPoint(x: frame.midX, y: frame.midY)) == true ? 2 : 1
+        }
+
+        func visibleFrame(for display: CGDirectDisplayID) -> CGRect? {
+            display == 1 ? screen : otherScreen
+        }
 
         func waitToSlideBack() async {
             guard !isFinished else { return }
@@ -79,28 +91,35 @@ final class CallPanelTests: XCTestCase {
 
     private let desk = Desk()
     private var keyed = 0
+    private var shadow: PaneShadow?
+    private let speakerFixes = CurrentValueSubject<UnlabeledSpeakersNote.Fix, Never>(.download)
     private var prompts = [Aria_Daemon_V1_Prompt.stub(file: "/Follow-Up.md", id: "p1")]
     private let daemon = EndedSessionTests.Daemon()
     private lazy var endedSessions = EndedSessions(effects: daemon.effects)
+    private let unsavedFolder = UnsavedTranscriptsTests.Fake([])
+    private lazy var unsaved = UnsavedTranscripts(effects: unsavedFolder.effects)
 
     private func panel(copy: @escaping (String) -> Bool = { _ in true }) throws -> (CallPanel, CallPresenter, NSWindow)
     {
         let presenter = CallPresenter(
-            status: status, endedSessions: endedSessions, page: .stub(results: { [daemon] _ in daemon.results }),
-            effects: .init(announce: { _ in }))
+            status: status, endedSessions: endedSessions, unsaved: unsaved,
+            page: .stub(results: { [daemon] _ in daemon.results }), effects: .init(announce: { _ in }))
         let before = Set(NSApp.windows.map(\.windowNumber))
         let panel = CallPanel(
             presenter: presenter,
-            links: .init(openInSearchBar: { _ in }, prompts: { [weak self] in self?.prompts ?? [] }, copy: copy),
+            links: .init(
+                openInSearchBar: { _ in }, prompts: { [weak self] in self?.prompts ?? [] }, copy: copy,
+                speakerFixes: speakerFixes.eraseToAnyPublisher(), openSpeakerSettings: {}, openSettingsFile: {}),
             place: CallPanelPlace(),
             effects: .init(
-                visibleFrame: { [desk] _ in desk.screen },
-                rightEdge: { [desk] _ in desk.hasScreenBeside ? nil : desk.screen.maxX },
+                display: desk.display, visibleFrame: desk.visibleFrame,
+                rightEdge: { [desk] in desk.hasScreenBeside ? nil : desk.visibleFrame(for: $0)?.maxX },
                 orderFront: { $0.contentView?.layoutSubtreeIfNeeded() },
                 presentPage: { [weak self] window, shadow in
                     XCTAssertFalse(window.isVisible)
                     XCTAssertFalse(shadow.isVisible)
                     self?.keyed += 1
+                    self?.shadow = shadow
                 },
                 isMouseDown: { [desk] in desk.isMouseDown }, pointer: { [desk] in desk.pointer },
                 sleep: { [desk] _ in await desk.waitToSlideBack() }, save: { [desk] in desk.saved = $0 },
@@ -337,17 +356,172 @@ final class CallPanelTests: XCTestCase {
         XCTAssertGreaterThan(shownWidth(of: window), width)
     }
 
+    func testThePageOpensInTheSearchBarsPlaceAndGoesToTheCorner() async throws {
+        let (panel, presenter, window) = try await recordingPill()
+        defer { withExtendedLifetime(panel) { status.handle(nil) } }
+        let other = desk.screen.offsetBy(dx: -desk.screen.width, dy: 0)
+        desk.otherScreen = other
+        let middle = PaneLayout.palette.centered(in: desk.screen)
+        let corner = CallPanelPlace().frame(of: PaneLayout.call.size, in: desk.screen)
+        presenter.showLarge(status.session)
+        XCTAssertEqual(window.frame, middle)
+        XCTAssertEqual(keyed, 1)
+
+        take(window, at: CGPoint(x: 300, y: 20))
+        pull(panel, by: CGSize(width: -desk.screen.width - 80, height: -40))
+        letGo(panel)
+        let otherMiddle = PaneLayout.palette.centered(in: other)
+        XCTAssertEqual(window.frame, otherMiddle.offsetBy(dx: -80, dy: -40))
+        XCTAssertNil(desk.saved, "the pill keeps its own corner")
+
+        desk.mainDisplay = 2
+        desk.canSlide = true
+        window.sendEvent(Self.commandK)
+        XCTAssertEqual(panel.menu.actions.first { $0.kind == .resize }?.title, "Show in Corner")
+        panel.menu.choose(.resize)
+        XCTAssertEqual(desk.destination, corner)
+        for (resizes, frame) in [(0, corner), (3, otherMiddle)] {
+            for _ in 0..<resizes { presenter.resize() }
+            desk.finishSlides(in: window)
+            XCTAssertEqual(window.frame, frame, "the last choice wins")
+            let shadow = try XCTUnwrap(shadow)
+            XCTAssertEqual(shadow.alphaValue, 1)
+            XCTAssertEqual(shadow.paneLayout.size, window.frame.size)
+            XCTAssertEqual(shadow.frame.midX, window.frame.midX)
+            XCTAssertEqual(shadow.frame.midY, window.frame.midY)
+        }
+        presenter.collapse()
+        XCTAssertLessThan(window.frame.width, PaneLayout.call.size.width)
+        XCTAssertEqual(window.frame.maxX - GlassStyle.shadowBeside, corner.maxX, accuracy: 1)
+    }
+
+    func testAPageTakenAsItShrinksStaysInTheHand() async throws {
+        let (panel, presenter, window) = try await recordingPill()
+        defer { withExtendedLifetime(panel) { status.handle(nil) } }
+        presenter.showLarge(status.session)
+        desk.canSlide = true
+        presenter.resize()
+        XCTAssertGreaterThan(window.frame.width, PaneLayout.call.size.width)
+        take(window, at: CGPoint(x: 50, y: 20))
+        pull(panel, by: CGSize(width: -10, height: 0))
+        desk.finishSlides(in: window)
+        XCTAssertEqual(window.frame.size, PaneLayout.call.size)
+        XCTAssertTrue(window.frame.contains(desk.pointer))
+        pull(panel, by: CGSize(width: -10, height: 0))
+        XCTAssertTrue(window.frame.contains(desk.pointer))
+        letGo(panel)
+
+        presenter.resize()
+        desk.finishSlides(in: window)
+        presenter.resize()
+        take(window, at: CGPoint(x: 50, y: 20))
+        pull(panel, by: CGSize(width: -10, height: 0))
+        letGo(panel)
+        desk.finishSlides(in: window)
+        XCTAssertEqual(window.frame.size, PaneLayout.call.size)
+        XCTAssertTrue(window.frame.contains(desk.pointer), "it stays where it was let go")
+    }
+
+    func testAPageGivesWayAtOnceAlsoBeforeAriaKnowsWhatTheCallLeft() async throws {
+        let (panel, presenter, window) = try panel()
+        defer { withExtendedLifetime(panel) { status.handle(nil) } }
+        endedSessions.apply(.with { $0.stage = .started })
+        try await openPage(of: presenter)
+        presenter.stop()
+        try await waitForViews { !status.isRunning }
+        XCTAssertTrue(endedSessions.isAwaitingEnd)
+        window.sendEvent(Self.commandK)
+        XCTAssertEqual(panel.menu.actions.map(\.title), ["Show Large"])
+
+        presenter.collapse()
+        XCTAssertFalse(window.canBecomeKey)
+        XCTAssertLessThan(window.frame.width, PaneLayout.call.size.width)
+    }
+
+    func testTheRestOfAClickThatChangedTheSizeLandsOnNothing() async throws {
+        let (panel, presenter, _) = try await recordingPill()
+        defer { withExtendedLifetime(panel) { status.handle(nil) } }
+        presenter.showLarge(status.session)
+        XCTAssertFalse(panel.takes(click: try click(.leftMouseDown, count: 1)))
+        XCTAssertFalse(panel.takes(click: try click(.leftMouseDown, count: 2)), "it changes the size")
+        presenter.resize()
+        XCTAssertTrue(panel.takes(click: try click(.leftMouseDown, count: 3)))
+        XCTAssertFalse(panel.takes(click: try click(.leftMouseDown, count: 1)), "a new click counts")
+    }
+
+    func testAMarkedLineIsAllThatCopyTakesUntilEscapeOrASecondClickClearsIt() async throws {
+        var copied: [String] = []
+        let (panel, presenter, window) = try panel {
+            copied.append($0)
+            return true
+        }
+        defer { withExtendedLifetime(panel) { status.handle(nil) } }
+        try await openPage(of: presenter)
+        func hear(_ text: String) {
+            status.handle(
+                .with {
+                    $0.stage = .segmentTranscribed
+                    $0.text = text
+                    $0.paragraphJoin = .starts
+                })
+        }
+        for text in ["One.", "Two."] { hear(text) }
+        let copy = Self.key("c", .command)
+
+        window.sendEvent(Self.up)
+        hear("Three.")
+        window.sendEvent(copy)
+        XCTAssertEqual(copied.last, "[00:00:00] Two.", "the newest line then, which stays marked")
+        window.sendEvent(Self.key("\u{F700}", .shift, code: 126))
+        window.sendEvent(copy)
+        XCTAssertEqual(copied.last, "[00:00:00] One.\n\n[00:00:00] Two.")
+
+        window.sendEvent(Self.escape)
+        XCTAssertTrue(presenter.isExpanded, "Escape only clears the marks")
+        window.sendEvent(copy)
+        XCTAssertEqual(copied.last, "[00:00:00] One.\n\n[00:00:00] Two.\n\n[00:00:00] Three.")
+
+        let line = status.transcript.lines[1].id
+        presenter.mark(line, extending: false)
+        XCTAssertFalse(presenter.lineSelection.isResting)
+        presenter.mark(line, extending: false)
+        XCTAssertTrue(presenter.lineSelection.isResting)
+
+        presenter.mark(status.transcript.lines[2].id, extending: false)
+        status.handle(
+            .with {
+                $0.stage = .linesRevised
+                $0.revisedLines = [.with { $0.text = "One." }, .with { $0.text = "Two." }]
+            })
+        window.sendEvent(copy)
+        XCTAssertEqual(copied.last, "[00:00:00] One.\n\n[00:00:00] Two.", "the marked line is gone")
+
+        presenter.mark(line, extending: false)
+        presenter.collapse()
+        presenter.expand()
+        XCTAssertTrue(presenter.lineSelection.isResting, "a page opens with nothing marked")
+        window.sendEvent(Self.escape)
+        XCTAssertFalse(presenter.isExpanded)
+    }
+
     func testAnOpenPageKeepsItsPositionWhenCollapsedAfterADrag() async throws {
         let (panel, presenter, window) = try panel()
         defer { withExtendedLifetime(panel) { status.handle(nil) } }
         try await openPage(of: presenter)
+        desk.otherScreen = desk.screen.offsetBy(dx: -desk.screen.width, dy: 0)
         let start = window.frame
         take(window, at: CGPoint(x: start.width / 2, y: PaneLayout.call.barHeight / 2))
-        pull(panel, by: CGSize(width: -200, height: -100))
+        let dx = -desk.screen.width - 200
+        pull(panel, by: CGSize(width: dx, height: -100))
         letGo(panel)
-        XCTAssertEqual(window.frame.minX, start.minX - 200, accuracy: 1)
+        XCTAssertEqual(window.frame.minX, start.minX + dx, accuracy: 1)
         XCTAssertEqual(window.frame.minY, start.minY - 100, accuracy: 1)
         XCTAssertEqual(desk.saved?.right ?? 0, CallMetrics.margin + 200, accuracy: 1)
+        presenter.collapse()
+        XCTAssertEqual(window.frame.maxX - GlassStyle.shadowBeside, start.maxX + dx, accuracy: 1)
+
+        presenter.showLarge(status.session)
+        desk.otherScreen = nil
         presenter.collapse()
         XCTAssertEqual(window.frame.maxX - GlassStyle.shadowBeside, start.maxX - 200, accuracy: 1)
     }
@@ -542,7 +716,7 @@ final class CallPanelTests: XCTestCase {
         XCTAssertEqual(window.frame.size, PaneLayout.call.size)
         window.sendEvent(Self.key("c", .command))
         XCTAssertEqual(copied, ["[00:00:00] Morning."])
-        XCTAssertTrue(presenter.showsCopied)
+        XCTAssertEqual(presenter.copyNotice, .copied)
 
         presenter.collapse()
         XCTAssertFalse(window.canBecomeKey)
@@ -572,12 +746,15 @@ final class CallPanelTests: XCTestCase {
         window.sendEvent(Self.commandK)
         try await openPage(of: presenter)
         window.sendEvent(Self.commandK)
-        XCTAssertFalse(panel.menu.isOpen, "nothing says yet what runs")
+        XCTAssertEqual(panel.menu.actions.map(\.title), ["Show Large"], "nothing says yet what runs")
+        window.sendEvent(Self.commandK)
+        XCTAssertFalse(panel.menu.isOpen)
 
         flowChanges()
         window.sendEvent(Self.commandK)
         XCTAssertEqual(
-            panel.menu.actions.map(\.title), ["Pause", "Leave Out Your Microphone", "Delete What You Said So Far…"])
+            panel.menu.actions.map(\.title),
+            ["Pause", "Leave Out Your Microphone", "Show Large", "Delete What You Said So Far…"])
         XCTAssertEqual(panel.menu.selected, .pause)
         window.sendEvent(Self.key("k", .command, code: 40, isRepeat: true))
         XCTAssertTrue(panel.menu.isOpen, "the key that opened it is still down")
@@ -590,13 +767,14 @@ final class CallPanelTests: XCTestCase {
         try await openEndedPage(of: presenter)
         presenter.page.session?.run(.init(name: "Follow-Up", source: .stored(id: "p1")))
         window.sendEvent(Self.commandK)
-        XCTAssertEqual(panel.menu.actions.map(\.isEnabled), [false, true, true], "one runs already")
+        XCTAssertEqual(panel.menu.actions.map(\.isEnabled), [false, true, true, true], "one runs already")
         XCTAssertEqual(panel.menu.selected, .openInSearchBar)
         window.sendEvent(Self.up)
         XCTAssertEqual(panel.menu.selected, .openInSearchBar)
         window.sendEvent(Self.down)
         window.sendEvent(Self.down)
-        XCTAssertEqual(panel.menu.selected, .showInFinder)
+        window.sendEvent(Self.down)
+        XCTAssertEqual(panel.menu.selected, .resize)
 
         window.sendEvent(Self.key("\r", [], code: 36, isRepeat: true))
         XCTAssertTrue(panel.menu.isOpen, "a held Return runs nothing")
@@ -687,17 +865,17 @@ final class CallPanelTests: XCTestCase {
 
         window.sendEvent(Self.commandK)
         reader.naming = .init(speaker: 1, line: 1, name: "Maya")
-        isAlone(panel.menu.isOpen, presenter.asksToDeleteYourWords, reader.naming != nil)
+        isAlone(panel.menu.isOpen, presenter.pageQuestion != nil, reader.naming != nil)
         panel.menu.toggle()
         XCTAssertTrue(panel.menu.isOpen)
-        isAlone(panel.menu.isOpen, presenter.asksToDeleteYourWords, reader.naming != nil)
+        isAlone(panel.menu.isOpen, presenter.pageQuestion != nil, reader.naming != nil)
 
         panel.menu.choose(.deleteYourWords)
-        XCTAssertTrue(presenter.asksToDeleteYourWords)
-        isAlone(panel.menu.isOpen, presenter.asksToDeleteYourWords, reader.naming != nil)
+        XCTAssertEqual(presenter.pageQuestion, .deleteYourWords)
+        isAlone(panel.menu.isOpen, presenter.pageQuestion != nil, reader.naming != nil)
         window.sendEvent(Self.commandK)
         XCTAssertTrue(panel.menu.isOpen)
-        isAlone(panel.menu.isOpen, presenter.asksToDeleteYourWords, reader.naming != nil)
+        isAlone(panel.menu.isOpen, presenter.pageQuestion != nil, reader.naming != nil)
         XCTAssertEqual(deletions.sessions, [])
     }
 
@@ -747,7 +925,7 @@ final class CallPanelTests: XCTestCase {
         let bar = try XCTUnwrap(window.contentView?.firstDescendant(CodeCardBar.self))
         try XCTUnwrap(bar.firstDescendant(NSButton.self)).performClick(nil)
         XCTAssertEqual(copied, ["just ship"])
-        XCTAssertTrue(presenter.showsCopied)
+        XCTAssertEqual(presenter.copyNotice, .copied)
 
         let note = try XCTUnwrap(window.contentView?.firstDescendant(MarkdownTextView.self))
         window.makeFirstResponder(note)
@@ -774,6 +952,37 @@ final class CallPanelTests: XCTestCase {
         XCTAssertFalse(try takes(.leftMouseDown, count: 2), "the list stayed the same")
     }
 
+    func testDiscardAnswersToEscapeAndReturn() async throws {
+        let (panel, presenter, window) = try panel()
+        defer { withExtendedLifetime(panel) {} }
+        unsavedFolder.listed = [
+            .init(name: "call.txt", path: URL(filePath: "/tmp/call.txt"), startedAt: .now, duration: 60)
+        ]
+        await unsaved.refresh()
+        try await openPage(of: presenter)
+        endedSessions.apply(
+            .with {
+                $0.stage = .stopped
+                $0.sessionID = "call"
+                $0.transcriptPath = "/tmp/call.txt"
+            })
+        status.handle(.with { $0.stage = .stopped })
+        try await waitForViews { presenter.unsavedTranscript != nil }
+
+        panel.menu.toggle()
+        panel.menu.choose(.discardTranscript)
+        XCTAssertEqual(presenter.pageQuestion, .discard)
+        window.sendEvent(Self.key("\u{1B}", []))
+        XCTAssertNil(presenter.pageQuestion)
+        XCTAssertTrue(presenter.isExpanded, "Escape only answers the question")
+
+        panel.menu.toggle()
+        panel.menu.choose(.discardTranscript)
+        window.sendEvent(Self.key("\r", []))
+        await settled { unsavedFolder.listed.isEmpty }
+        XCTAssertTrue(unsavedFolder.listed.isEmpty)
+    }
+
     func testDeletingWhatYouSaidAsksFirstAndLeavesTheCallRunning() async throws {
         let (panel, presenter, window) = try panel()
         defer { withExtendedLifetime(panel) { status.handle(nil) } }
@@ -783,37 +992,38 @@ final class CallPanelTests: XCTestCase {
             window.sendEvent(Self.commandK)
             window.sendEvent(Self.down)
             window.sendEvent(Self.down)
+            window.sendEvent(Self.down)
             window.sendEvent(Self.enter)
         }
 
         choose()
-        XCTAssertTrue(presenter.asksToDeleteYourWords)
+        XCTAssertEqual(presenter.pageQuestion, .deleteYourWords)
         window.sendEvent(Self.key("\u{1B}", []))
-        XCTAssertFalse(presenter.asksToDeleteYourWords)
+        XCTAssertNil(presenter.pageQuestion)
         XCTAssertTrue(presenter.isExpanded, "Escape only answers the question")
 
         choose()
         window.sendEvent(Self.key("\r", [], isRepeat: true))
-        XCTAssertTrue(presenter.asksToDeleteYourWords, "the Return that chose the menu item is still down")
+        XCTAssertEqual(presenter.pageQuestion, .deleteYourWords, "the Return that chose the menu item is still down")
         window.sendEvent(Self.key("\r", []))
         await settled { !deletions.sessions.isEmpty }
         XCTAssertEqual(deletions.sessions, ["call"])
-        XCTAssertFalse(presenter.asksToDeleteYourWords)
+        XCTAssertNil(presenter.pageQuestion)
         XCTAssertTrue(presenter.isExpanded && window.canBecomeKey && status.isRunning)
 
         choose()
         presenter.collapse()
         presenter.expand()
-        XCTAssertFalse(presenter.asksToDeleteYourWords, "a closed page asks nothing")
+        XCTAssertNil(presenter.pageQuestion, "a closed page asks nothing")
 
         choose()
         presenter.page.reader.naming = .init(speaker: 1, line: 1, name: "Maya")
-        XCTAssertFalse(presenter.asksToDeleteYourWords, "Return now belongs to the name")
+        XCTAssertNil(presenter.pageQuestion, "Return now belongs to the name")
         window.sendEvent(Self.key("\r", []))
         XCTAssertEqual(deletions.sessions.count, 1)
-        presenter.askToDeleteYourWords()
+        presenter.ask(.deleteYourWords)
         XCTAssertNil(presenter.page.reader.naming, "one field or question at a time takes Return")
-        XCTAssertTrue(presenter.asksToDeleteYourWords)
+        XCTAssertEqual(presenter.pageQuestion, .deleteYourWords)
     }
 
     func testTheEditKeysReachTheFieldInFocus() async throws {

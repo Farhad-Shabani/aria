@@ -4,7 +4,6 @@ enum PalettePage: Equatable {
     case commands
     /// The chat `Chats.shown`.
     case chat
-    case liveTranscript
     /// Pairs your iPhone.
     case phonePairing
     case stats

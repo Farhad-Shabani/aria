@@ -4,9 +4,13 @@ import AppKit
 final class PaneShadow: NSWindow {
     private static let margin: CGFloat = 36
 
+    var paneLayout: PaneLayout {
+        didSet { if paneLayout != oldValue { drawShadows() } }
+    }
+
     init(layout: PaneLayout = .palette) {
-        let frame = NSRect(origin: .zero, size: layout.size).insetBy(dx: -Self.margin, dy: -Self.margin)
-        super.init(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        paneLayout = layout
+        super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
@@ -14,14 +18,19 @@ final class PaneShadow: NSWindow {
         ignoresMouseEvents = true
         animationBehavior = .none
         setAccessibilityElement(false)
+        drawShadows()
+    }
 
-        let surface = NSView(frame: NSRect(origin: .zero, size: frame.size))
+    private func drawShadows() {
+        let bounds = NSRect(origin: .zero, size: paneLayout.size).insetBy(dx: -Self.margin, dy: -Self.margin)
+        let surface = NSView(frame: NSRect(origin: .zero, size: bounds.size))
         surface.wantsLayer = true
         surface.addSubview(
             PaneShadowView(
                 frame: surface.bounds,
-                panes: layout.frames(in: surface.bounds.insetBy(dx: Self.margin, dy: Self.margin)),
-                radius: layout.radius))
+                panes: paneLayout.frames(in: surface.bounds.insetBy(dx: Self.margin, dy: Self.margin)),
+                radius: paneLayout.radius))
+        setContentSize(bounds.size)
         contentView = surface
     }
 

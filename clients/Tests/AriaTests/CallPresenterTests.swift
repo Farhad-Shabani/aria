@@ -12,11 +12,19 @@ final class CallPresenterTests: XCTestCase {
     private final class Clock {
         private(set) var waits: [Duration] = []
         var isScreenInSight = true
+        private var isFinished = false
         private var continuations: [CheckedContinuation<Void, Never>] = []
 
         func sleep(_ duration: Duration) async {
+            guard !isFinished else { return }
             waits.append(duration)
             await withCheckedContinuation { continuations.append($0) }
+        }
+
+        func finish() {
+            isFinished = true
+            isScreenInSight = true
+            pass()
         }
 
         func pass() {
@@ -38,6 +46,19 @@ final class CallPresenterTests: XCTestCase {
         var said: [String] = []
     }
 
+    @MainActor
+    private final class SavePanel {
+        var place: URL?
+        var gate: Gate?
+        private(set) var names: [String] = []
+
+        func choose(for transcript: UnsavedTranscript) async -> URL? {
+            names.append(transcript.name)
+            await gate?.wait()
+            return place
+        }
+    }
+
     private struct World {
         let status: SystemTranscriptionStatus
         let endedSessions: EndedSessions
@@ -45,10 +66,14 @@ final class CallPresenterTests: XCTestCase {
         let daemon: EndedSessionTests.Daemon
         let clock: Clock
         let voice: Voice
+        let unsaved: UnsavedTranscripts
+        let unsavedFolder: UnsavedTranscriptsTests.Fake
+        let savePanel: SavePanel
     }
 
     private func world(
         reading flow: SessionFlow? = nil, compromises: SessionCompromises = .init(),
+        finalPass: (() async -> SessionTranscript.FinalPass)? = nil,
         answer: @escaping @Sendable (SessionQuestion.ID, SessionAnswer) async throws -> Void = { _, _ in }
     ) -> World {
         let status = SystemTranscriptionStatus.stub(
@@ -64,17 +89,24 @@ final class CallPresenterTests: XCTestCase {
         let endedSessions = EndedSessions(effects: daemon.effects)
         endedSessions.afterCall = { .note }
         let clock = Clock()
+        addTeardownBlock { @MainActor in clock.finish() }
         let voice = Voice()
+        let unsavedFolder = UnsavedTranscriptsTests.Fake([])
+        var effects = unsavedFolder.effects
+        if let finalPass { effects.finalPass = { _ in await finalPass() } }
+        let unsaved = UnsavedTranscripts(effects: effects)
+        let savePanel = SavePanel()
         let presenter = CallPresenter(
-            status: status, endedSessions: endedSessions, page: .stub(reader: .stub { try daemon.read($0) }),
+            status: status, endedSessions: endedSessions, unsaved: unsaved,
+            page: .stub(reader: .stub { try daemon.read($0) }),
             effects: .init(
                 announce: { voice.said.append($0) }, sleep: { await clock.sleep($0) }, openSystemSettings: {},
-                isScreenInSight: { clock.isScreenInSight }))
+                isScreenInSight: { clock.isScreenInSight }, choosePlace: { await savePanel.choose(for: $0) }))
         endedSessions.assistant = { daemon.assistant }
-        daemon.tell = { endedSessions.transcriptChanged(of: nil) }
+        daemon.tell = { [weak endedSessions] in endedSessions?.transcriptChanged(of: nil) }
         return World(
             status: status, endedSessions: endedSessions, presenter: presenter, daemon: daemon, clock: clock,
-            voice: voice)
+            voice: voice, unsaved: unsaved, unsavedFolder: unsavedFolder, savePanel: savePanel)
     }
 
     private func event(
@@ -109,6 +141,15 @@ final class CallPresenterTests: XCTestCase {
         world.status.handle(event)
         world.endedSessions.apply(event)
         world.presenter.update()
+    }
+
+    /// The first call's transcript must still be pending when the second call starts.
+    private func tellOfACallAfterAnother(_ world: World, id: String) {
+        tell(world, event(.started))
+        tell(world, flow())
+        tell(world, event(.stopped, path: "/tmp/call.txt"))
+        tell(world, event(.started, of: id))
+        tell(world, flow { $0.sessionID = id })
     }
 
     func testAnAlertLeavesByItselfAndTheNextCallGetsItsOwn() async {
@@ -153,8 +194,10 @@ final class CallPresenterTests: XCTestCase {
 
     func testACallGoesFromThePillToTheNote() async {
         let world = world()
-        tell(world, event(.started))
-        XCTAssertFalse(world.presenter.hasActions, "it can pause nothing before the flow says what runs")
+        tell(world, event(.started, path: "/tmp/call.txt"))
+        XCTAssertEqual(
+            CallAction.all(for: world.presenter).map(\.kind), [.showInFinder, .resize],
+            "it can pause nothing before the flow says what runs")
         XCTAssertFalse(world.presenter.canCopy)
         tell(world, flow { $0.appName = "" })
         guard case .recording(let recording)? = world.presenter.surface else { return XCTFail("it records") }
@@ -395,21 +438,19 @@ final class CallPresenterTests: XCTestCase {
 
     func testAnOpenPageNeverGoesToAnEarlierCall() async {
         let world = world()
-        tell(world, event(.started))
-        tell(world, flow())
-        tell(world, event(.stopped, path: "/tmp/call.txt"))
-        tell(world, event(.started, of: "next"))
-        tell(world, flow { $0.sessionID = "next" })
+        tellOfACallAfterAnother(world, id: "next")
         world.presenter.expand()
 
         tell(world, event(.stopped, transcriptEmpty: true, of: "next"))
         XCTAssertFalse(world.presenter.isExpanded, "this transcript is empty")
         XCTAssertEqual(world.presenter.surface, .transcriptEmpty)
-        await settled { world.clock.waits.contains(.seconds(5)) }
+        await settled { !world.clock.waits.isEmpty }
+        XCTAssertEqual(world.clock.waits, [.seconds(2)])
+        world.presenter.hover(true)
         world.clock.pass()
         await settled { world.presenter.surface != .transcriptEmpty }
         XCTAssertEqual(
-            world.presenter.surface, .finishing, "the earlier one goes on in the pill")
+            world.presenter.surface, .finishing, "the pointer keeps no empty transcript, and the earlier call goes on")
     }
 
     func testAnOldFailureIsNoNewsWhenAriaOpens() async {
@@ -419,7 +460,8 @@ final class CallPresenterTests: XCTestCase {
             })
         let presenter = CallPresenter(
             status: status, endedSessions: EndedSessions(effects: EndedSessionTests.Daemon().effects),
-            page: .stub(), effects: .init(announce: { _ in }))
+            unsaved: UnsavedTranscripts(effects: UnsavedTranscriptsTests.Fake([]).effects), page: .stub(),
+            effects: .init(announce: { _ in }))
         await status.catchUp()
         presenter.update()
         XCTAssertNotNil(status.failure)
@@ -452,15 +494,154 @@ final class CallPresenterTests: XCTestCase {
         }
     }
 
-    func testWordsEndAsFarFromTheRoundEndAsThePagesText() throws {
+    func testWordsEndWhereThePagesTextOrTheSearchBarsWordsDo() throws {
         let presenter = world().presenter
         func width(_ surface: CallSurface, _ form: CallForm) -> CGFloat {
             NSHostingView(rootView: CallStatusView(presenter: presenter, surface: surface, form: form)).fittingSize
                 .width
         }
-        XCTAssertEqual(
-            width(.finishing, .bar) - width(.finishing, .pill),
-            CallMetrics.pageInset - CallMetrics.wordInset(in: .pill))
+        for (size, inset) in [(CallPageSize.corner, TranscriptStyle.panel.inset), (.large, PaletteBarMetrics.leading)] {
+            XCTAssertEqual(
+                width(.finishing, .open(size)) - width(.finishing, .pill),
+                inset - CallMetrics.wordInset(in: .pill))
+        }
+    }
+
+    func testTheSearchBarOpensThePageLargeAlsoOverAQuestion() {
+        let world = world()
+        world.presenter.showLarge(world.status.session)
+        XCTAssertFalse(world.presenter.isExpanded, "nothing runs")
+        tell(world, event(.started))
+        tell(
+            world,
+            flow {
+                $0.question.id = 3
+                $0.question.kind = .callOver
+            })
+        world.presenter.expand()
+        XCTAssertFalse(world.presenter.isExpanded, "a click on the pill leaves room for the answer")
+
+        world.presenter.showLarge(world.status.session)
+        XCTAssertEqual(world.presenter.pageSize, .large)
+        world.presenter.uncoverWindows()
+        XCTAssertEqual(world.presenter.pageSize, .corner)
+    }
+
+    func testACallThatEndsAsItsPageOpensIsTheOneThatShows() {
+        let world = world()
+        tellOfACallAfterAnother(world, id: "next")
+        let selected = world.status.session
+        world.presenter.showLarge(selected)
+        XCTAssertNil(world.presenter.page.session, "it runs")
+        world.presenter.collapse()
+        tell(world, event(.stopped, path: "/tmp/next.txt", of: "next"))
+
+        world.presenter.showLarge(selected)
+        XCTAssertEqual(world.presenter.page.session?.id, "next", "the earlier call still waits for its text")
+        world.presenter.collapse()
+
+        tell(world, event(.started, of: "third"))
+        world.presenter.showLarge(selected)
+        XCTAssertFalse(world.presenter.isExpanded, "another call runs by now")
+    }
+
+    func testACallSelectedBeforeItsIDArrivesNeverOpensTheNextCall() {
+        let world = world()
+        world.status.hear(level: 0.4)
+        let selected = world.status.session
+        tell(world, flow())
+        world.presenter.showLarge(selected)
+        XCTAssertEqual(world.presenter.pageSize, .large)
+        world.presenter.collapse()
+
+        tell(world, event(.stopped, path: "/tmp/call.txt"))
+        tell(world, event(.started, of: "next"))
+        world.presenter.showLarge(selected)
+        XCTAssertFalse(world.presenter.isExpanded)
+        tell(world, event(.stopped, path: "/tmp/next.txt", of: "next"))
+        world.presenter.showLarge(selected)
+        XCTAssertFalse(world.presenter.isExpanded, "the next call's words aren't the selected call's")
+    }
+
+    func testALevelAfterReconnectingDoesNotBelongToThePreviousCall() {
+        let world = world()
+        tell(world, event(.started))
+        let previous = world.status.session
+        tell(world, event(.stopped))
+        world.status.handle(nil)
+        world.endedSessions.apply(nil)
+        world.status.hear(level: 0.4)
+        let selected = world.status.session
+        world.presenter.showLarge(previous)
+        XCTAssertFalse(world.presenter.isExpanded)
+
+        tell(world, flow { $0.sessionID = "next" })
+        XCTAssertEqual(world.status.session, selected)
+        world.presenter.showLarge(selected)
+        XCTAssertEqual(world.presenter.pageSize, .large)
+    }
+
+    func testACallWithoutAnIDCanEndDuringTheHandoff() {
+        let world = world()
+        world.daemon.finishText()
+        tell(world, event(.started, of: ""))
+        let selected = world.status.session
+        tell(world, event(.stopped, path: "/tmp/earlier.txt", notePending: false, of: ""))
+        world.presenter.showLarge(selected)
+        XCTAssertEqual(world.presenter.page.session?.id, "earlier")
+
+        tell(world, event(.started, of: ""))
+        XCTAssertTrue(world.presenter.page.showsLiveLines)
+        XCTAssertNotEqual(selected, world.status.session)
+        world.presenter.collapse()
+        world.presenter.showLarge(selected)
+        XCTAssertFalse(world.presenter.isExpanded)
+    }
+
+    func testAStartDuringTheHandoffReplacesACallEvenWithoutAnEndEvent() {
+        for id in ["", "next"] {
+            let world = world()
+            world.status.hear(level: 0.4)
+            let selected = world.status.session
+            tell(world, event(.started, of: id))
+            world.presenter.showLarge(selected)
+            XCTAssertFalse(world.presenter.isExpanded)
+            world.presenter.showLarge(world.status.session)
+            XCTAssertEqual(world.presenter.pageSize, .large)
+        }
+    }
+
+    func testACallThatAriaJoinedMidwayOpensItsOwnTranscript() {
+        let world = world()
+        tell(world, event(.started))
+        tell(world, event(.stopped, path: "/tmp/call.txt"))
+        world.status.handle(nil)
+        world.endedSessions.apply(nil)
+        tell(world, event(.linesRevised, of: "next"))
+        let selected = world.status.session
+        tell(world, event(.stopped, path: "/tmp/next.txt", of: "next"))
+
+        world.presenter.showLarge(selected)
+        XCTAssertEqual(world.presenter.page.session?.id, "next")
+    }
+
+    func testWhatAPageSaidOrAskedStaysOffTheNextOne() async {
+        let world = world()
+        tellOfACallAfterAnother(world, id: "next")
+        world.presenter.expand()
+        world.presenter.ask(.deleteYourWords)
+        XCTAssertEqual(world.presenter.pageQuestion, .deleteYourWords)
+        world.presenter.stop()
+        await settled { !world.status.isRunning }
+        XCTAssertTrue(world.endedSessions.isAwaitingEnd)
+        world.presenter.note(.failed)
+
+        world.presenter.collapse()
+        world.presenter.expand()
+        XCTAssertTrue(world.presenter.isExpanded)
+        XCTAssertNil(world.presenter.page.session, "the page is still the call that stopped")
+        XCTAssertNil(world.presenter.pageQuestion, "it can be about another call")
+        XCTAssertNil(world.presenter.copyNotice)
     }
 
     func testAQuestionStaysUntilThePersonAnswers() async {
@@ -596,16 +777,197 @@ final class CallPresenterTests: XCTestCase {
         tell(world, flow { $0.microphoneRecorded = true })
         say("quartz", by: "You", in: world)
         world.presenter.expand()
-        world.presenter.askToDeleteYourWords()
+        world.presenter.ask(.deleteYourWords)
         tell(world, event(.stopped, path: "/tmp/call.txt"))
         XCTAssertTrue(world.presenter.text.contains("quartz"))
-        world.presenter.deleteYourWords()
+        world.presenter.acceptPageQuestion()
         await settled { world.voice.said.contains("Aria deleted what you said.") }
         await settled { !world.presenter.page.showsLiveLines }
 
         XCTAssertEqual(world.presenter.surface, .finishing)
         XCTAssertFalse(world.presenter.text.contains("quartz"))
-        XCTAssertEqual(world.status.transcript.lines, [], "the search bar shows these too")
+        XCTAssertEqual(world.status.transcript.lines, [], "the open page and Copy read these")
+    }
+
+    private func openUnsavedCall(in world: World, isTextFinal: Bool = true) async {
+        world.unsavedFolder.listed = ["call", "other"].map { (id: String) in
+            UnsavedTranscript(
+                name: "\(id).txt", path: URL(filePath: "/unsaved/\(id).txt"), startedAt: .now, duration: 60,
+                sessionID: id)
+        }
+        await world.unsaved.refresh()
+        tell(world, event(.started))
+        world.presenter.expand()
+        var end = event(.stopped, path: "/unsaved/call.txt", notePending: false)
+        end.clearEntryID()
+        tell(world, end)
+        guard isTextFinal else { return }
+        world.daemon.finishText()
+        await settled { world.presenter.page.session?.stage == .ready }
+    }
+
+    func testDiscardingACallKeptOutOfHistoryAsksFirstAndClosesItsPage() async {
+        let world = world()
+        await openUnsavedCall(in: world)
+        XCTAssertEqual(
+            CallAction.all(for: world.presenter).map(\.kind),
+            [.saveTranscript, .showInFinder, .resize, .discardTranscript])
+
+        world.presenter.ask(.discard)
+        XCTAssertEqual(world.presenter.pageQuestion, .discard)
+        world.unsavedFolder.discardFailure = .refused(.historyUnavailable)
+        world.presenter.acceptPageQuestion()
+        await settled { world.presenter.unsavedFailure != nil }
+        XCTAssertNotNil(world.presenter.unsavedFailure)
+        XCTAssertTrue(world.presenter.isExpanded, "the transcript is still there")
+
+        world.unsavedFolder.discardFailure = nil
+        world.daemon.isReadable = false
+        world.presenter.ask(.discard)
+        world.presenter.acceptPageQuestion()
+        await settled { !world.presenter.isExpanded }
+        XCTAssertFalse(world.presenter.isExpanded)
+        XCTAssertEqual(world.unsavedFolder.listed.map(\.name), ["other.txt"])
+    }
+
+    func testAFailedSaveSaysNothingOnTheNextCallsPage() async {
+        let world = world()
+        await openUnsavedCall(in: world)
+        world.savePanel.place = URL(filePath: "/Notes/call.txt")
+        world.unsavedFolder.discardFailure = .other
+        world.presenter.saveTranscript()
+        await settled { world.presenter.unsavedFailure != nil }
+        XCTAssertEqual(world.presenter.unsavedFailure?.hasPrefix("Aria saved a copy"), true)
+
+        tell(world, event(.started, of: "other"))
+        var end = event(.stopped, path: "/unsaved/other.txt", notePending: false, of: "other")
+        end.clearEntryID()
+        tell(world, end)
+        XCTAssertEqual(world.presenter.unsavedTranscript?.name, "other.txt")
+        XCTAssertNil(world.presenter.unsavedFailure, "nobody saved a copy of this one")
+    }
+
+    func testALateSaveCheckCannotReplaceTheDiscardQuestion() async {
+        let gate = Gate()
+        var didReply = false
+        let world = world(
+            finalPass: {
+                await gate.wait()
+                didReply = true
+                return .waiting
+            })
+        await openUnsavedCall(in: world)
+        world.presenter.saveTranscript()
+        await gate.reached()
+        world.presenter.ask(.discard)
+        gate.open()
+        await settled { didReply }
+        XCTAssertTrue(didReply)
+        XCTAssertEqual(world.presenter.pageQuestion, .discard)
+        XCTAssertTrue(world.savePanel.names.isEmpty)
+    }
+
+    func testANewCallDropsTheQuestionAboutTheLastOne() async {
+        let world = world()
+        await openUnsavedCall(in: world)
+        world.presenter.ask(.discard)
+        tell(world, event(.started, of: "next"))
+        XCTAssertNil(world.presenter.pageQuestion)
+
+        world.presenter.acceptPageQuestion()
+        await world.unsaved.refresh()
+        XCTAssertEqual(world.unsavedFolder.discards, [])
+    }
+
+    func testACallInHistoryOffersNeitherSaveNorDiscard() async {
+        let world = world()
+        await openUnsavedCall(in: world)
+        tell(world, event(.started, of: "next"))
+        tell(world, event(.stopped, path: "/tmp/next.txt", notePending: false, of: "next"))
+
+        XCTAssertEqual(world.presenter.page.session?.id, "next")
+        world.presenter.ask(.discard)
+        XCTAssertNil(world.presenter.pageQuestion)
+        let kinds = CallAction.all(for: world.presenter).map(\.kind)
+        XCTAssertFalse(kinds.contains(.saveTranscript) || kinds.contains(.discardTranscript))
+    }
+
+    func testSavingACallKeptOutOfHistoryClosesItsPageOnceAPlaceIsChosen() async {
+        let world = world()
+        await openUnsavedCall(in: world)
+        let gate = Gate()
+        world.savePanel.gate = gate
+        world.presenter.saveTranscript()
+        await gate.reached()
+        XCTAssertFalse(world.presenter.canChangeUnsaved, "one save panel at a time")
+        gate.open()
+        world.savePanel.gate = nil
+        await settled { world.presenter.canChangeUnsaved }
+        XCTAssertEqual(world.savePanel.names, ["call.txt"])
+        XCTAssertTrue(world.presenter.isExpanded, "the person cancelled")
+        XCTAssertTrue(world.unsavedFolder.exports.isEmpty)
+
+        let place = URL(filePath: "/Notes/call.txt")
+        world.savePanel.place = place
+        world.daemon.isReadable = false
+        world.presenter.saveTranscript()
+        await settled { !world.presenter.isExpanded }
+        XCTAssertFalse(world.presenter.isExpanded)
+        XCTAssertEqual(world.unsavedFolder.exports.map(\.destination), [place])
+    }
+
+    func testSavingACallThatAriaStillImprovesOffersToWait() async {
+        let world = world()
+        await openUnsavedCall(in: world)
+        world.unsavedFolder.finalPass = .waiting
+        world.savePanel.place = URL(filePath: "/Notes/call.txt")
+        world.presenter.saveTranscript()
+        await settled { world.presenter.pageQuestion != nil }
+        XCTAssertEqual(world.presenter.pageQuestion, .saveEarly)
+        XCTAssertEqual(world.savePanel.names, [])
+
+        world.presenter.acceptPageQuestion()
+        await settled { world.presenter.saveNote != nil }
+        XCTAssertEqual(world.presenter.saveNote, "saves when ready")
+        XCTAssertTrue(world.presenter.isExpanded)
+        XCTAssertTrue(world.unsavedFolder.exports.isEmpty)
+
+        world.presenter.saveTranscript()
+        await settled { world.presenter.pageQuestion != nil }
+        world.presenter.saveNow()
+        await settled { !world.unsavedFolder.exports.isEmpty }
+        XCTAssertEqual(world.unsavedFolder.exports.map(\.name), ["call.txt"])
+    }
+
+    func testOnlyTheOpenPageAnnouncesItsFailedDeferredSave() async throws {
+        for failsToImprove in [true, false] {
+            let world = world()
+            await openUnsavedCall(in: world)
+            let transcript = try XCTUnwrap(world.presenter.unsavedTranscript)
+            world.unsavedFolder.finalPass = failsToImprove ? .failed : .done
+            world.unsavedFolder.exportFailure = DaemonFailure.other
+            world.unsaved.saveWhenReady(transcript, to: URL(filePath: "/Notes/call.txt"))
+            await world.unsaved.refresh()
+            await world.unsaved.refresh()
+
+            let failure = try XCTUnwrap(world.presenter.unsavedFailure ?? world.presenter.saveNote)
+            XCTAssertEqual(world.voice.said.filter { $0 == failure }, [failure])
+
+            world.presenter.collapse()
+            world.unsaved.saveWhenReady(transcript, to: URL(filePath: "/Notes/call.txt"))
+            await world.unsaved.refresh()
+            XCTAssertEqual(world.voice.said.filter { $0 == failure }, [failure])
+        }
+    }
+
+    func testSavingOffersToWaitWhenAriaCannotTellThatTheTextIsReady() async {
+        let world = world()
+        await openUnsavedCall(in: world, isTextFinal: false)
+        world.unsavedFolder.finalPass = nil
+        world.presenter.saveTranscript()
+        await settled { world.presenter.pageQuestion != nil }
+        XCTAssertEqual(world.presenter.pageQuestion, .saveEarly)
+        XCTAssertEqual(world.savePanel.names, [])
     }
 
     func testWordsDeletedElsewhereWhileThePageIsClosedStayOffIt() async {
@@ -805,7 +1167,7 @@ final class CallPresenterTests: XCTestCase {
         tell(world, event(.stopped, path: "/tmp/call.txt"))
         await settled { world.presenter.surface == .waitingForPower }
         world.presenter.expand()
-        XCTAssertEqual(CallAction.all(for: world.presenter).map(\.kind), [.showInFinder, .refuseNote])
+        XCTAssertEqual(CallAction.all(for: world.presenter).map(\.kind), [.showInFinder, .resize, .refuseNote])
 
         world.presenter.cancelNote()
         XCTAssertFalse(CallAction.all(for: world.presenter).contains { $0.kind == .refuseNote })
@@ -889,15 +1251,21 @@ final class CallPresenterTests: XCTestCase {
         XCTAssertNil(world.presenter.surface)
     }
 
-    func testCopiedShowsBriefly() async {
-        let world = world()
-        world.presenter.noteCopied()
-        XCTAssertTrue(world.presenter.showsCopied)
-        XCTAssertEqual(world.voice.said, ["Copied"])
-        await settled { !world.clock.waits.isEmpty }
-        world.clock.pass()
-        await settled { !world.presenter.showsCopied }
-        XCTAssertFalse(world.presenter.showsCopied)
+    func testACopySaysHowItWentAndAFailureStaysLonger() async {
+        for (notice, words, life) in [
+            (CallPresenter.CopyNotice.copied, "Copied", Duration.seconds(2)),
+            (.failed, "Aria couldn’t copy the text. Try again.", .seconds(8)),
+        ] {
+            let world = world()
+            world.presenter.note(notice)
+            XCTAssertEqual(world.presenter.copyNotice, notice)
+            XCTAssertEqual(world.voice.said, [words])
+            await settled { !world.clock.waits.isEmpty }
+            XCTAssertEqual(world.clock.waits, [life])
+            world.clock.pass()
+            await settled { world.presenter.copyNotice == nil }
+            XCTAssertNil(world.presenter.copyNotice)
+        }
     }
 
     func testAnOfferLeavesAnOpenPageAndTheNoteGoesOn() async {

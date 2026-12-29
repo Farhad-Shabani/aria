@@ -1,10 +1,10 @@
 import SwiftUI
 
 struct GeneralSettings: View {
-    @Environment(\.openWindow) private var openWindow
     @ObservedObject var settings: DaemonSettings
     let openAssistant: () -> Void
     let openStorage: () -> Void
+    let openSetup: () -> Void
     @EnvironmentObject private var store: AllSettings
 
     var body: some View {
@@ -46,7 +46,7 @@ struct GeneralSettings: View {
             }
             Section {
                 LabeledContent(SettingsRow.ariaSetup.title) {
-                    Button("Open…") { openWindow(id: WindowID.setup) }
+                    Button("Open…", action: openSetup)
                 }
                 .settingsRow(.ariaSetup)
             }

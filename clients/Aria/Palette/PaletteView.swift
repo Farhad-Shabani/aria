@@ -3,7 +3,6 @@ import SwiftUI
 struct PaletteView: View {
     @ObservedObject var controller: PaletteController
     @ObservedObject var systemTranscription: SystemTranscriptionStatus
-    let setup: SetupStatus
     let history: HistoryState
     @ObservedObject var unsaved: UnsavedTranscripts
 
@@ -14,9 +13,6 @@ struct PaletteView: View {
                 PaletteCommandsPage(
                     controller: controller, systemTranscription: systemTranscription, history: history,
                     unsaved: unsaved, chats: controller.chats, microphones: controller.microphones)
-            case .liveTranscript:
-                PaletteLivePage(
-                    controller: controller, systemTranscription: systemTranscription, setup: setup, history: history)
             case .phonePairing:
                 if let pairing = controller.phonePairing {
                     PalettePhonePage(controller: controller, pairing: pairing)
@@ -42,9 +38,14 @@ struct PaletteView: View {
         .environment(\.audioLevel, systemTranscription.isHearing ? systemTranscription.level : nil)
         .environment(\.noticeStyle, AnyShapeStyle(PaneFailure()))
         // Every page is inside this view, so each error is announced once.
-        .onChange(of: unsaved.error) { _, error in
+        .onChange(of: error) { _, error in
             if let error { NSAccessibility.announce(error) }
         }
         .frame(width: PalettePanel.size.width, height: PalettePanel.size.height)
+    }
+
+    private var error: String? {
+        if case .unsaved(let transcript) = controller.model.page { return unsaved.error(on: transcript) }
+        return unsaved.error
     }
 }

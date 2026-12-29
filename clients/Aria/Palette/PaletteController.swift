@@ -1,7 +1,6 @@
 import Carbon.HIToolbox
 import Combine
 import SwiftUI
-import UniformTypeIdentifiers
 import os
 
 private let log = Logger(subsystem: "io.github.farhad-shabani.aria", category: "Palette")
@@ -42,6 +41,16 @@ final class PaletteController: ObservableObject {
     var microphones: Microphones { allSettings.microphones }
     var listSkills: () async throws -> [ChatGuide] = ChatClient.listChatSkills
     var tabMovesFocus: @MainActor () -> Bool = { NSApplication.shared.isFullKeyboardAccessEnabled }
+    var focusReturn: @MainActor (NSRunningApplication?) -> AnyPublisher<Void, Never>? = { app in
+        guard app != nil, NSApplication.shared.isActive else { return nil }
+        return NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+            .first()
+            .timeout(.milliseconds(500), scheduler: DispatchQueue.main)
+            .receive(on: DispatchQueue.main)
+            .map { _ in () }
+            .replaceEmpty(with: ())
+            .eraseToAnyPublisher()
+    }
     let reader: TranscriptReader
 
     private let prompts: PromptHotkeys
@@ -49,6 +58,8 @@ final class PaletteController: ObservableObject {
     private let openSettings: @MainActor (SettingsPaneRequest.Destination?) -> Void
     let announcements: ReleaseAnnouncements
     private let openSetup: @MainActor () -> Void
+    private let showLiveTranscript: @MainActor (SystemTranscriptionStatus.Session) -> Void
+    private let willOpen: @MainActor () -> Void
     private let setup: SetupStatus
     private var settingsHealth: SettingsHealth { allSettings.health }
     /// Shows in the pill how typing went, once the palette is gone.
@@ -67,11 +78,12 @@ final class PaletteController: ObservableObject {
     private var assistantChange: AnyCancellable?
     private var modelChange: AnyCancellable?
     private var systemTranscriptionChange: AnyCancellable?
+    private var liveTranscriptChange: AnyCancellable?
     private var transcriptFileChange: AnyCancellable?
     private var visitChange: AnyCancellable?
     private var dictationChange: AnyCancellable?
     private var draftChange: AnyCancellable?
-    private var transcriptChange: AnyCancellable?
+    private var transcriptOpening: AnyCancellable?
     private var unsavedChange: AnyCancellable?
     private var transcriptExit: (visit: PaletteModel.Visit, destination: PaletteModel.TranscriptDestination)?
     private var sessionsChange: AnyCancellable?
@@ -122,6 +134,8 @@ final class PaletteController: ObservableObject {
         reader: TranscriptReader = .live(),
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void,
         openSetup: @escaping @MainActor () -> Void,
+        showLiveTranscript: @escaping @MainActor (SystemTranscriptionStatus.Session) -> Void,
+        willOpen: @escaping @MainActor () -> Void,
         delivered: @escaping @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void,
         openedByShortcut: @escaping @MainActor () -> Void,
         dictation: PaletteDictation = PaletteDictation(),
@@ -133,6 +147,8 @@ final class PaletteController: ObservableObject {
         self.prompts = prompts
         self.ask = ask
         self.systemTranscription = systemTranscription
+        self.showLiveTranscript = showLiveTranscript
+        self.willOpen = willOpen
         self.history = history
         self.chats = chats
         self.unsaved = unsaved
@@ -207,19 +223,17 @@ final class PaletteController: ObservableObject {
         systemTranscriptionChange = systemTranscription.$isRunning
             .removeDuplicates()
             .sink { [weak self] isRunning in self?.model.replace(isSystemTranscriptionRunning: isRunning) }
+        // Both properties publish before assignment. Reading the status immediately can show stale values.
+        liveTranscriptChange = systemTranscription.$flow.combineLatest(systemTranscription.$isStopping)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, systemTranscription] _ in
+                self?.model.replace(
+                    liveTranscript: .liveTranscript(
+                        name: systemTranscription.name, state: systemTranscription.stateLabel))
+            }
         transcriptFileChange = systemTranscription.$transcriptFile
             .removeDuplicates()
             .sink { [weak self] file in self?.model.transcriptFile = file }
-        transcriptChange = systemTranscription.$transcript
-            .sink { [weak self] transcript in
-                // At rest no line is marked, and a write would publish the model on every segment.
-                guard let self, !model.lineSelection.isResting else { return }
-                model.lineSelection.follow(transcript.lineIDs)
-            }
-        endedSessions.lastTranscriptInvalidated = { [weak self] in
-            guard let self, model.page == .liveTranscript, !systemTranscription.isRunning else { return }
-            model.show(.commands)
-        }
         announcementChange = announcements.$unread
             .sink { [weak self] in self?.model.announcement = $0 }
         upgradeChange = setup.$speechModels
@@ -400,10 +414,6 @@ final class PaletteController: ObservableObject {
         }
     }
 
-    func selectLine(_ line: SystemTranscript.Line.ID, extending: Bool) {
-        model.lineSelection.select(line, extending: extending, in: systemTranscription.transcript.lineIDs)
-    }
-
     /// `nil` shows the pane Settings last showed.
     func showSettings(_ destination: SettingsPaneRequest.Destination?) {
         closeForWindow()
@@ -423,7 +433,7 @@ final class PaletteController: ObservableObject {
         model.select(command.id)
         switch command.action {
         case .showLiveTranscript:
-            model.show(.liveTranscript)
+            openLiveTranscript()
         case .startTranscription:
             startTranscription()
         case .startDictation:
@@ -552,7 +562,7 @@ final class PaletteController: ObservableObject {
         case .command(let command):
             run(command)
         case .entry(let entry) where model.isLive(entry):
-            model.show(.liveTranscript)
+            openLiveTranscript()
         case .entry(let entry):
             openEntry(entry.id)
         case .unsaved(let transcript):
@@ -680,18 +690,6 @@ final class PaletteController: ObservableObject {
     /// A deletion elsewhere has to reach whatever shows the words. `nil` stands for any session.
     func transcriptChanged(of sessionID: String?) {
         reader.transcriptChanged(of: sessionID)
-        if model.page == .liveTranscript, !systemTranscription.isRunning, let last = endedSessions.last,
-            sessionID == last.id, let entry = last.entryID
-        {
-            let losesWords = last.losesWords()
-            let visit = model.visit
-            Task {
-                guard await losesWords.value, model.visit == visit, !systemTranscription.isRunning,
-                    endedSessions.last === last
-                else { return }
-                openEntry(entry)
-            }
-        }
         followShownChat()
         guard let id = history.openedID, history.deletingID != id,
             sessionID == nil || history.detail == nil || history.detail?.sessionID == sessionID
@@ -1071,10 +1069,9 @@ final class PaletteController: ObservableObject {
         let linkedChat = entry.flatMap(transcriptChats.chat(on:))
         let replyingAbout = linkedChat.flatMap(chats.replying) ?? entry.flatMap(chats.replying(quoting:))
         return PaletteActions(
-            model: model, result: promptRun.result, isSystemTranscriptionRunning: systemTranscription.isRunning,
-            isStopping: systemTranscription.isFinishing,
-            transcript: systemTranscription.transcript, detail: history.detail,
-            isLoadingDetail: history.isLoadingDetail, chat: chats.shown, chatTakesFollowUp: chats.takesFollowUp,
+            model: model, result: promptRun.result, isStopping: systemTranscription.isFinishing,
+            detail: history.detail, isLoadingDetail: history.isLoadingDetail, chat: chats.shown,
+            chatTakesFollowUp: chats.takesFollowUp,
             replying: selectedReplying, history: history.work, hasFrontApp: frontApp != nil,
             phonePairingStatus: phonePairing?.status ?? .loading,
             canSwitchPhonePairing: phonePairing?.canSwitch ?? false, stats: stats.phase,
@@ -1107,7 +1104,6 @@ final class PaletteController: ObservableObject {
                 history.copy()
             }
         case .copyText(let text), .copyCode(let text): history.copy(text: text)
-        case .copyTranscript: history.copy(text: systemTranscription.transcript.text)
         case .runPrompt(let entry): listPrompts(for: entry)
         case .useInChat(let guide): model.use(guide)
         case .listSettings: listSettings()
@@ -1161,10 +1157,7 @@ final class PaletteController: ObservableObject {
         guard case .unsaved(let transcript) = model.page else { return }
         let visit = model.visit
         Task {
-            let savePanel = NSSavePanel()
-            savePanel.nameFieldStringValue = transcript.path.lastPathComponent
-            savePanel.allowedContentTypes = [.plainText]
-            savePanel.canCreateDirectories = true
+            let savePanel = transcript.savePanel()
             guard let file = await panel.choose(savePanel), model.visit == visit else { return }
             finishTranscript(whenReady ? .saveWhenReady(file) : .save(file), returningTo: destination)
         }
@@ -1237,28 +1230,17 @@ final class PaletteController: ObservableObject {
         // While a name is edited, the keys go to its field.
         if model.page == .chat, !model.isRenaming {
             let asks = chats.shown?.asks ?? []
-            if let step = Self.step(for: event) ?? Self.arrowStep(for: event) {
+            if let step = PanelKey.step(for: event) ?? PanelKey.arrowStep(for: event) {
                 model.messageSelection.move(by: step, extending: false, in: asks)
                 return true
             }
-            if let step = Self.extendStep(for: event) {
+            if let step = PanelKey.extendStep(for: event) {
                 model.messageSelection.move(by: step, extending: true, in: asks)
                 return true
             }
             // With a follow-up typed, ⌘A selects its text instead.
             if PanelKey.selectAll.matches(event), model.followUp.isEmpty {
                 model.messageSelection.selectAll(in: asks)
-                return true
-            }
-        }
-        if model.page == .liveTranscript {
-            let lines = systemTranscription.transcript.lineIDs
-            if let step = Self.step(for: event) ?? Self.arrowStep(for: event) {
-                model.lineSelection.markNewestOrMove(by: step, extending: false, in: lines)
-                return true
-            }
-            if let step = Self.extendStep(for: event) {
-                model.lineSelection.markNewestOrMove(by: step, extending: true, in: lines)
                 return true
             }
         }
@@ -1270,13 +1252,13 @@ final class PaletteController: ObservableObject {
             return true
         }
         if model.page == .entry, tabs == nil, let entry = history.detail?.id,
-            let step = Self.step(for: event) ?? Self.arrowStep(for: event)
+            let step = PanelKey.step(for: event) ?? PanelKey.arrowStep(for: event)
         {
             // The ends of the thread still take the keys, so they don't beep.
             model.moveDetailFocus(by: step, on: entry)
             return !model.isRenaming
         }
-        if let step = Self.step(for: event) {
+        if let step = PanelKey.step(for: event) {
             guard model.page == .commands else { return false }
             model.moveSelection(by: step)
             return true
@@ -1314,7 +1296,7 @@ final class PaletteController: ObservableObject {
 
     private func pressMenu(_ event: NSEvent, at index: Int) -> Bool {
         let count = actions.count
-        if let step = Self.step(for: event) {
+        if let step = PanelKey.step(for: event) {
             model.moveMenu(by: step, count: count)
             return true
         }
@@ -1350,31 +1332,6 @@ final class PaletteController: ObservableObject {
             return false
         }
         return true
-    }
-
-    /// ↓ and ↑ with no modifier, where no field takes them.
-    private static func arrowStep(for event: NSEvent) -> Int? {
-        guard event.modifierFlags.intersection(PanelKey.chordModifiers).isEmpty else { return nil }
-        switch Int(event.keyCode) {
-        case kVK_DownArrow: return 1
-        case kVK_UpArrow: return -1
-        default: return nil
-        }
-    }
-
-    private static func extendStep(for event: NSEvent) -> Int? {
-        guard event.modifierFlags.intersection(PanelKey.chordModifiers) == .shift else { return nil }
-        switch Int(event.keyCode) {
-        case kVK_DownArrow: return 1
-        case kVK_UpArrow: return -1
-        default: return nil
-        }
-    }
-
-    private static func step(for event: NSEvent) -> Int? {
-        if PanelKey.next.matches(event) { return 1 }
-        if PanelKey.previous.matches(event) { return -1 }
-        return nil
     }
 
     func shows(ticket: UInt64) -> Bool {
@@ -1544,6 +1501,22 @@ final class PaletteController: ObservableObject {
         close(returningFocus: false)
     }
 
+    /// Restoring the previous app can take keyboard focus from a transcript that opens too soon.
+    private func openLiveTranscript() {
+        let session = systemTranscription.session
+        if let returned = focusReturn(frontApp) {
+            transcriptOpening = returned.sink { [weak self] in self?.showLiveTranscript(session) }
+            close()
+        } else {
+            close()
+            showLiveTranscript(session)
+        }
+    }
+
+    func cancelTranscriptOpening() {
+        transcriptOpening = nil
+    }
+
     private func close(returningFocus: Bool = true) {
         cancelPageWork()
         dictation.release()
@@ -1599,6 +1572,8 @@ final class PaletteController: ObservableObject {
     /// what the person was doing.
     func open() {
         guard !panel.isVisible else { return }
+        cancelTranscriptOpening()
+        willOpen()
         let front = NSWorkspace.shared.frontmostApplication
         frontApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
         model.reset(prompts: enabledPrompts, isSystemTranscriptionRunning: systemTranscription.isRunning)
@@ -1615,8 +1590,7 @@ final class PaletteController: ObservableObject {
         loadSkills()
         panel.show(
             PaletteView(
-                controller: self, systemTranscription: systemTranscription, setup: setup, history: history,
-                unsaved: unsaved))
+                controller: self, systemTranscription: systemTranscription, history: history, unsaved: unsaved))
     }
 
     /// On every open, since an editor can change the file between opens.

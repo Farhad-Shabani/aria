@@ -35,8 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let unsavedTranscripts: UnsavedTranscripts
     let endedSessions: EndedSessions
     let transcriptChats = TranscriptChats(read: HistoryClient.transcriptChat)
+    private let callEffects: CallPresenter.Effects
     private(set) lazy var callPresenter = CallPresenter(
-        status: systemTranscriptionStatus, endedSessions: endedSessions, page: CallPageModel(chats: transcriptChats))
+        status: systemTranscriptionStatus, endedSessions: endedSessions, unsaved: unsavedTranscripts,
+        page: CallPageModel(chats: transcriptChats), effects: callEffects)
     private var callPanel: CallPanel?
     private let recordingCaret = RecordingCaretController()
     private let ghost = GhostController()
@@ -67,18 +69,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         chats: chats, unsaved: unsavedTranscripts, endedSessions: endedSessions, transcriptChats: transcriptChats,
         events: events,
         setup: setupStatus, allSettings: allSettings, stats: stats, announcements: announcements,
-        openSettings: { [weak self] destination in
-            guard let self else { return }
-            if let destination { settingsPaneRequest.destination = destination }
-            settings.request()
-        },
+        openSettings: { [weak self] in self?.openSettings($0) },
         openSetup: { [weak self] in self?.setup.request() },
+        showLiveTranscript: { [weak self] in self?.callPresenter.showLarge($0) },
+        willOpen: { [weak self] in self?.callPresenter.collapse() },
         delivered: { [weak status] outcome in status?.noteDelivery(outcome) },
         openedByShortcut: { [weak self] in self?.setupState.shortcutOpenedAria() })
     lazy var settingsHealth = SettingsHealth(
         effects: .live(reloadSettings: { [weak self] in await self?.daemonSettings?.sync() }))
 
-    override init() {
+    override convenience init() {
+        self.init(callEffects: .init())
+    }
+
+    init(callEffects: CallPresenter.Effects) {
+        self.callEffects = callEffects
         promptHotkeys = PromptHotkeys(events: events)
         voices = VoiceProfiles(effects: .live)
         let status = StatusController(events: events, effects: .live(prompts: promptHotkeys))
@@ -87,6 +92,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         unsavedTranscripts = UnsavedTranscripts(events: events)
         endedSessions = EndedSessions(events: events)
         super.init()
+        for window in [settings, setup] {
+            window.willOpen = { [weak self] in
+                self?.palette.cancelTranscriptOpening()
+                self?.callPresenter.uncoverWindows()
+            }
+        }
         events.onChat { [weak self] event in
             self?.chats.apply(event)
             if event?.stage == .replied { self?.stats.reload() }
@@ -133,6 +144,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         .sink { [weak stats] _ in stats?.reload() }
     }
 
+    private func openSettings(_ destination: SettingsPaneRequest.Destination?) {
+        if let destination { settingsPaneRequest.destination = destination }
+        settings.request()
+    }
+
     private func followCalls() {
         endedSessions.afterCall = { [weak self] in
             // Before the settings arrive, this only names the prompt. The daemon decides which one
@@ -148,7 +164,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             links: .init(
                 openInSearchBar: { [weak self] in self?.palette.show(entry: $0) },
                 prompts: { [weak self] in self?.enabledPrompts ?? [] },
-                copy: Pasteboard.copyConcealed))
+                copy: Pasteboard.copyConcealed,
+                speakerFixes: setupStatus.$speakerModel.map { .init($0) }.eraseToAnyPublisher(),
+                openSpeakerSettings: { [weak self] in
+                    NSApp.activate(ignoringOtherApps: true)
+                    self?.openSettings(.pane(.recognition))
+                },
+                openSettingsFile: { [weak self] in
+                    NSApp.activate(ignoringOtherApps: true)
+                    Task { await self?.settingsHealth.openSettingsFile { self?.openSettings(nil) } }
+                }))
         callPresenter.update()
     }
 
@@ -305,6 +330,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panel.hide()
         } else {
             panel.show(CaptionView(finalized: caption.finalized, provisional: caption.provisional))
+        }
+    }
+}
+
+extension UnlabeledSpeakersNote.Fix {
+    init(_ speakerModel: SpeakerModelState) {
+        switch speakerModel {
+        case .absent, .unknown: self = .download
+        case .onDisk: self = .nextTranscription
+        case .external: self = .settingsFile
         }
     }
 }

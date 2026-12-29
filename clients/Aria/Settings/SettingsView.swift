@@ -12,6 +12,7 @@ struct SettingsView: View {
     let modelDownload: ModelDownload
     let sttEngineChange: SttEngineChange
     let setupState: SetupState
+    let openSetup: () -> Void
     let voices: VoiceProfiles
     let serverStt: ServerStt
     @ObservedObject var stats: StatsState
@@ -141,7 +142,8 @@ struct SettingsView: View {
             GeneralSettings(
                 settings: settings,
                 openAssistant: { history.open(.assistant) },
-                openStorage: { history.open(.storage) })
+                openStorage: { history.open(.storage) },
+                openSetup: openSetup)
         case .dictation:
             DictationSettings(
                 settings: settings, setup: setupStatus, engineChange: sttEngineChange, download: modelDownload)

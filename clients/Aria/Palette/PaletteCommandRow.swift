@@ -3,10 +3,13 @@ import SwiftUI
 struct PaletteCommandRow: View {
     let command: PaletteCommand
     let isSelected: Bool
+    let isSymbolAnimating: Bool
     let action: () -> Void
 
     var body: some View {
-        PaletteRow(symbol: command.symbol, isSelected: isSelected, action: action) {
+        PaletteRow(
+            symbol: command.symbol, isSelected: isSelected, isSymbolAnimating: isSymbolAnimating, action: action
+        ) {
             Text(command.title)
                 .paletteRowText()
             if let detail = command.detail {
@@ -30,6 +33,7 @@ struct PaletteCommandRow: View {
     }
 
     private var hint: String? {
+        if command.action == .showLiveTranscript { return "Shows the transcript." }
         guard case .openSettings(.row(let row)?) = command.action else { return nil }
         return [command.offReason, "Opens \(row.title) in Settings."].compactMap(\.self).joined(separator: " ")
     }

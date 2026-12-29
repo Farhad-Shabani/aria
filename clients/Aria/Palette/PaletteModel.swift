@@ -59,6 +59,7 @@ struct PaletteModel: Equatable {
     }
     /// A running session pins its row first, where the selection starts.
     private(set) var isSystemTranscriptionRunning = false
+    private(set) var liveTranscript = PaletteCommand.liveTranscript()
     /// The running session's file, or the last one's.
     var transcriptFile: URL?
     /// While off, no saved entry or history command shows.
@@ -222,7 +223,6 @@ struct PaletteModel: Equatable {
     private var chatFollowUp = ""
     private var textFollowUp = ""
     var messageSelection = MessageSelection()
-    var lineSelection = LineSelection()
     /// The prompt being written or edited. Closing the palette keeps it, for
     /// New Prompt or Edit Prompt to bring back.
     var draft: PromptDraft?
@@ -280,7 +280,6 @@ struct PaletteModel: Equatable {
         query = ""
         selectedIndex = 0
         textFollowUp = ""
-        lineSelection = LineSelection()
         focusedResultID = nil
         transcript = nil
         isConfirmingClear = false
@@ -337,11 +336,13 @@ struct PaletteModel: Equatable {
         return settings.filter { $0.section == section }.map { .setting($0, showsSection: false) }
     }
 
+    private var isSelectionResting: Bool { !isRenaming && selectedIndex == restingIndex }
+
     /// A resting selection rests again after `change`. Any other stays on its
     /// row, or where the row was, on the one after.
     private mutating func keepingSelection(_ change: (inout Self) -> Void) {
-        let selectedID = selected?.id
-        let isResting = selectedIndex == restingIndex
+        let isResting = isSelectionResting
+        let selectedID = isResting ? nil : selected?.id
         change(&self)
         if isResting {
             selectedIndex = restingIndex
@@ -353,6 +354,13 @@ struct PaletteModel: Equatable {
     mutating func replace(isSystemTranscriptionRunning isRunning: Bool) {
         keepingSelection { $0.isSystemTranscriptionRunning = isRunning }
         if listing == nil { menuIndex = nil }
+    }
+
+    mutating func replace(liveTranscript: PaletteCommand) {
+        guard liveTranscript != self.liveTranscript else { return }
+        let selectedID = menuIndex == nil ? nil : selected?.id
+        keepingSelection { $0.liveTranscript = liveTranscript }
+        if menuIndex != nil, selected?.id != selectedID { menuIndex = nil }
     }
 
     /// Follows settings while the palette is open. The selection stays on its row.
@@ -404,22 +412,10 @@ struct PaletteModel: Equatable {
 
     var needle: String { query.trimmingCharacters(in: .whitespaces) }
 
-    /// Follows the daemon's list while the palette is open. The selection stays on its row. A page
-    /// whose transcript left the list goes back to the commands page. The live page of a session
-    /// that ended unsaved opens that session's unsaved transcript.
     mutating func replace(unsaved: [UnsavedTranscript], destination: TranscriptDestination = .previousSearch) {
         keepingSelection { $0.unsaved = unsaved }
-        switch page {
-        case .unsaved(let shown)
-        where !unsaved.contains(where: { $0.name == shown.name }):
+        if case .unsaved(let shown) = page, !unsaved.contains(where: { $0.name == shown.name }) {
             leaveUnsaved(to: destination)
-        case .liveTranscript where !isSystemTranscriptionRunning:
-            guard let file = transcriptFile?.standardizedFileURL,
-                let ended = unsaved.first(where: { $0.path.standardizedFileURL == file })
-            else { return }
-            show(.unsaved(ended))
-        default:
-            break
         }
     }
 
@@ -466,7 +462,6 @@ struct PaletteModel: Equatable {
         selectedIndex = 0
     }
 
-    /// Whether `entry` is the running session's, which the live page shows as it grows.
     func isLive(_ entry: HistoryItem) -> Bool {
         guard isSystemTranscriptionRunning, let transcriptFile,
             case .systemTranscription(let transcript, _) = entry.kind
@@ -816,7 +811,7 @@ struct PaletteModel: Equatable {
             promptRows = prompts
         }
         var commands: [PaletteCommand] =
-            [isSystemTranscriptionRunning ? .liveTranscript : .newTranscription, .newDictation, .ask(assistantName)]
+            [isSystemTranscriptionRunning ? liveTranscript : .newTranscription, .newDictation, .ask(assistantName)]
             + promptRows
             + (canAddPrompt ? [.newPrompt] : []) + [
                 .chooseMicrophone, .chooseAssistantModel, .dictionary, .pairPhone, .settings,
@@ -848,7 +843,7 @@ struct PaletteModel: Equatable {
             })
         let entries = threaded(entries.filter { !shown.contains($0.id) })
         guard !isShowingHistoryFirst else {
-            return (isSystemTranscriptionRunning ? [.command(.liveTranscript)] : []) + unsaved + entries
+            return (isSystemTranscriptionRunning ? [.command(liveTranscript)] : []) + unsaved + entries
         }
         var commands = commands.map(PaletteItem.command)
         var rows: [PaletteItem] = []
@@ -1005,7 +1000,7 @@ struct PaletteModel: Equatable {
     /// selected once history loads. Any other selection follows its row.
     mutating func replace(history: HistoryState.Results?) {
         let previous = selected
-        let isResting = selectedIndex == restingIndex
+        let isResting = isSelectionResting
         self.history = history
         // The entry page and a chat's tabs show this thread even when the list doesn't hold the
         // entry.
@@ -1163,7 +1158,6 @@ struct PaletteModel: Equatable {
         self.page = page
         renaming = nil
         textFollowUp = ""
-        if page == .liveTranscript { lineSelection = LineSelection() }
     }
 
     mutating func note(_ notice: DictionaryNotice, from visit: Visit) {
@@ -1250,10 +1244,6 @@ struct PaletteModel: Equatable {
             return false
         }
         guard requestClose() else { return false }
-        if page == .liveTranscript, !lineSelection.isResting {
-            lineSelection = LineSelection()
-            return false
-        }
         if page == .prompt {
             if draft?.hasChanges == true {
                 waitingDraft = nil

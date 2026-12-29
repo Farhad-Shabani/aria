@@ -61,9 +61,14 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
     var offReason: String?
     let action: Action
 
-    static let liveTranscript = PaletteCommand(
-        id: "live-transcript", title: "Live Transcript", symbol: "waveform", number: nil, chord: nil,
-        keywords: ["transcribe", "system audio", "mac audio", "call", "meeting"], action: .showLiveTranscript)
+    static func liveTranscript(
+        name: String = SessionFlow.transcriptTitle(callName: nil), state: String = "Transcribing"
+    ) -> PaletteCommand {
+        PaletteCommand(
+            id: "live-transcript", title: name, symbol: "waveform", number: nil, chord: nil,
+            keywords: ["live transcript", "transcribe", "system audio", "mac audio", "call", "meeting"],
+            detail: state, action: .showLiveTranscript)
+    }
     static let newTranscription = PaletteCommand(
         id: "new-transcription", title: "Transcribe", symbol: "waveform", number: nil, chord: nil,
         keywords: ["system audio", "mac audio", "call", "meeting"], action: .startTranscription)

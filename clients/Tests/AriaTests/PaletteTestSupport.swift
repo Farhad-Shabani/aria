@@ -21,7 +21,7 @@ extension PaletteController {
             events: DaemonEvents(),
             setup: app.setupStatus, allSettings: allSettings, stats: stats ?? app.stats,
             announcements: app.announcements, reader: reader, openSettings: openSettings, openSetup: {},
-            delivered: { _ in },
+            showLiveTranscript: { _ in }, willOpen: {}, delivered: { _ in },
             openedByShortcut: {}, dictation: dictation)
     }
 }

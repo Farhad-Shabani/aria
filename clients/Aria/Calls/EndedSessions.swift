@@ -11,7 +11,6 @@ final class EndedSessions: ObservableObject {
     @Published private(set) var all: [EndedSession] = []
     /// What the session that started last left. `nil` until it ends, or when no transcript text remains.
     private(set) var last: EndedSession?
-    var lastTranscriptInvalidated: () -> Void = {}
     /// A session started, and the stream hasn't said yet what it left.
     @Published private(set) var isAwaitingEnd = false
     private(set) var hasSeenSession = false
@@ -115,7 +114,7 @@ final class EndedSessions: ObservableObject {
             ?? add(
                 .init(
                     sessionID: sessionID, entryID: event.hasEntryID ? event.entryID : nil, file: file,
-                    title: Self.title(isCall: call != nil, name: call),
+                    title: SessionFlow.transcriptTitle(callName: call),
                     notePending: event.notePending))
         session.start()
         return session
@@ -162,7 +161,7 @@ final class EndedSessions: ObservableObject {
                     add(
                         .init(
                             sessionID: note.sessionID, entryID: note.entryID,
-                            title: Self.title(isCall: true, name: note.callName), date: note.endedAt,
+                            title: SessionFlow.callTitle(for: note.callName), date: note.endedAt,
                             notePending: true)
                     ).start(joining: note.writer)
                 }
@@ -178,11 +177,7 @@ final class EndedSessions: ObservableObject {
             end, afterCall: { [weak self] in self?.afterCall() }, assistant: { [weak self] in self?.assistant() },
             effects: effects)
         session.named = { [weak self] in self?.named(sessionID) }
-        session.invalidated = { [weak self] session in
-            guard let self else { return }
-            if last === session { lastTranscriptInvalidated() }
-            if session.isGone { remove(session.id) }
-        }
+        session.left = { [weak self] in self?.remove(sessionID) }
         changes[sessionID] = [
             session.objectWillChange.sink { [weak self] in self?.objectWillChange.send() },
             session.run.objectWillChange.sink { [weak self] in self?.runsChanged.send() },
@@ -201,11 +196,6 @@ final class EndedSessions: ObservableObject {
         if let run = known(sessionID)?.run { deletedRuns.append(run) }
         if deletedRuns.count > Self.limit { deletedRuns.removeFirst() }
         all.removeAll { $0.id == sessionID }
-    }
-
-    static func title(isCall: Bool, name: String?) -> String {
-        guard isCall else { return "Transcript" }
-        return SessionFlow.callTitle(for: name)
     }
 }
 

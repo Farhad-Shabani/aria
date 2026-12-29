@@ -43,6 +43,10 @@ struct SessionFlow: Equatable, Sendable {
         name.map { "\($0) call" } ?? fallback
     }
 
+    static func transcriptTitle(callName: String?) -> String {
+        callTitle(for: callName, otherwise: "Transcript")
+    }
+
     var source: String? { appName.map { "Transcribing \($0)" } }
 }
 
