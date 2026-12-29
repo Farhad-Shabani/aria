@@ -27,10 +27,7 @@ pub use macos::Destination;
 #[cfg(target_os = "macos")]
 pub use macos::MacOsTextDelivery as PlatformTextDelivery;
 #[cfg(target_os = "macos")]
-pub use macos::{
-    CompositionAction, CompositionEnd, CompositionOutcome, Deselect, DictationUndo, InputMethod,
-    InputMethodAttachment, InputMethodCommand,
-};
+pub use macos::{Deselect, DictationUndo};
 #[cfg(not(target_os = "macos"))]
 pub use no_undo::{Deselect, DictationUndo};
 
@@ -41,8 +38,6 @@ compile_error!("no text-delivery adapter exists for this target");
 pub struct DeliveryFactory {
     #[cfg(target_os = "linux")]
     session: linux::Session,
-    #[cfg(target_os = "macos")]
-    input_method: InputMethod,
 }
 
 impl DeliveryFactory {
@@ -50,14 +45,7 @@ impl DeliveryFactory {
         Self {
             #[cfg(target_os = "linux")]
             session: linux::Session::detect(_home),
-            #[cfg(target_os = "macos")]
-            input_method: InputMethod::default(),
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn input_method(&self) -> &InputMethod {
-        &self.input_method
     }
 
     pub fn create(&self, timeout: Duration) -> Result<PlatformTextDelivery, DeliveryError> {
@@ -67,7 +55,7 @@ impl DeliveryFactory {
         }
         #[cfg(target_os = "macos")]
         {
-            PlatformTextDelivery::new(timeout, self.input_method.clone())
+            PlatformTextDelivery::new(timeout)
         }
         #[cfg(target_os = "ios")]
         {
@@ -242,8 +230,7 @@ pub trait TextDelivery: Send + Sync + 'static {
     }
 
     /// A closing space requires a bare caret immediately after the typed text.
-    /// Extending active marked text skips that check. So does a terminal that
-    /// never reports its cursor.
+    /// A terminal that never reports its cursor skips that check.
     fn deliver_closing_space(
         &self,
         prepared: &Self::Prepared,
@@ -273,6 +260,13 @@ pub trait TextDelivery: Send + Sync + 'static {
     /// Returns `Blocked` only when a check confirms the target refuses text in its app.
     /// Timeouts and other apps stay `Unknown`.
     fn initial_focus(&self, _prepared: &Self::Prepared) -> TargetFocus {
+        TargetFocus::Ready
+    }
+
+    /// Where the look just before the last post found focus. `Blocked` if a
+    /// Return would have chosen a suggestion, `Unknown` if there was no look.
+    /// Outputs that can't see suggestions are always `Ready`.
+    fn posted_focus(&self, _prepared: &Self::Prepared) -> TargetFocus {
         TargetFocus::Ready
     }
 

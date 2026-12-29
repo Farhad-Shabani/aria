@@ -28,6 +28,197 @@ pub(crate) fn focus_of(
     }
 }
 
+/// Which element counts as focused while a popup highlights a suggestion.
+/// Chromium reports the suggestion, though keys still go to the field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PopupFocus {
+    Suggestion,
+    Field,
+}
+
+pub(crate) struct Focused {
+    pub(crate) element: arc::R<ax::UiElement>,
+    /// `element` is a field that stands in for a highlighted suggestion.
+    pub(crate) popup_open: bool,
+}
+
+pub(crate) fn focus_in(
+    application: &ax::UiElement,
+    popup: PopupFocus,
+    deadline: Instant,
+) -> Result<Option<Focused>, &'static str> {
+    settle_focus(
+        || focus_of(application, deadline),
+        |focused| match popup {
+            PopupFocus::Suggestion => Ok(Lookup::NotAnItem),
+            PopupFocus::Field => popup_field(focused, deadline),
+        },
+        |one, other| one.equal(other),
+    )
+    .map(|focused| {
+        focused.map(|(element, popup_open)| Focused {
+            element,
+            popup_open,
+        })
+    })
+}
+
+enum Lookup<E> {
+    NotAnItem,
+    NoOwner,
+    Field(E),
+}
+
+/// The focused element, or the field standing in for it, and whether it does.
+/// An app can close the popup or highlight another row while the search runs,
+/// and the person can leave. So the answer counts only while focus stays put.
+fn settle_focus<E>(
+    focus: impl Fn() -> Result<Option<E>, &'static str>,
+    look_up: impl Fn(&E) -> Result<Lookup<E>, &'static str>,
+    same: impl Fn(&E, &E) -> bool,
+) -> Result<Option<(E, bool)>, &'static str> {
+    const ATTEMPTS: usize = 4;
+    let mut focused = focus()?;
+    for _ in 0..ATTEMPTS {
+        let Some(item) = focused else {
+            return Ok(None);
+        };
+        let found = look_up(&item);
+        if matches!(found, Ok(Lookup::NotAnItem)) {
+            return Ok(Some((item, false)));
+        }
+        let now = focus()?;
+        if now.as_ref().is_some_and(|now| same(now, &item)) {
+            return Ok(Some(match found? {
+                Lookup::Field(field) => (field, true),
+                Lookup::NoOwner | Lookup::NotAnItem => (item, false),
+            }));
+        }
+        focused = now;
+    }
+    Err("focus kept moving during the read")
+}
+
+fn popup_field(
+    focused: &ax::UiElement,
+    deadline: Instant,
+) -> Result<Lookup<arc::R<ax::UiElement>>, &'static str> {
+    // A button inside a popup can take real focus, and then the keys too.
+    if !is_popup_item(&role(focused, deadline)?) {
+        return Ok(Lookup::NotAnItem);
+    }
+    limit(focused, deadline)?;
+    let chromium_only = cf::String::from_str("ChromeAXNodeId");
+    match focused.attr_value(ax::Attr::with_string(&chromium_only)) {
+        Ok(_) => {}
+        Err(error) if gave_no_answer(error) => return Err("popup item unreadable"),
+        Err(_) => return Ok(Lookup::NotAnItem),
+    }
+    let field = find_popup_field(
+        &focused.retained(),
+        |element| {
+            if role(element, deadline)? == "AXWebArea" {
+                return Ok(None);
+            }
+            parent_of(element, deadline)
+        },
+        |ancestor| text_fields_in(ancestor, deadline),
+        |field| owned_by(field, deadline),
+        |one, other| one.equal(other),
+    )?;
+    Ok(field.map_or(Lookup::NoOwner, Lookup::Field))
+}
+
+fn gave_no_answer(error: os::Error) -> bool {
+    error == ax::err::CANNOT_COMPLETE || error == ax::err::INVALID_UI_ELEMENT
+}
+
+fn is_popup_item(role: &str) -> bool {
+    matches!(role, "AXStaticText" | "AXMenuItem" | "AXRow" | "AXCell")
+}
+
+/// The field that owns a popup around `item`. The two share an ancestor, but
+/// neither contains the other.
+fn find_popup_field<E>(
+    item: &E,
+    parent: impl Fn(&E) -> Result<Option<E>, &'static str>,
+    fields_in: impl Fn(&E) -> Result<Vec<E>, &'static str>,
+    owned_by: impl Fn(&E) -> Result<Vec<E>, &'static str>,
+    same: impl Fn(&E, &E) -> bool,
+) -> Result<Option<E>, &'static str> {
+    let holds = |elements: &[E], element: &E| elements.iter().any(|earlier| same(earlier, element));
+    let mut around: Vec<E> = Vec::new();
+    let mut tried: Vec<E> = Vec::new();
+    let mut next = parent(item)?;
+    for _ in 0..MAX_DEPTH {
+        let Some(ancestor) = next else {
+            return Ok(None);
+        };
+        if !around.is_empty() {
+            for field in fields_in(&ancestor)? {
+                if holds(&tried, &field) {
+                    continue;
+                }
+                let owned = owned_by(&field)?;
+                if owned.iter().any(|popup| holds(&around, popup)) {
+                    return Ok(Some(field));
+                }
+                tried.push(field);
+            }
+        }
+        next = parent(&ancestor)?;
+        around.push(ancestor);
+    }
+    Err("accessibility tree too deep")
+}
+
+fn text_fields_in(
+    element: &ax::UiElement,
+    deadline: Instant,
+) -> Result<Vec<arc::R<ax::UiElement>>, &'static str> {
+    const MAX_FIELDS: i32 = 64;
+    limit(element, deadline)?;
+    let predicate = cf::DictionaryOf::with_keys_values(
+        &[
+            &*cf::String::from_str("AXSearchKey"),
+            &*cf::String::from_str("AXDirection"),
+            &*cf::String::from_str("AXResultsLimit"),
+        ],
+        &[
+            cf::String::from_str("AXTextFieldSearchKey").as_type_ref(),
+            cf::String::from_str("AXDirectionNext").as_type_ref(),
+            cf::Number::tagged_i32(MAX_FIELDS).as_type_ref(),
+        ],
+    );
+    let attribute = cf::String::from_str("AXUIElementsForSearchPredicate");
+    let found = parameterized(element, ax::ParamAttr::with_string(&attribute), &predicate);
+    // Running out of time also looks like finding nothing.
+    limit(element, deadline)?;
+    Ok(found.map_or_else(Vec::new, |found| retained_elements(&found)))
+}
+
+fn owned_by(
+    field: &ax::UiElement,
+    deadline: Instant,
+) -> Result<Vec<arc::R<ax::UiElement>>, &'static str> {
+    limit(field, deadline)?;
+    let attribute = cf::String::from_str("AXOwns");
+    match field.attr_value(ax::Attr::with_string(&attribute)) {
+        Ok(owned) => Ok(retained_elements(&owned)),
+        Err(error) if gave_no_answer(error) => Err("popup owner unreadable"),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+fn retained_elements(value: &cf::Type) -> Vec<arc::R<ax::UiElement>> {
+    items(value)
+        .into_iter()
+        .flatten()
+        .filter_map(ui_element)
+        .map(|element| element.retained())
+        .collect()
+}
+
 pub(crate) fn role(element: &ax::UiElement, deadline: Instant) -> Result<String, &'static str> {
     limit(element, deadline)?;
     element
@@ -576,6 +767,88 @@ unsafe extern "C-unwind" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_field_that_owns_the_open_popup_stands_in_for_it() {
+        // item < rows < popup < editor < page. Both outer levels hold fields.
+        let parent = |element: &&str| match *element {
+            "item" => Ok(Some("rows")),
+            "rows" => Ok(Some("popup")),
+            "popup" => Ok(Some("editor")),
+            "editor" => Ok(Some("page")),
+            "gone" => Err("parent unreadable"),
+            _ => Ok(None),
+        };
+        let find = |item: &'static str, owners: &[(&str, &'static str)]| {
+            find_popup_field(
+                &item,
+                parent,
+                |ancestor| {
+                    Ok(match *ancestor {
+                        "editor" => vec!["find box", "text"],
+                        "page" => vec!["find box", "text", "search"],
+                        _ => Vec::new(),
+                    })
+                },
+                |field| {
+                    let owned = owners.iter().filter(|(owner, _)| owner == field);
+                    Ok(owned.map(|(_, popup)| *popup).collect())
+                },
+                |one, other| one == other,
+            )
+        };
+        assert_eq!(find("item", &[("text", "popup")]), Ok(Some("text")));
+        assert_eq!(find("item", &[("search", "popup")]), Ok(Some("search")));
+        assert_eq!(find("item", &[("text", "another popup")]), Ok(None));
+        assert_eq!(find("item", &[]), Ok(None));
+        assert_eq!(
+            find("gone", &[("text", "popup")]),
+            Err("parent unreadable"),
+            "an unreadable popup is not a focus change"
+        );
+    }
+
+    #[test]
+    fn a_popup_that_changes_during_the_search_is_read_again() {
+        let settle = |reads: &[Option<&'static str>]| {
+            let reads = std::cell::RefCell::new(reads.iter().copied());
+            settle_focus(
+                || Ok(reads.borrow_mut().next().expect("no further read")),
+                |element| {
+                    Ok(match *element {
+                        "row" | "next row" => Lookup::Field("field"),
+                        "list row" => Lookup::NoOwner,
+                        "gone" => return Err("popup item unreadable"),
+                        _ => Lookup::NotAnItem,
+                    })
+                },
+                |one, other| one == other,
+            )
+        };
+        let (row, field) = (Some("row"), Some("field"));
+
+        assert_eq!(settle(&[field]), Ok(Some(("field", false))));
+        assert_eq!(settle(&[row, row]), Ok(Some(("field", true))));
+        assert_eq!(settle(&[row, field]), Ok(Some(("field", false))));
+        assert_eq!(
+            settle(&[row, Some("next row"), Some("next row")]),
+            Ok(Some(("field", true)))
+        );
+        assert_eq!(
+            settle(&[Some("list row"), Some("list row")]),
+            Ok(Some(("list row", false)))
+        );
+        assert_eq!(settle(&[row, None]), Ok(None));
+        assert_eq!(
+            settle(&[Some("gone"), field]),
+            Ok(Some(("field", false))),
+            "a row the app removed says nothing about focus"
+        );
+        assert_eq!(
+            settle(&[Some("gone"), Some("gone")]),
+            Err("popup item unreadable")
+        );
+    }
 
     #[test]
     #[allow(unsafe_code, reason = "only a raw list can hold what isn't an object")]

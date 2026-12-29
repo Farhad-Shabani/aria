@@ -374,6 +374,8 @@ enum ReturnState {
 const RETURN_PHASE_MASK: u64 = 0b111;
 const RETURN_DELIVERY_BLOCKED: u64 = 1 << 3;
 const RETURN_FOCUS_BLOCKED: u64 = 1 << 4;
+/// Still taken, so a second Return joins it, but never pressed.
+const RETURN_GIVEN_UP: u64 = 1 << 5;
 const RETURN_EPOCH_SHIFT: u32 = 8;
 
 /// The epoch rejects stale focus reads started before arming or a confirming post.
@@ -411,6 +413,10 @@ impl ReturnWord {
         Self(self.0 | RETURN_DELIVERY_BLOCKED)
     }
 
+    fn is_focus_blocked(self) -> bool {
+        self.0 & RETURN_FOCUS_BLOCKED != 0
+    }
+
     fn with_focus_blocked(self, blocked: bool) -> Self {
         if blocked {
             Self(self.0 | RETURN_FOCUS_BLOCKED)
@@ -421,7 +427,11 @@ impl ReturnWord {
 
     fn cleared(self, phase: ReturnState) -> Self {
         Self(
-            (self.0 & !(RETURN_PHASE_MASK | RETURN_DELIVERY_BLOCKED | RETURN_FOCUS_BLOCKED))
+            (self.0
+                & !(RETURN_PHASE_MASK
+                    | RETURN_DELIVERY_BLOCKED
+                    | RETURN_FOCUS_BLOCKED
+                    | RETURN_GIVEN_UP))
                 | phase as u64,
         )
     }
@@ -1017,27 +1027,53 @@ impl ArmedReturn {
                 });
     }
 
-    pub(crate) fn resume(&self) {
+    /// Aria won't press the Return the person pressed. It can have been meant for
+    /// a suggestion that later text closed, and would send the draft instead. It
+    /// stays taken until typing ends, or a second Return would reach the app and
+    /// cut the text short.
+    pub(crate) fn give_up_taken(&self) {
+        let _ =
+            self.control
+                .return_state
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
+                    (ReturnWord(raw).phase() == ReturnState::Taken).then_some(raw | RETURN_GIVEN_UP)
+                });
+    }
+
+    /// After a post, with where it found focus. `Unknown` keeps the earlier
+    /// answer until a new look.
+    pub(crate) fn resume(&self, focus: TargetFocus) {
         let _ =
             self.control
                 .return_state
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |raw| {
                     let word = ReturnWord(raw);
-                    (word.phase() == ReturnState::Armed)
-                        .then(|| word.cleared(ReturnState::Armed).next_epoch().0)
+                    (word.phase() == ReturnState::Armed).then(|| {
+                        word.cleared(ReturnState::Armed)
+                            .with_focus_blocked(match focus {
+                                TargetFocus::Ready => false,
+                                TargetFocus::Blocked => true,
+                                TargetFocus::Unknown => word.is_focus_blocked(),
+                            })
+                            .next_epoch()
+                            .0
+                    })
                 });
     }
 
     /// Lets Return through again. A Return the person pressed meanwhile
     /// counts as dropped until its token says it was pressed.
     pub(crate) fn finish(self) -> Option<TakenReturn> {
-        self.release().then(|| TakenReturn {
+        let word = self.release()?;
+        Some(TakenReturn {
             control: Arc::clone(&self.control),
+            is_given_up: word.0 & RETURN_GIVEN_UP != 0,
         })
     }
 
-    /// True when the Return was taken. A second call changes nothing.
-    fn release(&self) -> bool {
+    /// The state of a Return the person pressed. `None` if there was none, or on
+    /// a second call.
+    fn release(&self) -> Option<ReturnWord> {
         let released =
             self.control
                 .return_state
@@ -1052,7 +1088,10 @@ impl ArmedReturn {
         if released.is_ok() {
             self.control.notify_watch();
         }
-        released.is_ok_and(|raw| ReturnWord(raw).phase() == ReturnState::Taken)
+        released
+            .ok()
+            .map(ReturnWord)
+            .filter(|word| word.phase() == ReturnState::Taken)
     }
 }
 
@@ -1067,9 +1106,14 @@ impl Drop for ArmedReturn {
 #[derive(Debug)]
 pub(crate) struct TakenReturn {
     control: Arc<ExecutionControl>,
+    is_given_up: bool,
 }
 
 impl TakenReturn {
+    pub(crate) fn is_given_up(&self) -> bool {
+        self.is_given_up
+    }
+
     pub(crate) fn mark_pressed(self) {
         let _ =
             self.control
@@ -2674,7 +2718,7 @@ mod tests {
         );
 
         let stale_epoch = dictation.focus_epoch();
-        armed.resume();
+        armed.resume(TargetFocus::Ready);
         assert_eq!(active.target_process(), Some(TYPED_PROCESS));
 
         dictation.update_focus(stale_epoch, TargetFocus::Blocked);
@@ -2688,6 +2732,20 @@ mod tests {
         dictation.update_focus(fresh_epoch, TargetFocus::Blocked);
         assert_eq!(active.target_process(), None);
         assert!(!active.take_return());
+
+        armed.resume(TargetFocus::Blocked);
+        assert!(
+            !active.take_return(),
+            "text typed past a suggestion leaves the Return to the app"
+        );
+        armed.resume(TargetFocus::Unknown);
+        assert!(
+            !active.take_return(),
+            "a post that never looked clears nothing"
+        );
+        dictation.update_focus(dictation.focus_epoch(), TargetFocus::Ready);
+        armed.resume(TargetFocus::Unknown);
+        assert_eq!(active.target_process(), Some(TYPED_PROCESS));
 
         drop(armed);
         dictation.drop_submitted_return();

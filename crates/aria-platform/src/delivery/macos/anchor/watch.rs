@@ -2,18 +2,27 @@ use std::cell::LazyCell;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aria_primitives::cancel::CancelToken;
 use cidre::{arc, ax, cf};
 
 use super::super::{front_process_id, secure_input_enabled};
-use super::{CATCH_UP_BUDGET, FocusLoss, POLL_INTERVAL, element, units_of};
+use super::{CATCH_UP_BUDGET, FocusLoss, POLL_INTERVAL, PopupFocus, element, units_of};
+
+/// How long after a post a field must still read as empty to count as hiding its
+/// text. Before that, the app may not have handled the keys yet.
+const HIDDEN_AFTER: Duration = Duration::from_millis(500);
+/// Looks end this long before the wait does, so the last answer arrives in time.
+const REPLY_MARGIN: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Evidence {
     Landed(Seen),
     Unsettable,
+    /// Every look that could read the field found it empty, the last one at least
+    /// [`HIDDEN_AFTER`] after the post. VS Code's editor reads so by default.
+    StillEmpty,
     FocusLost,
     /// Lack of confirmation doesn't mean the insertion failed.
     Unconfirmed,
@@ -44,14 +53,18 @@ struct Request {
 
 impl Request {
     fn is_active(&self) -> bool {
-        !self.cancel.is_cancelled() && Instant::now() < self.deadline
+        !self.cancel.is_cancelled() && Instant::now() < self.last_look()
+    }
+
+    fn last_look(&self) -> Instant {
+        self.deadline - REPLY_MARGIN
     }
 
     fn read<T>(&self, read: impl FnOnce(Instant) -> Option<T>) -> Option<T> {
         if !self.is_active() {
             return None;
         }
-        let value = read(self.deadline)?;
+        let value = read(self.last_look())?;
         self.is_active().then_some(value)
     }
 }
@@ -81,6 +94,17 @@ impl Watch {
     pub(super) fn spawn(field: &ax::UiElement, on_loss: FocusLoss) -> std::io::Result<Self> {
         let field = field.retained();
         Self::spawn_with(move |requests| Observer::run(field, on_loss, requests))
+    }
+
+    #[cfg(test)]
+    pub(super) fn finished(evidence: Evidence) -> Self {
+        Self {
+            pending: Weak::new(),
+            wake: None,
+            thread: None,
+            state: State::Done(evidence),
+            deadline: Instant::now(),
+        }
     }
 
     fn spawn_with(run: impl FnOnce(Requests) + Send + 'static) -> std::io::Result<Self> {
@@ -192,13 +216,15 @@ impl Requests {
             wake = loop {
                 let evidence = request.read(|_| check(&request, &mut landing));
                 if evidence.is_some() || !request.is_active() {
-                    if let Some(evidence) = evidence {
-                        let _ = request.reply.send(evidence);
-                    }
+                    let _ = request
+                        .reply
+                        .send(evidence.unwrap_or_else(|| landing.unconfirmed()));
                     drop(request);
                     break self.wake.recv().ok();
                 }
-                let remaining = request.deadline.saturating_duration_since(Instant::now());
+                let remaining = request
+                    .last_look()
+                    .saturating_duration_since(Instant::now());
                 match self.wake.recv_timeout(POLL_INTERVAL.min(remaining)) {
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -237,7 +263,10 @@ impl Observer {
                 landing,
                 front_process_id,
                 secure_input_enabled,
-                |deadline| element::focus_of(&observer.app, deadline),
+                |deadline| {
+                    let focused = element::focus_in(&observer.app, PopupFocus::Field, deadline)?;
+                    Ok(focused.map(|focused| focused.element))
+                },
             )
         });
     }
@@ -322,6 +351,9 @@ struct Landing<'r> {
     /// The field was once shorter than `expected`. A matching ending seen
     /// after that can't predate the insertion.
     seen_short: bool,
+    started: Instant,
+    shows_text: bool,
+    latest_empty: Option<Instant>,
 }
 
 impl<'r> Landing<'r> {
@@ -331,6 +363,9 @@ impl<'r> Landing<'r> {
             ending,
             first_check,
             seen_short: false,
+            started: Instant::now(),
+            shows_text: first_check != FirstCheck::EndsUnsettable,
+            latest_empty: None,
         }
     }
 
@@ -351,13 +386,32 @@ impl<'r> Landing<'r> {
         }
         self.first_check = FirstCheck::KeepsPolling;
         if selection.loc >= self.expected || self.ending.is_empty() {
+            self.shows_text = true;
             return None;
         }
-        if field.length()? < self.expected as i64 {
+        let length = field.length()?;
+        if selection.loc == 0 && length == 0 {
+            self.latest_empty = Some(Instant::now());
+        } else {
+            self.shows_text = true;
+        }
+        if length < self.expected as i64 {
             self.seen_short = true;
             return None;
         }
         (self.seen_short && self.ending_landed(field)).then_some(Evidence::Landed(Seen::Ending))
+    }
+
+    fn unconfirmed(&self) -> Evidence {
+        let hides_text = !self.shows_text
+            && self
+                .latest_empty
+                .is_some_and(|look| look.duration_since(self.started) >= HIDDEN_AFTER);
+        if hides_text {
+            Evidence::StillEmpty
+        } else {
+            Evidence::Unconfirmed
+        }
     }
 
     fn ending_landed<F: FieldView>(&self, field: &F) -> bool {
@@ -415,7 +469,8 @@ mod tests {
         watch.start(1, "a", FirstCheck::KeepsPolling);
         assert_eq!(
             started.recv_timeout(CATCH_UP_BUDGET).unwrap(),
-            watch.deadline
+            watch.deadline - REPLY_MARGIN,
+            "a slow look still leaves time for its answer"
         );
         drop(watch);
         assert_eq!(exit.try_recv(), Ok((true, None, None)));
@@ -727,6 +782,48 @@ mod tests {
                 assert_eq!(landing.check(poll), None, "{case}");
             }
             assert_eq!(landing.check(last), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn only_a_field_empty_at_every_look_hides_its_text() {
+        use FirstCheck::{EndsUnsettable, KeepsPolling};
+
+        let empty = FakeField::caret(0, 0).text(0, "");
+        let typed = FakeField::caret(0, 0).text(5, "hello");
+        let moved = FakeField::caret(7, 0).text(7, "");
+        let unread = FakeField::default();
+        for (polls, first_check, expected) in [
+            (
+                &[empty, unread, empty][..],
+                EndsUnsettable,
+                Evidence::StillEmpty,
+            ),
+            (
+                &[empty, typed, empty],
+                EndsUnsettable,
+                Evidence::Unconfirmed,
+            ),
+            (
+                &[empty, moved, empty],
+                EndsUnsettable,
+                Evidence::Unconfirmed,
+            ),
+            (&[unread], EndsUnsettable, Evidence::Unconfirmed),
+            // The caret already moved with earlier text, so the app shows it.
+            (&[empty, empty], KeepsPolling, Evidence::Unconfirmed),
+        ] {
+            let mut landing = Landing::new(5, "other", first_check);
+            for poll in polls {
+                assert_eq!(landing.check(poll), None);
+            }
+            assert_eq!(
+                landing.unconfirmed(),
+                Evidence::Unconfirmed,
+                "the app may not have handled the keys yet"
+            );
+            landing.started -= HIDDEN_AFTER;
+            assert_eq!(landing.unconfirmed(), expected);
         }
     }
 }

@@ -655,7 +655,7 @@ mod tests {
             Some(crate::dictation::testing::TYPED_PROCESS)
         );
 
-        armed.resume();
+        armed.resume(TargetFocus::Ready);
         assert_eq!(
             deliver(CaretUpdate::Native, TargetFocus::Blocked),
             CaretWatch::RecordingAndFocus

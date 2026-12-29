@@ -270,7 +270,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         followCalls()
         events.start()
         offerSetup()
-        Task { await InputMethodInstaller.install() }
     }
 
     private func offerSetup() {

@@ -352,6 +352,7 @@ impl<D: TextDelivery> Session<D> {
             && outcome == TypingOutcome::Inserted
             && let Stage::Typing(armed) = &mut self.stage
         {
+            let focus = delivery.posted_focus(&self.target.prepared);
             // A terminal can show that its caret moves only after a post.
             // Focus samples alone cannot establish that.
             if !delivery.return_support(&self.target.prepared).intercepts() {
@@ -359,9 +360,12 @@ impl<D: TextDelivery> Session<D> {
                     armed.hold_for_person();
                 }
             } else if let Some(armed) = armed {
-                armed.resume();
+                if focus == TargetFocus::Blocked {
+                    armed.give_up_taken();
+                }
+                armed.resume(focus);
             } else {
-                *armed = Some(self.control.arm_return(process, TargetFocus::Ready));
+                *armed = Some(self.control.arm_return(process, focus));
             }
         }
         self.retried = None;
@@ -504,6 +508,12 @@ impl<D: TextDelivery> Session<D> {
             }
         }
         let closed = self.insertion.type_closing_space(&self.target, delivery);
+        if matches!(closed, Ok(true))
+            && let Stage::Typing(Some(armed)) = &self.stage
+            && delivery.posted_focus(&self.target.prepared) == TargetFocus::Blocked
+        {
+            armed.give_up_taken();
+        }
         // Disarm first so the next Return reaches the app.
         let taken = self.disarm();
         self.stage = Stage::Finished;
@@ -559,6 +569,10 @@ impl<D: TextDelivery> Session<D> {
 
     fn press_return(&mut self, taken: TakenReturn, delivery: &D) {
         if self.control.should_stop() {
+            return;
+        }
+        if taken.is_given_up() {
+            tracing::warn!("a suggestion was open; the Return the person pressed was not pressed");
             return;
         }
         match self.insertion.following(&self.target, delivery, |_| {
@@ -843,9 +857,17 @@ mod tests {
         /// The person selected text: posts refuse, and nothing follows.
         selected: std::sync::atomic::AtomicBool,
         paces: Option<Input>,
+        popup_open: std::sync::atomic::AtomicBool,
+        /// What `popup_open` was at the last post, as the real target keeps it.
+        posted_past_popup: std::sync::atomic::AtomicBool,
     }
 
     impl Wandering {
+        fn open_popup(&self, open: bool) {
+            self.popup_open
+                .store(open, std::sync::atomic::Ordering::Relaxed);
+        }
+
         fn move_caret(&self, to: Caret) {
             *self.caret.lock().unwrap() = to;
             self.moved.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -951,6 +973,10 @@ mod tests {
                 return Err(refusal());
             }
             self.refuses_caret()?;
+            self.posted_past_popup.store(
+                self.popup_open.load(std::sync::atomic::Ordering::Relaxed),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             self.delivery.deliver(&prepared.mode, text, should_cancel)
         }
 
@@ -964,6 +990,17 @@ mod tests {
 
         fn return_support(&self, _prepared: &PreparedField) -> ReturnSupport {
             *self.return_support.lock().unwrap()
+        }
+
+        fn posted_focus(&self, _prepared: &PreparedField) -> aria_platform::delivery::TargetFocus {
+            if self
+                .posted_past_popup
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                aria_platform::delivery::TargetFocus::Blocked
+            } else {
+                aria_platform::delivery::TargetFocus::Ready
+            }
         }
 
         fn initial_focus(&self, _prepared: &PreparedField) -> aria_platform::delivery::TargetFocus {
@@ -1037,6 +1074,8 @@ mod tests {
             pending: std::sync::atomic::AtomicBool::new(false),
             selected: std::sync::atomic::AtomicBool::new(false),
             paces: None,
+            popup_open: std::sync::atomic::AtomicBool::new(false),
+            posted_past_popup: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1316,6 +1355,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn text_typed_past_a_suggestion_leaves_the_return_to_the_app() {
+        let (log, mut cursor, control) = typed(OutputMode::Insert, Utterance::anonymous("hi @al"));
+        cursor.delivery.open_popup(true);
+        cursor.segment(Utterance::anonymous("ice")).unwrap();
+        assert!(!control.take_return(), "it would choose the suggestion");
+
+        cursor.delivery.open_popup(false);
+        cursor.segment(Utterance::anonymous("thanks")).unwrap();
+        assert!(control.take_return());
+        assert_eq!(log.entries().len(), 4);
+    }
+
+    #[test]
+    fn a_return_taken_as_a_suggestion_opened_is_dropped_not_sent() {
+        let (log, mut cursor, control) = typed(OutputMode::Insert, Utterance::anonymous("hi @al"));
+        assert!(control.take_return(), "no look has seen the suggestion yet");
+        cursor.delivery.open_popup(true);
+        cursor.segment(Utterance::anonymous("thanks")).unwrap();
+        assert!(
+            control.take_return(),
+            "a second Return joins the first, or it would cut the text short"
+        );
+        // The words closed it, so a Return pressed now would send the draft.
+        cursor.delivery.open_popup(false);
+        cursor
+            .completed(Utterance::anonymous("hi @al thanks"), &mut |_, _| {})
+            .unwrap();
+
+        assert_eq!(
+            log.entries(),
+            ["prepare:Insert", "deliver:hi @al", "deliver: thanks"]
+        );
+        assert!(control.return_dropped());
+    }
+
+    #[test]
+    fn a_return_pressed_after_the_suggestion_closed_is_sent() {
+        let (log, mut cursor, control) = typed(OutputMode::Insert, Utterance::anonymous("hi @al"));
+        cursor.delivery.open_popup(true);
+        cursor.segment(Utterance::anonymous("thanks")).unwrap();
+        cursor.delivery.open_popup(false);
+        control.update_focus(
+            control.focus_epoch(),
+            aria_platform::delivery::TargetFocus::Ready,
+        );
+        assert!(control.take_return());
+        cursor
+            .completed(Utterance::anonymous("hi @al thanks"), &mut |_, _| {})
+            .unwrap();
+
+        assert_eq!(log.entries().last().map(String::as_str), Some("return"));
+        assert!(!control.return_dropped());
+    }
+
+    #[test]
+    fn a_closing_space_typed_past_a_suggestion_gives_up_the_return() {
+        let (log, mut cursor, control) =
+            streaming_at(OutputMode::Insert, Caret::between("", "notes"));
+        cursor.segment(streamed("open")).unwrap();
+        assert!(control.take_return());
+        cursor.delivery.open_popup(true);
+        cursor
+            .completed(Utterance::anonymous("open"), &mut |_, _| {})
+            .unwrap();
+
+        assert!(!log.entries().iter().any(|entry| entry == "return"));
+        assert!(control.return_dropped());
     }
 
     #[test]
