@@ -10,8 +10,8 @@
 //!
 //! Undo can put the caret back where typing began before Aria sees it move.
 //! Only a field whose selection Accessibility cannot set, such as a terminal,
-//! or one that just took marked text, can keep typing at that offset without
-//! proof the caret moved.
+//! one that just took marked text, or one that keeps reading as empty,
+//! can keep typing at that offset without proof the caret moved.
 //!
 //! Return needs a bare caret after the typed text, or at its start if nothing
 //! was typed. A closing space needs one after the text, unless it extends
@@ -981,10 +981,15 @@ impl Anchor {
             Some((Evidence::Unsettable, _)) => {
                 observe(self, track, ending, deadline).into_unsettable()
             }
+            Some((Evidence::StillEmpty, _)) if insertion == Post::Segment => {
+                tracing::info!("field still reads as empty after text; only focus is checked");
+                self.caret.as_mut().expect("checked caret").tracking = Tracking::Field;
+                return self.check_element(insertion, deadline);
+            }
             None if track.tracking == Tracking::Field => {
                 return self.check_element(insertion, deadline);
             }
-            Some((Evidence::Unconfirmed, _)) | None => {
+            Some((Evidence::Unconfirmed | Evidence::StillEmpty, _)) | None => {
                 let first =
                     matches!(track.tracking, Tracking::Untested(_)) && insertion.continues();
                 poll_caret(
@@ -2601,6 +2606,40 @@ mod tests {
             let mut reads = [Settled::Short(4), Settled::After(9)].into_iter();
             let settled = poll_caret(soon(), None, |_| settable, |_| reads.next().unwrap());
             assert_eq!(settled, Settled::After(9));
+        }
+    }
+
+    #[test]
+    fn a_field_that_never_stopped_reading_as_empty_takes_text_but_no_return() {
+        let check = |post, evidence| {
+            let mut anchor = anchor_with(first_segment_at(0));
+            anchor.watch = Some(Watch::finished(evidence));
+            let result = anchor.check_position(post, Instant::now(), |_, _| Ok(caret(0)));
+            (result, Anchoring::Anchored(anchor))
+        };
+
+        let (result, mut hidden) = check(Post::Segment, Evidence::StillEmpty);
+        result.unwrap();
+        for _ in 0..2 {
+            let look = hidden.look(Ok(focus(1, caret(0))), Post::Segment, soon());
+            assert!(matches!(look, Ok(None)));
+            hidden.after_typing(" again", Observation::OnNextPost);
+        }
+        assert!(matches!(
+            hidden.look(Ok(focus(2, caret(0))), Post::Segment, soon()),
+            Err(DeliveryError::TargetChanged)
+        ));
+
+        // A field the person cleared also reads as empty, so only the watch can tell.
+        for (post, evidence) in [
+            (Post::Segment, Evidence::Unconfirmed),
+            (Post::Return, Evidence::StillEmpty),
+            (Post::ClosingSpace, Evidence::StillEmpty),
+        ] {
+            assert!(matches!(
+                check(post, evidence).0,
+                Err(DeliveryError::TargetUnverified)
+            ));
         }
     }
 
