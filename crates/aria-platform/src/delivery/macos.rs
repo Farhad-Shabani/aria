@@ -18,7 +18,8 @@ use super::{
     Finished, Input, OutputMode, Placement, ReturnIntent, ReturnSupport, TargetFocus, TextDelivery,
     validate_text, validate_timeout,
 };
-use crate::accessibility::{Trust, element};
+use crate::accessibility::Trust;
+use crate::accessibility::element::{self, PopupFocus};
 
 mod anchor;
 mod caret;
@@ -221,11 +222,18 @@ struct InsertionTarget {
     undo: Option<DictationUndo>,
     captured: Instant,
     field: Arc<RecordingField>,
+    /// Whether the focus check before this post found a suggestion highlighted.
+    /// `None` for a post that needed no check.
+    popup_open: Cell<Option<bool>>,
 }
 
 impl InsertionTarget {
     fn send(&self, text: &str, timeout: Duration) -> Result<(), Undelivered> {
-        let result = self.route.send(self.process, text, timeout);
+        let result = if self.popup_open.get() == Some(true) {
+            self.send_past_popup(text, timeout)
+        } else {
+            self.route.send(self.process, text, timeout)
+        };
         if let Some(undo) = &self.undo {
             match &result {
                 Ok(()) => undo.posted(text),
@@ -233,6 +241,21 @@ impl InsertionTarget {
             }
         }
         result
+    }
+
+    /// VS Code accepts a suggestion when an event's text ends in a mark such as
+    /// a comma. So each mark goes out with the letters after it, and only the
+    /// last marks go out alone.
+    fn send_past_popup(&self, text: &str, timeout: Duration) -> Result<(), Undelivered> {
+        for (index, part) in split_before_marks(text).into_iter().enumerate() {
+            self.route
+                .send(self.process, part, timeout)
+                .map_err(|error| match error {
+                    Undelivered::Refused(error) if index > 0 => Undelivered::Uncertain(error),
+                    error => error,
+                })?;
+        }
+        Ok(())
     }
 
     fn marked(&self) -> Option<&MarkedWords> {
@@ -286,6 +309,7 @@ impl InsertionTarget {
             undo: None,
             captured: Instant::now(),
             field: Arc::default(),
+            popup_open: Cell::new(None),
         }
     }
 
@@ -310,11 +334,12 @@ impl InsertionTarget {
     }
 
     fn check_focus(&self, press: (&Anchoring, Post)) -> Result<Option<LastLook>, DeliveryError> {
+        let popup = press.1.popup_focus();
         self.check_focus_with(
             press,
             || self.route.check_pin(self.process),
-            |process, deadline| caret::read_focus_on(self.surface(), process, deadline),
-            |focus| focus.check_focus(Instant::now() + FIELD_BUDGET),
+            |process, deadline| caret::read_focus_on(self.surface(), process, popup, deadline),
+            |focus| focus.check_focus(Instant::now() + FIELD_BUDGET).map(|_| ()),
         )
     }
 
@@ -374,6 +399,8 @@ impl InsertionTarget {
             .inspect_err(|refusal| {
                 tracing::debug!(reason = refusal.reason(), "no text field has focus");
             });
+        self.popup_open
+            .set(Some(focus.as_ref().is_ok_and(|focus| focus.popup_open)));
         // Return follows focus, which can move while the pin check waits.
         let returning = focus
             .as_ref()
@@ -937,6 +964,17 @@ impl TextDelivery for MacOsTextDelivery {
             .map_or(TargetFocus::Ready, |target| target.initial_focus)
     }
 
+    fn posted_focus(&self, prepared: &Self::Prepared) -> TargetFocus {
+        let popup_open = prepared
+            .destination()
+            .and_then(|target| target.popup_open.get());
+        match popup_open {
+            Some(true) => TargetFocus::Blocked,
+            Some(false) => TargetFocus::Ready,
+            None => TargetFocus::Unknown,
+        }
+    }
+
     fn destination(&self, prepared: &Self::Prepared) -> Option<Destination> {
         let target = prepared.destination()?;
         let focused = match &target.route {
@@ -1036,7 +1074,9 @@ fn initial_focus(
         (Err(_), _) if matches!(route, Route::Tmux(pane) if pane.initially_blocked()) => {
             TargetFocus::Blocked
         }
-        (_, Ok(focus)) if focus.shown == ShownCaret::Blocked => TargetFocus::Blocked,
+        (_, Ok(focus)) if focus.shown == ShownCaret::Blocked || focus.popup_open => {
+            TargetFocus::Blocked
+        }
         (Ok(()), Ok(_)) => TargetFocus::Ready,
         _ => TargetFocus::Unknown,
     }
@@ -1076,7 +1116,9 @@ fn read_in_pin(destination: &InsertionTarget) -> PinnedRead {
     read_in_pin_with(
         destination,
         || destination.route.check_pin(destination.process),
-        |process, deadline| caret::read_focus_on(destination.surface(), process, deadline),
+        |process, deadline| {
+            caret::read_focus_on(destination.surface(), process, PopupFocus::Field, deadline)
+        },
         caret::context,
     )
 }
@@ -1164,6 +1206,7 @@ fn insert(
     observe: impl Fn() -> Facts,
 ) -> Result<DeliveryOutcome, DeliveryError> {
     destination.settle_marked();
+    destination.popup_open.set(None);
     // The app moves marked text itself, so its caret needs no check. The input
     // method refuses once the marked text has ended or changed length.
     let shown = destination.marked().is_some_and(MarkedWords::has_words)
@@ -1192,6 +1235,10 @@ fn guard_and_compose(
     loop {
         let may_wait = destination.marked().is_some_and(MarkedWords::may_wait);
         guard(destination, (anchoring, post), should_cancel, &observe)?;
+        // An app can take a line break as Return, which chooses the suggestion.
+        if destination.popup_open.get() == Some(true) && super::holds_line_break(text) {
+            return Err(anchor::target_changed("a suggestion is highlighted"));
+        }
         if destination.compose(text)? {
             return Ok(true);
         }
@@ -1466,6 +1513,22 @@ fn front_process_id() -> Option<i32> {
     (status == NO_ERR).then_some(process)
 }
 
+fn split_before_marks(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut after_mark = true;
+    for (index, character) in text.char_indices() {
+        let is_mark = character.is_ascii_punctuation();
+        if is_mark && !after_mark {
+            parts.push(&text[start..index]);
+            start = index;
+        }
+        after_mark = is_mark;
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
 /// Splits the text into slices of at most [`UNITS_PER_EVENT`] UTF-16 units,
 /// never through a character.
 fn unicode_chunks(text: &str) -> Vec<Vec<u16>> {
@@ -1564,6 +1627,7 @@ mod tests {
             undo: None,
             captured: Instant::now(),
             field: Arc::default(),
+            popup_open: Cell::new(None),
         }
     }
 
@@ -2599,8 +2663,59 @@ mod tests {
                 Err(caret::Refusal::Unreadable("busy")),
                 TargetFocus::Unknown,
             ),
+            (
+                &field_route,
+                true,
+                Ok(()),
+                Ok(past_popup()),
+                TargetFocus::Blocked,
+            ),
         ] {
             assert_eq!(initial_focus(route, in_front, &pin, &focus), expected);
+        }
+    }
+
+    fn past_popup() -> caret::Focus {
+        caret::Focus {
+            popup_open: true,
+            ..text_field(1)
+        }
+    }
+
+    #[test]
+    fn a_post_remembers_whether_a_suggestion_was_highlighted() {
+        let target = keys();
+        for expected in [true, false] {
+            let look = target.check_focus_with(
+                (&Anchoring::Pending, Post::Segment),
+                || Ok(()),
+                |_, _| {
+                    Ok(caret::Focus {
+                        popup_open: expected,
+                        ..text_field(1)
+                    })
+                },
+                |_| Ok(()),
+            );
+            assert!(look.is_ok());
+            assert_eq!(target.popup_open.get(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn no_event_past_a_suggestion_ends_in_a_mark_that_letters_follow() {
+        for (text, expected) in [
+            (
+                "go there my friends, okay?!",
+                &["go there my friends", ", okay", "?!"][..],
+            ),
+            (". And", &[". And"]),
+            (".", &["."]),
+            ("café…", &["café…"]),
+        ] {
+            let parts = split_before_marks(text);
+            assert_eq!(parts, expected);
+            assert_eq!(parts.concat(), text);
         }
     }
 
@@ -2660,6 +2775,8 @@ mod tests {
             application: cidre::ax::UiElement::with_app_pid(1),
             element: cidre::ax::UiElement::with_app_pid(element_pid),
             shown: caret::ShownCaret::Selection(cidre::cf::Range { loc: 0, len: 0 }),
+            popup: PopupFocus::Field,
+            popup_open: false,
         }
     }
 

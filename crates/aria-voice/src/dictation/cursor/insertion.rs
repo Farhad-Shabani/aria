@@ -381,14 +381,15 @@ impl Insertion {
         }
     }
 
+    /// Returns whether it typed one.
     pub(super) fn type_closing_space<D: TextDelivery>(
         &mut self,
         target: &Target<D>,
         delivery: &D,
-    ) -> Result<(), DeliveryError> {
+    ) -> Result<bool, DeliveryError> {
         self.following(target, delivery, |insertion| {
             let mut caret = match insertion.position {
-                Position::Unread(_) => return Ok(()),
+                Position::Unread(_) => return Ok(false),
                 Position::Followed(caret) | Position::AfterText(caret) => caret,
             };
             let space = caret.close();
@@ -402,7 +403,7 @@ impl Insertion {
                             .map(|()| aria_platform::delivery::DeliveryOutcome::Inserted)
                     })?;
             }
-            Ok(())
+            Ok(!space.is_empty())
         })
         .inspect_err(|error| tracing::warn!(%error, "the space after the typed text was not typed"))
     }

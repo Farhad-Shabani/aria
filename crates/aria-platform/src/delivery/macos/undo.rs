@@ -453,11 +453,12 @@ impl DictationUndo {
                     "selection changed during the read",
                 ));
             }
-            focus
+            focus.popup_open |= focus
                 .check_focus(deadline)
                 .inspect_err(|error| self.discard_for(error.reason()))?;
         }
-        self.before_post_with(process, focus, || {
+        let mut popup_open = false;
+        let checked = self.before_post_with(process, focus, || {
             let until = deadline.min(Instant::now() + EDIT_BUDGET);
             let web = element::has_ancestor(
                 &focus.element,
@@ -477,12 +478,13 @@ impl DictationUndo {
             if element::selection(&focus.element, deadline).ok() != focus.selection() {
                 return Err(Ineligible::FocusMoved("selection changed during the read"));
             }
-            focus
+            popup_open = focus
                 .check_focus(deadline)
                 .map_err(|refusal| Ineligible::FocusMoved(refusal.reason()))?;
             Ok(deletion)
-        })
-        .map_err(caret::Refusal::Unreadable)
+        });
+        focus.popup_open |= popup_open;
+        checked.map_err(caret::Refusal::Unreadable)
     }
 
     // Safari can show the new text before moving the caret.
@@ -1177,6 +1179,8 @@ mod tests {
             application: ax::UiElement::with_app_pid(pid),
             element: ax::UiElement::with_app_pid(pid),
             shown: caret::ShownCaret::Selection(cf::Range { loc, len: 0 }),
+            popup: element::PopupFocus::Field,
+            popup_open: false,
         }
     }
 

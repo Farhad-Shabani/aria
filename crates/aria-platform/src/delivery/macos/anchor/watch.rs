@@ -8,7 +8,7 @@ use aria_primitives::cancel::CancelToken;
 use cidre::{arc, ax, cf};
 
 use super::super::{front_process_id, secure_input_enabled};
-use super::{CATCH_UP_BUDGET, FocusLoss, POLL_INTERVAL, element, units_of};
+use super::{CATCH_UP_BUDGET, FocusLoss, POLL_INTERVAL, PopupFocus, element, units_of};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Evidence {
@@ -237,7 +237,10 @@ impl Observer {
                 landing,
                 front_process_id,
                 secure_input_enabled,
-                |deadline| element::focus_of(&observer.app, deadline),
+                |deadline| {
+                    let focused = element::focus_in(&observer.app, PopupFocus::Field, deadline)?;
+                    Ok(focused.map(|focused| focused.element))
+                },
             )
         });
     }

@@ -11,7 +11,7 @@ use cidre::{arc, ax, cf};
 
 use super::super::{Caret, DeliveryError};
 use super::Surface;
-use super::element::{self, Confirmation, Selection};
+use super::element::{self, Confirmation, PopupFocus, Selection};
 
 /// The whole read's budget. Past it, the text goes in without context.
 pub(super) const READ_BUDGET: Duration = Duration::from_millis(100);
@@ -29,6 +29,9 @@ pub(super) struct Focus {
     pub(super) application: arc::R<ax::UiElement>,
     pub(super) element: arc::R<ax::UiElement>,
     pub(super) shown: ShownCaret,
+    /// How this focus was read, so a later check reads it the same way.
+    pub(super) popup: PopupFocus,
+    pub(super) popup_open: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,12 +49,13 @@ pub(super) enum ShownCaret {
 /// Refuses a focus that takes no text: a password field, a control, or
 /// anything in a web page or a list short of a text field.
 pub(super) fn read_focus(process: u32, deadline: Instant) -> Result<Focus, Refusal> {
-    read_focus_on(Surface::Field, process, deadline)
+    read_focus_on(Surface::Field, process, PopupFocus::Suggestion, deadline)
 }
 
 pub(super) fn read_focus_on(
     surface: Surface,
     process: u32,
+    popup: PopupFocus,
     deadline: Instant,
 ) -> Result<Focus, Refusal> {
     use Refusal::{NoText, Unreadable};
@@ -61,7 +65,10 @@ pub(super) fn read_focus_on(
     }
     let process = i32::try_from(process).map_err(|_| Unreadable("process id out of range"))?;
     let application = ax::UiElement::with_app_pid(process);
-    let element = element::focus_of(&application, deadline)
+    let element::Focused {
+        element,
+        popup_open,
+    } = element::focus_in(&application, popup, deadline)
         .map_err(Unreadable)?
         .ok_or(NoText("nothing has focus"))?;
     let role = element::role(&element, deadline).map_err(Unreadable)?;
@@ -87,12 +94,14 @@ pub(super) fn read_focus_on(
             |range| element::confirm_selection(&element, range, deadline),
         )
     })?;
-    let focus = Focus {
+    let mut focus = Focus {
         application,
         element,
         shown,
+        popup,
+        popup_open,
     };
-    focus.check_focus(deadline)?;
+    focus.popup_open |= focus.check_focus(deadline)?;
     Ok(focus)
 }
 
@@ -111,15 +120,17 @@ impl Focus {
         self.shown == ShownCaret::Blocked || self.selection().is_some_and(|range| range.len > 0)
     }
 
-    // An element that lost focus still answers for itself.
-    pub(super) fn check_focus(&self, deadline: Instant) -> Result<(), Refusal> {
-        let now = element::focus_of(&self.application, deadline)
+    /// Reads focus again, since an element that lost it still answers for itself.
+    /// Returns whether a suggestion is highlighted now, as a popup can open at
+    /// any moment.
+    pub(super) fn check_focus(&self, deadline: Instant) -> Result<bool, Refusal> {
+        let now = element::focus_in(&self.application, self.popup, deadline)
             .map_err(Refusal::Unreadable)?
             .ok_or(Refusal::NoText("nothing has focus"))?;
-        if !now.equal(&self.element) {
+        if !now.element.equal(&self.element) {
             return Err(Refusal::Changed("focus moved during the read"));
         }
-        Ok(())
+        Ok(now.popup_open)
     }
 }
 
@@ -206,9 +217,9 @@ fn kind(role: &str, subrole: Option<&str>) -> Kind {
     }
 }
 
-/// Web content reports its editors as text roles, so any other focus there is
-/// the page. The items of a list, outline, table, grid or column browser read
-/// typed keys as selection and shortcuts.
+/// Web content reports its editors as text roles, so any other focus there
+/// isn't a text field. The items of a list, outline, table, grid or column
+/// browser read typed keys as selection and shortcuts.
 fn takes_keys_only_in_text(container: &str) -> bool {
     matches!(
         container,

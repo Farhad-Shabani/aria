@@ -276,6 +276,13 @@ pub trait TextDelivery: Send + Sync + 'static {
         TargetFocus::Ready
     }
 
+    /// Where the look just before the last post found focus. `Blocked` if a
+    /// Return would have chosen a suggestion, `Unknown` if there was no look.
+    /// Outputs that can't see suggestions are always `Ready`.
+    fn posted_focus(&self, _prepared: &Self::Prepared) -> TargetFocus {
+        TargetFocus::Ready
+    }
+
     /// The text beside the caret where `deliver` would type. Unknown unless
     /// the destination shows it.
     fn caret(&self, _prepared: &Self::Prepared) -> Caret {
