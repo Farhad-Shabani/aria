@@ -1,23 +1,17 @@
 struct ModelUpgrade: Equatable {
     let id: String
     let label: String
-    let savings: String?
+    let benefit: String
     let title: String
     let detail: String
 
     init(_ model: Aria_Setup_V1_Model) {
         id = model.id
         label = model.label
-        let size = ModelSize.download(of: [model])
-        if model.legacyBytes > model.sizeBytes {
-            title = "A smaller version is available"
-            let savings = ModelSize.text(model.legacyBytes - model.sizeBytes)
-            self.savings = savings
-            detail = "Download \(size) to free about \(savings)."
-        } else {
-            savings = nil
-            title = "A model upgrade is available"
-            detail = "Download \(size) for the latest version."
-        }
+        // Someone with every file already has the accurate model. Their
+        // upgrade replaces one file, which only makes it load faster.
+        benefit = model.files == .complete ? "even faster loading" : "even more accurate dictation"
+        title = "A new version of \(label) is available"
+        detail = "Download \(ModelSize.download(of: [model])) for \(benefit)."
     }
 }
