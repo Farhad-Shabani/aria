@@ -4,7 +4,7 @@ enum PaletteBarMetrics {
     /// The list's padding, where a row's highlight starts.
     static let listInset = PaneMetrics.inset
     /// Where a row's symbol column starts. The bars line up with it.
-    static let leading = listInset + PaletteRowMetrics.padding
+    static let leading = PaneMetrics.contentInset
     static let textStart = leading + PaletteRowMetrics.symbolWidth + PaletteRowMetrics.columnSpacing
     static let headerHeight = PaneLayout.palette.barHeight
     static let buttonSide = headerHeight - listInset * 2

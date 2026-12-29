@@ -35,9 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let unsavedTranscripts: UnsavedTranscripts
     let endedSessions: EndedSessions
     let transcriptChats = TranscriptChats(read: HistoryClient.transcriptChat)
+    private let callEffects: CallPresenter.Effects
     private(set) lazy var callPresenter = CallPresenter(
         status: systemTranscriptionStatus, endedSessions: endedSessions, unsaved: unsavedTranscripts,
-        page: CallPageModel(chats: transcriptChats))
+        page: CallPageModel(chats: transcriptChats), effects: callEffects)
     private var callPanel: CallPanel?
     private let recordingCaret = RecordingCaretController()
     private let ghost = GhostController()
@@ -77,7 +78,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var settingsHealth = SettingsHealth(
         effects: .live(reloadSettings: { [weak self] in await self?.daemonSettings?.sync() }))
 
-    override init() {
+    override convenience init() {
+        self.init(callEffects: .init())
+    }
+
+    init(callEffects: CallPresenter.Effects) {
+        self.callEffects = callEffects
         promptHotkeys = PromptHotkeys(events: events)
         voices = VoiceProfiles(effects: .live)
         let status = StatusController(events: events, effects: .live(prompts: promptHotkeys))
@@ -87,7 +93,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         endedSessions = EndedSessions(events: events)
         super.init()
         for window in [settings, setup] {
-            window.willOpen = { [weak self] in self?.callPresenter.uncoverWindows() }
+            window.willOpen = { [weak self] in
+                self?.palette.cancelTranscriptOpening()
+                self?.callPresenter.uncoverWindows()
+            }
         }
         events.onChat { [weak self] event in
             self?.chats.apply(event)

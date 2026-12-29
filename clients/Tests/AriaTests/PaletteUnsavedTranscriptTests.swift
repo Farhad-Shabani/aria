@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 
 @testable import Aria
@@ -464,7 +465,7 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
 
     @MainActor
     func testTheRunningCallsRowsShowItLargeInTheCallPanel() {
-        let app = AppDelegate()
+        let app = AppDelegate(callEffects: .init(announce: { _ in }))
         app.systemTranscriptionStatus.handle(
             .with {
                 $0.stage = .started
@@ -472,10 +473,18 @@ final class PaletteUnsavedTranscriptTests: XCTestCase {
             })
         let entry = Self.entry(1, transcript: Self.liveFile.path(percentEncoded: false))
         for row in [PaletteItem.command(.liveTranscript()), .entry(entry)] {
-            app.palette.choose(row)
-            XCTAssertEqual(app.callPresenter.pageSize, .large)
-            XCTAssertEqual(app.palette.model.page, .commands)
-            app.callPresenter.collapse()
+            for returnsFocus in [false, true] {
+                let returned = PassthroughSubject<Void, Never>()
+                app.palette.focusReturn = { _ in returnsFocus ? returned.eraseToAnyPublisher() : nil }
+                app.palette.choose(row)
+                if returnsFocus {
+                    XCTAssertNil(app.callPresenter.pageSize)
+                    returned.send()
+                }
+                XCTAssertEqual(app.callPresenter.pageSize, .large)
+                XCTAssertEqual(app.palette.model.page, .commands)
+                app.callPresenter.collapse()
+            }
         }
     }
 

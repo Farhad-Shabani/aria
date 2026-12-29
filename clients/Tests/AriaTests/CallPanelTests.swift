@@ -21,6 +21,8 @@ final class CallPanelTests: XCTestCase {
     @MainActor
     private final class Desk {
         let screen = CGRect(x: -10_000, y: -10_000, width: 1_000, height: 800)
+        var otherScreen: CGRect?
+        var mainDisplay: CGDirectDisplayID = 1
         var hasScreenBeside = false
         var isMouseDown = false
         var saved: CallPanelPlace?
@@ -31,6 +33,15 @@ final class CallPanelTests: XCTestCase {
         private var completions: [@MainActor () -> Void] = []
         private(set) var slideBack: AsyncStream<Void>.Continuation?
         private var isFinished = false
+
+        func display(for window: NSWindow?) -> CGDirectDisplayID {
+            guard let frame = window?.frame else { return mainDisplay }
+            return otherScreen?.contains(CGPoint(x: frame.midX, y: frame.midY)) == true ? 2 : 1
+        }
+
+        func visibleFrame(for display: CGDirectDisplayID) -> CGRect? {
+            display == 1 ? screen : otherScreen
+        }
 
         func waitToSlideBack() async {
             guard !isFinished else { return }
@@ -101,8 +112,8 @@ final class CallPanelTests: XCTestCase {
                 speakerFixes: speakerFixes.eraseToAnyPublisher(), openSpeakerSettings: {}, openSettingsFile: {}),
             place: CallPanelPlace(),
             effects: .init(
-                visibleFrame: { [desk] _ in desk.screen },
-                rightEdge: { [desk] _ in desk.hasScreenBeside ? nil : desk.screen.maxX },
+                display: desk.display, visibleFrame: desk.visibleFrame,
+                rightEdge: { [desk] in desk.hasScreenBeside ? nil : desk.visibleFrame(for: $0)?.maxX },
                 orderFront: { $0.contentView?.layoutSubtreeIfNeeded() },
                 presentPage: { [weak self] window, shadow in
                     XCTAssertFalse(window.isVisible)
@@ -348,24 +359,28 @@ final class CallPanelTests: XCTestCase {
     func testThePageOpensInTheSearchBarsPlaceAndGoesToTheCorner() async throws {
         let (panel, presenter, window) = try await recordingPill()
         defer { withExtendedLifetime(panel) { status.handle(nil) } }
+        let other = desk.screen.offsetBy(dx: -desk.screen.width, dy: 0)
+        desk.otherScreen = other
         let middle = PaneLayout.palette.centered(in: desk.screen)
         let corner = CallPanelPlace().frame(of: PaneLayout.call.size, in: desk.screen)
-        presenter.showLarge("call")
+        presenter.showLarge(status.session)
         XCTAssertEqual(window.frame, middle)
         XCTAssertEqual(keyed, 1)
 
         take(window, at: CGPoint(x: 300, y: 20))
-        pull(panel, by: CGSize(width: -80, height: -40))
+        pull(panel, by: CGSize(width: -desk.screen.width - 80, height: -40))
         letGo(panel)
-        XCTAssertEqual(window.frame, middle.offsetBy(dx: -80, dy: -40))
+        let otherMiddle = PaneLayout.palette.centered(in: other)
+        XCTAssertEqual(window.frame, otherMiddle.offsetBy(dx: -80, dy: -40))
         XCTAssertNil(desk.saved, "the pill keeps its own corner")
 
+        desk.mainDisplay = 2
         desk.canSlide = true
         window.sendEvent(Self.commandK)
         XCTAssertEqual(panel.menu.actions.first { $0.kind == .resize }?.title, "Show in Corner")
         panel.menu.choose(.resize)
         XCTAssertEqual(desk.destination, corner)
-        for (resizes, frame) in [(0, corner), (3, middle)] {
+        for (resizes, frame) in [(0, corner), (3, otherMiddle)] {
             for _ in 0..<resizes { presenter.resize() }
             desk.finishSlides(in: window)
             XCTAssertEqual(window.frame, frame, "the last choice wins")
@@ -383,7 +398,7 @@ final class CallPanelTests: XCTestCase {
     func testAPageTakenAsItShrinksStaysInTheHand() async throws {
         let (panel, presenter, window) = try await recordingPill()
         defer { withExtendedLifetime(panel) { status.handle(nil) } }
-        presenter.showLarge("call")
+        presenter.showLarge(status.session)
         desk.canSlide = true
         presenter.resize()
         XCTAssertGreaterThan(window.frame.width, PaneLayout.call.size.width)
@@ -426,7 +441,7 @@ final class CallPanelTests: XCTestCase {
     func testTheRestOfAClickThatChangedTheSizeLandsOnNothing() async throws {
         let (panel, presenter, _) = try await recordingPill()
         defer { withExtendedLifetime(panel) { status.handle(nil) } }
-        presenter.showLarge("call")
+        presenter.showLarge(status.session)
         XCTAssertFalse(panel.takes(click: try click(.leftMouseDown, count: 1)))
         XCTAssertFalse(panel.takes(click: try click(.leftMouseDown, count: 2)), "it changes the size")
         presenter.resize()
@@ -493,13 +508,20 @@ final class CallPanelTests: XCTestCase {
         let (panel, presenter, window) = try panel()
         defer { withExtendedLifetime(panel) { status.handle(nil) } }
         try await openPage(of: presenter)
+        desk.otherScreen = desk.screen.offsetBy(dx: -desk.screen.width, dy: 0)
         let start = window.frame
         take(window, at: CGPoint(x: start.width / 2, y: PaneLayout.call.barHeight / 2))
-        pull(panel, by: CGSize(width: -200, height: -100))
+        let dx = -desk.screen.width - 200
+        pull(panel, by: CGSize(width: dx, height: -100))
         letGo(panel)
-        XCTAssertEqual(window.frame.minX, start.minX - 200, accuracy: 1)
+        XCTAssertEqual(window.frame.minX, start.minX + dx, accuracy: 1)
         XCTAssertEqual(window.frame.minY, start.minY - 100, accuracy: 1)
         XCTAssertEqual(desk.saved?.right ?? 0, CallMetrics.margin + 200, accuracy: 1)
+        presenter.collapse()
+        XCTAssertEqual(window.frame.maxX - GlassStyle.shadowBeside, start.maxX + dx, accuracy: 1)
+
+        presenter.showLarge(status.session)
+        desk.otherScreen = nil
         presenter.collapse()
         XCTAssertEqual(window.frame.maxX - GlassStyle.shadowBeside, start.maxX - 200, accuracy: 1)
     }

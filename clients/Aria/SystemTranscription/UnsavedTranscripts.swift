@@ -111,6 +111,8 @@ final class UnsavedTranscripts: ObservableObject {
     /// Waited to be saved, but Aria couldn't improve them. Saving would delete the audio that Try
     /// Again needs.
     @Published private(set) var unimproved: Set<String> = []
+    var deferredSaveFailed: (UnsavedTranscript, String) -> Void = { _, _ in }
+    private static let improvementFailure = "not saved, couldn’t improve"
     private var isSavingReady = false
     private var needsSaveCheck = false
     private var query = ""
@@ -324,7 +326,7 @@ final class UnsavedTranscripts: ObservableObject {
 
     func saveNote(on transcript: UnsavedTranscript) -> String? {
         if waitingSaves[transcript.name] != nil { return "saves when ready" }
-        return unimproved.contains(transcript.name) ? "not saved, couldn’t improve" : nil
+        return unimproved.contains(transcript.name) ? Self.improvementFailure : nil
     }
 
     /// Most disks take “Call.txt” and “call.txt” for one file.
@@ -362,11 +364,14 @@ final class UnsavedTranscripts: ObservableObject {
                 waitingSaves[name] = nil
                 guard finalPass != .failed else {
                     unimproved.insert(name)
+                    deferredSaveFailed(transcript, Self.improvementFailure)
                     continue
                 }
                 isChanging = true
                 defer { endChange() }
-                _ = await copyAndDiscard(transcript, to: waiting.destination, replacing: .only(waiting.replaced))
+                let saved = await copyAndDiscard(
+                    transcript, to: waiting.destination, replacing: .only(waiting.replaced))
+                if !saved, let message = error(on: transcript) { deferredSaveFailed(transcript, message) }
             }
         }
     }

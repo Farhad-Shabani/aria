@@ -41,6 +41,16 @@ final class PaletteController: ObservableObject {
     var microphones: Microphones { allSettings.microphones }
     var listSkills: () async throws -> [ChatGuide] = ChatClient.listChatSkills
     var tabMovesFocus: @MainActor () -> Bool = { NSApplication.shared.isFullKeyboardAccessEnabled }
+    var focusReturn: @MainActor (NSRunningApplication?) -> AnyPublisher<Void, Never>? = { app in
+        guard app != nil, NSApplication.shared.isActive else { return nil }
+        return NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)
+            .first()
+            .timeout(.milliseconds(500), scheduler: DispatchQueue.main)
+            .receive(on: DispatchQueue.main)
+            .map { _ in () }
+            .replaceEmpty(with: ())
+            .eraseToAnyPublisher()
+    }
     let reader: TranscriptReader
 
     private let prompts: PromptHotkeys
@@ -48,7 +58,7 @@ final class PaletteController: ObservableObject {
     private let openSettings: @MainActor (SettingsPaneRequest.Destination?) -> Void
     let announcements: ReleaseAnnouncements
     private let openSetup: @MainActor () -> Void
-    private let showLiveTranscript: @MainActor (_ sessionID: String?) -> Void
+    private let showLiveTranscript: @MainActor (SystemTranscriptionStatus.Session) -> Void
     private let willOpen: @MainActor () -> Void
     private let setup: SetupStatus
     private var settingsHealth: SettingsHealth { allSettings.health }
@@ -124,7 +134,7 @@ final class PaletteController: ObservableObject {
         reader: TranscriptReader = .live(),
         openSettings: @escaping @MainActor (SettingsPaneRequest.Destination?) -> Void,
         openSetup: @escaping @MainActor () -> Void,
-        showLiveTranscript: @escaping @MainActor (_ sessionID: String?) -> Void,
+        showLiveTranscript: @escaping @MainActor (SystemTranscriptionStatus.Session) -> Void,
         willOpen: @escaping @MainActor () -> Void,
         delivered: @escaping @MainActor (Result<Aria_Daemon_V1_DeliveryOutcome, any Error>) -> Void,
         openedByShortcut: @escaping @MainActor () -> Void,
@@ -1493,16 +1503,18 @@ final class PaletteController: ObservableObject {
 
     /// Restoring the previous app can take keyboard focus from a transcript that opens too soon.
     private func openLiveTranscript() {
-        let sessionID = systemTranscription.sessionID
-        let returnsFocus = frontApp != nil && NSApplication.shared.isActive
-        close()
-        guard returnsFocus else { return showLiveTranscript(sessionID) }
-        transcriptOpening = NotificationCenter.default
-            .publisher(for: NSApplication.didResignActiveNotification)
-            .first()
-            .timeout(.milliseconds(500), scheduler: DispatchQueue.main)
-            .receive(on: DispatchQueue.main)
-            .sink(receiveCompletion: { [weak self] _ in self?.showLiveTranscript(sessionID) }, receiveValue: { _ in })
+        let session = systemTranscription.session
+        if let returned = focusReturn(frontApp) {
+            transcriptOpening = returned.sink { [weak self] in self?.showLiveTranscript(session) }
+            close()
+        } else {
+            close()
+            showLiveTranscript(session)
+        }
+    }
+
+    func cancelTranscriptOpening() {
+        transcriptOpening = nil
     }
 
     private func close(returningFocus: Bool = true) {
@@ -1560,7 +1572,7 @@ final class PaletteController: ObservableObject {
     /// what the person was doing.
     func open() {
         guard !panel.isVisible else { return }
-        transcriptOpening = nil
+        cancelTranscriptOpening()
         willOpen()
         let front = NSWorkspace.shared.frontmostApplication
         frontApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front

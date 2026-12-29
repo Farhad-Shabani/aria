@@ -110,7 +110,7 @@ struct CallOpenView: View {
             }
             let marked = presenter.lineSelection.marked(in: status.transcript.lineIDs)
             SystemTranscriptView(
-                transcript: status.transcript, sessionID: status.sessionID,
+                transcript: status.transcript, session: status.session,
                 placeholder: status.isRunning ? status.emptyLabel : nil,
                 marked: Set(marked?.lines ?? []), focus: marked?.focus, select: presenter.mark
             )

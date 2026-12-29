@@ -189,6 +189,11 @@ final class SystemTranscriptionStatus: ObservableObject {
     private var isSessionUnaccounted = false
     /// Turning Aria off ends its session too, but the stream closes before the session can say so.
     var isAriaTurnedOff: @MainActor () -> Bool = { false }
+    /// An audio level can reveal a running session before the daemon sends its ID.
+    struct Session: Equatable {
+        fileprivate var number = 0
+    }
+    private(set) var session = Session()
     /// The session this follows, or followed last. `nil` until its ID arrives.
     private(set) var sessionID: String?
     /// It ended by a stage, a read, or the answer to Stop. What the stream still has queued of it
@@ -265,7 +270,7 @@ final class SystemTranscriptionStatus: ObservableObject {
         case .started:
             stagesSeen += 1
             didFailToStop = false
-            follow(event.sessionID)
+            follow(event.sessionID, started: true)
             startedAt = now
             heldAt = nil
             transcriptFile = SystemTranscriptionClient.transcriptFile(atPath: event.transcriptPath)
@@ -307,11 +312,17 @@ final class SystemTranscriptionStatus: ObservableObject {
         return !hasEnded || event.stage == .stopped || event.stage == .failed
     }
 
-    private func follow(_ id: String?) {
-        if hasEnded || (id != nil && sessionID != nil && id != sessionID) {
+    private func follow(_ id: String?, started: Bool = false) {
+        // A level on a new stream can belong to a call that started while disconnected.
+        let rejoinsWithoutID = isStreamNew && !isRunning && id == nil
+        let replacesSession = hasEnded || rejoinsWithoutID || (id != nil && sessionID != nil && id != sessionID)
+        let isUnidentified = sessionID == nil || sessionID == ""
+        if replacesSession || (isUnidentified && (started || !isRunning)) { session.number += 1 }
+        if replacesSession {
             if id != sessionID {
                 startedAt = nil
                 transcript = SystemTranscript()
+                transcriptFile = nil
             }
             sessionID = nil
             hasEnded = false
@@ -333,7 +344,10 @@ final class SystemTranscriptionStatus: ObservableObject {
     /// A line or a level shows that a session runs, but neither says whether it is paused. So the
     /// first one asks at once.
     private func join(_ id: String?) {
-        guard !isRunning else { return }
+        if isRunning {
+            if sessionID == nil, let id { sessionID = id }
+            return
+        }
         stagesSeen += 1
         follow(id)
         startReconciling()

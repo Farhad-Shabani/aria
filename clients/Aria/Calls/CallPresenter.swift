@@ -75,6 +75,7 @@ final class CallPresenter: ObservableObject {
     private var expiry: (sessionID: EndedSession.ID?, timer: Task<Void, Never>)?
     private var endWait: Task<Void, Never>?
     private var copied: Task<Void, Never>?
+    private var checkingSave: Task<Void, Never>?
     private var changes: Set<AnyCancellable> = []
 
     init(
@@ -89,6 +90,11 @@ final class CallPresenter: ObservableObject {
         endedSessions.named = { [weak self] in
             guard let notice = self?.notice, notice.isOver, notice.sessionID == $0 else { return nil }
             return notice.writer
+        }
+        unsaved.deferredSaveFailed = { [weak self] transcript, message in
+            guard let self, isExpanded, !self.status.isRunning, unsavedTranscript?.name == transcript.name
+            else { return }
+            self.effects.announce(message)
         }
         // Each source fires before its change lands, so this waits a turn to read it.
         status.objectWillChange.merge(with: endedSessions.objectWillChange, unsaved.objectWillChange)
@@ -298,11 +304,12 @@ final class CallPresenter: ObservableObject {
         open(.corner, on: session)
     }
 
-    /// The selected call can end while the search bar closes. Without its ID, the next call can open instead.
-    func showLarge(_ sessionID: String?) {
-        guard sessionID == nil || sessionID == status.sessionID else { return }
+    func showLarge(_ selected: SystemTranscriptionStatus.Session) {
+        guard selected == status.session else { return }
         if status.isRunning || endedSessions.isAwaitingEnd { return open(.large, on: nil) }
-        guard let ended = endedSessions.all.last(where: { $0.id == sessionID }) else { return }
+        // A daemon without session IDs runs only one call at a time.
+        let ended = status.sessionID == "" ? endedSessions.last : endedSessions.all.last { $0.id == status.sessionID }
+        guard let ended else { return }
         open(.large, on: ended)
     }
 
@@ -413,12 +420,15 @@ final class CallPresenter: ObservableObject {
 
     func ask(_ question: PageQuestion) {
         guard isExpanded, let shownSession, canStillAnswer(question) else { return }
+        dropPageQuestion()
         page.reader.cancelNaming()
         asked = (question, shownSession)
         if let pageQuestionText { effects.announce(pageQuestionText) }
     }
 
     func dropPageQuestion() {
+        checkingSave?.cancel()
+        checkingSave = nil
         if asked != nil { asked = nil }
     }
 
@@ -451,12 +461,21 @@ final class CallPresenter: ObservableObject {
 
     /// Saving immediately can prevent Aria from finishing the transcript.
     func saveTranscript() {
-        guard let transcript = unsavedTranscript else { return }
-        Task {
+        guard let selected = page.session, let transcript = unsavedTranscript else { return }
+        dropPageQuestion()
+        checkingSave = Task { [weak self, unsaved] in
+            guard !Task.isCancelled else { return }
             // A failed status check also returns false.
-            let isImproving = await unsaved.isImproving(transcript) || page.session?.stage == .finishing
-            guard isExpanded, let shown = unsavedTranscript, shown.name == transcript.name else { return }
-            if isImproving, shown.sessionID != nil { ask(.saveEarly) } else { choosePlace() }
+            let isImproving = await unsaved.isImproving(transcript)
+            guard !Task.isCancelled, let self else { return }
+            checkingSave = nil
+            guard isExpanded, session === selected, let shown = unsavedTranscript, shown.name == transcript.name
+            else { return }
+            if isImproving || selected.stage == .finishing, shown.sessionID != nil {
+                ask(.saveEarly)
+            } else {
+                choosePlace()
+            }
         }
     }
 

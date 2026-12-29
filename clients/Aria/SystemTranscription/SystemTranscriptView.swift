@@ -11,7 +11,7 @@ struct SystemTranscriptView: View {
     private static let endID = "end"
 
     let transcript: SystemTranscript
-    let sessionID: String?
+    let session: SystemTranscriptionStatus.Session
     let placeholder: String?
     let marked: Set<SystemTranscript.Line.ID>
     /// The marked line to keep in view.
@@ -81,8 +81,7 @@ struct SystemTranscriptView: View {
                 if isFollowing { scrollToEnd(proxy) }
             }
             // Scrolling back in one call shouldn't pause scrolling in the next.
-            .onChange(of: sessionID) { old, _ in
-                guard old != nil else { return }
+            .onChange(of: session) {
                 isPinnedToEnd = true
                 if focus == nil { scrollToEnd(proxy) }
             }

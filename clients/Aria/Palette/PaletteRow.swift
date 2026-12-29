@@ -90,7 +90,7 @@ enum PaletteRowMetrics {
     /// Between the symbol and the text.
     static let columnSpacing: CGFloat = 10
     /// Between the highlight's edges and what the row holds.
-    static let padding: CGFloat = 10
+    static let padding = PaneMetrics.rowPadding
     static let height: CGFloat = 36
     static let valueWidth: CGFloat = 220
 }
