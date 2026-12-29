@@ -12,8 +12,6 @@ mod events;
 mod history;
 mod hotkey;
 mod inference;
-#[cfg(target_os = "macos")]
-mod input_method;
 mod microphone;
 mod pairing;
 mod phone;
@@ -40,8 +38,6 @@ pub(super) use hotkey::HotkeyRpc;
 pub(super) use inference::{
     InferenceAdminRpc, InferencePairingRpc, InferenceRpc, authenticate as authenticate_inference,
 };
-#[cfg(target_os = "macos")]
-pub(super) use input_method::InputMethodRpc;
 pub(super) use microphone::MicrophoneRpc;
 pub(super) use pairing::{PairingAdminRpc, PairingRpc, WatchPairingRpc};
 pub(super) use phone::PhoneMicrophoneRpc;

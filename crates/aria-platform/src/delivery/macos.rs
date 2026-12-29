@@ -23,7 +23,6 @@ use crate::accessibility::element::{self, PopupFocus};
 
 mod anchor;
 mod caret;
-mod input_method;
 mod paste;
 mod placement;
 mod terminal;
@@ -32,13 +31,9 @@ mod window;
 
 use anchor::{Anchoring, FocusLoss, LastLook, Observation, Post, RecordingField, Spot};
 use caret::ShownCaret;
-pub use input_method::{
-    CompositionAction, CompositionEnd, CompositionOutcome, InputMethod, InputMethodAttachment,
-    InputMethodCommand,
-};
 use paste::{Front, Paste, Tab};
 use terminal::web::WebCursor;
-use undo::{Backspace, Composed, MarkedWords};
+use undo::Backspace;
 pub use undo::{Deselect, DictationUndo};
 
 /// Typing waits on the text field read. An app's first answer took over
@@ -64,10 +59,6 @@ const CARRIER_VIRTUAL_KEY: u16 = 0x00;
 pub(crate) const RETURN_VIRTUAL_KEY: u16 = 0x24;
 const DELETE_VIRTUAL_KEY: u16 = 0x33;
 
-/// Their text editors hide text from Accessibility by default, so undo there
-/// uses marked text. Mirrored by the Mac app's `InputMethodInstaller`.
-const COMPOSED_EDITORS: [&str; 2] = ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"];
-
 /// Carbon's `noErr`.
 const NO_ERR: i32 = 0;
 
@@ -75,7 +66,6 @@ pub struct MacOsTextDelivery {
     /// How long a paste waits for an answer. Typed keys don't use it. Their
     /// checks wait on the app within their own budgets instead.
     timeout: Duration,
-    input_method: InputMethod,
 }
 
 pub struct MacOsDeliveryTarget(Option<PreparedInsertion>);
@@ -258,25 +248,6 @@ impl InsertionTarget {
         Ok(())
     }
 
-    fn marked(&self) -> Option<&MarkedWords> {
-        self.undo.as_ref().map(DictationUndo::marked)
-    }
-
-    fn settle_marked(&self) {
-        if let Some(marked) = self.marked() {
-            marked.settle();
-        }
-    }
-
-    /// False when none of `text` reached the app, so keys may type it.
-    fn compose(&self, text: &str) -> Result<bool, DeliveryError> {
-        match self.undo.as_ref().map(|undo| undo.compose(text)) {
-            Some(Composed::Shown) => Ok(true),
-            Some(Composed::Not) | None => Ok(false),
-            Some(Composed::Unconfirmed) => Err(DeliveryError::PasteUnconfirmed),
-        }
-    }
-
     fn record_insertion(
         &self,
         text: &str,
@@ -351,12 +322,7 @@ impl InsertionTarget {
         confirm: impl FnOnce(&caret::Focus) -> Result<(), caret::Refusal>,
     ) -> Result<Option<LastLook>, DeliveryError> {
         let process = self.process;
-        // Discard can still be keeping marked text. Only skip undo when no
-        // work can intervene between the field read and the last look.
-        let undo = self
-            .undo
-            .as_ref()
-            .filter(|undo| !undo.is_discarded() || undo.marked().may_wait());
+        let undo = self.undo.as_ref().filter(|undo| !undo.is_discarded());
         if let Some(undo) = undo {
             check_pin()?;
             match &self.route {
@@ -374,10 +340,8 @@ impl InsertionTarget {
         let focus = read(process, deadline)
             .and_then(|mut focus| {
                 match (&self.route, undo) {
-                    // xterm.js draws marked text without sending it to the shell.
                     (Route::Field(_), Some(undo)) if focus.shown == ShownCaret::Element => {
                         self.field.revoke_initial();
-                        undo.marked().keep();
                         undo.before_cursor_post(process, &focus, deadline);
                         let now = read(process, deadline)?;
                         if !focus.element.equal(&now.element) || now.shown != focus.shown {
@@ -386,7 +350,7 @@ impl InsertionTarget {
                             ));
                         }
                     }
-                    (Route::Field(_), Some(undo)) if !undo.marked().is_on() => {
+                    (Route::Field(_), Some(undo)) => {
                         // Undo can refuse after seeing a different caret but
                         // before the last look sees that change.
                         undo.before_post(process, &mut focus, deadline)
@@ -675,12 +639,9 @@ enum Submission {
 }
 
 impl MacOsTextDelivery {
-    pub(super) fn new(timeout: Duration, input_method: InputMethod) -> Result<Self, DeliveryError> {
+    pub(super) fn new(timeout: Duration) -> Result<Self, DeliveryError> {
         validate_timeout(timeout)?;
-        Ok(Self {
-            timeout,
-            input_method,
-        })
+        Ok(Self { timeout })
     }
 
     /// Types `text`. A streamed segment that lands in a bound field by keys
@@ -770,19 +731,7 @@ impl TextDelivery for MacOsTextDelivery {
         };
         let destination = &mut target.destination;
         destination.undo = Some(undo.clone());
-        let bundle_id = destination
-            .application
-            .as_ref()
-            .and_then(|application| application.bundle_id.as_deref());
-        if matches!(destination.route, Route::Field(_))
-            && bundle_id.is_some_and(|id| COMPOSED_EDITORS.contains(&id))
-            && let Some(composition) = self.input_method.compose_in(destination.process)
-        {
-            undo.compose_with(composition);
-            undo.prepare_web_terminal(destination.process);
-        } else {
-            undo.prepare(destination.process);
-        }
+        undo.prepare(destination.process);
     }
 
     fn finish(
@@ -1205,47 +1154,27 @@ fn insert(
     should_cancel: &impl Fn() -> bool,
     observe: impl Fn() -> Facts,
 ) -> Result<DeliveryOutcome, DeliveryError> {
-    destination.settle_marked();
     destination.popup_open.set(None);
-    // The app moves marked text itself, so its caret needs no check. The input
-    // method refuses once the marked text has ended or changed length.
-    let shown = destination.marked().is_some_and(MarkedWords::has_words)
-        && judge(destination, observe()).is_ok()
-        && !should_cancel()
-        && destination.compose(text)?;
-    if shown || guard_and_compose(destination, (anchoring, post), text, should_cancel, observe)? {
-        anchoring.after_composing(text);
-    } else {
-        destination
-            .send(text, timeout)
-            .map_err(Undelivered::into_error)?;
-    }
+    guard_for_keys(destination, (anchoring, post), text, should_cancel, observe)?;
+    destination
+        .send(text, timeout)
+        .map_err(Undelivered::into_error)?;
     Ok(DeliveryOutcome::Inserted)
 }
 
-/// False means the guard just passed, so keys may type `text`.
-/// `PasteUnconfirmed` means some of `text` may already be in the app.
-fn guard_and_compose(
+fn guard_for_keys(
     destination: &InsertionTarget,
     (anchoring, post): (&mut Anchoring, Post),
     text: &str,
     should_cancel: &impl Fn() -> bool,
     observe: impl Fn() -> Facts,
-) -> Result<bool, DeliveryError> {
-    loop {
-        let may_wait = destination.marked().is_some_and(MarkedWords::may_wait);
-        guard(destination, (anchoring, post), should_cancel, &observe)?;
-        // An app can take a line break as Return, which chooses the suggestion.
-        if destination.popup_open.get() == Some(true) && super::holds_line_break(text) {
-            return Err(anchor::target_changed("a suggestion is highlighted"));
-        }
-        if destination.compose(text)? {
-            return Ok(true);
-        }
-        if !may_wait {
-            return Ok(false);
-        }
+) -> Result<(), DeliveryError> {
+    guard(destination, (anchoring, post), should_cancel, &observe)?;
+    // An app can take a line break as Return, which chooses the suggestion.
+    if destination.popup_open.get() == Some(true) && super::holds_line_break(text) {
+        return Err(anchor::target_changed("a suggestion is highlighted"));
     }
+    Ok(())
 }
 
 fn guard(
@@ -1366,26 +1295,20 @@ fn insert_or_copy(
     observe: impl Fn() -> Facts,
     pasteboard: &NSPasteboard,
 ) -> Result<DeliveryOutcome, DeliveryError> {
-    destination.settle_marked();
-    let refusal = match guard_and_compose(
+    destination.popup_open.set(None);
+    let refusal = match guard_for_keys(
         destination,
         (anchoring, Post::Segment),
         text,
         should_cancel,
         observe,
     ) {
-        Ok(true) => {
-            anchoring.after_composing(text);
-            return Ok(DeliveryOutcome::Inserted);
-        }
-        Ok(false) => match destination.send(text, timeout) {
+        Ok(()) => match destination.send(text, timeout) {
             Ok(()) => return Ok(DeliveryOutcome::Inserted),
             Err(Undelivered::Refused(refusal)) => refusal,
             Err(Undelivered::Uncertain(error)) => return Err(error),
         },
-        Err(error @ (DeliveryError::Cancelled | DeliveryError::PasteUnconfirmed)) => {
-            return Err(error);
-        }
+        Err(error @ DeliveryError::Cancelled) => return Err(error),
         Err(refusal) => refusal,
     };
     // A guard refusal skipped its cancel check, and an app refusal came after
@@ -1681,7 +1604,7 @@ mod tests {
     }
 
     fn delivery() -> MacOsTextDelivery {
-        MacOsTextDelivery::new(TEST_TIMEOUT, InputMethod::default()).unwrap()
+        MacOsTextDelivery::new(TEST_TIMEOUT).unwrap()
     }
 
     #[test]
@@ -1707,20 +1630,6 @@ mod tests {
         assert!(look(ShownCaret::Selection(cidre::cf::Range { loc: 0, len: 2 })).is_err());
     }
 
-    pub(super) fn composed(focus: caret::Focus, text: &str) -> PreparedInsertion {
-        let (input_method, _asked) =
-            input_method::testing::attached(|_| CompositionOutcome::Applied);
-        let mut insertion = prepared(OutputMode::Insert, focus, PREPARED_TARGET)
-            .0
-            .unwrap();
-        let undo = DictationUndo::default();
-        undo.compose_with(input_method.compose_in(PREPARED_TARGET).unwrap());
-        insertion.destination.undo = Some(undo);
-        assert!(insertion.destination.compose(text).unwrap());
-        insertion.anchoring.borrow_mut().after_composing(text);
-        insertion
-    }
-
     #[test]
     fn text_only_targets_keep_their_process_but_cannot_take_return() {
         let delivery = delivery();
@@ -1740,45 +1649,6 @@ mod tests {
         let mut terminal = prepared(OutputMode::Insert, text_field(1), PREPARED_TARGET);
         terminal.0.as_mut().unwrap().destination.route = Route::Terminal(None);
         assert_eq!(delivery.return_support(&terminal), ReturnSupport::OfferOnly);
-    }
-
-    #[test]
-    fn composed_words_never_also_go_out_as_keys_or_reach_another_app() {
-        let (input_method, asked) =
-            input_method::testing::attached(|_| CompositionOutcome::Applied);
-        let undo = DictationUndo::default();
-        undo.compose_with(input_method.compose_in(PREPARED_TARGET).unwrap());
-        let mut target = keys();
-        target.undo = Some(undo);
-        assert!(target.compose("hello").unwrap());
-        let next = |front| {
-            insert(
-                &target,
-                (&mut Anchoring::Pending, Post::Segment),
-                " there",
-                TEST_TIMEOUT,
-                &|| false,
-                || permitted(Ok(front)),
-            )
-        };
-
-        assert!(matches!(
-            next(PREPARED_TARGET),
-            Ok(DeliveryOutcome::Inserted)
-        ));
-        assert_eq!(asked.lock().unwrap().len(), 2);
-
-        assert!(matches!(
-            next(PREPARED_TARGET + 1),
-            Err(DeliveryError::TargetChanged)
-        ));
-        assert_eq!(
-            asked.lock().unwrap().last(),
-            Some(&CompositionAction::End {
-                composition: 1,
-                end: CompositionEnd::Keep
-            })
-        );
     }
 
     #[test]

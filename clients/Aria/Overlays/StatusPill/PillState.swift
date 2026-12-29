@@ -105,7 +105,7 @@ enum PillState: Equatable {
             }
         case .cancelled: return "canceled"
         case .undone: return "undone"
-        case .undoRefused: return "couldn’t undo"
+        case .undoRefused: return "undo unavailable"
         case .interrupted: return "stopped · focus moved"
         case .excluded(let app): return "off in \(app ?? "this app")"
         case .noTextField: return "no text field"

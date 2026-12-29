@@ -191,7 +191,7 @@
     "not-typed": { tint: TINT.quiet, mark: "notTyped", detail: (a) => `not typed · ${words(a.words)}` },
     canceled: { tint: TINT.quiet, mark: "xmark", detail: () => "canceled" },
     undone: { tint: TINT.done, mark: "undo", detail: () => "undone" },
-    "undo-refused": { tint: TINT.quiet, mark: "alignLeft", detail: () => "couldn’t undo" },
+    "undo-refused": { tint: TINT.quiet, mark: "alignLeft", detail: () => "undo unavailable" },
     interrupted: { tint: TINT.quiet, mark: "hand", detail: () => "stopped · focus moved" },
     excluded: { tint: TINT.quiet, mark: "nosign", detail: (a) => `off in ${a.appName || "this app"}` },
     "no-field": { tint: TINT.quiet, mark: "ibeam", detail: () => "no text field" },

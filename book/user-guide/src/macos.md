@@ -64,9 +64,9 @@ On a Mac, **Settings → Dictation** sets when and how your words arrive:
 Typing works only in a text field or a document, never a list, a button, or a
 password field. On a web page, it works only in a text field.
 
-Aria skips the automatic **Return** in Ghostty, and in browser address bars it
-recognizes. Press **Return** yourself. In an address bar, check the browser's
-suggestion first.
+Aria skips the automatic **Return** in Ghostty, in browser address bars it
+recognizes, and in fields that don't report their text. Press **Return**
+yourself. In an address bar, check the browser's suggestion first.
 
 With **While speaking**, typing waits if you leave the field or switch apps, and
 resumes once you're back. With **After recording stops** or **Insert, then press
@@ -75,7 +75,7 @@ the words went.
 
 With **While speaking**, you can type, delete, or click in the field while you
 dictate. Aria types your next words at your cursor, and waits while text is
-selected.
+selected, in apps that report the selection.
 
 Faint words show only with **While speaking**, in apps that report their cursor.
 With [**Only type my voice**](./speaker-verification.md) on, they wait for your

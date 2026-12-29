@@ -35,9 +35,9 @@ final class StatusSequenceTests: XCTestCase {
         XCTAssertEqual(status.announcements, [])
 
         status.receive(Events.dictation(.undoRefused))
-        XCTAssertEqual(status.shown?.label, "couldn’t undo")
+        XCTAssertEqual(status.shown?.label, "undo unavailable")
         XCTAssertEqual(status.shown?.state.tint, OverlayStyle.quietTint)
-        XCTAssertEqual(status.announcements, ["couldn’t undo"])
+        XCTAssertEqual(status.announcements, ["undo unavailable"])
         status.clock.advance(by: 2.1)
         XCTAssertNil(status.shown)
     }
