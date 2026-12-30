@@ -7,7 +7,8 @@ use crate::primitives::error_chain;
 
 use super::layer::{
     SpokenParts, SpokenWords, WrittenNumber, continues_written_number, hyphenated_letters,
-    is_capital, is_number_prefix, open_number_start, split_number_start, trailing_number_start,
+    is_capital, is_number_prefix, open_number_start, remainder_after, split_number_start,
+    trailing_number_start,
 };
 use super::sentences::{HeardBoundary, ends_sentence, without_closing_mark};
 use super::{
@@ -26,7 +27,7 @@ mod tests;
 mod window;
 
 use delivered::{Delivered, Retiming};
-use doubt::{Doubt, JoinedRest, SettledBy};
+use doubt::{Doubt, JoinedRest, SettledBy, left_out};
 use loudness::{FrameGrid, Loudness, Pause};
 use opening::Opening;
 pub use window::WindowOpening;
@@ -169,7 +170,7 @@ struct Buffer {
 }
 
 impl Buffer {
-    fn new(start: u64, cadence: Cadence) -> Self {
+    fn new(start: u64, cadence: Cadence, doubt: Doubt) -> Self {
         Self {
             pause_level: None,
             reheard_skipped: None,
@@ -177,6 +178,7 @@ impl Buffer {
             agreement: Agreement {
                 start,
                 confirmation: Confirmation::new(cadence.predictions),
+                doubt,
                 ..Agreement::default()
             },
         }
@@ -304,7 +306,7 @@ impl AgreementState {
             #[cfg(all(feature = "silero", not(target_family = "wasm")))]
             speech: None,
             read_from: 0,
-            buffer: Buffer::new(0, cadence),
+            buffer: Buffer::new(0, cadence, Doubt::default()),
             decoded_end: 0,
             transcript: Vec::new(),
             pending_segments: VecDeque::new(),
@@ -315,7 +317,7 @@ impl AgreementState {
         }
     }
 
-    pub(super) fn continue_after_conflicts(&mut self) {
+    pub(super) fn deliver_later_speech(&mut self) {
         self.buffer.agreement.doubt.deliver_later_speech();
     }
 
@@ -330,8 +332,7 @@ impl AgreementState {
     pub(super) fn skip_before(&mut self, at: u64) {
         self.read_from = at;
         let doubt = std::mem::take(&mut self.buffer.agreement.doubt);
-        self.buffer = Buffer::new(at, self.cadence);
-        self.buffer.agreement.doubt = doubt;
+        self.buffer = Buffer::new(at, self.cadence, doubt);
         self.decoded_end = at;
         self.pending_preview = None;
     }
@@ -520,14 +521,14 @@ impl AgreementState {
         }
     }
 
-    /// Whether a closing pad can still place waiting words, or settle a doubt
-    /// about audio it hears again.
+    /// Whether a closing pad can still place waiting words, or hear better what
+    /// the last reading said past the typed text.
     fn can_decode_the_end_again(&self) -> bool {
         let agreement = &self.buffer.agreement;
-        let from = agreement.lookback_from().unwrap_or(self.buffer.start());
         self.opening.closing_pad() > 0
             && self.buffer.last_window.is_none_or(|last| last.silence == 0)
-            && (agreement.has_waiting_words() || agreement.doubt.can_settle_after(from))
+            && (agreement.has_waiting_words()
+                || agreement.left_out_through > agreement.delivered.through())
     }
 
     /// Waits for one more stride of audio within `horizon`, and says what
@@ -730,7 +731,12 @@ impl AgreementState {
         } else {
             let is_full =
                 self.decoded_end - self.buffer.start() >= self.cadence.max_buffer_samples as u64;
-            let tail = match self.buffer.agreement.withheld_from().filter(|_| is_full) {
+            let tail = match self
+                .buffer
+                .agreement
+                .waiting_withheld_from()
+                .filter(|_| is_full)
+            {
                 Some(from) if from <= self.buffer.start() => {
                     return self.finish_after(recording, ordinals, confirmed, None, cancel, decode);
                 }
@@ -1200,7 +1206,7 @@ impl AgreementState {
     ) -> Result<Option<ChunkStep>, TranscriptionError> {
         let mut segments: Vec<TranscriptSegment> = committed.into_iter().collect();
         segments.extend(self.drain_closing(recording, ordinals, measured, None, cancel, decode)?);
-        if !self.buffer.agreement.doubt.is_none() {
+        if !self.buffer.agreement.doubt.is_settled() {
             return self.finish_in_doubt(segments);
         }
         // Nobody spoke, which is an ordinary end to a streaming transcription, not a
@@ -1275,7 +1281,7 @@ impl AgreementState {
             .agreement
             .delivered
             .through()
-            .max(self.buffer.agreement.doubt.read_through())
+            .max(self.buffer.agreement.left_out_through)
             .unwrap_or(old_start)
             .max(old_start);
         let frames = FrameGrid::new(old_start);
@@ -1383,6 +1389,9 @@ struct Agreement {
     agreed_waiting: usize,
     /// What the last decode made of the words waiting.
     waiting_words: WaitingWords,
+    /// Where the last joined reading that stayed out of the text ends. Decoding
+    /// its audio on its own would bring it back as new words.
+    left_out_through: Option<u64>,
     doubt: Doubt,
 }
 
@@ -1487,8 +1496,7 @@ struct Prepared {
     decoded: Decoded,
     /// How many opening words come from the decode before.
     restored: usize,
-    /// How many waiting words it opens past, with none of them restored.
-    missed: usize,
+    confirms_restored: bool,
 }
 
 impl Agreement {
@@ -1501,6 +1509,7 @@ impl Agreement {
                 boundary_at_cut: None,
             }),
             delivered: std::mem::take(&mut self.delivered).carry_past(lookback),
+            left_out_through: self.left_out_through,
             doubt: std::mem::take(&mut self.doubt),
             ..Self::default()
         }
@@ -1548,8 +1557,15 @@ impl Agreement {
         if let Some(again) = &again {
             self.split_compound(&mut decoded, again.words);
         }
+        let is_said_whole = again
+            .as_ref()
+            .is_some_and(|again| again.retiming.has_last_word());
         // Read before retiming, which can move the last word onto one piece of it.
-        let pieces = self.pieces_through(decoded.words());
+        let pieces = if is_said_whole {
+            0
+        } else {
+            self.pieces_through(decoded.words())
+        };
         if let Some(again) = &again {
             // Stripping a repeat that covers the waiting words would make
             // a correction look like silence.
@@ -1623,13 +1639,14 @@ impl Agreement {
             return 0;
         };
         // "422" over a typed "4" says more than went out.
-        let content = doubt::content_of([last]);
-        let by_audio = (first..words.len())
-            .rev()
-            .find(|&at| {
-                is_piece(&words[at]) && content.holds(&doubt::content_of(&words[first..=at]))
-            })
-            .map_or(0, |last_piece| last_piece + 1);
+        let typed = without_closing_mark(&last.text);
+        let goes_on = |word: &Word| {
+            remainder_after(&word.text, &[typed]).is_some_and(|rest| !rest.text.is_empty())
+        };
+        let by_audio = words[first..]
+            .iter()
+            .rposition(|word| is_piece(word) && !goes_on(word))
+            .map_or(0, |last_piece| first + last_piece + 1);
         // Timings drift, so the end of it can also be heard just past it.
         let starts_before = |word: &Word, end: u64| {
             let span = word.span.as_ref();
@@ -1767,24 +1784,25 @@ impl Agreement {
         if let Some((reading, typed, rest)) = decode::split_straddling(decoded, self) {
             let delivered = self.delivered.words();
             let typed = &delivered[delivered.len() - typed..];
-            self.doubt.contradict(&reading, typed, rest);
-            self.doubt.drop_typed(delivered);
+            if rest == JoinedRest::LeftOut {
+                let end = reading.span.as_ref().map(|span| span.end);
+                self.left_out_through = self.left_out_through.max(end);
+            }
+            self.doubt.join(&reading, typed, rest);
         }
     }
 
     fn check_resolved(&self) -> Result<(), TranscriptionError> {
-        if self.doubt.is_none() {
+        if self.doubt.is_settled() {
             return Ok(());
         }
-        let review = self.doubt.review(self.waiting());
-        Err(match self.doubt.withheld_from() {
-            Some(_) => TranscriptionError::incomplete(review),
-            None => TranscriptionError::incomplete_at_end(review),
-        })
+        Err(TranscriptionError::incomplete(
+            self.doubt.review(self.waiting()),
+        ))
     }
 
     /// Where the waiting words start that a doubt holds back.
-    fn withheld_from(&self) -> Option<u64> {
+    fn waiting_withheld_from(&self) -> Option<u64> {
         let from = self.doubt.withheld_from()?;
         let first = self.waiting().first().and_then(|word| word.span.as_ref());
         Some(first.map_or(from, |first| first.start.min(from)))
@@ -1829,7 +1847,7 @@ impl Agreement {
         let Some(Prepared {
             decoded: mut current,
             restored,
-            missed,
+            confirms_restored,
         }) = self.prepare(current)
         else {
             return (None, Standing::Ignored);
@@ -1870,6 +1888,14 @@ impl Agreement {
         } else {
             preserves_agreed(&self.waiting()[..self.agreed_waiting], said)
         };
+        if !partial.is_empty() {
+            // Part of a spelling was heard, so what waits isn't noise.
+            *said_again = self.waiting().len();
+        }
+        for &row in &partial {
+            let word = &self.candidate.words[self.words_out + row];
+            self.doubt.lose(word, SettledBy::Spelling);
+        }
         let breaks_agreed = preserved.is_none();
         if breaks_agreed && self.doubt.withholds() {
             self.dropped = None;
@@ -1880,7 +1906,7 @@ impl Agreement {
             .confirms_dropped(said, shared)
             .filter(|_| !breaks_agreed || shared < said.len());
         let waiting = &self.candidate.words[self.words_out..];
-        let mut replaced = None;
+        let mut is_replaced = false;
         let mut is_ignored = false;
         if repeated.is_none()
             && (!partial.is_empty()
@@ -1888,10 +1914,10 @@ impl Agreement {
                 || self.dropped_window(words, first_new, decode_window, opening.as_ref()))
         {
             // An omission elsewhere cannot undo a correction on this word's audio.
-            replaced = waiting
+            is_replaced = waiting
                 .get(shared)
                 .zip(said.get(shared))
-                .filter(|(old, new)| {
+                .is_some_and(|(old, new)| {
                     (first_new == 0 || prefix_confirmed)
                         && shared >= self.agreed_waiting
                         && old.covers(new)
@@ -1900,32 +1926,23 @@ impl Agreement {
                         && !said[shared + 1..].iter().any(|other| old.covers(other))
                         && !old.says_same(new)
                 });
-            is_ignored = replaced.is_none();
+            is_ignored = !is_replaced;
         }
         // An ignored decode proves nothing, not even that a word came back.
         if !is_ignored {
             self.doubt.settle(&words[first_new.max(restored)..]);
         }
-        for &row in &partial {
-            self.doubt.lose(&waiting[row..=row], SettledBy::Spelling);
-        }
         if is_ignored {
             self.dropped = Some(said.to_vec());
             return (None, Standing::Ignored);
         }
-        if let Some((old, _)) = replaced {
-            self.doubt.lose(std::slice::from_ref(old), SettledBy::Audio);
+        if is_replaced && self.doubt.withholds() {
+            let after = shared + 1;
+            self.doubt.lose(&waiting[shared], SettledBy::Audio);
             // A correction doesn't excuse a word left out beside it.
-            for (other, settled_by) in left_out(&waiting[shared + 1..], &said[shared + 1..]) {
-                self.doubt.lose(other, settled_by);
+            for (row, settled_by) in left_out(&waiting[after..], &said[after..]) {
+                self.doubt.lose(&waiting[after + row], settled_by);
             }
-        }
-        let agreed = &waiting[..self.agreed_waiting];
-        if breaks_agreed && !doubt::says_as_much(said, agreed) {
-            self.doubt.lose(agreed, SettledBy::Spelling);
-        }
-        for missed in waiting[..missed].chunks(1) {
-            self.doubt.lose(missed, SettledBy::Audio);
         }
         // A discarded reading may break agreement, never supply a new word boundary.
         let interrupted = self.dropped.take().is_some()
@@ -1950,7 +1967,7 @@ impl Agreement {
         } else {
             None
         };
-        let shared = if restored > 0 || interrupted {
+        let shared = if restored > 0 && !confirms_restored || interrupted {
             0
         } else if repeated == Some(DroppedMatch::Exact)
             && shared == 0
@@ -2029,20 +2046,18 @@ impl Agreement {
         if holds_boundary {
             self.split_at_boundary(&mut decode);
         }
-        let opens_late = self.missing_prefix_len(decode.words());
-        // A decode that opens late once may have missed the opening. Two in a
-        // row can't hold back what both of them say, unless that has to wait.
-        let restored = opens_late.filter(|_| !self.opened_late || self.doubt.withholds());
-        self.opened_late = opens_late.is_some();
+        let restored = self.missing_prefix_len(decode.words());
+        // Two decodes in a row that open past the same words can't hold back what
+        // both of them say, unless that has to wait.
+        let confirms_restored = self.opened_late && !self.doubt.withholds();
+        self.opened_late = restored.is_some();
         if let Some(count) = restored {
             decode.prepend(&self.candidate, count);
         }
         Some(Prepared {
             decoded: decode,
             restored: restored.unwrap_or(0),
-            missed: opens_late
-                .filter(|_| restored.is_none())
-                .map_or(0, |count| count - self.words_out),
+            confirms_restored,
         })
     }
 
@@ -2427,9 +2442,8 @@ impl Agreement {
             .or(at_cut)
             .unwrap_or_default();
         let delivered = &self.candidate.words[range];
-        self.delivered.push(delivered, &before);
         self.doubt.pass(delivered);
-        self.doubt.drop_typed(self.delivered.words());
+        self.delivered.push(delivered, &before);
         Some(segment.with_boundary_before(before))
     }
 
@@ -2447,9 +2461,8 @@ impl Agreement {
         before: HeardBoundary,
     ) -> Option<TranscriptSegment> {
         let segment = segment_of(words)?;
-        self.delivered.push(words, &before);
         self.doubt.pass(words);
-        self.doubt.drop_typed(self.delivered.words());
+        self.delivered.push(words, &before);
         self.words_out = self.candidate.words.len();
         self.agreed_waiting = 0;
         Some(segment.with_boundary_before(before))
@@ -3262,40 +3275,6 @@ fn skipped_past(
         reheard,
     )
     .map(|span| span.start)
-}
-
-/// The waiting words that `said` doesn't repeat, and what has to be heard for
-/// them not to matter. A repeated word that only stretches over them is no
-/// replacement.
-fn left_out<'a>(
-    waiting: &'a [Word],
-    said: &'a [Word],
-) -> impl Iterator<Item = (&'a [Word], SettledBy)> {
-    let row_of = |new: &Word| {
-        waiting
-            .iter()
-            .rposition(|old| old.says_same(new) && old.shares_audio(new))
-    };
-    let rows: Vec<_> = said.iter().map(row_of).collect();
-    let last = rows.iter().copied().max().flatten();
-    let words = waiting.chunks(1).enumerate();
-    words.filter_map(move |(row, word)| {
-        if rows.contains(&Some(row)) {
-            return None;
-        }
-        let changed = said.iter().zip(&rows).filter(|(_, row)| row.is_none());
-        let is_replaced = word[0]
-            .span
-            .as_ref()
-            .is_some_and(|span| doubt::is_heard(span, changed.map(|(new, _)| new)));
-        // The decode may not have reached the last ones yet.
-        let settled_by = if is_replaced || last <= Some(row) {
-            SettledBy::Audio
-        } else {
-            SettledBy::Spelling
-        };
-        Some((word, settled_by))
-    })
 }
 
 /// How many leading words end before `at`, up to the first untimed one.

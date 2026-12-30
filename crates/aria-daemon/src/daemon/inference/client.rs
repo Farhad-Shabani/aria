@@ -1933,7 +1933,6 @@ mod tests {
 
         let received = recognition_error(rpc_error(protocol::failure_status(failure)));
         assert!(received.unresolved().unwrap().review().is_none());
-        assert!(!received.was_deferred_to_end());
         assert!(matches!(
             recognition_error(rpc_error(protocol::failure_status(ordinary))),
             TranscriptionError::Inference { .. }

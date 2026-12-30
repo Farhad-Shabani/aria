@@ -647,20 +647,17 @@ impl<'scope> Hearing<'scope> {
             trusted,
             ..
         } = self;
-        let transcript = decoder.finish().unwrap_or_else(|| {
-            Err(TranscriptionError::Inference {
-                backend: BACKEND,
-                source: BackendError::Engine("the decoder panicked".into()),
+        // Joining the walk before capture ends can wait forever, so a failed
+        // decode ends here.
+        let transcript = decoder
+            .finish()
+            .unwrap_or_else(|| {
+                Err(TranscriptionError::Inference {
+                    backend: BACKEND,
+                    source: BackendError::Engine("the decoder panicked".into()),
+                })
             })
-        });
-        // Joining the walk before capture ends can wait forever. Only a
-        // dispute deferred to EOF still owes the gate its final snapshot.
-        let transcript = match transcript {
-            Err(error) if !error.was_deferred_to_end() => {
-                return Err(HearingError::Transcription(error));
-            }
-            result => result,
-        };
+            .map_err(HearingError::Transcription)?;
         let admission = gate.admission();
         let snapshot = match turns {
             Some(turns) if admission == Admission::OwnerOnly => Some(turns.finish()),
@@ -690,15 +687,15 @@ impl<'scope> Hearing<'scope> {
             GateOutcome::Unresolved | GateOutcome::MixedWithReleased => {
                 Err(TranscriptionError::incomplete(None))
             }
-            GateOutcome::MixedOnly => transcript.and(Err(TranscriptionError::NoSpeech)),
-            GateOutcome::Complete if unspoken > 0 && transcript.is_ok() => {
+            GateOutcome::MixedOnly => Err(TranscriptionError::NoSpeech),
+            GateOutcome::Complete if unspoken > 0 => {
                 tracing::debug!(
                     segments = unspoken,
                     "segments decoded before speech was heard dropped"
                 );
                 Ok(Transcript::new(trusted.join(" ")).map_err(HearingError::Transcription)?)
             }
-            GateOutcome::Complete => transcript,
+            GateOutcome::Complete => Ok(transcript),
         };
         let events = last
             .map(Event::Timeline)

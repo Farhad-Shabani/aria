@@ -2,7 +2,7 @@ use super::*;
 use crate::transcription::{ClosingMark, MarkedWord, SegmentCorrector, VocabularyMatcher};
 
 mod boundary;
-mod doubt;
+mod disagreement;
 
 fn heard(list: &[&str]) -> Vec<Word> {
     list.iter().map(|word| Word::new(*word, None)).collect()

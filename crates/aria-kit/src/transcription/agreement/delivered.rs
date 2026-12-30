@@ -41,6 +41,14 @@ pub(super) struct Retiming {
     pub(super) confirmed: bool,
 }
 
+impl Retiming {
+    /// Whether the decode says the last delivered word again, however it is
+    /// spelled.
+    pub(super) fn has_last_word(&self) -> bool {
+        self.last_end.is_some()
+    }
+}
+
 impl Delivered {
     pub(super) fn words(&self) -> &[Word] {
         &self.words

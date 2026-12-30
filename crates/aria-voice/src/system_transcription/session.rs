@@ -401,7 +401,6 @@ impl Session<'_> {
             reason,
             lines: lines.iter().map(HeardLine::from).collect(),
             has_dropped_words: both.has_dropped_words,
-            has_disputed_words: both.has_disputed_words,
         })
     }
 
@@ -434,10 +433,7 @@ impl Session<'_> {
                             both.push(Side::Theirs, released.into());
                         }
                     }
-                    left_disputed(ended.transcript).map(|is_disputed| {
-                        both.has_disputed_words |= is_disputed;
-                        reason
-                    })
+                    ended.transcript.map(|_| reason).map_err(Into::into)
                 }
                 Err(error) => system_transcription_ended(error).map(|()| reason),
             };
@@ -725,7 +721,6 @@ struct Both {
     /// Hides even a single word, which may be an echo or an answer.
     hides_any_echo: bool,
     has_dropped_words: bool,
-    has_disputed_words: bool,
 }
 
 impl Both {
@@ -755,7 +750,6 @@ impl Both {
                 self.forget_theirs();
             }
             YourSaid::DroppedWords => self.has_dropped_words = true,
-            YourSaid::DisputedWords => self.has_disputed_words = true,
             YourSaid::Ended => {
                 self.order.end_yours();
                 self.hears_yours = self.order.has_yours();
@@ -898,18 +892,6 @@ pub(super) fn system_transcription_ended(
             TranscriptionError::Capture(_) | TranscriptionError::NoSpeech,
         ) => Ok(()),
         error => Err(system_transcription_error(error)),
-    }
-}
-
-/// Whether its decodes disagreed about some words to the end, which no segment
-/// has.
-pub(super) fn left_disputed(
-    transcript: Result<crate::stt::Transcript, TranscriptionError>,
-) -> Result<bool, SystemTranscriptionError> {
-    match transcript {
-        Ok(_) => Ok(false),
-        Err(TranscriptionError::Incomplete(_)) => Ok(true),
-        Err(error) => Err(error.into()),
     }
 }
 
@@ -1441,7 +1423,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dispute_before_a_long_gap_keeps_later_speech_and_is_told_at_the_end() {
+    fn a_dispute_before_a_long_gap_keeps_later_speech() {
         for side in Side::BOTH {
             let (_directory, mut sink, path) = open_in_tempdir();
             let (disputed, mut push) = Recording::open();
@@ -1522,7 +1504,7 @@ mod tests {
             assert!(written.contains("code for"), "{side:?}: {written}");
             assert!(written.contains("later speech"), "{side:?}: {written}");
             assert!(!written.contains("49%"), "{side:?}: {written}");
-            assert!(result.unwrap().has_disputed_words, "{side:?}");
+            assert!(result.is_ok(), "{side:?}");
         }
     }
 

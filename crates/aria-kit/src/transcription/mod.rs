@@ -1010,9 +1010,13 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
 }
 
 impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
+    /// Keeps delivering when decodes disagree, and never ends as
+    /// [`TranscriptionError::Incomplete`] for that. Without it, what follows a
+    /// disagreement waits until later decodes settle it. Call it before reading
+    /// any audio.
     pub fn continue_after_conflicts(&mut self) {
         if let Strategy::Agreement(state) = &mut self.strategy {
-            state.continue_after_conflicts();
+            state.deliver_later_speech();
         }
     }
 
@@ -2031,7 +2035,6 @@ const UNRESOLVED: &str = "the transcription contains unresolved speech";
 #[error("{UNRESOLVED}")]
 pub struct Incomplete {
     review: Option<Box<TranscriptSegment>>,
-    deferred_to_end: bool,
 }
 
 impl Incomplete {
@@ -2049,19 +2052,7 @@ impl TranscriptionError {
     pub fn incomplete(review: Option<TranscriptSegment>) -> Self {
         Self::Incomplete(Incomplete {
             review: review.map(Box::new),
-            deferred_to_end: false,
         })
-    }
-
-    fn incomplete_at_end(review: Option<TranscriptSegment>) -> Self {
-        Self::Incomplete(Incomplete {
-            review: review.map(Box::new),
-            deferred_to_end: true,
-        })
-    }
-
-    pub fn was_deferred_to_end(&self) -> bool {
-        self.unresolved().is_some_and(|gap| gap.deferred_to_end)
     }
 
     pub fn unresolved(&self) -> Option<&Incomplete> {

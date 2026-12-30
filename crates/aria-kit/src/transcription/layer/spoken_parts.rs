@@ -109,14 +109,6 @@ impl SpokenParts {
         }
     }
 
-    /// Whether this is a number or a symbol, by name or written.
-    pub(in crate::transcription) fn is_number_or_symbol(&self) -> bool {
-        let is_unspelled = |text: &str| !text.contains(char::is_alphabetic);
-        !self.parts.is_empty()
-            && (self.texts().all(is_unspelled)
-                || number_words::is_number_word(&self.word.to_lowercase()))
-    }
-
     /// How many of `words`, two or more, this word joins without a gap, as
     /// `mymail.example.com` does "my" and `mail.example.com`.
     pub(in crate::transcription) fn joined_from(&self, words: &[Self]) -> Option<usize> {

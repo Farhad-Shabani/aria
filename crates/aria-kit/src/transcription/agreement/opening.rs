@@ -787,7 +787,7 @@ impl Spellings {
                                 .joined_from(&was_parts[row..])
                                 .filter(|&count| {
                                     let pieces = &expected[row..row + count];
-                                    pieces.iter().all(|word| word.shares_audio(&decode[column]))
+                                    pieces.iter().all(|word| decode[column].covers(word))
                                 })
                                 .map(|count| (count, 1, false))
                         })

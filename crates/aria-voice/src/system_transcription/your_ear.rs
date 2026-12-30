@@ -47,8 +47,6 @@ pub(super) enum YourSaid {
     },
     /// Some of what was decoded is in no segment.
     DroppedWords,
-    /// Decodes disagreed about some words to the end.
-    DisputedWords,
     /// Always comes last, also after an error or a panic.
     Ended,
 }
@@ -201,10 +199,10 @@ where
                 if ended.has_dropped_words {
                     let _ = say.send(YourSaid::DroppedWords);
                 }
-                if super::session::left_disputed(ended.transcript)? {
-                    let _ = say.send(YourSaid::DisputedWords);
-                }
-                Ok(())
+                ended
+                    .transcript
+                    .map(drop)
+                    .map_err(SystemTranscriptionError::from)
             }
             Err(error) => super::session::system_transcription_ended(error),
         }

@@ -544,9 +544,8 @@ pub(super) fn split_straddling(
         // hundred and sixty".
         let count = (word.trailing_touched(delivered) + 1).min(delivered.len());
         let nearby = unsaid_of(count, &words[..at], delivered);
-        let (typed, rest) = (0..=touched.len() - unsaid.len())
-            .map(|from| &touched[from..])
-            .chain(std::iter::once(nearby))
+        let (typed, rest) = std::iter::once(nearby)
+            .chain((0..=touched.len() - unsaid.len()).map(|from| &touched[from..]))
             .find_map(|typed| {
                 let texts: Vec<_> = typed
                     .iter()
@@ -555,16 +554,6 @@ pub(super) fn split_straddling(
                 Some((typed, Some(remainder_after(&word.text, &texts)?)))
             })
             .unwrap_or((unsaid, None));
-        // "Four" may be no part of `49`, so where a doubt holds speech back,
-        // the rest of such a number can't go out.
-        let ends_in_digit =
-            |text: &str| without_closing_mark(text).ends_with(|c: char| c.is_ascii_digit());
-        let rest = rest.filter(|rest| {
-            !(agreement.doubt.withholds()
-                && rest.splits_run
-                && rest.text.starts_with(|c: char| c.is_ascii_digit())
-                && typed.last().is_some_and(|word| !ends_in_digit(&word.text)))
-        });
         let mut prefix: Vec<_> = typed.iter().map(|old| old.inside(word)).collect();
         let tail = match rest.filter(|rest| !rest.text.is_empty()) {
             Some(rest) => {

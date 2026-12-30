@@ -655,7 +655,7 @@ fn unresolved_speech_releases_deferred_words_without_a_sentence_end_or_return() 
 }
 
 #[test]
-fn a_streaming_press_types_past_a_disputed_word_but_never_submits() {
+fn a_streaming_press_types_past_a_disputed_word_and_submits() {
     let (capture, writer) = live_capture(SPEECH);
     let engine = Hypotheses(move |audio| {
         let mut next = writer.lock().unwrap();
@@ -689,15 +689,10 @@ fn a_streaming_press_types_past_a_disputed_word_but_never_submits() {
         OutputMode::InsertAndSubmit,
     ));
 
-    assert!(matches!(
-        result,
-        Err(DictationError::TranscriptionIncomplete(_))
-    ));
+    result.unwrap();
     let entries = log.entries();
     assert_eq!(delivered(&entries), "code for is ready");
-    assert!(entries.iter().all(|entry| {
-        !entry.starts_with("completed") && entry != "submit" && entry != "return"
-    }));
+    assert!(entries.iter().any(|entry| entry == "submit"), "{entries:?}");
 }
 
 #[test]

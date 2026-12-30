@@ -1342,7 +1342,7 @@ impl KeptTranscript {
                 audio.set_history(history);
             }
             audio.end(match (heard, &transcript) {
-                (Some(heard), _) if !self.wrote.words() => match heard.left_out_words() {
+                (Some(heard), _) if !self.wrote.words() => match heard.has_dropped_words {
                     true => SessionEnd::Undecided,
                     false => SessionEnd::Wordless,
                 },
@@ -1392,15 +1392,9 @@ fn finish(
     if let (Some(entry), Some(call)) = (entry, &call) {
         kept.history.name_call(entry, call);
     }
-    let result = result.and_then(|heard| {
-        if heard.has_disputed_words && !kept.is_read_again() {
-            let error = SystemTranscriptionError::TranscriptionIncomplete;
-            return Err(RpcFailure::from(&error));
-        }
-        Ok(heard)
-    });
     let has_words = kept.wrote.words();
-    let transcript_empty = !has_words && result.as_ref().is_ok_and(|heard| !heard.left_out_words());
+    let transcript_empty =
+        !has_words && result.as_ref().is_ok_and(|heard| !heard.has_dropped_words);
     if let (Some(stats), Ok(_), true) = (&kept.stats, &result, has_words) {
         stats.record(Usage::transcription(kept.length.get()));
     }
@@ -1672,7 +1666,6 @@ pub(super) mod tests {
             reason,
             lines: Vec::new(),
             has_dropped_words: false,
-            has_disputed_words: false,
         }
     }
 
@@ -2370,11 +2363,7 @@ pub(super) mod tests {
         };
 
         let call = SessionFlow::following(app.clone(), Duration::ZERO);
-        let disputed = Transcribed {
-            has_disputed_words: true,
-            ..ended_for(StopReason::Asked)
-        };
-        let (outcome, stage) = end(call, Ok(disputed));
+        let (outcome, stage) = end(call, Ok(ended_for(StopReason::Asked)));
         assert!(matches!(outcome, Ok(StopReason::CallEnded)));
         let owed = notes.owed().unwrap();
         assert_eq!(owed.len(), usize::from(pending(stage)));
@@ -2531,9 +2520,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_session_whose_only_words_were_left_out_waits_for_its_final_pass() {
-        for (has_dropped_words, has_disputed_words) in
-            [(true, false), (false, true), (false, false)]
-        {
+        for has_dropped_words in [true, false] {
             let directory = tempfile::tempdir().unwrap();
             let history = history(directory.path());
             let notes = notes(directory.path(), &history);
@@ -2554,7 +2541,6 @@ pub(super) mod tests {
             finish(
                 Ok(Transcribed {
                     has_dropped_words,
-                    has_disputed_words,
                     ..ended_for(StopReason::CallEnded)
                 }),
                 kept,
@@ -2564,43 +2550,15 @@ pub(super) mod tests {
                 &notes,
             );
 
-            let is_unsure = has_dropped_words || has_disputed_words;
             assert!(matches!(
                 stages.lock().unwrap()[..],
                 [SystemTranscriptionStage::Stopped { transcript_empty, .. }]
-                    if transcript_empty != is_unsure
+                    if transcript_empty != has_dropped_words
             ));
 
-            assert_eq!(folder.waiting().unwrap().is_some(), is_unsure);
+            assert_eq!(folder.waiting().unwrap().is_some(), has_dropped_words);
             assert!(listed(&history).is_empty());
         }
-    }
-
-    #[test]
-    fn disputed_words_fail_a_session_that_nothing_reads_again() {
-        let directory = tempfile::tempdir().unwrap();
-        let history = history(directory.path());
-        let (sink, kept) =
-            open_transcript(directory.path(), &history, None, SaveHistory::On).unwrap();
-        drop(sink);
-        std::fs::write(&kept.path, "[00:00:01] Hi.\n").unwrap();
-        let ending = OnceLock::new();
-
-        finish(
-            Ok(Transcribed {
-                has_disputed_words: true,
-                ..ended_for(StopReason::Asked)
-            }),
-            kept,
-            &ending,
-            &unheard(),
-            &everything(),
-            &notes(directory.path(), &history),
-        );
-
-        let failure = ending.into_inner().unwrap().outcome.unwrap_err();
-        assert_eq!(failure.code, RpcErrorCode::TranscriptionIncomplete);
-        assert_eq!(listed(&history).len(), 1, "what it has stays");
     }
 
     #[test]

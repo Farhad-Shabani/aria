@@ -9,8 +9,6 @@ mod backtrack;
 pub use backtrack::Backtrack;
 mod built_in_words;
 mod claim;
-mod content;
-pub(super) use content::Content;
 mod corrector;
 pub use corrector::{SegmentCorrector, Sourced, SourcedEnd, StreamEnd};
 mod deferred;
