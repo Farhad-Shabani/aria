@@ -6,14 +6,6 @@ use super::spoken_parts::{CLOSE_MARKS, OPEN_MARKS, SpokenParts};
 /// Written between digits and letters without being said.
 const SEPARATORS: [char; 3] = ['-', ',', '$'];
 
-#[derive(Clone, Copy, Debug)]
-pub(in crate::transcription) struct Remainder<'a> {
-    pub(in crate::transcription) text: &'a str,
-    /// It goes on inside a number or a word, so the typed part alone may say
-    /// something else, as "1" does before `,000`.
-    pub(in crate::transcription) splits_run: bool,
-}
-
 /// What `word` still says after `typed`: `-1` of `NURS-1` after "NURS", and
 /// nothing of `T-24B` after "T dash two four B".
 ///
@@ -21,7 +13,7 @@ pub(in crate::transcription) struct Remainder<'a> {
 pub(in crate::transcription) fn remainder_after<'a>(
     word: &'a str,
     typed: &[&str],
-) -> Option<Remainder<'a>> {
+) -> Option<&'a str> {
     let word = word.trim_start_matches(OPEN_MARKS);
     let (said, rest) = word.split_at(said_through(word, typed)?);
     let after_digit = said.ends_with(|c: char| c.is_ascii_digit());
@@ -31,19 +23,9 @@ pub(in crate::transcription) fn remainder_after<'a>(
         return None;
     }
     if core.is_empty() || after_digit && is_number_ending(core) {
-        return Some(Remainder {
-            text: "",
-            splits_run: false,
-        });
+        return Some("");
     }
-    let goes_on_in_digits = rest
-        .trim_start_matches(',')
-        .starts_with(|c: char| c.is_ascii_digit());
-    let spells_on = said.ends_with(char::is_alphabetic) && rest.starts_with(char::is_alphabetic);
-    Some(Remainder {
-        text: rest.trim_start_matches(','),
-        splits_run: after_digit && goes_on_in_digits || spells_on,
-    })
+    Some(rest.trim_start_matches(','))
 }
 
 /// Where `typed` ends inside `word`: a number as it is spoken, anything else
@@ -176,24 +158,6 @@ mod tests {
         #[case] typed: &[&str],
         #[case] rest: Option<&str>,
     ) {
-        let remainder = remainder_after(word, typed);
-        assert_eq!(remainder.map(|remainder| remainder.text), rest);
-    }
-
-    #[rstest::rstest]
-    #[case::digits("1000", "1", true)]
-    #[case::grouped_digits("1,000", "1", true)]
-    #[case::letters("RINA", "R", true)]
-    #[case::part_of_a_code("NURS-1", "NURS", false)]
-    #[case::unit("10x", "10", false)]
-    fn a_rest_inside_a_run_is_told_apart(
-        #[case] word: &str,
-        #[case] typed: &str,
-        #[case] splits_run: bool,
-    ) {
-        assert_eq!(
-            remainder_after(word, &[typed]).unwrap().splits_run,
-            splits_run
-        );
+        assert_eq!(remainder_after(word, typed), rest);
     }
 }

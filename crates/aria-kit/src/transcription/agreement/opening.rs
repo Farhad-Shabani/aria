@@ -205,9 +205,9 @@ impl Alignment<'_> {
 }
 
 impl Opening {
-    /// The waiting words that `said` spells out only in part, as "two nine"
+    /// Whether `said` spells out a waiting word only in part, as "two nine"
     /// for `209`.
-    pub(super) fn partial_spellings(&self, waiting: &[Word], said: &[Word]) -> Vec<usize> {
+    pub(super) fn spells_in_part(&self, waiting: &[Word], said: &[Word]) -> bool {
         let is_partial = |row: usize, at: usize| {
             let old = &waiting[row];
             if !old.covers(&said[at]) || old.says_same(&said[at]) {
@@ -222,8 +222,7 @@ impl Opening {
                 .count();
             old.includes_fragments(&said[from..from + count]) == count
         };
-        let partial = self.pairs.iter().filter(|&&(row, at)| is_partial(row, at));
-        partial.map(|&(row, _)| row).collect()
+        self.pairs.iter().any(|&(row, at)| is_partial(row, at))
     }
 
     pub(super) fn delivered(

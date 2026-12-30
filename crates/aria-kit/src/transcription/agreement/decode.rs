@@ -2,7 +2,7 @@ use std::cell::LazyCell;
 
 use super::super::layer::{remainder_after, remaining_digits};
 use super::{
-    Agreement, Decoded, JoinedRest, MARKS, Opening, SpokenParts, SpokenWords, Word, WrittenNumber,
+    Agreement, Decoded, MARKS, Opening, SpokenParts, SpokenWords, Word, WrittenNumber,
     ends_sentence, hyphenated_letters, is_capital, pieces_said, spoken, without_closing_mark,
 };
 
@@ -442,12 +442,9 @@ fn spelled_letters(word: &mut Word, delivered: &[Word], waiting: &[Word]) -> Opt
 }
 
 /// Splits a word that joins the end of the typed text to what follows it: the
-/// typed words again, then the rest as a word of its own. Returns the joined
-/// word, how many typed words it says and what becomes of its rest, if any.
-pub(super) fn split_straddling(
-    decoded: &mut Decoded,
-    agreement: &Agreement,
-) -> Option<(Word, usize, JoinedRest)> {
+/// typed words again, then the rest as a word of its own. Returns where the
+/// joined word ends when its rest stays out of the text.
+pub(super) fn split_straddling(decoded: &mut Decoded, agreement: &Agreement) -> Option<u64> {
     let (delivered, waiting) = (agreement.delivered.words(), agreement.waiting());
     let last = delivered.last()?;
     let next = waiting.first();
@@ -460,7 +457,7 @@ pub(super) fn split_straddling(
             let typed = without_closing_mark(&last.text);
             covers_next
                 && !word.lies_apart_from(last)
-                && remainder_after(&word.text, &[typed]).is_some_and(|rest| !rest.text.is_empty())
+                && remainder_after(&word.text, &[typed]).is_some_and(|rest| !rest.is_empty())
         };
         if !covers_last && !opens_with_last() {
             return None;
@@ -555,9 +552,10 @@ pub(super) fn split_straddling(
             })
             .unwrap_or((unsaid, None));
         let mut prefix: Vec<_> = typed.iter().map(|old| old.inside(word)).collect();
-        let tail = match rest.filter(|rest| !rest.text.is_empty()) {
+        let left_out = rest.is_none().then_some(end);
+        let tail = match rest.filter(|rest| !rest.is_empty()) {
             Some(rest) => {
-                let mut tail = word.inferred(rest.text, start.min(end)..end.max(start));
+                let mut tail = word.inferred(rest, start.min(end)..end.max(start));
                 // An earlier decode may have heard it over more audio.
                 if let Some(earlier) = next.filter(|next| next.says_same(&tail))
                     && let (Some(source), Some(span)) = (&mut tail.inferred_from, earlier.source())
@@ -568,18 +566,11 @@ pub(super) fn split_straddling(
             }
             None => prefix.pop()?,
         };
-        let reading = match rest {
-            None => Some(JoinedRest::LeftOut),
-            Some(rest) if rest.text.is_empty() => None,
-            Some(rest) if rest.splits_run => Some(JoinedRest::Unsure),
-            Some(_) => Some(JoinedRest::Owed),
-        }
-        .map(|rest| (word.clone(), typed.len(), rest));
-        Some((at, typed.len(), prefix, tail, reading))
+        Some((at, typed.len(), prefix, tail, left_out))
     });
-    let (at, out, prefix, tail, reading) = found?;
+    let (at, out, prefix, tail, left_out) = found?;
     decoded.replace_split(at, out, prefix, tail);
-    reading
+    left_out
 }
 
 fn hyphenated_suffix<'a>(

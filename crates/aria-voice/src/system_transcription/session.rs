@@ -299,14 +299,13 @@ impl Session<'_> {
         let started = self
             .language
             .or_detected(|language| transcription.start_with(language, &cancel));
-        let mut operation = match started {
+        let operation = match started {
             Ok(operation) => operation,
             Err(error) => {
                 end_capture();
                 return Err(error.into());
             }
         };
-        operation.continue_after_conflicts();
         let speech = listening
             .vad
             .as_mut()
@@ -433,7 +432,7 @@ impl Session<'_> {
                             both.push(Side::Theirs, released.into());
                         }
                     }
-                    ended.transcript.map(|_| reason).map_err(Into::into)
+                    Ok(reason)
                 }
                 Err(error) => system_transcription_ended(error).map(|()| reason),
             };

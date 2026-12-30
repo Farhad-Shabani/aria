@@ -17,7 +17,6 @@ fn transcript(decodes: &[&[Heard<'_>]]) -> String {
         .filter_map(|decode| agreement.agree(words(decode), None).0)
         .map(TranscriptSegment::into_text)
         .collect();
-    agreement.check_resolved().unwrap();
     typed.extend(agreement.take_tail(None).map(TranscriptSegment::into_text));
     typed.join(" ")
 }
@@ -278,9 +277,7 @@ fn fragments_of_a_waiting_spelling_cannot_replace_the_whole_word() {
     agreement.agree(words(&complete), None);
     agreement.agree(words(&partial), None);
     assert!(agreement.agree(words(&partial), None).0.is_none());
-    assert!(agreement.check_resolved().is_err());
     agreement.agree(words(&[first, code, then, send]), None);
-    agreement.check_resolved().unwrap();
     assert_eq!(agreement.take_tail(None).unwrap().as_str(), "678 then send");
 }
 

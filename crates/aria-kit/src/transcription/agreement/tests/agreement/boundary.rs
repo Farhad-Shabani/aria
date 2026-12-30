@@ -1,43 +1,55 @@
 use super::*;
 
 #[rstest::rstest]
-#[case::count("two", &[], "200")]
-#[case::tens("twenty", &[("two", 0.4, 0.6)], "21")]
-#[case::missed_speech("four", &[("please", 1., 1.2)], "415-555")]
-#[case::repeated_tail("four", &[("please", 0.6, 0.8)], "415-555")]
-fn a_written_number_cannot_supply_its_own_reading(
-    #[case] first: &'static str,
+#[case::count(&[("two", 0.2, 0.4)], &[], ("200", 0.2, 1.), "00 next")]
+#[case::other_number(&[("twenty", 0.2, 0.4)], &[("two", 0.4, 0.6)], ("21", 0.2, 1.), "next")]
+#[case::missed_speech(&[("four", 0.2, 0.4)], &[("next", 1.1, 1.3)], ("415-555", 0.2, 1.), "15-555 next")]
+#[case::repeated_tail(&[("four", 0.2, 0.4)], &[("next", 0.6, 0.8)], ("415-555", 0.2, 1.), "15-555 next")]
+#[case::runs_barely_past(&[("four", 0.2, 0.8)], &[], ("49", 0.2, 0.84), "9 next")]
+#[case::drifts_past_a_typed_amount(&[("two", 0.2, 0.5), ("five", 0.5, 0.8)], &[], ("2.5%", 0.2, 0.84), "next")]
+fn a_number_written_over_typed_words_types_only_its_rest(
+    #[case] typed: &[SpokenWord],
     #[case] waiting: &[SpokenWord],
-    #[case] joined: &'static str,
+    #[case] joined: SpokenWord,
+    #[case] rest: &str,
 ) {
-    let out = spoken_from(0., &["call", first]);
-    let please = ("please", 1., 1.2);
+    let out = [&[("call", 0., 0.2)], typed].concat();
     let before = [&out[..], waiting].concat();
-    let mut agreement = before_revision(&out, &before);
-    let later = [out[0], (joined, 0.2, 1.), please];
-    for _ in 0..2 {
-        assert!(agreement.agree(spoken_at(&later), None).0.is_none());
+    let later = [out[0], joined, ("next", 1.1, 1.3)];
+    assert_eq!(typed_after(&out, &before, &[&later, &later]), rest);
+}
+
+#[rstest::rstest]
+#[case::duplicate(&["A"], "AA", "A")]
+#[case::longer_run(&["R", "I", "N"], "RINA.", "A.")]
+fn a_spelling_joined_to_typed_letters_types_the_letter_after_them(
+    #[case] typed: &[&'static str],
+    #[case] joined: &'static str,
+    #[case] last: &'static str,
+) {
+    let out = spoken_from(0., typed);
+    let through = out.last().unwrap().2;
+    let next = ("next", through + 0.3, through + 0.5);
+    let before = [&out[..], &[next]].concat();
+    let whole = [(joined, 0., through + 0.25), next];
+    let apart = [&out[..], &[(last, through, through + 0.25), next]].concat();
+    for later in [&whole[..], &apart] {
+        assert_eq!(
+            typed_after(&out, &before, &[&whole, later, later]),
+            format!("{last} next")
+        );
     }
-    assert!(agreement.take_tail(None).is_none());
-    let error = agreement.check_resolved().unwrap_err();
-    assert_eq!(unresolved_review(&error), format!("{joined} please"));
 }
 
 #[test]
-fn an_extra_opening_word_cannot_stand_in_for_the_last_delivered_word() {
-    let out = spoken_from(0.2, &["a", "b", "four"]);
-    let mut agreement = before_revision(&out, &out);
-    let later = [
-        ("uh", 0., 0.2),
-        out[0],
-        out[1],
-        ("415-555", 0.6, 1.3),
-        ("next", 1.3, 1.6),
-    ];
-    assert!(agreement.agree(spoken_at(&later), None).0.is_none());
-    assert!(agreement.take_tail(None).is_none());
-    let error = agreement.check_resolved().unwrap_err();
-    assert_eq!(unresolved_review(&error), "415-555 next");
+fn a_letter_repeated_in_a_joined_spelling_is_typed() {
+    let before = spoken_from(0., &["A", "B"]);
+    let later = [("AAB", 0., 0.6)];
+    assert_eq!(typed_after(&before[..1], &before, &[&later, &later]), "AB");
+
+    let out = spoken_from(0., &["A", "A"]);
+    let later = [out[0], ("AA", 0.2, 0.6), ("next", 0.6, 0.8)];
+    assert_eq!(typed_after(&out, &out, &[&later, &later]), "A next");
 }
 
 #[rstest::rstest]
@@ -135,51 +147,6 @@ fn a_revision_inside_delivered_fragments_can_drift_into_the_gap(
     assert_eq!(agreement.take_tail(None).unwrap().as_str(), "send");
 }
 
-#[rstest::rstest]
-#[case::unaccounted_digit(&[("four", 0., 0.6)], &[], "49")]
-#[case::longer_suffix(&[("two", 0., 0.3), ("five", 0.3, 0.6)], &[], "2.51")]
-#[case::extra_symbol(&[("two", 0., 0.3), ("five", 0.3, 0.6)], &[], "2.5%")]
-#[case::a_short_waiting_word(&[("two", 0., 0.3), ("five", 0.3, 0.6)], &[("six", 0.6, 0.65)], "2.5")]
-fn timing_drift_does_not_settle_a_disputed_suffix(
-    #[case] out: &[SpokenWord],
-    #[case] waiting: &[SpokenWord],
-    #[case] joined: &'static str,
-) {
-    let before = [out, waiting].concat();
-    let mut agreement = before_revision(out, &before);
-    let later = [(joined, 0., 0.64), ("next", 0.7, 1.)];
-    assert!(confirmed(&mut agreement, spoken_at(&later)).is_none());
-    assert!(agreement.take_tail(None).is_none());
-    assert!(agreement.check_resolved().is_err());
-}
-
-#[rstest::rstest]
-#[case::duplicate(&["A"], "AA", "A")]
-#[case::longer_run(&["R", "I", "N"], "RINA.", "A.")]
-fn a_joined_spelling_needs_evidence_for_the_letters_after_delivery(
-    #[case] typed: &[&'static str],
-    #[case] joined: &'static str,
-    #[case] last: &'static str,
-) {
-    let out = spoken_from(0., typed);
-    let through = out.last().unwrap().2;
-    let next = ("next", through + 0.3, through + 0.5);
-    let mut before = out.clone();
-    before.push(next);
-    let later = [(joined, 0., through + 0.25), next];
-    let mut agreement = before_revision(&out, &before);
-    assert!(confirmed(&mut agreement, spoken_at(&later)).is_none());
-    assert!(agreement.take_tail(None).is_none());
-    let error = agreement.check_resolved().unwrap_err();
-    assert_eq!(unresolved_review(&error), format!("{joined} next"));
-
-    let mut separate = out;
-    separate.extend([(last, through, through + 0.25), next]);
-    let rest = text_of(agreement.agree(spoken_at(&separate), None).0);
-    assert_eq!(rest, Some(format!("{last} next")));
-    assert!(agreement.check_resolved().is_ok());
-}
-
 #[test]
 fn an_observed_spelling_confirms_each_repeated_letter_once() {
     let before = spoken_from(0., &["A", "A", "next"]);
@@ -188,20 +155,6 @@ fn an_observed_spelling_confirms_each_repeated_letter_once() {
     let (segment, _) = agreement.agree(spoken_at(&later), None);
     assert_eq!(segment.unwrap().as_str(), "A next");
     assert!(agreement.take_tail(None).is_none());
-}
-
-#[test]
-fn a_join_cannot_reuse_an_initial_already_heard_separately() {
-    let out = spoken_from(0., &["A", "A"]);
-    let mut agreement = before_revision(&out, &out);
-    let joined = [out[0], ("AA", 0.2, 0.6), ("next", 0.6, 0.8)];
-    agreement.agree(spoken_at(&joined), None);
-    assert!(agreement.check_resolved().is_err());
-    assert!(agreement.take_tail(None).is_none());
-    let separate = [out[0], out[1], ("A", 0.4, 0.6), joined[2]];
-    let rest = text_of(agreement.agree(spoken_at(&separate), None).0);
-    assert_eq!(rest.as_deref(), Some("A next"));
-    assert!(agreement.check_resolved().is_ok());
 }
 
 #[test]
@@ -214,31 +167,10 @@ fn an_overlapping_filler_does_not_account_for_a_delivered_stem() {
     ];
     let mut agreement = before_revision(&out, &out);
     agreement.agree(spoken_at(&later), None);
-    assert!(agreement.check_resolved().is_ok());
     assert_eq!(
         text_of(agreement.take_tail(None)).as_deref(),
         Some(".rs today")
     );
-}
-
-#[test]
-fn a_waiting_stem_does_not_explain_a_join_over_an_already_typed_separator() {
-    let before = spoken_from(0., &["send", "dot", "archive"]);
-    let mut agreement = before_revision(&before[..2], &before);
-    let joined = [("send", 0., 0.22), ("archive.tar", 0.22, 0.8)];
-    agreement.agree(spoken_at(&joined), None);
-    assert!(agreement.check_resolved().is_err());
-    assert!(agreement.take_tail(None).is_none());
-}
-
-#[test]
-fn a_repeated_letter_cannot_move_across_delivery_to_make_a_split() {
-    let before = spoken_from(0., &["A", "B"]);
-    let mut agreement = before_revision(&before[..1], &before);
-    let later = [("AAB", 0., 0.6)];
-    assert!(confirmed(&mut agreement, spoken_at(&later)).is_none());
-    assert!(agreement.take_tail(None).is_none());
-    assert!(agreement.check_resolved().is_err());
 }
 
 #[test]

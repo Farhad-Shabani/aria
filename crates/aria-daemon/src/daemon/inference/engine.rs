@@ -434,6 +434,83 @@ mod tests {
     }
 
     #[test]
+    fn a_streaming_request_goes_on_past_a_disputed_word() {
+        use aria_kit::transcription::{Cadence, Hypothesis, Language, TimedWord, WindowOpening};
+        use std::sync::Mutex;
+
+        struct Disputing(Arc<Mutex<Option<RecordingWriter>>>);
+
+        impl Recognizer for Disputing {
+            fn validate_language(
+                &self,
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<(), TranscriptionError> {
+                Ok(())
+            }
+
+            fn recognize_with(
+                &self,
+                samples: &[f32],
+                _: &Language,
+                _: &CancelToken,
+            ) -> Result<Hypothesis, TranscriptionError> {
+                let mut writer = self.0.lock().unwrap();
+                if samples.len() >= 40_000 {
+                    if let Some(writer) = writer.take() {
+                        writer.finish();
+                    }
+                } else if let Some(writer) = writer.as_mut() {
+                    writer.push(&[0.5; 8_000]);
+                }
+                let through = samples.len() as f32 / 16_000.;
+                let (text, ends) = match samples.len() {
+                    0..24_000 => ("code for", vec![0.2, 0.4]),
+                    24_000..32_000 => ("code 49% is", vec![0.2, 0.5, through]),
+                    _ => ("code 49% is ready", vec![0.2, 0.5, 1.4, through]),
+                };
+                let mut start = 0.;
+                let words = ends
+                    .into_iter()
+                    .map(|end| TimedWord {
+                        start: std::mem::replace(&mut start, end),
+                        end,
+                    })
+                    .collect();
+                Ok(Hypothesis::with_words(text, words))
+            }
+        }
+
+        let live = Arc::new(Mutex::new(None));
+        let engine = Engine::new(
+            "test",
+            Some(Stream::Agreement {
+                cadence: Cadence::from_millis(500, 20_000),
+                opening: WindowOpening::Anywhere,
+                decodes_any_length: true,
+            }),
+            Box::new(Disputing(Arc::clone(&live))),
+        );
+        let (prepared, mut writer) = engine
+            .prepare(Start {
+                engine: "test".into(),
+                language: Language::Automatic,
+                strategy: Strategy::Streaming,
+                accepts_inferred_sources: false,
+            })
+            .unwrap();
+        writer.push(&[0.5; 8_000]);
+        *live.lock().unwrap() = Some(writer);
+        let (events, _receiver) = mpsc::channel(32);
+
+        let completion = engine
+            .recognize(prepared, &events, &CancelToken::never())
+            .unwrap();
+
+        assert_eq!(completion.text, "code for is ready");
+    }
+
+    #[test]
     fn whole_request_on_lead_in_stream_engine_preserves_closing_pad() {
         use aria_kit::transcription::{Cadence, Hypothesis, Language, WindowOpening};
         use std::sync::Mutex;

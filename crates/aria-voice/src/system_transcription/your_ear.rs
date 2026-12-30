@@ -150,7 +150,6 @@ where
     let mut operation = language
         .or_detected(|language| transcription.start_with(language, &cancel))
         .map_err(SystemTranscriptionError::from)?;
-    operation.continue_after_conflicts();
     operation
         .skip_before(&mut recording, from)
         .map_err(SystemTranscriptionError::from)?;
@@ -199,10 +198,7 @@ where
                 if ended.has_dropped_words {
                     let _ = say.send(YourSaid::DroppedWords);
                 }
-                ended
-                    .transcript
-                    .map(drop)
-                    .map_err(SystemTranscriptionError::from)
+                Ok(())
             }
             Err(error) => super::session::system_transcription_ended(error),
         }

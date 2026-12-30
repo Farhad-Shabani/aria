@@ -22,9 +22,7 @@ use std::time::{Duration, Instant};
 use aria_kit::audio::{RecordingReader, canonical_duration, canonical_samples};
 use aria_kit::backend::BackendError;
 use aria_kit::cancel::CancelToken;
-use aria_kit::speaker::{
-    Admission, Decision, Gate, GateOutcome, Released, SpeakerTracker, Timeline, TurnFeed,
-};
+use aria_kit::speaker::{Admission, Decision, Gate, Released, SpeakerTracker, Timeline, TurnFeed};
 use aria_kit::transcription::{Heard, HeardUpdate};
 use aria_kit::voice_activity::{LEAD_IN_FRAMES, SpeechMap, VoiceActivityDetector};
 
@@ -93,7 +91,7 @@ fn words(gate: &Gate, events: &VecDeque<Event>) -> Words {
 }
 
 pub(crate) struct Ended {
-    pub(crate) transcript: Result<Transcript, TranscriptionError>,
+    pub(crate) transcript: Transcript,
     /// What hearing still owed once it ended: the walk's last timeline,
     /// which may land after the decoder's last update, then what the gate
     /// let out.
@@ -683,19 +681,14 @@ impl<'scope> Hearing<'scope> {
             }
             (Admission::OwnerOnly | Admission::Everyone, _) => (Decision::default(), false),
         };
-        let transcript = match gate.finish() {
-            GateOutcome::Unresolved | GateOutcome::MixedWithReleased => {
-                Err(TranscriptionError::incomplete(None))
-            }
-            GateOutcome::MixedOnly => Err(TranscriptionError::NoSpeech),
-            GateOutcome::Complete if unspoken > 0 => {
-                tracing::debug!(
-                    segments = unspoken,
-                    "segments decoded before speech was heard dropped"
-                );
-                Ok(Transcript::new(trusted.join(" ")).map_err(HearingError::Transcription)?)
-            }
-            GateOutcome::Complete => Ok(transcript),
+        let transcript = if unspoken > 0 {
+            tracing::debug!(
+                segments = unspoken,
+                "segments decoded before speech was heard dropped"
+            );
+            Transcript::new(trusted.join(" ")).map_err(HearingError::Transcription)?
+        } else {
+            transcript
         };
         let events = last
             .map(Event::Timeline)
@@ -1460,7 +1453,7 @@ mod tests {
                         written.push(released.heard.segment.as_str().to_owned());
                     }
                 }
-                let transcript = hearing.finish().unwrap().transcript.unwrap();
+                let transcript = hearing.finish().unwrap().transcript;
                 (written, transcript.as_str().to_owned())
             },
         );

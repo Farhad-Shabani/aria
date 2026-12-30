@@ -90,7 +90,7 @@ pub(crate) fn decode_saved<'a, T: Recognizer, R: FromIterator<Transcript>>(
         .filter(|_| !bounded)
         .unwrap_or_else(|| std::slice::from_ref(&held));
     let mut next = Utterances::operations(operation, start);
-    contexts
+    let transcripts: Vec<Transcript> = contexts
         .iter()
         .map(|source| {
             let mut operation = next()?;
@@ -132,7 +132,13 @@ pub(crate) fn decode_saved<'a, T: Recognizer, R: FromIterator<Transcript>>(
             }
             Ok(transcript)
         })
-        .collect()
+        // A cough decoded on its own must not lose the phrases around it.
+        .filter(|decoded| !matches!(decoded, Err(TranscriptionError::NoSpeech)))
+        .collect::<Result<_, _>>()?;
+    if transcripts.is_empty() {
+        return Err(TranscriptionError::NoSpeech);
+    }
+    Ok(transcripts.into_iter().collect())
 }
 
 fn in_recording(
