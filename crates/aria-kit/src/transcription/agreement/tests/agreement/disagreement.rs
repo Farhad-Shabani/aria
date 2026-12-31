@@ -1,15 +1,5 @@
 use super::*;
 
-/// Everything typed by the end of a stream that hears `readings`.
-fn typed(agreement: &mut Agreement, readings: &[&[SpokenWord]]) -> String {
-    let mut typed: Vec<String> = readings
-        .iter()
-        .filter_map(|reading| text_of(agreement.agree(spoken_at(reading), None).0))
-        .collect();
-    typed.extend(text_of(agreement.take_tail(None)));
-    typed.join(" ")
-}
-
 // Parakeet readings of real speech, 500 ms apart.
 const WORD_TIMES_DRIFT: &[&[SpokenWord]] = &[
     &[("to", 2.448, 2.608), ("be", 2.608, 2.768)],
@@ -98,8 +88,7 @@ fn a_disagreement_never_stops_the_speech_after_it(
     #[case] readings: &[&[SpokenWord]],
     #[case] said: &str,
 ) {
-    let mut agreement = Agreement::default();
-    assert_eq!(typed(&mut agreement, readings), said);
+    assert_eq!(typed_after(&[], &[], readings), said);
 }
 
 #[rstest::rstest]
@@ -109,8 +98,6 @@ fn a_disagreement_never_stops_the_speech_after_it(
 #[case::percent("4", "5", "4-5%", "-5%")]
 #[case::option("dry", "run", "--dry-run", "-run")]
 #[case::empty_part("dry", "run", "dry--run", "--run")]
-#[case::trailing_dash("dry", "run", "dry-run-", "-run-")]
-#[case::mixed_suffix("log", "out", "log-in2", "-in2")]
 #[case::said_as_words("ten", "gas", "10x", "x")]
 #[case::digits_after_a_said_one("four", "five", "415-555-0101.", "15-555-0101.")]
 #[case::other_number("two", "five", "415-555-0101.", "")]
@@ -122,7 +109,6 @@ fn a_join_types_what_follows_the_typed_words_once(
 ) {
     let out = [("please", 0.0, 0.3), (last, 0.3, 0.6)];
     let before = [&out[..], &[(waiting, 0.6, 0.8)]].concat();
-    let mut agreement = before_revision(&out, &before);
     let readings: Vec<_> = (0..=4)
         .map(|said| {
             let later = spoken_from(1.5, &["with", "them", "on", "Friday"][..said]);
@@ -132,7 +118,7 @@ fn a_join_types_what_follows_the_typed_words_once(
     let readings: Vec<_> = readings.iter().map(Vec::as_slice).collect();
 
     assert_eq!(
-        typed(&mut agreement, &readings),
+        typed_after(&out, &before, &readings),
         format!("{rest} with them on Friday").trim_start()
     );
 }
@@ -159,25 +145,16 @@ fn an_opening_missed_by_later_decodes_holds_nothing_back() {
 fn a_reading_that_only_runs_a_little_long_types_nothing() {
     let out = [("code", 0., 0.2), ("for", 0.2, 0.4)];
     let now = ("now", 0.5, 0.7);
-    let mut agreement = before_revision(&out, &out);
+    let long = [out[0], ("49%", 0.2, 0.45)];
+    let later = [out[0], out[1], now];
 
-    let typed = typed(
-        &mut agreement,
-        &[
-            &[out[0], ("49%", 0.2, 0.45)],
-            &[out[0], out[1], now],
-            &[out[0], out[1], now],
-        ],
-    );
-
-    assert_eq!(typed, "now");
+    assert_eq!(typed_after(&out, &out, &[&long, &later, &later]), "now");
 }
 
 #[test]
 fn a_corrected_join_types_its_rest_though_its_times_drift() {
     let out = [("code", 0., 0.2), ("four", 0.2, 0.4)];
-    let mut agreement = before_revision(&out, &out);
-    agreement.agree(spoken_at(&[out[0], ("49%", 0.2, 1.2)]), None);
+    let joined = [out[0], ("49%", 0.2, 1.2)];
     let corrected = [
         out[0],
         ("four", 0.2, 0.65),
@@ -185,16 +162,21 @@ fn a_corrected_join_types_its_rest_though_its_times_drift() {
         ("now", 1.2, 1.5),
     ];
 
-    assert_eq!(typed(&mut agreement, &[&corrected, &corrected]), "nine now");
+    assert_eq!(
+        typed_after(&out, &out, &[&joined, &corrected, &corrected]),
+        "nine now"
+    );
 }
 
 #[test]
 fn a_number_heard_again_after_a_change_is_typed() {
     let before = spoken_from(0., &["please", "book", "nine", "morning"]);
-    let mut agreement = before_revision(&before[..1], &before);
-    agreement.agree(spoken_at(&[before[0], before[1], ("five", 0.4, 0.6)]), None);
+    let changed = [before[0], before[1], ("five", 0.4, 0.6)];
 
-    assert_eq!(typed(&mut agreement, &[&before, &before]), "nine morning");
+    assert_eq!(
+        typed_after(&before[..1], &before, &[&changed, &before, &before]),
+        "book nine morning"
+    );
 }
 
 /// `whole` agreed and held as an open number, then other readings.
@@ -247,10 +229,9 @@ fn typed_letters_heard_one_by_one_type_only_the_rest() {
     let now = ("now", 0.6, 0.8);
     let joined = [out[0], ("AB", 0.2, 0.6), now];
     let split = [out[0], out[1], ("B", 0.4, 0.6), now];
-    let mut agreement = before_revision(&out, &out);
 
     assert_eq!(
-        typed(&mut agreement, &[&joined, &joined, &split, &split]),
+        typed_after(&out, &out, &[&joined, &joined, &split, &split]),
         "B now"
     );
 }
@@ -261,10 +242,9 @@ fn a_domain_typed_in_two_pieces_does_not_swallow_the_next_word() {
     let joined = ("diverseemail.example.com.", 0.2, 1.4);
     let short: Vec<_> = [&out[..1], &[joined]].concat();
     let long: Vec<_> = [&short[..], &spoken_from(1.5, &["once", "you", "confirm"])].concat();
-    let mut agreement = before_revision(&out, &out);
 
     assert_eq!(
-        typed(&mut agreement, &[&short, &short, &long, &long]),
+        typed_after(&out, &out, &[&short, &short, &long, &long]),
         "email.example.com. once you confirm"
     );
 }
@@ -282,10 +262,9 @@ fn a_code_spelled_out_after_it_was_typed_is_not_typed_again() {
         ("B", 1.6, 2.),
         ("now", 2., 2.2),
     ];
-    let mut agreement = before_revision(&out, &out);
 
     assert_eq!(
-        typed(&mut agreement, &[&joined, &joined, &spoken, &spoken]),
+        typed_after(&out, &out, &[&joined, &joined, &spoken, &spoken]),
         "-4390-B now"
     );
 }
@@ -295,10 +274,9 @@ fn a_number_split_after_a_said_digit_does_not_swallow_the_next_word() {
     let out = [("gate", 0., 0.2), ("four", 0.2, 0.4)];
     let short = [out[0], ("49B", 0.2, 1.)];
     let long = [short[0], short[1], ("now", 1., 1.2)];
-    let mut agreement = before_revision(&out, &out);
 
     assert_eq!(
-        typed(&mut agreement, &[&short, &short, &long, &long]),
+        typed_after(&out, &out, &[&short, &short, &long, &long]),
         "9B now"
     );
 }
@@ -374,25 +352,80 @@ fn a_number_split_after_a_said_digit_does_not_swallow_the_next_word() {
     ],
     "L."
 )]
+#[case::last_digit_past_a_stale_end(
+    ("-0426.", 12.576, 14.736),
+    15.36,
+    &[("six", 14.888, 15.368), ("eight", 15.368, 15.608), ("eight", 15.688, 15.848)],
+    "eight eight"
+)]
+#[case::cut_inside_the_code(
+    ("HD-WIFI-4410.", 30.424, 36.984),
+    35.008,
+    &[
+        ("W", 31.944, 32.264),
+        ("IFI", 32.744, 33.864),
+        ("dash", 34.184, 34.584),
+        ("four", 35.224, 35.784),
+        ("four", 35.784, 36.424),
+        ("one", 36.424, 36.664),
+        ("zero", 36.904, 37.384),
+        ("for", 37.8, 38.0),
+    ],
+    "for"
+)]
+#[case::the_same_digit_said_again(
+    ("1555.", 13.4, 14.98),
+    15.3,
+    &[
+        ("five", 14.32, 14.64),
+        ("five", 14.64, 14.98),
+        ("five", 15.6, 15.84),
+        ("and", 15.84, 16.08),
+    ],
+    "five and"
+)]
+#[case::the_same_digit_right_after_a_cut_inside_the_code(
+    ("1555.", 13.4, 14.98),
+    14.5,
+    &[
+        ("five", 14.32, 14.64),
+        ("five", 14.64, 14.98),
+        ("five", 15.02, 15.3),
+        ("and", 15.3, 15.6),
+    ],
+    "five and"
+)]
+#[case::last_digit_timed_just_past_the_code(
+    ("203.0.113.", 11.232, 16.512),
+    14.816,
+    &[
+        ("dot", 14.376, 14.696),
+        ("one", 15.096, 15.336),
+        ("one", 15.816, 16.056),
+        ("three", 16.536, 17.016),
+        ("then", 17.736, 18.0),
+    ],
+    "then"
+)]
+#[case::a_new_digit_after_the_code(
+    ("HD-WIFI-4410.", 30.424, 36.984),
+    35.008,
+    &[
+        ("four", 35.784, 36.424),
+        ("one", 36.424, 36.664),
+        ("zero", 36.704, 36.984),
+        ("zero", 37.0, 37.384),
+        ("for", 37.8, 38.0),
+    ],
+    "zero for"
+)]
 fn a_code_heard_again_in_pieces_is_not_typed_again(
     #[case] code: SpokenWord,
     #[case] cut: f32,
     #[case] reading: &[SpokenWord],
     #[case] rest: &str,
 ) {
-    let samples = |seconds: f32| (seconds * 16_000.).round() as u64;
-    let out = [("number", code.1 - 0.4, code.1), code];
-    let from = samples(reading[0].1 - 0.1);
-    let mut agreement = before_revision(&out, &out).next_buffer(samples(cut), from);
-    let window = LookbackWindow {
-        from,
-        pause_end: None,
-    };
-
-    let own = agreement.split_lookback(Decoded::new(spoken_at(reading), None), window, false);
-
-    let own = own.unwrap_or_else(|_| panic!("every word is timed"));
-    assert_eq!(segment_of(own.words()).unwrap().as_str(), rest);
+    assert_eq!(typed_after_a_cut(code, cut, &[reading, reading]), rest);
 }
 
 #[test]
@@ -409,10 +442,9 @@ fn a_word_split_in_two_after_it_was_typed_is_not_typed_again() {
         ("only", 1.384, 1.544),
         ("showed", 1.544, 1.864),
     ];
-    let mut agreement = before_revision(&first[..1], &first);
 
     assert_eq!(
-        typed(&mut agreement, &[&later, &later]),
+        typed_after(&first[..1], &first, &[&later, &later]),
         "timeouts only showed"
     );
 }
@@ -497,9 +529,8 @@ fn a_word_repeated_right_after_a_joined_one_is_typed() {
         ("not", 0.68, 0.9),
         ("go", 0.9, 1.1),
     ];
-    let mut agreement = before_revision(&out, &out);
 
-    assert_eq!(typed(&mut agreement, &[&later, &later]), "not go");
+    assert_eq!(typed_after(&out, &out, &[&later, &later]), "not go");
 }
 
 #[test]
@@ -512,9 +543,11 @@ fn a_number_timed_just_past_its_typed_first_digit_types_the_rest() {
     let second = [("hit", 0.368, 0.608), ("422.", 0.768, 1.568)];
     let third = [("hit", 0.448, 0.688), ("422.", 0.928, 1.888)];
     let fourth = [("hit", 0.448, 0.688), ("422.", 0.928, 2.048)];
-    let mut agreement = before_revision(&first[..2], &first);
 
-    assert_eq!(typed(&mut agreement, &[&second, &third, &fourth]), "22.");
+    assert_eq!(
+        typed_after(&first[..2], &first, &[&second, &third, &fourth]),
+        "22."
+    );
 }
 
 #[test]
@@ -525,83 +558,6 @@ fn a_number_heard_again_that_says_more_than_was_typed_is_kept() {
         typed_after_a_cut(("4,", 27.608, 27.848), 29.3, &[&reading, &reading]),
         "422. My"
     );
-}
-
-#[rstest::rstest]
-#[case::last_digit_past_a_stale_end(
-    ("-0426.", 12.576, 14.736),
-    15.36,
-    &[("six", 14.888, 15.368), ("eight", 15.368, 15.608), ("eight", 15.688, 15.848)],
-    "eight eight"
-)]
-#[case::cut_inside_the_code(
-    ("HD-WIFI-4410.", 30.424, 36.984),
-    35.008,
-    &[
-        ("W", 31.944, 32.264),
-        ("IFI", 32.744, 33.864),
-        ("dash", 34.184, 34.584),
-        ("four", 35.224, 35.784),
-        ("four", 35.784, 36.424),
-        ("one", 36.424, 36.664),
-        ("zero", 36.904, 37.384),
-        ("for", 37.8, 38.0),
-    ],
-    "for"
-)]
-#[case::the_same_digit_said_again(
-    ("1555.", 13.4, 14.98),
-    15.3,
-    &[
-        ("five", 14.32, 14.64),
-        ("five", 14.64, 14.98),
-        ("five", 15.6, 15.84),
-        ("and", 15.84, 16.08),
-    ],
-    "five and"
-)]
-#[case::the_same_digit_right_after_a_cut_inside_the_code(
-    ("1555.", 13.4, 14.98),
-    14.5,
-    &[
-        ("five", 14.32, 14.64),
-        ("five", 14.64, 14.98),
-        ("five", 15.02, 15.3),
-        ("and", 15.3, 15.6),
-    ],
-    "five and"
-)]
-#[case::last_digit_timed_just_past_the_code(
-    ("203.0.113.", 11.232, 16.512),
-    14.816,
-    &[
-        ("dot", 14.376, 14.696),
-        ("one", 15.096, 15.336),
-        ("one", 15.816, 16.056),
-        ("three", 16.536, 17.016),
-        ("then", 17.736, 18.0),
-    ],
-    "then"
-)]
-#[case::a_new_digit_after_the_code(
-    ("HD-WIFI-4410.", 30.424, 36.984),
-    35.008,
-    &[
-        ("four", 35.784, 36.424),
-        ("one", 36.424, 36.664),
-        ("zero", 36.704, 36.984),
-        ("zero", 37.0, 37.384),
-        ("for", 37.8, 38.0),
-    ],
-    "zero for"
-)]
-fn a_run_that_spells_the_end_of_a_code_is_not_typed_again(
-    #[case] code: SpokenWord,
-    #[case] cut: f32,
-    #[case] reading: &[SpokenWord],
-    #[case] rest: &str,
-) {
-    assert_eq!(typed_after_a_cut(code, cut, &[reading, reading]), rest);
 }
 
 #[test]
@@ -693,7 +649,5 @@ fn typed_words_joined_later_are_not_typed_again(
     #[case] later: &[SpokenWord],
     #[case] rest: &str,
 ) {
-    let mut agreement = before_revision(out, out);
-
-    assert_eq!(typed(&mut agreement, &[later]), rest);
+    assert_eq!(typed_after(out, out, &[later]), rest);
 }

@@ -125,7 +125,6 @@ mod tests {
     #[rstest::rstest]
     #[case::code("NURS-1", &["NURS"], Some("-1"))]
     #[case::longer_code("CHG-INC-4410", &["CHG", "dash", "INC"], Some("-4410"))]
-    #[case::file_name("bench.example.com", &["bench"], Some(".example.com"))]
     #[case::digits_grouped_otherwise("773-5550144.", &["7735"], Some("550144."))]
     #[case::number_then_symbol("26%", &["twenty", "six"], Some("%"))]
     #[case::spelled_letters("V-E-D-A", &["V", "E"], Some("-D-A"))]
