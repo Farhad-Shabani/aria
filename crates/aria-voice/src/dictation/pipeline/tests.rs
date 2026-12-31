@@ -887,13 +887,39 @@ impl VoiceActivityDetector for SilentVad {
 }
 
 fn whispered_audio() -> Vec<f32> {
-    let mut whisper = vec![0.0002_f32; 32_000];
-    for burst in [4_000..8_000, 14_000..19_000, 24_000..28_000] {
-        for (i, sample) in whisper[burst].iter_mut().enumerate() {
-            *sample = if i % 2 == 0 { 0.04 } else { -0.04 };
-        }
-    }
-    whisper
+    let whispers = [4_000..8_000, 14_000..19_000, 24_000..28_000];
+    (0..32_000)
+        .map(|at| {
+            let whispered = whispers.iter().any(|burst| burst.contains(&at));
+            let loud = if whispered { 0.04 } else { 0.0002 };
+            if at % 2 == 0 { loud } else { -loud }
+        })
+        .collect()
+}
+
+#[test]
+fn a_whisper_the_detector_misses_types_live_unless_only_the_owner_may() {
+    let press = |own_voice: bool| {
+        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+        filtered_pipeline(
+            Finished(whispered_audio()),
+            diarizer(Voice(OWN)),
+            Transcription::agreement(
+                Cadence::from_millis(100, 20_000),
+                Answering("whispered text"),
+            ),
+            ScriptedDelivery::default(),
+        )
+        .hearing_speech(Some(SilentVad))
+        .run(if own_voice {
+            own_voice_only(settings)
+        } else {
+            settings
+        })
+    };
+
+    assert_eq!(press(false).unwrap().text, "whispered text");
+    assert!(matches!(press(true), Err(DictationError::NoSpeech)));
 }
 
 #[test]

@@ -12,7 +12,7 @@ use aria_kit::speaker::{
 use aria_kit::transcription::Heard;
 use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::{Attachment, DroppedWords, FavoredWords, Writing, check_cancelled};
-use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
+use aria_kit::voice_activity::{SileroVad, SpeechDetector, UnvoicedVad, VoiceActivityDetector};
 
 use crate::hearing::{
     Board, Decoding, Event, Hearing, HearingError, LeadingSilence, Pause, TrackingError,
@@ -210,10 +210,12 @@ impl<V: VoiceActivityDetector, E: Embedder, G: Segmenter> Listening<V, E, G> {
         own_voice_only: bool,
         from: u64,
     ) -> (
-        Option<SpeechDetector<&mut V>>,
+        Option<SpeechDetector<UnvoicedVad<&mut V>>>,
         Result<Option<VoiceprintTracker<'_, E, &mut G>>, DictationError>,
     ) {
-        let speech = self.vad.as_mut().map(|vad| SpeechDetector::new(vad, from));
+        let speech = self.vad.as_mut().map(|vad| {
+            SpeechDetector::new(UnvoicedVad::new(vad, hears_whispers(own_voice_only)), from)
+        });
         if !own_voice_only {
             return (speech, Ok(None));
         }
@@ -1241,7 +1243,7 @@ where
         &self,
         settings: &DictationSettings,
         recording: &mut RecordingReader,
-        feed: TurnFeed<&mut V, VoiceprintTracker<'_, E, &mut G>>,
+        feed: TurnFeed<UnvoicedVad<&mut V>, VoiceprintTracker<'_, E, &mut G>>,
         operation: Operation<'_, T>,
         mut publisher: Publisher<'_, '_, N, D, H>,
         control: &ExecutionControl,
