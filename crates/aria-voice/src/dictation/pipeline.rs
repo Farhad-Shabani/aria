@@ -192,6 +192,11 @@ fn load_diarizer<'a, E: Embedder>(
     })
 }
 
+/// A whisper has no voice to match to the owner.
+fn hears_whispers(own_voice_only: bool) -> bool {
+    !own_voice_only
+}
+
 impl<V: VoiceActivityDetector, E: Embedder, G: Segmenter> Listening<V, E, G> {
     /// The press's speech detector, and its owner tracker when only the
     /// owner's voice passes, both starting at `from`. The tracker is refused
@@ -914,12 +919,17 @@ where
         stage_started: Instant,
     ) -> Result<RecordingReader, DictationError> {
         let guard = control.start_recording(settings.delivery_mode, settings.route, events)?;
+        let hears_whispers = hears_whispers(settings.own_voice_only);
         let mode = match settings.stop_mode {
             StopMode::OnSilence => RecordingMode::StopOnSilence {
                 trailing_silence: settings.silence_duration,
+                hears_whispers,
             },
             StopMode::Manual => match settings.auto_stop {
-                Some(auto_stop) => RecordingMode::UntilQuiet { auto_stop },
+                Some(auto_stop) => RecordingMode::UntilQuiet {
+                    auto_stop,
+                    hears_whispers,
+                },
                 None => RecordingMode::UntilStopped,
             },
         };

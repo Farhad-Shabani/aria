@@ -8,7 +8,7 @@ use crate::audio::capture::{AutoStop, MicrophoneError, RecordingMode, SilenceDur
 use crate::audio::limit::LimitedWriter;
 use crate::audio::{CaptureError, canonical_duration, canonical_samples};
 use crate::voice_activity::{
-    Boundary, Endpointer, LEAD_IN_FRAMES, SPEECH_THRESHOLD, VoiceActivityDetector,
+    Boundary, Endpointer, LEAD_IN_FRAMES, SPEECH_THRESHOLD, UnvoicedVad, VoiceActivityDetector,
 };
 
 type Result<T> = std::result::Result<T, CaptureError>;
@@ -40,7 +40,7 @@ impl Room {
 }
 
 pub(super) struct CaptureRecording<V> {
-    mode: CaptureMode<V>,
+    mode: CaptureMode<UnvoicedVad<V>>,
     room: Room,
 }
 
@@ -54,13 +54,23 @@ impl<V: VoiceActivityDetector> CaptureRecording<V> {
     pub(super) fn new(limited: LimitedWriter, mode: RecordingMode, vad: V) -> Self {
         let room = Room::new(limited.maximum_samples());
         let mode = match mode {
-            RecordingMode::StopOnSilence { trailing_silence } => CaptureMode::OnSilence(Box::new(
-                SilenceRecording::new(limited, vad, trailing_silence),
-            )),
+            RecordingMode::StopOnSilence {
+                trailing_silence,
+                hears_whispers,
+            } => CaptureMode::OnSilence(Box::new(SilenceRecording::new(
+                limited,
+                UnvoicedVad::new(vad, hears_whispers),
+                trailing_silence,
+            ))),
             RecordingMode::UntilStopped => CaptureMode::UntilStopped(limited),
-            RecordingMode::UntilQuiet { auto_stop } => {
-                CaptureMode::UntilQuiet(Box::new(QuietRecording::new(limited, vad, auto_stop)))
-            }
+            RecordingMode::UntilQuiet {
+                auto_stop,
+                hears_whispers,
+            } => CaptureMode::UntilQuiet(Box::new(QuietRecording::new(
+                limited,
+                UnvoicedVad::new(vad, hears_whispers),
+                auto_stop,
+            ))),
         };
         Self { mode, room }
     }
@@ -462,6 +472,47 @@ mod tests {
         let outcome = recording.push(&silence(Duration::from_secs(3)));
 
         assert!(matches!(outcome, Ok(CaptureProgress::Complete)));
+    }
+
+    #[test]
+    fn whispering_the_detector_misses_restarts_the_auto_stop_clock_if_asked() {
+        struct Deaf;
+
+        impl VoiceActivityDetector for Deaf {
+            const FRAME_SAMPLES: usize = 512;
+
+            fn probability(
+                &mut self,
+                _: &[i16],
+            ) -> std::result::Result<f32, crate::voice_activity::VoiceActivityError> {
+                Ok(0.0)
+            }
+        }
+
+        let hiss = |amplitude: i16, duration| -> Vec<i16> {
+            (0..canonical_samples(duration))
+                .map(|at| if at % 2 == 0 { amplitude } else { -amplitude })
+                .collect()
+        };
+        let auto_stop = AutoStop::new(Duration::from_secs(3)).expect("the auto-stop is in range");
+        for hears_whispers in [true, false] {
+            let (_writer, limited, _reader) = limited();
+            let mode = RecordingMode::UntilQuiet {
+                auto_stop,
+                hears_whispers,
+            };
+            let mut recording = CaptureRecording::new(limited, mode, Deaf);
+            let mut goes_on =
+                |sound: Vec<i16>| matches!(recording.push(&sound), Ok(CaptureProgress::Continue));
+
+            let whispered = (0..4).all(|_| {
+                goes_on(hiss(7, Duration::from_secs(1)))
+                    && goes_on(hiss(1_300, Duration::from_millis(500)))
+            });
+
+            assert_eq!(whispered, hears_whispers);
+            assert!(!goes_on(hiss(7, Duration::from_millis(3_100))));
+        }
     }
 
     #[test]

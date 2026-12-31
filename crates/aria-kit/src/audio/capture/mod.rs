@@ -141,12 +141,14 @@ impl<C: AudioCapture> AudioCapture for std::sync::Arc<C> {
 pub enum RecordingMode {
     StopOnSilence {
         trailing_silence: SilenceDuration,
+        hears_whispers: bool,
     },
     UntilStopped,
     /// Records until stopped, or until `auto_stop` passes without speech.
     /// Silence before the first word counts, and all audio is kept.
     UntilQuiet {
         auto_stop: AutoStop,
+        hears_whispers: bool,
     },
 }
 

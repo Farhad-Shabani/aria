@@ -1319,16 +1319,16 @@ impl AudioCapture for ModeSpy {
 }
 
 #[test]
-fn a_manual_press_records_until_quiet_only_with_auto_stop_on() {
+fn auto_stop_ends_a_manual_press_and_hears_whispers_unless_only_the_owner_may() {
     let ten_seconds = aria_kit::audio::AutoStop::new(Duration::from_secs(10)).unwrap();
-    for (auto_stop, expected) in [
-        (
-            Some(ten_seconds),
-            RecordingMode::UntilQuiet {
-                auto_stop: ten_seconds,
-            },
-        ),
-        (None, RecordingMode::UntilStopped),
+    let until_quiet = |hears_whispers| RecordingMode::UntilQuiet {
+        auto_stop: ten_seconds,
+        hears_whispers,
+    };
+    for (auto_stop, own_voice_only, expected) in [
+        (Some(ten_seconds), false, until_quiet(true)),
+        (Some(ten_seconds), true, until_quiet(false)),
+        (None, false, RecordingMode::UntilStopped),
     ] {
         let capture = Arc::new(ModeSpy::default());
         let log = CallLog::default();
@@ -1340,10 +1340,12 @@ fn a_manual_press_records_until_quiet_only_with_auto_stop_on() {
         .saving_history(log.history());
         let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         settings.auto_stop = auto_stop;
+        settings.own_voice_only = own_voice_only;
 
-        pipeline.run(settings).expect("the press completes");
+        let result = pipeline.run(settings);
 
         assert_eq!(*capture.0.lock().unwrap(), [expected]);
+        assert_eq!(result.is_ok(), !own_voice_only, "nobody is enrolled");
     }
 }
 

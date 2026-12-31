@@ -266,7 +266,10 @@ mod tests {
         let trailing_silence = SilenceDuration::new(Duration::from_millis(500)).expect("in range");
         let (feed, recording) = harness.start(
             speech(Duration::from_millis(500)),
-            RecordingMode::StopOnSilence { trailing_silence },
+            RecordingMode::StopOnSilence {
+                trailing_silence,
+                hears_whispers: false,
+            },
             StopSignal::never(),
         );
         feed.send(silence(Duration::from_millis(500)))
@@ -283,7 +286,10 @@ mod tests {
         let trailing_silence = SilenceDuration::new(Duration::from_millis(500)).expect("in range");
         let (feed, recording) = harness.start(
             speech(Duration::from_millis(500)),
-            RecordingMode::StopOnSilence { trailing_silence },
+            RecordingMode::StopOnSilence {
+                trailing_silence,
+                hears_whispers: false,
+            },
             StopSignal::never(),
         );
         feed.send(silence(Duration::from_millis(500)))
@@ -475,7 +481,10 @@ mod tests {
         let auto_stop = AutoStop::new(Duration::from_secs(3)).expect("in range");
         let (feed, recording) = harness.start(
             speech(Duration::from_millis(500)),
-            RecordingMode::UntilQuiet { auto_stop },
+            RecordingMode::UntilQuiet {
+                auto_stop,
+                hears_whispers: false,
+            },
             StopSignal::never(),
         );
         feed.send(silence(Duration::from_secs(3))).expect("sent");
