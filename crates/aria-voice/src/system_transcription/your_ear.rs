@@ -47,8 +47,6 @@ pub(super) enum YourSaid {
     },
     /// Some of what was decoded is in no segment.
     DroppedWords,
-    /// Decodes disagreed about some words to the end.
-    DisputedWords,
     /// Always comes last, also after an error or a panic.
     Ended,
 }
@@ -152,7 +150,6 @@ where
     let mut operation = language
         .or_detected(|language| transcription.start_with(language, &cancel))
         .map_err(SystemTranscriptionError::from)?;
-    operation.continue_after_conflicts();
     operation
         .skip_before(&mut recording, from)
         .map_err(SystemTranscriptionError::from)?;
@@ -200,9 +197,6 @@ where
                 }
                 if ended.has_dropped_words {
                     let _ = say.send(YourSaid::DroppedWords);
-                }
-                if super::session::left_disputed(ended.transcript)? {
-                    let _ = say.send(YourSaid::DisputedWords);
                 }
                 Ok(())
             }

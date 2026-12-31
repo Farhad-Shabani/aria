@@ -22,9 +22,7 @@ use std::time::{Duration, Instant};
 use aria_kit::audio::{RecordingReader, canonical_duration, canonical_samples};
 use aria_kit::backend::BackendError;
 use aria_kit::cancel::CancelToken;
-use aria_kit::speaker::{
-    Admission, Decision, Gate, GateOutcome, Released, SpeakerTracker, Timeline, TurnFeed,
-};
+use aria_kit::speaker::{Admission, Decision, Gate, Released, SpeakerTracker, Timeline, TurnFeed};
 use aria_kit::transcription::{Heard, HeardUpdate};
 use aria_kit::voice_activity::{LEAD_IN_FRAMES, SpeechMap, VoiceActivityDetector};
 
@@ -93,7 +91,7 @@ fn words(gate: &Gate, events: &VecDeque<Event>) -> Words {
 }
 
 pub(crate) struct Ended {
-    pub(crate) transcript: Result<Transcript, TranscriptionError>,
+    pub(crate) transcript: Transcript,
     /// What hearing still owed once it ended: the walk's last timeline,
     /// which may land after the decoder's last update, then what the gate
     /// let out.
@@ -647,20 +645,17 @@ impl<'scope> Hearing<'scope> {
             trusted,
             ..
         } = self;
-        let transcript = decoder.finish().unwrap_or_else(|| {
-            Err(TranscriptionError::Inference {
-                backend: BACKEND,
-                source: BackendError::Engine("the decoder panicked".into()),
+        // Joining the walk before capture ends can wait forever, so a failed
+        // decode ends here.
+        let transcript = decoder
+            .finish()
+            .unwrap_or_else(|| {
+                Err(TranscriptionError::Inference {
+                    backend: BACKEND,
+                    source: BackendError::Engine("the decoder panicked".into()),
+                })
             })
-        });
-        // Joining the walk before capture ends can wait forever. Only a
-        // dispute deferred to EOF still owes the gate its final snapshot.
-        let transcript = match transcript {
-            Err(error) if !error.was_deferred_to_end() => {
-                return Err(HearingError::Transcription(error));
-            }
-            result => result,
-        };
+            .map_err(HearingError::Transcription)?;
         let admission = gate.admission();
         let snapshot = match turns {
             Some(turns) if admission == Admission::OwnerOnly => Some(turns.finish()),
@@ -686,19 +681,14 @@ impl<'scope> Hearing<'scope> {
             }
             (Admission::OwnerOnly | Admission::Everyone, _) => (Decision::default(), false),
         };
-        let transcript = match gate.finish() {
-            GateOutcome::Unresolved | GateOutcome::MixedWithReleased => {
-                Err(TranscriptionError::incomplete(None))
-            }
-            GateOutcome::MixedOnly => transcript.and(Err(TranscriptionError::NoSpeech)),
-            GateOutcome::Complete if unspoken > 0 && transcript.is_ok() => {
-                tracing::debug!(
-                    segments = unspoken,
-                    "segments decoded before speech was heard dropped"
-                );
-                Ok(Transcript::new(trusted.join(" ")).map_err(HearingError::Transcription)?)
-            }
-            GateOutcome::Complete => transcript,
+        let transcript = if unspoken > 0 {
+            tracing::debug!(
+                segments = unspoken,
+                "segments decoded before speech was heard dropped"
+            );
+            Transcript::new(trusted.join(" ")).map_err(HearingError::Transcription)?
+        } else {
+            transcript
         };
         let events = last
             .map(Event::Timeline)
@@ -1463,7 +1453,7 @@ mod tests {
                         written.push(released.heard.segment.as_str().to_owned());
                     }
                 }
-                let transcript = hearing.finish().unwrap().transcript.unwrap();
+                let transcript = hearing.finish().unwrap().transcript;
                 (written, transcript.as_str().to_owned())
             },
         );

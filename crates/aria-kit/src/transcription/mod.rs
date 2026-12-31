@@ -1010,12 +1010,6 @@ impl<T: Recognizer, M: Mode, L: Layer> Transcription<T, M, L> {
 }
 
 impl<T: Recognizer, L: Layer> Operation<'_, T, L> {
-    pub fn continue_after_conflicts(&mut self) {
-        if let Strategy::Agreement(state) = &mut self.strategy {
-            state.continue_after_conflicts();
-        }
-    }
-
     #[cfg(all(feature = "silero", not(target_family = "wasm")))]
     pub fn set_speech_map(&mut self, speech: std::sync::Arc<crate::voice_activity::SpeechMap>) {
         if let Strategy::Agreement(state) = &mut self.strategy {
@@ -2031,7 +2025,6 @@ const UNRESOLVED: &str = "the transcription contains unresolved speech";
 #[error("{UNRESOLVED}")]
 pub struct Incomplete {
     review: Option<Box<TranscriptSegment>>,
-    deferred_to_end: bool,
 }
 
 impl Incomplete {
@@ -2049,19 +2042,7 @@ impl TranscriptionError {
     pub fn incomplete(review: Option<TranscriptSegment>) -> Self {
         Self::Incomplete(Incomplete {
             review: review.map(Box::new),
-            deferred_to_end: false,
         })
-    }
-
-    fn incomplete_at_end(review: Option<TranscriptSegment>) -> Self {
-        Self::Incomplete(Incomplete {
-            review: review.map(Box::new),
-            deferred_to_end: true,
-        })
-    }
-
-    pub fn was_deferred_to_end(&self) -> bool {
-        self.unresolved().is_some_and(|gap| gap.deferred_to_end)
     }
 
     pub fn unresolved(&self) -> Option<&Incomplete> {

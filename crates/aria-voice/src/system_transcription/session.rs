@@ -299,14 +299,13 @@ impl Session<'_> {
         let started = self
             .language
             .or_detected(|language| transcription.start_with(language, &cancel));
-        let mut operation = match started {
+        let operation = match started {
             Ok(operation) => operation,
             Err(error) => {
                 end_capture();
                 return Err(error.into());
             }
         };
-        operation.continue_after_conflicts();
         let speech = listening
             .vad
             .as_mut()
@@ -401,7 +400,6 @@ impl Session<'_> {
             reason,
             lines: lines.iter().map(HeardLine::from).collect(),
             has_dropped_words: both.has_dropped_words,
-            has_disputed_words: both.has_disputed_words,
         })
     }
 
@@ -434,10 +432,7 @@ impl Session<'_> {
                             both.push(Side::Theirs, released.into());
                         }
                     }
-                    left_disputed(ended.transcript).map(|is_disputed| {
-                        both.has_disputed_words |= is_disputed;
-                        reason
-                    })
+                    Ok(reason)
                 }
                 Err(error) => system_transcription_ended(error).map(|()| reason),
             };
@@ -725,7 +720,6 @@ struct Both {
     /// Hides even a single word, which may be an echo or an answer.
     hides_any_echo: bool,
     has_dropped_words: bool,
-    has_disputed_words: bool,
 }
 
 impl Both {
@@ -755,7 +749,6 @@ impl Both {
                 self.forget_theirs();
             }
             YourSaid::DroppedWords => self.has_dropped_words = true,
-            YourSaid::DisputedWords => self.has_disputed_words = true,
             YourSaid::Ended => {
                 self.order.end_yours();
                 self.hears_yours = self.order.has_yours();
@@ -898,18 +891,6 @@ pub(super) fn system_transcription_ended(
             TranscriptionError::Capture(_) | TranscriptionError::NoSpeech,
         ) => Ok(()),
         error => Err(system_transcription_error(error)),
-    }
-}
-
-/// Whether its decodes disagreed about some words to the end, which no segment
-/// has.
-pub(super) fn left_disputed(
-    transcript: Result<crate::stt::Transcript, TranscriptionError>,
-) -> Result<bool, SystemTranscriptionError> {
-    match transcript {
-        Ok(_) => Ok(false),
-        Err(TranscriptionError::Incomplete(_)) => Ok(true),
-        Err(error) => Err(error.into()),
     }
 }
 
@@ -1441,7 +1422,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dispute_before_a_long_gap_keeps_later_speech_and_is_told_at_the_end() {
+    fn a_dispute_before_a_long_gap_keeps_later_speech() {
         for side in Side::BOTH {
             let (_directory, mut sink, path) = open_in_tempdir();
             let (disputed, mut push) = Recording::open();
@@ -1457,6 +1438,9 @@ mod tests {
                         return Ok(Hypothesis::new(""));
                     }
                     let mut next = writer.lock().unwrap();
+                    if next.is_none() && audio.len() < 32_000 {
+                        return Ok(Hypothesis::new(""));
+                    }
                     if audio.len() < 32_000 {
                         next.as_mut().unwrap().push(&[0.5; 8_000]);
                     } else if let Some(mut push) = next.take() {
@@ -1465,8 +1449,8 @@ mod tests {
                         push.finish();
                     }
                     Ok(match audio.len() {
-                        8_000 | 16_000 => timed("code four", &[(0., 0.2), (0.2, 0.4)]),
-                        24_000 => timed("code four five", &[(0., 0.2), (0.2, 0.4), (0.4, 1.2)]),
+                        8_000 | 16_000 => timed("code for", &[(0., 0.2), (0.2, 0.4)]),
+                        24_000 => timed("code for five", &[(0., 0.2), (0.2, 0.4), (0.4, 1.2)]),
                         _ => timed("code 49%", &[(0., 0.2), (0.2, 1.6)]),
                     })
                 }),
@@ -1516,10 +1500,10 @@ mod tests {
             );
             drop(sink);
             let written = std::fs::read_to_string(path).unwrap();
-            assert!(written.contains("code four"), "{side:?}: {written}");
+            assert!(written.contains("code for"), "{side:?}: {written}");
             assert!(written.contains("later speech"), "{side:?}: {written}");
             assert!(!written.contains("49%"), "{side:?}: {written}");
-            assert!(result.unwrap().has_disputed_words, "{side:?}");
+            assert!(result.is_ok(), "{side:?}");
         }
     }
 

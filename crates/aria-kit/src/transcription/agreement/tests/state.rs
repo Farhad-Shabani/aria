@@ -1,57 +1,6 @@
 use super::*;
 
 #[test]
-fn an_unresolved_join_never_completes_a_partial_command() {
-    let (mut recording, pace) = paced(vec![vec![8_192; 6_400]; 4]);
-    let mut state = AgreementState::new(Cadence::from_millis(400, 5_000), WindowOpening::Anywhere);
-    let (run, result) = try_run_within(
-        Horizon::Unbounded,
-        &mut state,
-        &mut recording,
-        Some(&pace),
-        |audio| {
-            let code = TimedWord {
-                start: 0.,
-                end: 0.2,
-            };
-            let four = TimedWord {
-                start: 0.2,
-                end: 0.4,
-            };
-            match audio.len() {
-                6_400 | 12_800 => Hypothesis::with_words("code four", vec![code, four]),
-                19_200 => Hypothesis::with_words(
-                    "code four five",
-                    vec![
-                        code,
-                        four,
-                        TimedWord {
-                            start: 0.4,
-                            end: 1.2,
-                        },
-                    ],
-                ),
-                _ => Hypothesis::with_words(
-                    "code 49%",
-                    vec![
-                        code,
-                        TimedWord {
-                            start: 0.2,
-                            end: 1.6,
-                        },
-                    ],
-                ),
-            }
-        },
-        |_| {},
-    );
-    let error = result.unwrap_err();
-    assert_eq!(unresolved_review(&error), "49%");
-    assert_eq!(run.segments, ["code four"]);
-    assert!(run.final_transcript.is_none());
-}
-
-#[test]
 fn a_live_edge_written_number_waits_to_revise_into_a_larger_amount() {
     let stride = 8_000;
     let (mut recording, pace) = paced(vec![vec![8_192; stride]; 7]);

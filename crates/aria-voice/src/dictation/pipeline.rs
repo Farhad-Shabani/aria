@@ -248,6 +248,13 @@ impl CompleteDecode {
             .iter()
             .any(|heard| heard.segment.has_inferred_sources())
     }
+
+    fn spoken(self) -> Result<Self, DictationError> {
+        if self.segments.is_empty() {
+            return Err(DictationError::NoSpeech);
+        }
+        Ok(self)
+    }
 }
 
 struct Readers<'r> {
@@ -260,7 +267,8 @@ enum LiveDecode {
         transcript: Transcript,
         own_voice: bool,
     },
-    Complete(Result<Transcript, TranscriptionError>),
+    /// `None` when the live decode heard no words.
+    Complete(Option<Transcript>),
 }
 
 impl<C, T, M: Mode, D> DictationPipeline<C, SileroVad, WeSpeaker, Pyannote, T, M, (), D> {
@@ -605,10 +613,9 @@ where
             return self.decode_kept(operation, kept, None, start);
         }
         let decoded = self.collect_completed(operation, recording, Some(&utterances), start)?;
-        if let CompleteAdmission::Filtered(decoded) =
-            gate_complete(decoded, timeline, source.start)?
-        {
-            return Ok(decoded);
+        let gated = gate_complete(decoded, timeline, source.start);
+        if gated.is_certain || kept.is_empty() {
+            return gated.decoded.spoken();
         }
         check_cancelled(cancel)?;
         self.decode_kept(start()?, kept, Some(timeline), start)
@@ -628,17 +635,21 @@ where
         let mut segments = Vec::with_capacity(kept.len());
         for (source, kept) in kept {
             let mut recording = kept_recording(&kept.samples)?;
-            let mut decoded = self.collect_completed(next()?, &mut recording, None, &mut next)?;
+            let mut decoded = match self.collect_completed(next()?, &mut recording, None, &mut next)
+            {
+                Err(DictationError::NoSpeech) => continue,
+                decoded => decoded?,
+            };
             if let Some(timeline) = admitted
                 && decoded.needs_source_admission()
             {
                 let cut = timeline
                     .admitted_timeline(&source)
                     .ok_or(DictationError::Speaker(TrackingError::Failed))?;
-                let CompleteAdmission::Filtered(filtered) = gate_complete(decoded, &cut, 0)? else {
-                    return Err(TranscriptionError::incomplete(None).into());
-                };
-                decoded = filtered;
+                decoded = gate_complete(decoded, &cut, 0).decoded;
+                if decoded.segments.is_empty() {
+                    continue;
+                }
             }
             let dropped_words = if kept.is_spliced {
                 DroppedWords::Inside
@@ -656,11 +667,12 @@ where
                 window: source,
             });
         }
-        Ok(CompleteDecode {
+        CompleteDecode {
             text: KeptText::from_segments(segments.iter().map(|heard| &heard.segment)),
             segments,
             served_by,
-        })
+        }
+        .spoken()
     }
 }
 
@@ -1083,28 +1095,23 @@ where
             }
             let ended = match hearing.finish() {
                 Ok(ended) => ended,
-                Err(HearingError::Transcription(error))
-                    if !streaming
-                        && !delegated
-                        && (error.unresolved().is_some()
-                            || (matches!(error, TranscriptionError::NoSpeech)
-                                && settings.stop_mode == StopMode::Manual)) =>
+                Err(HearingError::Transcription(TranscriptionError::NoSpeech))
+                    if !streaming && !delegated && settings.stop_mode == StopMode::Manual =>
                 {
-                    return Ok(LiveDecode::Complete(Err(error)));
+                    return Ok(LiveDecode::Complete(None));
                 }
                 Err(error) => return Err(failed(error)),
             };
             for event in ended.events {
                 act(event, &mut publisher)?;
             }
-            let transcript = ended.transcript.map_err(started)?;
             if streaming {
                 Ok(LiveDecode::Streamed {
-                    transcript,
+                    transcript: ended.transcript,
                     own_voice: ended.own_voice,
                 })
             } else {
-                Ok(LiveDecode::Complete(Ok(transcript)))
+                Ok(LiveDecode::Complete(Some(ended.transcript)))
             }
         });
         let completion = ended.and_then(|decoded| {
@@ -1139,7 +1146,7 @@ where
             };
             let boost = publisher.boost();
             let kept = match preview {
-                Err(TranscriptionError::NoSpeech) => {
+                None => {
                     if !has_unvoiced_speech(whole.samples()) {
                         return Err(started(TranscriptionError::NoSpeech));
                     }
@@ -1147,24 +1154,17 @@ where
                         .map_err(|error| log_budgeted_decode_error(error, control, started_at))?
                         .into()
                 }
-                preview => {
-                    let streamed = preview.map(|text| (text, released_segments));
+                Some(preview) => {
                     let (transcript, segments) =
                         match self.with_full_context(whole, settings, boost, control) {
-                            Ok(Some(decoded)) => Ok(decoded),
-                            Ok(None) => streamed,
-                            Err(BudgetedDecodeError::Transcription(error))
-                                if error.unresolved().is_some() =>
-                            {
-                                Err(error)
-                            }
+                            Ok(Some(decoded)) => decoded,
+                            Ok(None) => (preview, released_segments),
                             Err(error) => {
                                 check_execution(control)?;
                                 tracing::warn!(%error, "the whole decode failed");
-                                streamed
+                                (preview, released_segments)
                             }
-                        }
-                        .map_err(started)?;
+                        };
                     check_execution(control)?;
                     let filter_cancel = bounded_cancel(&cancel, PRIMARY_SPEAKER_BUDGET);
                     filter_primary_speaker(&mut listening, whole, &segments, &filter_cancel)
@@ -1547,41 +1547,32 @@ impl Announced {
     }
 }
 
-enum CompleteAdmission {
-    Filtered(CompleteDecode),
-    NeedsCut,
+struct GatedDecode {
+    /// The words judged the owner's.
+    decoded: CompleteDecode,
+    /// Whether every word left out is known to be another voice.
+    is_certain: bool,
 }
 
-fn gate_complete(
-    decoded: CompleteDecode,
-    timeline: &Timeline,
-    from: u64,
-) -> Result<CompleteAdmission, DictationError> {
+fn gate_complete(decoded: CompleteDecode, timeline: &Timeline, from: u64) -> GatedDecode {
     let mut gate = Gate::new(Admission::OwnerOnly, from);
     for heard in decoded.segments {
         gate.hold(heard);
     }
     let decision = gate.decide(timeline, None);
-    match gate.finish() {
-        GateOutcome::Complete => {}
-        GateOutcome::MixedOnly | GateOutcome::MixedWithReleased => {
-            return Ok(CompleteAdmission::NeedsCut);
-        }
-        GateOutcome::Unresolved => return Err(TranscriptionError::incomplete(None).into()),
-    }
     let segments: Vec<Heard> = decision
         .released
         .into_iter()
         .map(|released| released.heard)
         .collect();
-    if segments.is_empty() {
-        return Err(TranscriptionError::NoSpeech.into());
+    GatedDecode {
+        decoded: CompleteDecode {
+            text: KeptText::from_segments(segments.iter().map(|heard| &heard.segment)),
+            segments,
+            served_by: decoded.served_by,
+        },
+        is_certain: gate.finish() == GateOutcome::Complete,
     }
-    Ok(CompleteAdmission::Filtered(CompleteDecode {
-        text: KeptText::from_segments(segments.iter().map(|heard| &heard.segment)),
-        segments,
-        served_by: decoded.served_by,
-    }))
 }
 
 /// `kept` as a recording of its own. `NoSpeech` when it holds nothing.

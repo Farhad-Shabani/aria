@@ -13,17 +13,8 @@ pub struct Transcribed {
     pub reason: StopReason,
     pub lines: Vec<HeardLine>,
     /// Too little speech was under some words to trust them, so `lines` lacks
-    /// them.
+    /// them. Only a final pass can judge them.
     pub has_dropped_words: bool,
-    /// Decodes disagreed about some words to the end, so `lines` lacks them.
-    pub has_disputed_words: bool,
-}
-
-impl Transcribed {
-    /// Whether `lines` lacks words, which only a final pass can judge.
-    pub fn left_out_words(&self) -> bool {
-        self.has_dropped_words || self.has_disputed_words
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

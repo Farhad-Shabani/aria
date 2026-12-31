@@ -338,7 +338,6 @@ enum Arrival {
 
 struct Sim {
     run: Run,
-    incomplete_prefix: Option<String>,
     injected: Vec<Corruption>,
     truth: Vec<usize>,
 }
@@ -402,32 +401,9 @@ fn simulate(
         |state| retention_holds(seed, state, &mut last_retained),
     );
 
-    let incomplete_prefix = result.err().map(|error| {
-        assert!(
-            !injected.is_empty() && noise.timed,
-            "seed {seed}: {error:?}"
-        );
-        assert!(
-            state.finished && recording.reached_end(),
-            "seed {seed}: stopped early"
-        );
-        assert!(
-            run.final_transcript.is_none(),
-            "seed {seed}: completed despite a conflict"
-        );
-        let review = error
-            .unresolved()
-            .and_then(|pending| pending.review())
-            .unwrap_or_else(|| panic!("seed {seed}: {error:?}"));
-        assert!(
-            review.span().is_some(),
-            "seed {seed}: no source for the dispute"
-        );
-        state.transcript.join(" ")
-    });
+    result.unwrap_or_else(|error| panic!("seed {seed}: {error:?}"));
     Sim {
         run,
-        incomplete_prefix,
         injected,
         truth,
     }
@@ -498,10 +474,7 @@ fn an_untimed_decoder_keeps_the_invariants_too() {
 }
 
 fn invariants_hold(seed: u64, sim: &Sim) {
-    let committed = sim
-        .incomplete_prefix
-        .as_deref()
-        .unwrap_or_else(|| sim.run.transcript());
+    let committed = sim.run.transcript();
     let delivered = DeliveredNames::parse(committed);
     let junk_sources = sim
         .injected
