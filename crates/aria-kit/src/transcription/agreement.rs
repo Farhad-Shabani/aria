@@ -1435,9 +1435,7 @@ impl Decoded {
 
 struct Prepared {
     decoded: Decoded,
-    /// How many opening words come from the decode before.
-    restored: usize,
-    confirms_restored: bool,
+    has_unconfirmed_opening: bool,
 }
 
 impl Agreement {
@@ -1762,8 +1760,7 @@ impl Agreement {
     ) -> (Option<TranscriptSegment>, Standing) {
         let Some(Prepared {
             decoded: mut current,
-            restored,
-            confirms_restored,
+            has_unconfirmed_opening,
         }) = self.prepare(current)
         else {
             return (None, Standing::Ignored);
@@ -1813,7 +1810,7 @@ impl Agreement {
         let repeated = self
             .confirms_dropped(said, shared)
             .filter(|_| !breaks_agreed || shared < said.len());
-        let waiting = &self.candidate.words[self.words_out..];
+        let waiting = self.waiting();
         if repeated.is_none()
             && (spells_in_part
                 || breaks_agreed
@@ -1861,7 +1858,7 @@ impl Agreement {
         } else {
             None
         };
-        let shared = if restored > 0 && !confirms_restored || interrupted {
+        let shared = if has_unconfirmed_opening || interrupted {
             0
         } else if repeated == Some(DroppedMatch::Exact)
             && shared == 0
@@ -1924,24 +1921,22 @@ impl Agreement {
         if decode.words().is_empty() {
             return None;
         }
-        // Lookback already split the boundary before discarding delivered words.
-        let holds_boundary = self.lookback.is_none();
         self.split_joined(&mut decode);
-        if holds_boundary {
+        // Lookback already split the boundary before discarding delivered words.
+        if self.lookback.is_none() {
             self.split_at_boundary(&mut decode);
         }
         let restored = self.missing_prefix_len(decode.words());
         // Two decodes in a row that open past the same words can't hold back what
         // both of them say.
-        let confirms_restored = self.opened_late;
+        let has_unconfirmed_opening = restored.is_some() && !self.opened_late;
         self.opened_late = restored.is_some();
         if let Some(count) = restored {
             decode.prepend(&self.candidate, count);
         }
         Some(Prepared {
             decoded: decode,
-            restored: restored.unwrap_or(0),
-            confirms_restored,
+            has_unconfirmed_opening,
         })
     }
 

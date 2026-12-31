@@ -1105,14 +1105,13 @@ where
             for event in ended.events {
                 act(event, &mut publisher)?;
             }
-            let transcript = ended.transcript;
             if streaming {
                 Ok(LiveDecode::Streamed {
-                    transcript,
+                    transcript: ended.transcript,
                     own_voice: ended.own_voice,
                 })
             } else {
-                Ok(LiveDecode::Complete(Some(transcript)))
+                Ok(LiveDecode::Complete(Some(ended.transcript)))
             }
         });
         let completion = ended.and_then(|decoded| {

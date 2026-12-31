@@ -15,7 +15,7 @@ pub(in crate::transcription) fn remainder_after<'a>(
     typed: &[&str],
 ) -> Option<&'a str> {
     let word = word.trim_start_matches(OPEN_MARKS);
-    let (said, rest) = word.split_at(said_through(word, typed)?);
+    let (said, rest) = word.split_at(end_of_typed(word, typed)?);
     let after_digit = said.ends_with(|c: char| c.is_ascii_digit());
     let core = rest.trim_end_matches(|c| c == '.' || CLOSE_MARKS.contains(&c));
     // "1960s" isn't 1960, nor is `A52s` an "A fifty two".
@@ -30,7 +30,7 @@ pub(in crate::transcription) fn remainder_after<'a>(
 
 /// Where `typed` ends inside `word`: a number as it is spoken, anything else
 /// letter by letter and digit by digit.
-fn said_through(word: &str, typed: &[&str]) -> Option<usize> {
+fn end_of_typed(word: &str, typed: &[&str]) -> Option<usize> {
     // "A hundred" is one hundred, but "a" alone isn't 1.
     let spoken = SpokenWords::from_words(typed.iter().enumerate().map(|(at, &text)| {
         let is_article = text.eq_ignore_ascii_case("a") && at + 1 < typed.len();
