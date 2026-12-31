@@ -142,23 +142,21 @@ impl Loudness {
             .iter()
             .rev()
             .take(self.sustained_frames)
-            .map(|level| level.unwrap_or(GATED_ROOM_DB))
-            .fold(f32::INFINITY, f32::min);
-        sustained > LEAST_DB
-            && self
-                .room()
-                .is_some_and(|room| sustained - room >= ABOVE_QUIET_DB)
+            .try_fold(f32::INFINITY, |lowest, &level| Some(lowest.min(level?)));
+        sustained.is_some_and(|sustained| {
+            sustained > LEAST_DB && sustained - self.room() >= ABOVE_QUIET_DB
+        })
     }
 
-    fn room(&mut self) -> Option<f32> {
+    fn room(&mut self) -> f32 {
         self.scratch.clear();
         self.scratch.extend(self.levels.iter().flatten());
         if self.varies() {
             self.scratch.resize(self.levels.len(), GATED_ROOM_DB);
         }
-        let rank = self.scratch.len().checked_sub(1)? * QUIET_PERCENT / 100;
+        let rank = (self.scratch.len() - 1) * QUIET_PERCENT / 100;
         let (_, room, _) = self.scratch.select_nth_unstable_by(rank, f32::total_cmp);
-        Some(*room)
+        *room
     }
 
     /// Leaves out the newest frame, since a gate may be closing in it.
