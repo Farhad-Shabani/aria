@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
@@ -534,36 +534,85 @@ pub(super) enum ModelState {
     Failed,
 }
 
-/// Each call reads the current engine once and keeps it for its whole run.
+/// Each call reads the running pair once and keeps it for its whole run.
 #[derive(Clone)]
 pub(super) struct EngineSlot {
-    current: Arc<RwLock<Arc<DictationEngine>>>,
+    running: Arc<RwLock<Running>>,
+}
+
+/// An engine and the language the settings name with it. A press takes both
+/// from here, because it reads its settings before it holds the microphone and
+/// a swap can land in between.
+#[derive(Clone)]
+struct Running {
+    engine: Arc<DictationEngine>,
+    language: Language,
 }
 
 impl EngineSlot {
-    pub(super) fn new(engine: DictationEngine) -> Self {
+    pub(super) fn new(engine: DictationEngine, language: Language) -> Self {
         Self {
-            current: Arc::new(RwLock::new(Arc::new(engine))),
+            running: Arc::new(RwLock::new(Running {
+                engine: Arc::new(engine),
+                language,
+            })),
         }
     }
 
     pub(super) fn current(&self) -> Arc<DictationEngine> {
-        Arc::clone(&self.current.read().unwrap_or_else(|poisoned| {
+        self.running().engine
+    }
+
+    fn running(&self) -> Running {
+        self.running
+            .read()
+            .unwrap_or_else(|poisoned| {
+                tracing::error!("the engine lock was poisoned; recovering");
+                poisoned.into_inner()
+            })
+            .clone()
+    }
+
+    fn running_mut(&self) -> RwLockWriteGuard<'_, Running> {
+        self.running.write().unwrap_or_else(|poisoned| {
             tracing::error!("the engine lock was poisoned; recovering");
             poisoned.into_inner()
-        }))
+        })
     }
 
     /// The claim proves the microphone is held, so no call still runs on the
     /// old engine. The old engine drops here.
-    pub(super) fn replace(&self, engine: DictationEngine, _held: &Claim) {
-        let mut current = self.current.write().unwrap_or_else(|poisoned| {
-            tracing::error!("the engine lock was poisoned; recovering");
-            poisoned.into_inner()
-        });
-        let previous = std::mem::replace(&mut *current, Arc::new(engine));
-        drop(current);
+    pub(super) fn replace(&self, engine: DictationEngine, language: Language, _held: &Claim) {
+        let next = Running {
+            engine: Arc::new(engine),
+            language,
+        };
+        let previous = std::mem::replace(&mut *self.running_mut(), next);
         drop(previous);
+    }
+
+    /// Gives the running engine `language` if `backend` is that engine. Writes
+    /// nothing and returns false once `is_latest` says the settings moved on,
+    /// so of two calls at once the older one can't win.
+    pub(super) fn follow_language(
+        &self,
+        backend: &SttBackend,
+        language: Language,
+        is_latest: impl FnOnce() -> bool,
+    ) -> bool {
+        let mut running = self.running_mut();
+        if !is_latest() {
+            return false;
+        }
+        if running.engine.backend == *backend {
+            running.language = language;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn holding(engine: DictationEngine) -> Self {
+        Self::new(engine, Language::ENGLISH)
     }
 
     #[cfg(test)]
@@ -571,7 +620,7 @@ impl EngineSlot {
         let backend = SttBackend::Local(SttConfig::Moonshine {
             model_directory: PathBuf::from("/models"),
         });
-        Self::new(DictationEngine::built(name, backend, executor))
+        Self::holding(DictationEngine::built(name, backend, executor))
     }
 }
 
@@ -622,12 +671,14 @@ impl DictationEngine {
 impl DictationExecutor for EngineSlot {
     fn execute(
         &self,
-        settings: DictationSettings,
+        mut settings: DictationSettings,
         audio: PressAudio,
         control: &Arc<ExecutionControl>,
         events: &DictationEventEmitter,
     ) -> Result<Executed, DictationError> {
-        self.current().execute(settings, audio, control, events)
+        let Running { engine, language } = self.running();
+        settings.stt_language = language;
+        engine.execute(settings, audio, control, events)
     }
 
     fn transcribe(
@@ -910,6 +961,7 @@ pub(super) fn build_dictation(
             DictationConfig {
                 capture,
                 stt,
+                stt_language,
                 dictation_timeouts: timeouts,
             },
         wake,
@@ -956,25 +1008,28 @@ pub(super) fn build_dictation(
         home: home.to_path_buf(),
     };
     let voices_loaded = Arc::new(AtomicBool::new(false));
-    let slot = EngineSlot::new(DictationEngine::new(
-        backend,
-        Built {
-            name: engine.name,
-            executor: (engine.build)(ExecutionParts {
-                capture: Arc::clone(&capture),
-                delivery,
-                hosting: parts.hosting.clone(),
-                records,
-                wake: wake_control.clone(),
-                speaker,
-                voices_loaded: Arc::clone(&voices_loaded),
-                vocabulary,
-                rewrites,
-            }),
-            model: engine.model,
-            voices_loaded,
-        },
-    ));
+    let slot = EngineSlot::new(
+        DictationEngine::new(
+            backend,
+            Built {
+                name: engine.name,
+                executor: (engine.build)(ExecutionParts {
+                    capture: Arc::clone(&capture),
+                    delivery,
+                    hosting: parts.hosting.clone(),
+                    records,
+                    wake: wake_control.clone(),
+                    speaker,
+                    voices_loaded: Arc::clone(&voices_loaded),
+                    vocabulary,
+                    rewrites,
+                }),
+                model: engine.model,
+                voices_loaded,
+            },
+        ),
+        stt_language,
+    );
     let execution: RuntimeExecutor = Box::new(slot.clone());
     Ok(BuiltDictation {
         coordinator: DictationCoordinator::new(policy, execution, microphone)
@@ -1233,7 +1288,7 @@ pub(in crate::daemon::dictation) mod tests {
     fn the_engine_refuses_presses_only_after_its_model_fails_to_load() {
         let model = ModelLoad::from_fn(|_cancel| Err(TranscriptionError::NoNativeStream));
         let (executor, _) = named("current");
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("current", local("/current"), executor)
                 .with_loader(model.loader()),
         );
@@ -1586,7 +1641,7 @@ pub(in crate::daemon::dictation) mod tests {
     #[test]
     fn an_unbuilt_engine_keeps_the_first_build_that_succeeds() {
         let (build, attempts) = fails_once(|| Built::of("recovered", named("recovered").0));
-        let slot = EngineSlot::new(DictationEngine::unbuilt(local("/new"), build));
+        let slot = EngineSlot::holding(DictationEngine::unbuilt(local("/new"), build));
 
         assert!(press(&slot).is_err());
         assert_eq!(press(&slot).unwrap(), "recovered");
@@ -1624,7 +1679,11 @@ pub(in crate::daemon::dictation) mod tests {
 
         assert_eq!(dictate(), "old");
         let claim = microphone.admit_engine_swap(&CancelToken::never()).unwrap();
-        slot.replace(DictationEngine::built("new", local("/new"), new), &claim);
+        slot.replace(
+            DictationEngine::built("new", local("/new"), new),
+            Language::ENGLISH,
+            &claim,
+        );
         drop(claim);
         assert_eq!(dictate(), "new");
     }

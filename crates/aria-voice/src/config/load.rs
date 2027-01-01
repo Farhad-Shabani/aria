@@ -16,7 +16,7 @@ use aria_settings::{
 };
 
 /// A HuggingFace repo id, resolved by the sidecar against its own cache.
-const DEFAULT_PARAKEET_MLX_MODEL: &str = "mlx-community/parakeet-tdt-0.6b-v3";
+pub const DEFAULT_PARAKEET_MLX_MODEL: &str = "mlx-community/parakeet-tdt-0.6b-v3";
 
 const DEFAULT_SPEAKERS_DIR: &str = ".aria/speakers";
 /// The engine that a setting makes system transcription run: its own backend, or the stt engine
@@ -230,6 +230,7 @@ impl DictationConfig {
                 },
             },
             stt: SttBackend::load(settings, home, pairing, auto),
+            stt_language: choices.stt_language.clone(),
             dictation_timeouts: choices.timeouts,
         }
     }

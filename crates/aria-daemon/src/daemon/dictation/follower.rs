@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aria_kit::cancel::CancelToken;
+use aria_kit::transcription::Language;
 use aria_primitives::error_chain;
-use aria_settings::{SettingsCache, SettingsStore};
+use aria_settings::{CheckedSettings, SettingsCache, SettingsStore};
 use aria_voice::config::{PairingId, SttBackend};
 use aria_voice::dictation::DictationError;
 use aria_voice::microphone::Gate;
@@ -71,6 +72,9 @@ impl Supervised for EngineFollower {
             let following = Arc::clone(&follower);
             let pass = tokio::task::spawn_blocking(move || following.follow(&stop, &loading));
             tokio::pin!(pass);
+            // A load can take seconds, and a press meanwhile needs the language
+            // chosen since. Its own receiver leaves the change for the next pass.
+            let mut languages = status.clone();
             // Health follows the model while the pass loads it. A model can
             // load past its cancel, so shutdown leaves the pass to finish on
             // its own thread rather than wait for it.
@@ -78,6 +82,10 @@ impl Supervised for EngineFollower {
                 tokio::select! {
                     joined = &mut pass => break joined,
                     () = shutdown.cancelled() => return,
+                    Ok(()) = languages.changed() => {
+                        let following = Arc::clone(&follower);
+                        tokio::task::spawn_blocking(move || following.follow_language()).await.ok();
+                    }
                     _ = poll.tick() => follower.publish(&mut published).await,
                 }
             };
@@ -155,26 +163,52 @@ impl EngineFollower {
         }
     }
 
-    fn configured_backend(&self, pairing: Option<PairingId>) -> SttBackend {
+    fn configured_backend(
+        &self,
+        settings: &CheckedSettings,
+        pairing: Option<PairingId>,
+    ) -> SttBackend {
         // Only a persistent daemon follows the settings.
         let auto = auto_device(DaemonLifetime::Persistent);
-        SttBackend::load(&self.cache.effective(), &self.home, pairing, auto)
+        SttBackend::load(settings, &self.home, pairing, auto)
     }
 
-    fn target_backend(&self, pairing: Option<PairingId>) -> SttBackend {
-        aria_voice::stt::resolve_backend_fallback(self.configured_backend(pairing), &self.home)
+    fn target(&self, settings: &CheckedSettings, pairing: Option<PairingId>) -> Target {
+        Target {
+            backend: aria_voice::stt::resolve_backend_fallback(
+                self.configured_backend(settings, pairing),
+                &self.home,
+            ),
+            language: settings.choices().stt_language.clone(),
+        }
+    }
+
+    /// Gives the running engine the language the settings name now. While they
+    /// name another engine, the running one keeps its own.
+    fn follow_language(&self) {
+        let pairing = pairing_id(&self.home);
+        loop {
+            let settings = self.cache.effective();
+            // Reads the disk, so it runs before the lock that presses wait on.
+            let target = self.target(&settings, pairing.clone());
+            let is_latest = || Arc::ptr_eq(&settings, &self.cache.effective());
+            if self
+                .slot
+                .follow_language(&target.backend, target.language, is_latest)
+            {
+                return;
+            }
+        }
     }
 
     fn follow(&self, stop: &CancelToken, loading: &CancelToken) {
-        let target = self.target_backend(pairing_id(&self.home));
-        settle(
-            &self.slot,
-            &self.microphone,
-            target,
-            &self.build,
-            stop,
-            loading,
-        );
+        let target = self.target(&self.cache.effective(), pairing_id(&self.home));
+        let loads = swap(&self.slot, &self.microphone, target, &self.build, stop);
+        // The language can change while a swap waits, and `target` is older.
+        self.follow_language();
+        if loads {
+            load_model(&self.slot.current(), loading);
+        }
         if stop.is_cancelled() || self.slot.current().model_state() != ModelState::Ready {
             return;
         }
@@ -196,7 +230,7 @@ impl EngineFollower {
     /// Reads no pairing: only a local engine loads a model, and a pairing
     /// only names a server.
     fn names_another_model(&self) -> bool {
-        self.target_backend(None) != self.slot.current().backend
+        self.target(&self.cache.effective(), None).backend != self.slot.current().backend
     }
 
     fn moved(&self) -> bool {
@@ -205,7 +239,7 @@ impl EngineFollower {
             SttBackend::Server(pairing) => *pairing != pairing_id(&self.home),
             SttBackend::Local(_) => aria_voice::stt::parakeet_upgrade_ready(
                 &current.backend,
-                &self.configured_backend(None),
+                &self.configured_backend(&self.cache.effective(), None),
                 &self.home,
             ),
         }
@@ -242,47 +276,47 @@ impl EngineFollower {
     }
 }
 
-/// Swaps the engine when the target differs, then loads its model. `stop`
-/// ends a swap still waiting on a recording, `loading` the load: on
-/// shutdown, or once the settings name another model.
-fn settle(
+struct Target {
+    backend: SttBackend,
+    language: Language,
+}
+
+/// Swaps the engine when the target differs. `stop` ends a swap still waiting
+/// on a recording. Returns whether the model is worth loading now.
+fn swap(
     slot: &EngineSlot,
     microphone: &Arc<Gate>,
-    target: SttBackend,
+    Target { backend, language }: Target,
     build: &BuildEngine,
     stop: &CancelToken,
-    loading: &CancelToken,
-) {
+) -> bool {
     let current = slot.current();
-    if current.backend == target {
-        load_model(&current, loading);
-        return;
+    if current.backend == backend {
+        return true;
     }
     let previous = current.name();
     // Holding it past the swap would keep the old model in memory.
     drop(current);
-    let (engine, built) = match build(&target) {
-        Ok(built) => (DictationEngine::new(target, built), true),
+    let (engine, built) = match build(&backend) {
+        Ok(built) => (DictationEngine::new(backend, built), true),
         Err(error) => {
             tracing::warn!(
-                engine = target.backend_name(),
+                engine = backend.backend_name(),
                 error = %error_chain(&error),
                 "the chosen speech model can't be set up; the next press builds it again"
             );
-            (DictationEngine::unbuilt(target, Arc::clone(build)), false)
+            (DictationEngine::unbuilt(backend, Arc::clone(build)), false)
         }
     };
     let name = engine.name();
     let Some(claim) = microphone.admit_engine_swap(stop) else {
-        return;
+        return false;
     };
-    slot.replace(engine, &claim);
+    slot.replace(engine, language, &claim);
     drop(claim);
     tracing::info!(engine = name, previous, "speech model switched");
     // A build that just failed would fail the same way again now.
-    if built {
-        load_model(&slot.current(), loading);
-    }
+    built
 }
 
 fn load_model(engine: &DictationEngine, stop: &CancelToken) {
@@ -305,7 +339,7 @@ mod tests {
     use std::time::Duration;
 
     use aria_kit::audio::RecordingReader;
-    use aria_kit::transcription::{Hypothesis, Language, Recognizer};
+    use aria_kit::transcription::{Hypothesis, Recognizer};
     use aria_voice::config::{PairingId, SttConfig};
     use aria_voice::dictation::{
         Cleanup, DictationEventEmitter, DictationExecutor, DictationResult, DictationSettings,
@@ -315,7 +349,9 @@ mod tests {
     use tonic_health::pb::health_check_response::ServingStatus as Status;
 
     use super::super::assembly::Built;
-    use super::super::assembly::tests::{fails_once, local, named, press, voice_preloads};
+    use super::super::assembly::tests::{
+        fails_once, local, named, press, settings, voice_preloads,
+    };
     use super::super::model_load::{ModelLoad, ModelLoader};
     use super::*;
 
@@ -392,6 +428,23 @@ mod tests {
             cache,
             home: home.to_path_buf(),
             health,
+        }
+    }
+
+    fn settle(
+        slot: &EngineSlot,
+        microphone: &Arc<Gate>,
+        backend: SttBackend,
+        build: &BuildEngine,
+        stop: &CancelToken,
+        loading: &CancelToken,
+    ) {
+        let target = Target {
+            backend,
+            language: Language::ENGLISH,
+        };
+        if swap(slot, microphone, target, build, stop) {
+            load_model(&slot.current(), loading);
         }
     }
 
@@ -526,7 +579,7 @@ mod tests {
             Err(TranscriptionError::NoNativeStream)
         });
         let (current, _) = named("whisper-candle");
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("whisper-candle", target(&cache, home.path()), current)
                 .with_loader(loader),
         );
@@ -564,6 +617,183 @@ mod tests {
         task.await.unwrap();
     }
 
+    struct SaysItsLanguage;
+
+    impl DictationExecutor for SaysItsLanguage {
+        fn execute(
+            &self,
+            settings: DictationSettings,
+            _: PressAudio,
+            _: &Arc<ExecutionControl>,
+            _: &DictationEventEmitter,
+        ) -> Result<Executed, DictationError> {
+            Ok(Executed {
+                result: DictationResult {
+                    text: settings.stt_language.as_str().to_owned(),
+                    own_voice: false,
+                },
+                return_offer: None,
+                delivered: None,
+            })
+        }
+
+        fn transcribe(
+            &self,
+            _: &mut RecordingReader,
+            _: &Language,
+            _: bool,
+            _: Option<&aria_settings::Directory>,
+            _: &Cleanup,
+            _: &CancelToken,
+        ) -> Result<Transcribed, DictationError> {
+            unreachable!("a press executes")
+        }
+    }
+
+    fn press_reading(slot: &EngineSlot, language: &str) -> String {
+        let mut settings = settings();
+        settings.stt_language = language.parse().unwrap();
+        slot.execute(
+            settings,
+            PressAudio::Captured,
+            &ExecutionControl::for_test(),
+            &DictationEventEmitter::unsubscribed(),
+        )
+        .unwrap()
+        .result
+        .text
+    }
+
+    fn saying_languages() -> BuildEngine {
+        Arc::new(|backend: &SttBackend| {
+            Ok(Built::of(backend.backend_name(), Box::new(SaysItsLanguage)))
+        })
+    }
+
+    fn set(cache: &SettingsCache, values: &[(aria_settings::Key, &str)]) {
+        cache
+            .modify(None, |_| {
+                let mut patch = aria_settings::Patch::new();
+                for (key, value) in values {
+                    patch.set(*key, *value);
+                }
+                Ok::<_, aria_settings::SettingsError>(patch)
+            })
+            .unwrap();
+    }
+
+    fn saying_moonshine(
+        home: &std::path::Path,
+        loader: Option<ModelLoader>,
+    ) -> (EngineSlot, EngineFollower, Arc<SettingsCache>) {
+        let cache = settings_file(home, "[stt]\nbackend = \"moonshine\"\n");
+        let engine =
+            DictationEngine::built("moonshine", target(&cache, home), Box::new(SaysItsLanguage));
+        let slot = EngineSlot::holding(match loader {
+            Some(loader) => engine.with_loader(loader),
+            None => engine,
+        });
+        let follower = follower(
+            &slot,
+            saying_languages(),
+            Arc::clone(&cache),
+            home,
+            tonic_health::server::health_reporter().0,
+        );
+        (slot, follower, cache)
+    }
+
+    #[test]
+    fn a_press_speaks_the_language_named_with_the_engine_it_runs_on() {
+        use aria_settings::Key::{SttBackend, SttLanguage};
+
+        let home = tempfile::tempdir().unwrap();
+        let (slot, follower, cache) = saying_moonshine(home.path(), None);
+        let never = CancelToken::never;
+        let stopped = CancelToken::new();
+        stopped.cancel();
+
+        set(&cache, &[(SttBackend, "parakeet"), (SttLanguage, "de")]);
+        follower.follow_language();
+        assert_eq!(
+            press_reading(&slot, "de"),
+            "en",
+            "the swap is still to come"
+        );
+        follower.follow(&stopped, &never());
+        assert_eq!(
+            press_reading(&slot, "de"),
+            "en",
+            "a stopped swap keeps the pair"
+        );
+
+        follower.follow(&never(), &never());
+        assert_eq!(
+            press_reading(&slot, "en"),
+            "de",
+            "a press that read its settings before the swap"
+        );
+
+        set(&cache, &[(SttLanguage, "fr")]);
+        follower.follow_language();
+        assert_eq!(press(&slot).unwrap(), "fr");
+    }
+
+    #[test]
+    fn a_language_chosen_while_a_swap_waits_comes_with_the_new_engine() {
+        use aria_settings::Key::{SttBackend, SttLanguage};
+
+        let home = tempfile::tempdir().unwrap();
+        let (slot, mut follower, cache) = saying_moonshine(home.path(), None);
+        let (built, building) = std::sync::mpsc::channel();
+        let build = saying_languages();
+        follower.build = Arc::new(move |backend: &_| {
+            built.send(()).unwrap();
+            build(backend)
+        });
+        let recording = follower.microphone.admit_enrollment().unwrap();
+        set(&cache, &[(SttBackend, "parakeet"), (SttLanguage, "de")]);
+
+        thread::scope(|scope| {
+            let following =
+                scope.spawn(|| follower.follow(&CancelToken::never(), &CancelToken::never()));
+            building.recv().expect("the swap read the old language");
+            set(&cache, &[(SttLanguage, "fr")]);
+            drop(recording);
+            following.join().unwrap();
+        });
+
+        assert_eq!(press(&slot).unwrap(), "fr");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_language_reaches_presses_while_the_model_still_loads() {
+        let home = tempfile::tempdir().unwrap();
+        let (started, loading) = std::sync::mpsc::sync_channel(1);
+        let (finish, finishing) = std::sync::mpsc::sync_channel::<()>(1);
+        let finishing = std::sync::Mutex::new(finishing);
+        let loader = ModelLoader::from_fn(move |_cancel| {
+            started.send(()).ok();
+            finishing.lock().unwrap().recv().ok();
+            Ok(())
+        });
+        let (slot, follower, cache) = saying_moonshine(home.path(), Some(loader));
+        let shutdown = CancellationToken::new();
+        let task = tokio::spawn(follower.run(shutdown.clone()));
+        tokio::task::spawn_blocking(move || loading.recv())
+            .await
+            .unwrap()
+            .expect("the load starts");
+
+        set(&cache, &[(aria_settings::Key::SttLanguage, "auto")]);
+        until_pressed(&slot, "auto").await;
+        assert_eq!(slot.current().model_state(), ModelState::Loading);
+
+        finish.send(()).unwrap();
+        shutdown.cancel();
+        task.await.unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn shutdown_does_not_wait_for_a_load_that_ignores_its_cancel() {
         let home = tempfile::tempdir().unwrap();
@@ -577,7 +807,7 @@ mod tests {
             Ok(())
         });
         let (executor, _) = named("current");
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("current", target(&cache, home.path()), executor)
                 .with_loader(loader),
         );
@@ -659,7 +889,7 @@ mod tests {
     #[test]
     fn a_server_turned_off_stops_receiving_audio_even_when_the_new_engine_cant_be_built() {
         let (remote, remote_dropped) = named("server");
-        let slot = EngineSlot::new(DictationEngine::built("server", server(1), remote));
+        let slot = EngineSlot::holding(DictationEngine::built("server", server(1), remote));
         let attempts = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&attempts);
         let failing: BuildEngine = Arc::new(move |_: &SttBackend| {
@@ -684,7 +914,7 @@ mod tests {
     #[test]
     fn a_server_engine_is_rebuilt_when_its_pairing_moves() {
         let (remote, remote_dropped) = named("old pairing");
-        let slot = EngineSlot::new(DictationEngine::built("old pairing", server(1), remote));
+        let slot = EngineSlot::holding(DictationEngine::built("old pairing", server(1), remote));
         let (build, _) = building("new pairing", Arc::clone(&remote_dropped));
 
         settle_now(&slot, server(1), &build);
@@ -705,7 +935,7 @@ mod tests {
             counted.fetch_add(1, Ordering::SeqCst);
             Ok(())
         });
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("current", local("/current"), executor).with_loader(loader),
         );
         let (build, _) = building("unused", Arc::new(AtomicBool::new(false)));
@@ -764,7 +994,7 @@ mod tests {
             seen.store(cancel.is_cancelled(), Ordering::SeqCst);
             Ok(())
         });
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("current", local("/current"), executor).with_loader(loader),
         );
         let (build, _) = building("unused", Arc::new(AtomicBool::new(false)));
@@ -789,7 +1019,7 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let cache = settings_file(home.path(), file);
             let (executor, preloads) = voice_preloads();
-            let slot = EngineSlot::new(DictationEngine::built(
+            let slot = EngineSlot::holding(DictationEngine::built(
                 "current",
                 target(&cache, home.path()),
                 executor,
@@ -815,7 +1045,7 @@ mod tests {
         let failing = Arc::new(AtomicBool::new(true));
         let model = flaky_model(&failing);
         let (executor, _) = named("current");
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("current", target(&cache, home.path()), executor)
                 .with_loader(model.loader()),
         );
@@ -864,7 +1094,7 @@ mod tests {
         let failing = Arc::new(AtomicBool::new(true));
         let model = flaky_model(&failing);
         let (executor, _) = named("current");
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("current", target(&cache, home.path()), executor)
                 .with_loader(model.loader()),
         );
@@ -901,7 +1131,7 @@ mod tests {
         let cache = settings_file(home.path(), "");
         // The pass's build fails; the press's succeeds.
         let (build, attempts) = fails_once(|| Built::of("built", named("built").0));
-        let slot = EngineSlot::new(DictationEngine::unbuilt(
+        let slot = EngineSlot::holding(DictationEngine::unbuilt(
             target(&cache, home.path()),
             Arc::clone(&build),
         ));
@@ -954,7 +1184,7 @@ mod tests {
                 device: auto_device(DaemonLifetime::Persistent),
             })
         );
-        let slot = EngineSlot::new(DictationEngine::built(
+        let slot = EngineSlot::holding(DictationEngine::built(
             "parakeet",
             legacy_backend.clone(),
             named("parakeet").0,
@@ -994,7 +1224,7 @@ mod tests {
                 legacy.display()
             ),
         );
-        let pinned_slot = EngineSlot::new(DictationEngine::built(
+        let pinned_slot = EngineSlot::holding(DictationEngine::built(
             "parakeet",
             legacy_backend,
             named("parakeet").0,
@@ -1124,7 +1354,7 @@ mod tests {
         executor: super::super::assembly::RuntimeExecutor,
     ) -> EngineSlot {
         let model = ModelLoad::from_fn(|_| Ok(()));
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("whisper-candle", target(cache, home), executor)
                 .with_loader(model.loader()),
         );
@@ -1162,7 +1392,7 @@ mod tests {
             model,
             voice_unloads: Arc::clone(&voice_unloads),
         });
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("whisper-candle", target(&cache, home.path()), executor)
                 .with_loader(loader),
         );
@@ -1257,7 +1487,7 @@ mod tests {
         let loads = Arc::new(AtomicUsize::new(0));
         let loader = standby_loader(Arc::clone(&loads));
         let (executor, preloads) = voice_preloads();
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("whisper-candle", target(&cache, home.path()), executor)
                 .with_loader(loader),
         );
@@ -1282,7 +1512,7 @@ mod tests {
         let cache = settings_file(home.path(), "[stt]\nbackend = \"parakeet\"\n");
         let (old, old_dropped) = named("whisper-candle");
         let old_loader = standby_loader(Arc::new(AtomicUsize::new(0)));
-        let slot = EngineSlot::new(
+        let slot = EngineSlot::holding(
             DictationEngine::built("whisper-candle", local("/whisper"), old)
                 .with_loader(old_loader),
         );
@@ -1308,7 +1538,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let cache = settings_file(home.path(), "[stt]\nruns_on = \"server\"\n");
         let (remote, remote_dropped) = named("server");
-        let slot = EngineSlot::new(DictationEngine::built("server", server(1), remote));
+        let slot = EngineSlot::holding(DictationEngine::built("server", server(1), remote));
         let follower = follower(
             &slot,
             by_backend(),

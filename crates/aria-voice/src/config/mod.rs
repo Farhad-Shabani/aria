@@ -5,6 +5,7 @@ mod load;
 use std::path::PathBuf;
 
 use aria_kit::synthesis::{SpeakingRate, Voice};
+use aria_kit::transcription::Language;
 use aria_settings::DictationTimeouts;
 use aria_settings::config::{ConfigError, backend, tts_backend};
 
@@ -12,6 +13,7 @@ use aria_settings::config::{ConfigError, backend, tts_backend};
 pub struct DictationConfig {
     pub capture: CaptureConfig,
     pub stt: SttBackend,
+    pub stt_language: Language,
     pub dictation_timeouts: DictationTimeouts,
 }
 
@@ -157,7 +159,7 @@ pub struct SpeakerConfig {
     pub profiles_dir: PathBuf,
 }
 
-pub use load::{LoadedModel, Section, loaded_models};
+pub use load::{DEFAULT_PARAKEET_MLX_MODEL, LoadedModel, Section, loaded_models};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SttConfig {
