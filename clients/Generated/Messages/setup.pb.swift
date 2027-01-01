@@ -603,6 +603,16 @@ public nonisolated struct Aria_Setup_V1_Inspection: @unchecked Sendable {
     set {_uniqueStorage()._sttRunsOn = newValue}
   }
 
+  /// `stt.language`, from the same read as the engine in `defaults`.
+  public var sttLanguage: String {
+    get {_storage._sttLanguage ?? String()}
+    set {_uniqueStorage()._sttLanguage = newValue}
+  }
+  /// Returns true if `sttLanguage` has been explicitly set.
+  public var hasSttLanguage: Bool {_storage._sttLanguage != nil}
+  /// Clears the value of `sttLanguage`. Subsequent reads from it will return its default value.
+  public mutating func clearSttLanguage() {_uniqueStorage()._sttLanguage = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -651,6 +661,37 @@ public nonisolated struct Aria_Setup_V1_Choice: Sendable {
   /// setup: it runs on this Mac, and setup can download its model or it
   /// needs none.
   public var settable: Bool = false
+
+  /// Set only on stt choices. Absent when the settings load a model Aria
+  /// doesn't ship, so nobody knows its languages.
+  public var languages: Aria_Setup_V1_SpeechLanguages {
+    get {_languages ?? Aria_Setup_V1_SpeechLanguages()}
+    set {_languages = newValue}
+  }
+  /// Returns true if `languages` has been explicitly set.
+  public var hasLanguages: Bool {self._languages != nil}
+  /// Clears the value of `languages`. Subsequent reads from it will return its default value.
+  public mutating func clearLanguages() {self._languages = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _languages: Aria_Setup_V1_SpeechLanguages? = nil
+}
+
+/// What a speech model understands.
+public nonisolated struct Aria_Setup_V1_SpeechLanguages: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Primary codes, such as "en", without a region.
+  public var codes: [String] = []
+
+  /// Whether the model works out which language it hears. One that doesn't
+  /// still takes "auto", and hears its own language.
+  public var detects: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -798,9 +839,22 @@ public nonisolated struct Aria_Setup_V1_Selections: Sendable {
 
   public var wake: Bool = false
 
+  /// Only a language the person just chose. Absent keeps the saved one, and
+  /// `Inspection.defaults` never sets it.
+  public var sttLanguage: String {
+    get {_sttLanguage ?? String()}
+    set {_sttLanguage = newValue}
+  }
+  /// Returns true if `sttLanguage` has been explicitly set.
+  public var hasSttLanguage: Bool {self._sttLanguage != nil}
+  /// Clears the value of `sttLanguage`. Subsequent reads from it will return its default value.
+  public mutating func clearSttLanguage() {self._sttLanguage = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _sttLanguage: String? = nil
 }
 
 public nonisolated struct Aria_Setup_V1_ApplyRequest: Sendable {
@@ -958,9 +1012,23 @@ public nonisolated struct Aria_Setup_V1_SetSttEngineRequest: Sendable {
 
   public var engineID: String = String()
 
+  /// Written in the same change as the engine. Absent keeps the saved one.
+  /// While this Mac recognizes speech, the change is refused if the model Aria
+  /// ships for the engine doesn't understand the language.
+  public var sttLanguage: String {
+    get {_sttLanguage ?? String()}
+    set {_sttLanguage = newValue}
+  }
+  /// Returns true if `sttLanguage` has been explicitly set.
+  public var hasSttLanguage: Bool {self._sttLanguage != nil}
+  /// Clears the value of `sttLanguage`. Subsequent reads from it will return its default value.
+  public mutating func clearSttLanguage() {self._sttLanguage = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _sttLanguage: String? = nil
 }
 
 /// Events until the change ends, then exactly one summary. STEP_MODELS starts
@@ -1238,7 +1306,7 @@ nonisolated extension Aria_Setup_V1_DaemonState: SwiftProtobuf._ProtoNameProvidi
 
 nonisolated extension Aria_Setup_V1_Inspection: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Inspection"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}settings_path\0\u{1}macos\0\u{1}defaults\0\u{3}stt_choices\0\u{3}tts_choices\0\u{1}models\0\u{3}wakeword_installed\0\u{1}service\0\u{1}grant\0\u{1}missing\0\u{1}server\0\u{3}stt_runs_on\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}settings_path\0\u{1}macos\0\u{1}defaults\0\u{3}stt_choices\0\u{3}tts_choices\0\u{1}models\0\u{3}wakeword_installed\0\u{1}service\0\u{1}grant\0\u{1}missing\0\u{1}server\0\u{3}stt_runs_on\0\u{3}stt_language\0")
 
   fileprivate class _StorageClass {
     var _settingsPath: String = String()
@@ -1253,6 +1321,7 @@ nonisolated extension Aria_Setup_V1_Inspection: SwiftProtobuf.Message, SwiftProt
     var _missing: [Aria_Setup_V1_Missing] = []
     var _server: Aria_Setup_V1_PairedServer? = nil
     var _sttRunsOn: Aria_Setup_V1_RunsOn = .unspecified
+    var _sttLanguage: String? = nil
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -1275,6 +1344,7 @@ nonisolated extension Aria_Setup_V1_Inspection: SwiftProtobuf.Message, SwiftProt
       _missing = source._missing
       _server = source._server
       _sttRunsOn = source._sttRunsOn
+      _sttLanguage = source._sttLanguage
     }
   }
 
@@ -1305,6 +1375,7 @@ nonisolated extension Aria_Setup_V1_Inspection: SwiftProtobuf.Message, SwiftProt
         case 10: try { try decoder.decodeRepeatedMessageField(value: &_storage._missing) }()
         case 11: try { try decoder.decodeSingularMessageField(value: &_storage._server) }()
         case 12: try { try decoder.decodeSingularEnumField(value: &_storage._sttRunsOn) }()
+        case 13: try { try decoder.decodeSingularStringField(value: &_storage._sttLanguage) }()
         default: break
         }
       }
@@ -1353,6 +1424,9 @@ nonisolated extension Aria_Setup_V1_Inspection: SwiftProtobuf.Message, SwiftProt
       if _storage._sttRunsOn != .unspecified {
         try visitor.visitSingularEnumField(value: _storage._sttRunsOn, fieldNumber: 12)
       }
+      try { if let v = _storage._sttLanguage {
+        try visitor.visitSingularStringField(value: v, fieldNumber: 13)
+      } }()
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -1374,6 +1448,7 @@ nonisolated extension Aria_Setup_V1_Inspection: SwiftProtobuf.Message, SwiftProt
         if _storage._missing != rhs_storage._missing {return false}
         if _storage._server != rhs_storage._server {return false}
         if _storage._sttRunsOn != rhs_storage._sttRunsOn {return false}
+        if _storage._sttLanguage != rhs_storage._sttLanguage {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -1420,7 +1495,7 @@ nonisolated extension Aria_Setup_V1_PairedServer: SwiftProtobuf.Message, SwiftPr
 
 nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Choice"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}label\0\u{1}availability\0\u{3}availability_detail\0\u{1}default\0\u{3}model_source\0\u{1}settable\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}label\0\u{1}availability\0\u{3}availability_detail\0\u{1}default\0\u{3}model_source\0\u{1}settable\0\u{1}languages\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1435,12 +1510,17 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
       case 5: try { try decoder.decodeSingularBoolField(value: &self.`default`) }()
       case 6: try { try decoder.decodeSingularEnumField(value: &self.modelSource) }()
       case 7: try { try decoder.decodeSingularBoolField(value: &self.settable) }()
+      case 8: try { try decoder.decodeSingularMessageField(value: &self._languages) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.id.isEmpty {
       try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
     }
@@ -1462,6 +1542,9 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
     if self.settable != false {
       try visitor.visitSingularBoolField(value: self.settable, fieldNumber: 7)
     }
+    try { if let v = self._languages {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1473,6 +1556,42 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
     if lhs.`default` != rhs.`default` {return false}
     if lhs.modelSource != rhs.modelSource {return false}
     if lhs.settable != rhs.settable {return false}
+    if lhs._languages != rhs._languages {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension Aria_Setup_V1_SpeechLanguages: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SpeechLanguages"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}codes\0\u{1}detects\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedStringField(value: &self.codes) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.detects) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.codes.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.codes, fieldNumber: 1)
+    }
+    if self.detects != false {
+      try visitor.visitSingularBoolField(value: self.detects, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: Aria_Setup_V1_SpeechLanguages, rhs: Aria_Setup_V1_SpeechLanguages) -> Bool {
+    if lhs.codes != rhs.codes {return false}
+    if lhs.detects != rhs.detects {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1603,7 +1722,7 @@ nonisolated extension Aria_Setup_V1_Missing.Kind: SwiftProtobuf._ProtoNameProvid
 
 nonisolated extension Aria_Setup_V1_Selections: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Selections"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}stt_engine_id\0\u{3}tts_engine_id\0\u{1}wake\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}stt_engine_id\0\u{3}tts_engine_id\0\u{1}wake\0\u{3}stt_language\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1614,12 +1733,17 @@ nonisolated extension Aria_Setup_V1_Selections: SwiftProtobuf.Message, SwiftProt
       case 1: try { try decoder.decodeSingularStringField(value: &self.sttEngineID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.ttsEngineID) }()
       case 3: try { try decoder.decodeSingularBoolField(value: &self.wake) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._sttLanguage) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.sttEngineID.isEmpty {
       try visitor.visitSingularStringField(value: self.sttEngineID, fieldNumber: 1)
     }
@@ -1629,6 +1753,9 @@ nonisolated extension Aria_Setup_V1_Selections: SwiftProtobuf.Message, SwiftProt
     if self.wake != false {
       try visitor.visitSingularBoolField(value: self.wake, fieldNumber: 3)
     }
+    try { if let v = self._sttLanguage {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1636,6 +1763,7 @@ nonisolated extension Aria_Setup_V1_Selections: SwiftProtobuf.Message, SwiftProt
     if lhs.sttEngineID != rhs.sttEngineID {return false}
     if lhs.ttsEngineID != rhs.ttsEngineID {return false}
     if lhs.wake != rhs.wake {return false}
+    if lhs._sttLanguage != rhs._sttLanguage {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -1915,7 +2043,7 @@ nonisolated extension Aria_Setup_V1_Summary: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension Aria_Setup_V1_SetSttEngineRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SetSttEngineRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_id\0\u{3}stt_language\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1924,20 +2052,29 @@ nonisolated extension Aria_Setup_V1_SetSttEngineRequest: SwiftProtobuf.Message, 
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.engineID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self._sttLanguage) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.engineID.isEmpty {
       try visitor.visitSingularStringField(value: self.engineID, fieldNumber: 1)
     }
+    try { if let v = self._sttLanguage {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 2)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Setup_V1_SetSttEngineRequest, rhs: Aria_Setup_V1_SetSttEngineRequest) -> Bool {
     if lhs.engineID != rhs.engineID {return false}
+    if lhs._sttLanguage != rhs._sttLanguage {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

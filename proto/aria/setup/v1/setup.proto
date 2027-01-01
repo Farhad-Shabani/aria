@@ -35,6 +35,8 @@ message Inspection {
   PairedServer server = 11;
   // On the server, the local engine stays configured for the way back.
   RunsOn stt_runs_on = 12;
+  // `stt.language`, from the same read as the engine in `defaults`.
+  optional string stt_language = 13;
 }
 
 // Where a model runs: on this machine, or on the paired server.
@@ -67,6 +69,18 @@ message Choice {
   // setup: it runs on this Mac, and setup can download its model or it
   // needs none.
   bool settable = 7;
+  // Set only on stt choices. Absent when the settings load a model Aria
+  // doesn't ship, so nobody knows its languages.
+  SpeechLanguages languages = 8;
+}
+
+// What a speech model understands.
+message SpeechLanguages {
+  // Primary codes, such as "en", without a region.
+  repeated string codes = 1;
+  // Whether the model works out which language it hears. One that doesn't
+  // still takes "auto", and hears its own language.
+  bool detects = 2;
 }
 
 // Where an engine's model comes from.
@@ -160,6 +174,9 @@ message Selections {
   string stt_engine_id = 1;
   string tts_engine_id = 2;
   bool wake = 3;
+  // Only a language the person just chose. Absent keeps the saved one, and
+  // `Inspection.defaults` never sets it.
+  optional string stt_language = 4;
 }
 
 message ApplyRequest {
@@ -215,6 +232,10 @@ message Summary {
 // nothing restarts.
 message SetSttEngineRequest {
   string engine_id = 1;
+  // Written in the same change as the engine. Absent keeps the saved one.
+  // While this Mac recognizes speech, the change is refused if the model Aria
+  // ships for the engine doesn't understand the language.
+  optional string stt_language = 2;
 }
 
 // Events until the change ends, then exactly one summary. STEP_MODELS starts

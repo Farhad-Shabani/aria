@@ -96,6 +96,7 @@ fn pairing_failure(error: &crate::setup::SetupError) -> aria_daemon::PairingFail
         | SetupError::Prompt(_)
         | SetupError::UnknownModel { .. }
         | SetupError::UnknownEngine { .. }
+        | SetupError::LanguageUnsupported { .. }
         | SetupError::NotSettable { .. }
         | SetupError::ServerNotPaired
         | SetupError::PairingUnusable { .. }

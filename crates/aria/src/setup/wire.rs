@@ -10,6 +10,7 @@ use prost::Message;
 
 use crate::supervisor::{DaemonState, Job, Status};
 use aria_daemon::PairedServer;
+use aria_kit::transcription::{Language, Languages};
 use aria_settings::RunsOn;
 
 use super::backends::ModelSource;
@@ -60,12 +61,19 @@ pub fn set_stt_engine(input: &mut impl Read, output: &mut impl Write) -> Result<
     use generated::set_stt_engine_response::Body;
     let request: generated::SetSttEngineRequest = request(input)?;
 
-    let summary = super::stt_engine::set_stt_engine(&request.engine_id, false, &mut |event| {
-        let response = generated::SetSttEngineResponse {
-            body: Some(Body::Event(event.into())),
-        };
-        write(output, &response)
-    })?;
+    let language = language(request.stt_language)?;
+
+    let summary = super::stt_engine::set_stt_engine(
+        &request.engine_id,
+        language.as_ref(),
+        false,
+        &mut |event| {
+            let response = generated::SetSttEngineResponse {
+                body: Some(Body::Event(event.into())),
+            };
+            write(output, &response)
+        },
+    )?;
     let response = generated::SetSttEngineResponse {
         body: Some(Body::Summary((&summary).into())),
     };
@@ -109,6 +117,13 @@ pub fn set_stt_runs_on(input: &mut impl Read, output: &mut impl Write) -> Result
         body: Some(Body::Summary((&summary).into())),
     };
     write(output, &response)
+}
+
+fn language(value: Option<String>) -> Result<Option<Language>, SetupError> {
+    value
+        .map(|value| value.parse())
+        .transpose()
+        .map_err(|_| SetupError::Invalid("the speech language is malformed"))
 }
 
 fn runs_on(value: i32) -> Result<RunsOn, SetupError> {
@@ -161,6 +176,7 @@ impl TryFrom<generated::ApplyRequest> for (Selections, ApplyOptions) {
                 stt: selections.stt_engine_id,
                 tts: selections.tts_engine_id,
                 wake: selections.wake,
+                stt_language: language(selections.stt_language)?,
             },
             ApplyOptions {
                 downloads: request.downloads,
@@ -183,6 +199,7 @@ impl From<&Inspection> for generated::Inspection {
                 .iter()
                 .map(|c| generated::Choice {
                     settable: c.settable(),
+                    languages: inspection.languages(c.key).map(Into::into),
                     ..choice(c)
                 })
                 .collect(),
@@ -197,6 +214,7 @@ impl From<&Inspection> for generated::Inspection {
                 Pairing::Unpaired | Pairing::Unusable => None,
             },
             stt_runs_on: generated::RunsOn::from(inspection.stt_runs_on) as i32,
+            stt_language: Some(inspection.stt_language.as_str().to_owned()),
         }
     }
 }
@@ -216,6 +234,10 @@ impl From<&Selections> for generated::Selections {
             stt_engine_id: selections.stt.clone(),
             tts_engine_id: selections.tts.clone(),
             wake: selections.wake,
+            stt_language: selections
+                .stt_language
+                .as_ref()
+                .map(|language| language.as_str().to_owned()),
         }
     }
 }
@@ -236,6 +258,20 @@ fn choice(choice: &Choice) -> generated::Choice {
         default: choice.default,
         model_source: generated::ModelSource::from(choice.model) as i32,
         settable: false,
+        languages: None,
+    }
+}
+
+impl From<Languages> for generated::SpeechLanguages {
+    fn from(languages: Languages) -> Self {
+        Self {
+            codes: languages
+                .codes
+                .iter()
+                .map(|&code| code.to_owned())
+                .collect(),
+            detects: languages.detects,
+        }
     }
 }
 
@@ -488,6 +524,27 @@ mod tests {
     }
 
     #[test]
+    fn a_model_the_settings_load_from_elsewhere_sends_no_languages() {
+        let mut inspection = super::super::tests::inspection(super::super::tests::configured());
+        let languages = |inspection: &Inspection, id: &str| {
+            generated::Inspection::from(inspection)
+                .stt_choices
+                .into_iter()
+                .find(|choice| choice.id == id)
+                .unwrap()
+                .languages
+        };
+        assert!(languages(&inspection, "whisper").is_some());
+        let moonshine = languages(&inspection, "moonshine").unwrap();
+        assert_eq!(moonshine.codes, ["en"]);
+        assert!(!moonshine.detects);
+
+        inspection.has_own_stt_model = true;
+        assert!(languages(&inspection, "whisper").is_none());
+        assert!(languages(&inspection, "moonshine").is_some());
+    }
+
+    #[test]
     fn the_inspection_marks_what_each_model_is_loaded_for() {
         let used_by = |text: &str, name: &str| {
             let file = aria_settings::testing::file(text);
@@ -529,6 +586,7 @@ mod tests {
             stt_engine_id: String::new(),
             tts_engine_id: "system".to_owned(),
             wake: false,
+            stt_language: None,
         };
         let error = requested(request(Some(empty))).unwrap_err();
         assert!(matches!(error, SetupError::Invalid(_)), "{error}");
@@ -540,6 +598,7 @@ mod tests {
             stt_engine_id: "whisper".to_owned(),
             tts_engine_id: "system".to_owned(),
             wake: false,
+            stt_language: None,
         };
 
         let (selections, options) = requested(request(Some(selections))).unwrap();
@@ -550,6 +609,23 @@ mod tests {
             !options.transfer_meter,
             "curl's bar has no terminal to draw on"
         );
+    }
+
+    #[test]
+    fn a_request_carries_a_language_only_when_one_was_chosen() {
+        let chosen = |stt_language: Option<&str>| {
+            requested(request(Some(generated::Selections {
+                stt_engine_id: "whisper".to_owned(),
+                tts_engine_id: "system".to_owned(),
+                wake: false,
+                stt_language: stt_language.map(str::to_owned),
+            })))
+            .map(|(selections, _)| selections.stt_language)
+        };
+
+        assert_eq!(chosen(None).unwrap(), None);
+        assert_eq!(chosen(Some("de")).unwrap(), Some("de".parse().unwrap()));
+        assert!(matches!(chosen(Some("")), Err(SetupError::Invalid(_))));
     }
 
     /// The app reads frames until the summary, so two frames on one

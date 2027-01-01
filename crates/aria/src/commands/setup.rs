@@ -50,6 +50,7 @@ pub(super) fn run(yes: bool, skip_models: bool) -> anyhow::Result<()> {
 pub(super) fn set_stt_engine(engine: &str) -> anyhow::Result<()> {
     let summary = crate::setup::stt_engine::set_stt_engine(
         engine,
+        None,
         std::io::stdout().is_terminal(),
         &mut |_| Ok(()),
     )
