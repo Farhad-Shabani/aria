@@ -665,6 +665,7 @@ mod tests {
             HeardBoundary::GoesOnAfterComma,
             HeardBoundary::Ended,
             marked.clone(),
+            HeardBoundary::Marked(MarkedWord::new("خوبی", ClosingMark::ArabicQuestion)),
         ] {
             assert_eq!(
                 decoded_segment(sent(boundary.clone())).boundary_before(),

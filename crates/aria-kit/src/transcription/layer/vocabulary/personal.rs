@@ -400,7 +400,9 @@ impl PersonalRules {
             check()?;
             let end = position + form.len();
             let ends_form = || match form.last() {
-                Some('.' | '!' | '?') => ClosingMark::ends_form(chars.get(end).copied()),
+                Some(&mark) if ClosingMark::is_mark(mark) => {
+                    ClosingMark::ends_form(chars.get(end).copied())
+                }
                 _ => boundary(chars, end),
             };
             if end <= chars.len()
