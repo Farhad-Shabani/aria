@@ -13,7 +13,7 @@ pub(super) const RUN_FILE: &str = "run.json";
 pub(super) const VERSION: u32 = 4;
 /// Bump this when matching, scoring or verdict rules change.
 /// Changes to diagnostics alone keep saved runs comparable.
-pub(super) const SCORING: u32 = 2;
+pub(super) const SCORING: u32 = 3;
 
 #[derive(Deserialize)]
 pub(super) struct Versioned {

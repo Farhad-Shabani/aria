@@ -259,7 +259,9 @@ mod tests {
     }
 
     #[test]
-    fn decimal_spellings_match_even_when_the_unit_touches_the_number() {
-        assert_eq!(words_in("fa", "۲.۴ متر."), words_in("fa", "۲٫۴متر"));
+    fn decimals_stay_whole_even_when_the_unit_touches_the_number() {
+        for text in ["۲.۴ متر.", "۲٫۴متر"] {
+            assert_eq!(words_in("fa", text), ["2.4", "متر"], "{text}");
+        }
     }
 }

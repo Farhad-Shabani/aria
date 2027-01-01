@@ -411,11 +411,15 @@ mod tests {
     }
 
     #[test]
-    fn a_persian_question_mark_is_a_mark_and_a_comma_costs_nothing() {
-        let errors = written_errors("سلام خوبی؟", "«سلام»، خوبی");
+    fn a_persian_question_mark_matches_an_ascii_question_mark_but_cannot_be_omitted() {
+        let matched = written_errors("سلام خوبی؟", "«سلام»، خوبی?");
+        let missing = written_errors("سلام خوبی؟", "«سلام»، خوبی");
 
-        assert_eq!(errors.words, Alignment::default());
-        assert_eq!(errors.punctuation.deletions, 1);
+        assert_eq!(matched.reference_marks, 1);
+        assert_eq!(matched.words, Alignment::default());
+        assert_eq!(matched.punctuation, Alignment::default());
+        assert_eq!(missing.words, Alignment::default());
+        assert_eq!(missing.punctuation.deletions, 1);
     }
 
     #[test]
