@@ -36,7 +36,7 @@ use tokenizers::Tokenizer;
 use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
-    Hypothesis, Language, Recognizer, TranscriptionError, check_cancelled,
+    Hypothesis, Language, Languages, Recognizer, SpeechModel, TranscriptionError, check_cancelled,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -52,29 +52,32 @@ const TOKENIZER_FILE: &str = "tokenizer.json";
 const CONFIG_FILE: &str = "config.json";
 
 /// tiny.en, as a Hugging Face Whisper export.
-pub const MODEL: &[ModelDownload] = &[
-    ModelDownload {
-        file_name: WEIGHTS_FILE,
-        url: "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/model.safetensors",
-        bytes: 151_060_136,
-        sha256: "db59695928ded6043adaef491a53ef4e12da9611184d77c53baa691a60b958ad",
-        unpack: Unpack::Plain,
-    },
-    ModelDownload {
-        file_name: TOKENIZER_FILE,
-        url: "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/tokenizer.json",
-        bytes: 2_405_679,
-        sha256: "5eb60cec1e77aeeb6869a2bb5a8e01a84c3fe5d072d75369343021fe6f5310d0",
-        unpack: Unpack::Plain,
-    },
-    ModelDownload {
-        file_name: CONFIG_FILE,
-        url: "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/config.json",
-        bytes: 1_937,
-        sha256: "b5366317df280f79e6cc366f259f379674f81a8721d458acf2e00680ccb10b1d",
-        unpack: Unpack::Plain,
-    },
-];
+pub const MODEL: SpeechModel = SpeechModel {
+    files: &[
+        ModelDownload {
+            file_name: WEIGHTS_FILE,
+            url: "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/model.safetensors",
+            bytes: 151_060_136,
+            sha256: "db59695928ded6043adaef491a53ef4e12da9611184d77c53baa691a60b958ad",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: TOKENIZER_FILE,
+            url: "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/tokenizer.json",
+            bytes: 2_405_679,
+            sha256: "5eb60cec1e77aeeb6869a2bb5a8e01a84c3fe5d072d75369343021fe6f5310d0",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: CONFIG_FILE,
+            url: "https://huggingface.co/openai/whisper-tiny.en/resolve/87c7102498dcde7456f24cfd30239ca606ed9063/config.json",
+            bytes: 1_937,
+            sha256: "b5366317df280f79e6cc366f259f379674f81a8721d458acf2e00680ccb10b1d",
+            unpack: Unpack::Plain,
+        },
+    ],
+    languages: Languages::ENGLISH,
+};
 
 /// The mel filter bank Whisper was trained against, as raw little-endian
 /// `f32`.

@@ -24,7 +24,15 @@
 mod engine;
 mod protocol;
 
+use aria_kit::transcription::SpeechModel;
+
 pub use engine::{ParakeetMlx, ParakeetMlxConfig};
 
 /// Names this engine under `stt.backend` and in its own errors.
 pub const NAME: &str = "parakeet-mlx";
+
+/// Parakeet TDT 0.6B v3. The sidecar fetches it into its own cache.
+pub const MODEL: SpeechModel = SpeechModel {
+    files: &[],
+    languages: crate::tdt_v3::LANGUAGES,
+};

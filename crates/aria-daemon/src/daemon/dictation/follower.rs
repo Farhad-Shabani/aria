@@ -973,7 +973,7 @@ mod tests {
         std::fs::write(primary.join("vocab.txt"), b"").unwrap();
         assert!(!follower.moved());
 
-        for file in aria_stt::parakeet::MODEL {
+        for file in aria_stt::parakeet::MODEL.files {
             std::fs::write(primary.join(file.file_name), b"").unwrap();
         }
         assert!(follower.moved());

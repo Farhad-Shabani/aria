@@ -171,14 +171,50 @@ impl Stream {
     }
 }
 
+/// A speech model Aria ships. Its languages are known before its files are
+/// downloaded.
+#[derive(Debug, Clone, Copy)]
+pub struct SpeechModel {
+    /// The files to download, all into one folder. Empty when Aria downloads
+    /// nothing for it.
+    pub files: &'static [ModelDownload],
+    pub languages: Languages,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Languages {
+    /// Primary codes, such as `en`, without a region.
+    pub codes: &'static [&'static str],
+    /// Whether the model works out which language it hears. One that doesn't
+    /// still accepts [`Language::Automatic`], and hears its own language.
+    pub detects: bool,
+}
+
+impl Languages {
+    pub const ENGLISH: Self = Self {
+        codes: &[LanguageCode::ENGLISH],
+        detects: false,
+    };
+
+    /// Reads a region as its language, and `no`, `tl`, and `jw` as `nb`, `fil`,
+    /// and `jv`.
+    pub fn contains(&self, code: &LanguageCode) -> bool {
+        let primary = match code.primary() {
+            "no" => "nb",
+            "tl" => "fil",
+            "jw" => "jv",
+            primary => primary,
+        };
+        self.codes.contains(&primary)
+    }
+}
+
 /// Shared construction contract: an engine name, configuration, validation, and loading.
 pub trait Engine: Recognizer + Sized {
     const NAME: &'static str;
 
-    /// The files to download for this engine, all into one folder. Empty
-    /// when nothing is downloaded for it. An engine that reads a second
-    /// folder lists that folder's files in a const of its own.
-    const MODEL: &'static [ModelDownload];
+    /// The model Aria ships for this engine. The loaded one may differ.
+    const MODEL: SpeechModel;
 
     type Config;
 
@@ -2590,6 +2626,22 @@ mod language_tests {
 
         let regional = LanguageCode::new("en-GB").expect("en-GB is a valid code");
         assert!(english_only(BACKEND, &Language::Specific(regional)).is_ok());
+    }
+
+    #[test]
+    fn a_language_list_holds_regions_and_replaced_codes() {
+        let languages = Languages {
+            codes: &["en", "pt", "nb", "fil", "jv"],
+            detects: true,
+        };
+        let holds = |code: &str| languages.contains(&LanguageCode::new(code).unwrap());
+
+        for code in ["en-US", "pt-BR", "no", "nb", "tl", "fil", "jw", "jv"] {
+            assert!(holds(code), "{code}");
+        }
+        for code in ["auto-US", "xx"] {
+            assert!(!holds(code), "{code}");
+        }
     }
 
     #[test]

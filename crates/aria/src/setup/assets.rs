@@ -48,7 +48,7 @@ pub(super) const WHISPER: Asset = Asset {
     name: "whisper",
     title: "Whisper large-v3-turbo",
     default: true,
-    folders: &[(model_folder::WHISPER, aria_stt::whisper::MODEL)],
+    folders: &[(model_folder::WHISPER, aria_stt::whisper::MODEL.files)],
     legacy_files: &[],
 };
 
@@ -58,7 +58,7 @@ pub(super) const WHISPER_CANDLE: Asset = Asset {
     default: true,
     folders: &[(
         model_folder::WHISPER_CANDLE,
-        aria_stt::whisper_candle::MODEL,
+        aria_stt::whisper_candle::MODEL.files,
     )],
     legacy_files: &[],
 };
@@ -67,7 +67,7 @@ pub(super) const PARAKEET: Asset = Asset {
     name: "parakeet",
     title: "Parakeet TDT 0.6B",
     default: true,
-    folders: &[(model_folder::PARAKEET, aria_stt::parakeet::MODEL)],
+    folders: &[(model_folder::PARAKEET, aria_stt::parakeet::MODEL.files)],
     legacy_files: model_folder::PARAKEET_LEGACY,
 };
 
@@ -75,7 +75,7 @@ pub(super) const MOONSHINE: Asset = Asset {
     name: "moonshine",
     title: "Moonshine base",
     default: true,
-    folders: &[(model_folder::MOONSHINE, aria_stt::moonshine::MODEL)],
+    folders: &[(model_folder::MOONSHINE, aria_stt::moonshine::MODEL.files)],
     legacy_files: &[],
 };
 
@@ -83,7 +83,7 @@ pub(super) const NEMOTRON: Asset = Asset {
     name: "nemotron",
     title: "Nemotron streaming 0.6B",
     default: true,
-    folders: &[(model_folder::NEMOTRON, aria_stt::nemotron::MODEL)],
+    folders: &[(model_folder::NEMOTRON, aria_stt::nemotron::MODEL.files)],
     legacy_files: &[],
 };
 
@@ -91,7 +91,7 @@ pub(super) const COHERE: Asset = Asset {
     name: "cohere",
     title: "Cohere Transcribe 2",
     default: true,
-    folders: &[(model_folder::COHERE, aria_stt::cohere::MODEL)],
+    folders: &[(model_folder::COHERE, aria_stt::cohere::MODEL.files)],
     legacy_files: &[],
 };
 

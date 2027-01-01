@@ -39,9 +39,9 @@ use aria_kit::backend::onnx::environment;
 use aria_kit::backend::{BackendError, ModelDownload, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
-    Cadence, Engine, FavoredWords, Hypothesis, Language, Recognizer, Stream, StreamingEngine,
-    TimedWord, TranscriptionError, WindowOpening, check_cancelled, validate_model_directory,
-    word_timings,
+    Cadence, Engine, FavoredWords, Hypothesis, Language, Recognizer, SpeechModel, Stream,
+    StreamingEngine, TimedWord, TranscriptionError, WindowOpening, check_cancelled,
+    validate_model_directory, word_timings,
 };
 
 use crate::execution::on_cpu;
@@ -76,43 +76,46 @@ const VOCABULARY_FILE: &str = "vocab.txt";
 /// Parakeet Ultra (post-trained TDT 0.6B v3) with 8-bit weight-only encoder
 /// weights. parakeet-rs finds the encoder and decoder among several export
 /// names, int8 included, so a load requires only the vocabulary by name.
-pub const MODEL: &[ModelDownload] = &[
-    ModelDownload {
-        file_name: "encoder-model.onnx",
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/encoder-model.optimized.onnx",
-        bytes: 511_247,
-        sha256: "d47d9d86a1a49e38f60f9b2c7b736d3f2e5fd7b0689eb6feff23edc12d7e92e1",
-        unpack: Unpack::Plain,
-    },
-    ModelDownload {
-        file_name: ENCODER_WEIGHTS_FILE,
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/encoder-model.onnx.data",
-        bytes: 727_875_584,
-        sha256: "b7520ea8b7d6f590553e219e0b45effe3a209f1198042db080ad87de08a4afc1",
-        unpack: Unpack::Plain,
-    },
-    ModelDownload {
-        file_name: "decoder_joint-model.onnx",
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/decoder_joint-model.onnx",
-        bytes: 7_806,
-        sha256: "ab92b80a47ed601b277584827fffcc465fd3bc1187593568aeeaa05ed70ff710",
-        unpack: Unpack::Plain,
-    },
-    ModelDownload {
-        file_name: "decoder_joint-model.onnx.data",
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/decoder_joint-model.onnx.data",
-        bytes: 72_514_072,
-        sha256: "5d6873a9bf49b704270a3e3dcc6c71090e1edd3248c6499b5d3cadd9f23dbcec",
-        unpack: Unpack::Plain,
-    },
-    ModelDownload {
-        file_name: VOCABULARY_FILE,
-        url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/vocab.txt",
-        bytes: 93_939,
-        sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-        unpack: Unpack::Plain,
-    },
-];
+pub const MODEL: SpeechModel = SpeechModel {
+    files: &[
+        ModelDownload {
+            file_name: "encoder-model.onnx",
+            url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/encoder-model.optimized.onnx",
+            bytes: 511_247,
+            sha256: "d47d9d86a1a49e38f60f9b2c7b736d3f2e5fd7b0689eb6feff23edc12d7e92e1",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: ENCODER_WEIGHTS_FILE,
+            url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/encoder-model.onnx.data",
+            bytes: 727_875_584,
+            sha256: "b7520ea8b7d6f590553e219e0b45effe3a209f1198042db080ad87de08a4afc1",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: "decoder_joint-model.onnx",
+            url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/decoder_joint-model.onnx",
+            bytes: 7_806,
+            sha256: "ab92b80a47ed601b277584827fffcc465fd3bc1187593568aeeaa05ed70ff710",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: "decoder_joint-model.onnx.data",
+            url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/decoder_joint-model.onnx.data",
+            bytes: 72_514_072,
+            sha256: "5d6873a9bf49b704270a3e3dcc6c71090e1edd3248c6499b5d3cadd9f23dbcec",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: VOCABULARY_FILE,
+            url: "https://huggingface.co/FarhadShabani/parakeet-ultra-onnx-w8/resolve/b3427e74f45d5831eec15488cce066d3009961c3/vocab.txt",
+            bytes: 93_939,
+            sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            unpack: Unpack::Plain,
+        },
+    ],
+    languages: crate::tdt_v3::LANGUAGES,
+};
 
 pub const CADENCE: Cadence = Cadence::from_millis(500, 20000);
 
@@ -322,7 +325,7 @@ impl Parakeet {
 
 impl Engine for Parakeet {
     const NAME: &'static str = NAME;
-    const MODEL: &'static [ModelDownload] = MODEL;
+    const MODEL: SpeechModel = MODEL;
 
     type Config = ParakeetConfig;
 
@@ -505,6 +508,23 @@ mod tests {
     use aria_kit::transcription::LanguageCode;
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires ARIA_TEST_PARAKEET_MODEL"]
+    fn the_shipped_model_reports_the_languages_listed_for_it() {
+        let directory =
+            std::env::var("ARIA_TEST_PARAKEET_MODEL").expect("set ARIA_TEST_PARAKEET_MODEL");
+        let model = Parakeet::load(directory, Device::Cpu).unwrap();
+
+        let mut reported: Vec<_> = model
+            .languages
+            .iter()
+            .map(AsRef::<str>::as_ref)
+            .filter(|code| *code != "auto")
+            .collect();
+        reported.sort_unstable();
+        assert_eq!(reported, MODEL.languages.codes);
+    }
 
     #[test]
     fn supported_language_accepts_listed_codes_and_region_subtags() {

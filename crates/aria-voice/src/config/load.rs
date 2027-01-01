@@ -282,7 +282,7 @@ impl SttConfig {
             LocalStt::Whisper => Self::Whisper {
                 model: model_location(
                     model,
-                    model_file(model_folder::WHISPER, &aria_stt::whisper::MODEL[0]),
+                    model_file(model_folder::WHISPER, &aria_stt::whisper::MODEL.files[0]),
                     home,
                 ),
             },

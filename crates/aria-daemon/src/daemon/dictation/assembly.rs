@@ -1350,7 +1350,7 @@ pub(in crate::daemon::dictation) mod tests {
     #[test]
     fn a_checked_engine_loads_its_model_when_asked() {
         let directory = tempfile::tempdir().unwrap();
-        for download in aria_stt::moonshine::MODEL {
+        for download in aria_stt::moonshine::MODEL.files {
             std::fs::write(directory.path().join(download.file_name), b"").unwrap();
         }
         let selected = select_local(

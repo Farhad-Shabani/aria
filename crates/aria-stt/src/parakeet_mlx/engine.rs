@@ -4,11 +4,10 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use aria_kit::backend::ModelDownload;
 use aria_kit::cancel::CancelToken;
 use aria_kit::primitives::process::{Sidecar, validate_interpreter};
 use aria_kit::transcription::{
-    Engine, Hypothesis, Language, Recognizer, TranscriptionError, check_cancelled,
+    Engine, Hypothesis, Language, Recognizer, SpeechModel, TranscriptionError, check_cancelled,
 };
 
 use super::protocol::{Phase, recognize, start, still_serving};
@@ -65,7 +64,7 @@ pub struct ParakeetMlxConfig {
 
 impl Engine for ParakeetMlx {
     const NAME: &'static str = super::NAME;
-    const MODEL: &'static [ModelDownload] = &[];
+    const MODEL: SpeechModel = super::MODEL;
 
     type Config = ParakeetMlxConfig;
 
