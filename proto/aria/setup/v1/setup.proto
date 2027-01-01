@@ -66,8 +66,8 @@ message Choice {
   ModelSource model_source = 6;
   // Set only on stt choices. True when a
   // `SetSttEngineRequest` can set this engine without the rest of
-  // setup: it runs on this Mac, and setup can download its model or it
-  // needs none.
+  // setup: it runs on this Mac, and its model is one setup can download, one
+  // setup found, or none.
   bool settable = 7;
   // Set only on stt choices. Absent when the settings load a model Aria
   // doesn't ship, so nobody knows its languages.
@@ -81,6 +81,9 @@ message SpeechLanguages {
   // Whether the model works out which language it hears. One that doesn't
   // still takes "auto", and hears its own language.
   bool detects = 2;
+  // The `codes` it hears better than every other model Aria offers, where Aria
+  // measured it. Choosing one switches to it once the model is on this Mac.
+  repeated string preferred = 3;
 }
 
 // Where an engine's model comes from.
@@ -91,7 +94,7 @@ enum ModelSource {
   // The engine fetches it itself, so setup cannot tell its size.
   MODEL_SOURCE_FETCHED_ON_FIRST_USE = 2;
   MODEL_SOURCE_BUILT_IN = 3;
-  // The user names a model folder; setup has none to offer.
+  // The user brings the model; setup has none to download.
   MODEL_SOURCE_SUPPLIED = 4;
 }
 

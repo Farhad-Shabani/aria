@@ -151,6 +151,33 @@ final class SpeechModelsTests: XCTestCase {
         XCTAssertNil(chosen("xx"))
     }
 
+    func testALanguageSwitchesToTheModelThatHearsItBestOnceItsOnThisMac() throws {
+        var inspection = Self.speaking(
+            ["parakeet": (["de", "en"], true), "whisper-candle": (["en", "fa"], true)],
+            running: "whisper-candle", language: "auto")
+        inspection.sttChoices.append(Self.engine("tinyasr", settable: false, source: .supplied))
+        let last = inspection.sttChoices.count - 1
+        inspection.sttChoices[last].languages.codes = ["fa"]
+        inspection.sttChoices[last].languages.preferred = ["fa"]
+        func chosen(_ language: String) -> String? { SpeechModels(inspection).bestModel(for: language)?.id }
+
+        XCTAssertEqual(chosen("fa"), "whisper-candle", "the best one isn't here")
+        inspection.sttChoices[last].settable = true
+        XCTAssertEqual(chosen("fa-IR"), "tinyasr")
+        XCTAssertEqual(chosen("auto"), "whisper-candle")
+
+        var choice = LanguageChoice()
+        let step = choice.choose("fa", saved: "auto", in: SpeechModels(inspection))
+        XCTAssertEqual(step, .change(to: try XCTUnwrap(SpeechModels(inspection).model("tinyasr"))))
+
+        inspection.defaults.sttEngineID = "tinyasr"
+        inspection.sttLanguage = "fa"
+        XCTAssertEqual(chosen("en"), "parakeet", "it writes only Persian")
+
+        inspection.defaults.sttEngineID = "nemotron"
+        XCTAssertEqual(chosen("fa"), "nemotron", "a model of the person's own stays")
+    }
+
     func testAModelWithUnknownLanguagesNeverHidesOrWarns() {
         let custom = SpeechModels(Self.speaking(Self.mixed, running: "nemotron", language: "ja"))
         XCTAssertNil(custom.savedProblem)

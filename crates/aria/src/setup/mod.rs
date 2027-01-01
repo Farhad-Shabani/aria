@@ -312,7 +312,7 @@ pub fn inspect() -> Result<Inspection, SetupError> {
         .and_then(fs::canonicalize)
         .map_err(SetupError::CurrentExe)?;
     let settings_path = aria_settings::default_path(&home);
-    let host = Host::probe();
+    let host = Host::probe(&home);
     let file = settings_file::read(&home)?;
     let pairing = Pairing::read(&home);
     let existing = Existing::of(&file);

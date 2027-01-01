@@ -10,6 +10,8 @@ struct SpeechModels: Equatable {
         let languages: Aria_Setup_V1_SpeechLanguages?
 
         func understands(_ language: String) -> Bool { languages?.understands(language) ?? true }
+
+        func isBest(for language: String) -> Bool { languages?.prefers(language) ?? false }
     }
 
     /// A model Aria changed to because of the language chosen with it.
@@ -76,9 +78,13 @@ struct SpeechModels: Equatable {
     /// Whether the current model understands `language`, as far as anyone knows.
     func understands(_ language: String) -> Bool { currentModel?.understands(language) ?? true }
 
-    /// The current model when it can, else one on your Mac before one to
-    /// download. Nil when no model is known to.
+    /// A model on your Mac that hears `language` best, then the current model
+    /// when it can, then one on your Mac before one to download. A current model
+    /// with unknown languages stays. Nil when no model is known to.
     func bestModel(for language: String) -> Model? {
+        if currentModel?.languages != nil, let best = onMac.first(where: { $0.isBest(for: language) }) {
+            return best
+        }
         if understands(language) { return currentModel }
         var download: Model?
         for model in models where model.languages?.understands(language) == true {

@@ -87,7 +87,7 @@ public nonisolated enum Aria_Setup_V1_ModelSource: SwiftProtobuf.Enum, Swift.Cas
   case fetchedOnFirstUse // = 2
   case builtIn // = 3
 
-  /// The user names a model folder; setup has none to offer.
+  /// The user brings the model; setup has none to download.
   case supplied // = 4
   case UNRECOGNIZED(Int)
 
@@ -664,8 +664,8 @@ public nonisolated struct Aria_Setup_V1_Choice: Sendable {
 
   /// Set only on stt choices. True when a
   /// `SetSttEngineRequest` can set this engine without the rest of
-  /// setup: it runs on this Mac, and setup can download its model or it
-  /// needs none.
+  /// setup: it runs on this Mac, and its model is one setup can download, one
+  /// setup found, or none.
   public var settable: Bool = false
 
   /// Set only on stt choices. Absent when the settings load a model Aria
@@ -698,6 +698,10 @@ public nonisolated struct Aria_Setup_V1_SpeechLanguages: Sendable {
   /// Whether the model works out which language it hears. One that doesn't
   /// still takes "auto", and hears its own language.
   public var detects: Bool = false
+
+  /// The `codes` it hears better than every other model Aria offers, where Aria
+  /// measured it. Choosing one switches to it once the model is on this Mac.
+  public var preferred: [String] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1570,7 +1574,7 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Aria_Setup_V1_SpeechLanguages: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SpeechLanguages"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}codes\0\u{1}detects\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}codes\0\u{1}detects\0\u{1}preferred\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1580,6 +1584,7 @@ nonisolated extension Aria_Setup_V1_SpeechLanguages: SwiftProtobuf.Message, Swif
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedStringField(value: &self.codes) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.detects) }()
+      case 3: try { try decoder.decodeRepeatedStringField(value: &self.preferred) }()
       default: break
       }
     }
@@ -1592,12 +1597,16 @@ nonisolated extension Aria_Setup_V1_SpeechLanguages: SwiftProtobuf.Message, Swif
     if self.detects != false {
       try visitor.visitSingularBoolField(value: self.detects, fieldNumber: 2)
     }
+    if !self.preferred.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.preferred, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Setup_V1_SpeechLanguages, rhs: Aria_Setup_V1_SpeechLanguages) -> Bool {
     if lhs.codes != rhs.codes {return false}
     if lhs.detects != rhs.detects {return false}
+    if lhs.preferred != rhs.preferred {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

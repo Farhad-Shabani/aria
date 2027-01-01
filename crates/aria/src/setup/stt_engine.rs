@@ -33,7 +33,14 @@ pub(crate) fn set_stt_engine(
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<SetSttEngineSummary, SetupError> {
     let home = user_home::resolve().map_err(SetupError::Home)?;
-    set_in(&home, &Host::probe(), engine, language, policy, observe)
+    set_in(
+        &home,
+        &Host::probe(&home),
+        engine,
+        language,
+        policy,
+        observe,
+    )
 }
 
 /// What setting `engine` downloads: its own models not on disk yet.
@@ -123,7 +130,8 @@ mod tests {
     use aria_settings::{Apply, Key};
 
     use super::super::assets;
-    use super::super::testing::home;
+    use super::super::backends::tiny_asr;
+    use super::super::testing::{home, with_tiny_asr};
     use super::*;
 
     const DOWNLOAD: ModelPolicy = ModelPolicy::DownloadMissing {
@@ -232,6 +240,36 @@ mod tests {
         let file = settings_file::read(home.path()).unwrap();
         assert_eq!(file.stt.backend.as_deref(), Some(backend::MOONSHINE));
         assert_eq!(file.choices().stt_language.as_str(), "en-us");
+    }
+
+    #[test]
+    fn persian_switches_to_a_supplied_model_only_when_its_here() {
+        let settings = "[stt]\nbackend = \"whisper\"\nlanguage = \"auto\"\n";
+        let home = home(settings);
+        let persian: Language = "fa".parse().unwrap();
+        let switch = || {
+            let host = Host {
+                tiny_asr: tiny_asr(home.path()),
+                ..Host::mac()
+            };
+            set_in(
+                home.path(),
+                &host,
+                backend::TINYASR,
+                Some(&persian),
+                DOWNLOAD,
+                &mut |_| Ok(()),
+            )
+        };
+
+        assert!(matches!(switch(), Err(SetupError::NotSettable { .. })));
+        assert_eq!(saved(home.path()), settings);
+
+        with_tiny_asr(home.path(), "fa");
+        assert!(switch().unwrap().models.is_empty());
+        let file = settings_file::read(home.path()).unwrap();
+        assert_eq!(file.stt.backend.as_deref(), Some(backend::TINYASR));
+        assert_eq!(file.choices().stt_language.as_str(), "fa");
     }
 
     #[test]
