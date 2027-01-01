@@ -75,6 +75,8 @@ struct SettingsView: View {
         .onChange(of: setupItems.isEmpty, initial: true) { leaveMissingPane() }
         .onChange(of: showsStats) { leaveMissingPane() }
         .onChange(of: paneRequest.destination, initial: true) { openRequestedPage() }
+        // The speech model comes from the settings file, and another client can change it.
+        .onChange(of: settingsHealth.status?.revision) { Task { await setupStatus.refresh() } }
         .task { await stats.run() }
         .task { await settings.sync() }
         .task { await assistantCatalog.load() }
@@ -145,12 +147,11 @@ struct SettingsView: View {
                 openStorage: { history.open(.storage) },
                 openSetup: openSetup)
         case .dictation:
-            DictationSettings(
-                settings: settings, setup: setupStatus, engineChange: sttEngineChange, download: modelDownload)
+            DictationSettings(settings: settings)
         case .recognition:
             RecognitionSettings(
                 settings: settings, voices: voices, serverStt: serverStt,
-                setup: setupStatus, download: modelDownload)
+                setup: setupStatus, engineChange: sttEngineChange, download: modelDownload)
         case .shortcuts:
             ShortcutsSettings(
                 settings: settings,

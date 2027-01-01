@@ -235,6 +235,43 @@ final class SetupStateTests: XCTestCase {
         XCTAssertEqual(state.downloads, ["parakeet", "kokoro", "segmentation"])
     }
 
+    func testALanguageTheModelLacksBringsAModelThatHasIt() async {
+        let harness = Harness()
+        harness.inspection.sttLanguage = "en-us"
+        harness.inspection.sttChoices = [("moonshine", ["en"]), ("parakeet", ["de", "en"])].map { id, codes in
+            var engine = Self.engine(id)
+            engine.settable = true
+            engine.languages.codes = codes
+            return engine
+        }
+        harness.inspection.defaults.sttEngineID = "moonshine"
+        let state = await welcome(harness)
+        state.next()
+        XCTAssertFalse(state.downloads.contains("parakeet"))
+
+        state.language = "de"
+        XCTAssertEqual(state.selections.sttEngineID, "parakeet")
+        XCTAssertEqual(state.speechModelNote, "Switched to Parakeet for German.")
+        XCTAssertEqual(state.speechEngines.map(\.id), ["parakeet"])
+        XCTAssertTrue(state.downloads.contains("parakeet"))
+
+        state.downloads = []
+        XCTAssertTrue(state.languageChoices.contains("en-us"), "the saved one can come back")
+        state.language = "en-us"
+        XCTAssertEqual(state.selections.sttEngineID, "parakeet", "the model stays")
+        XCTAssertNil(state.speechModelNote)
+        XCTAssertFalse(state.selections.hasSttLanguage, "the saved language isn't sent again")
+        XCTAssertEqual(state.downloads, [], "a language alone keeps the download picks")
+
+        state.selections.sttEngineID = "moonshine"
+        state.language = "de"
+        state.next()
+        await waitUntil { harness.applyContinuation != nil }
+        XCTAssertEqual(harness.applied?.selections.sttLanguage, "de")
+        XCTAssertEqual(harness.applied?.selections.sttEngineID, "parakeet")
+        harness.applyContinuation?.resume(throwing: SetupClientError.cancelled)
+    }
+
     func testCustomizeWalksBackToTheWelcomePage() async {
         let harness = Harness()
         let state = await welcome(harness)

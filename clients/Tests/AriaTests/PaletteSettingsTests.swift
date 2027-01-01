@@ -282,7 +282,7 @@ final class PaletteSettingsTests: XCTestCase {
     func testEscapeRestoresTheParentButDoesNotStopOnAllSettings() async throws {
         let (controller, _) = try await openSettings(.stub(), daemon: .with { $0.sttLanguage = "en" })
         let next = PaletteTests.key("\t", .control, code: 48)
-        for page in [SettingsPane.general, .dictation, .recognition] {
+        for page in [SettingsPane.general, .recognition] {
             XCTAssertTrue(controller.press(next))
             XCTAssertEqual(controller.model.section, .settings(.pane(page)))
         }

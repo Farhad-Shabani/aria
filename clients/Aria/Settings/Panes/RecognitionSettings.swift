@@ -5,6 +5,7 @@ struct RecognitionSettings: View {
     @ObservedObject var voices: VoiceProfiles
     let serverStt: ServerStt
     @ObservedObject var setup: SetupStatus
+    let engineChange: SttEngineChange
     let download: ModelDownload
     @EnvironmentObject private var store: AllSettings
 
@@ -19,11 +20,8 @@ struct RecognitionSettings: View {
 
     private var form: some View {
         SettingsForm(settings: settings) { editor in
-            Section {
-                SettingControlRow(.language)
-            } footer: {
-                Text(DictationEdits.languageFooter)
-            }
+            SpeechSections(
+                setup: setup, engineChange: engineChange, download: download, saved: editor.snapshot.sttLanguage)
             VoiceSection(
                 voices: voices, setup: setup, download: download, editor: editor)
             Section("Vocabulary") {

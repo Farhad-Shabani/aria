@@ -866,7 +866,7 @@
   };
   const SETTINGS_GROUPS = [
     [["General", "gear"]],
-    [["Dictation", "mic"], ["Recognition", "waveform"], ["Shortcuts", "keyboard"], ["Prompts", "star", "list"], ["Apps", "grid", "list"]],
+    [["Recognition", "waveform"], ["Dictation", "mic"], ["Shortcuts", "keyboard"], ["Prompts", "star", "list"], ["Apps", "grid", "list"]],
     [["Privacy", "hand"], ["Phone", "iphone"]],
     [["About", "info"]],
   ];
@@ -1124,7 +1124,7 @@
       this.attachShadow({ mode: "open" }).innerHTML = `<style>${SETTINGS_CSS}</style>
       <div class="win" role="img" aria-label="${apps
         ? "The Settings window with Terminal open under Apps. Aria in Terminal is on. Output is Insert, then press Return. Deliver is While speaking, the default. Offer to transcribe calls is on."
-        : "The Settings window. The sidebar has Search, then General, Dictation, Recognition, Shortcuts, Prompts, Apps, Privacy, Phone, and About. General is open."}">
+        : "The Settings window. The sidebar has Search, then General, Recognition, Dictation, Shortcuts, Prompts, Apps, Privacy, Phone, and About. General is open."}">
         <div class="side">
           ${LIGHTS}
           <div class="search"><svg viewBox="0 0 16 16" aria-hidden="true">${ICON.search}</svg>Search</div>

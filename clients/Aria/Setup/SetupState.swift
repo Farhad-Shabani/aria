@@ -90,9 +90,13 @@ final class SetupState: ObservableObject {
     /// New engines bring a new model list, so the download picks start over.
     @Published var selections = Aria_Setup_V1_Selections() {
         didSet {
-            if step == .choices { downloads = defaultDownloads }
+            let hasNewEngine =
+                oldValue.sttEngineID != selections.sttEngineID || oldValue.ttsEngineID != selections.ttsEngineID
+            if step == .choices, hasNewEngine { downloads = defaultDownloads }
+            if selections.sttEngineID != switched?.engine { switched = nil }
         }
     }
+    @Published private var switched: SpeechModels.Switch?
     @Published var downloads = Set<String>()
     @Published private(set) var applying: Aria_Setup_V1_Step = .unspecified
     @Published private(set) var downloadProgress: [String: Aria_Setup_V1_DownloadProgress] = [:]
@@ -217,6 +221,44 @@ final class SetupState: ObservableObject {
 
     var blockedBy: String? { Self.blocked(selections, in: inspection) }
 
+    var speechModelNote: String? { speechModels.note(about: switched) }
+
+    /// The models as if the settings already held the choices.
+    private var speechModels: SpeechModels {
+        var chosen = inspection
+        chosen.defaults.sttEngineID = selections.sttEngineID
+        if inspection.hasSttLanguage { chosen.sttLanguage = language }
+        return SpeechModels(chosen)
+    }
+
+    /// The language setup saves, or the saved one. Sent only when it's new, so
+    /// a run never writes back a language that changed meanwhile.
+    var language: String {
+        get { selections.hasSttLanguage ? selections.sttLanguage : inspection.sttLanguage }
+        set {
+            if newValue == inspection.sttLanguage {
+                selections.clearSttLanguage()
+            } else {
+                selections.sttLanguage = newValue
+            }
+            switched = nil
+            guard let model = speechModels.bestModel(for: newValue), model.id != selections.sttEngineID else { return }
+            selections.sttEngineID = model.id
+            switched = SpeechModels.Switch(engine: model.id, language: newValue)
+        }
+    }
+
+    var languageChoices: [String] {
+        speechModels.languageChoices(including: inspection.sttLanguage)
+    }
+
+    var speechEngines: [Aria_Setup_V1_Choice] {
+        inspection.sttChoices.filter { engine in
+            engine.id == selections.sttEngineID || inspection.sttRunsOn == .server || !engine.hasLanguages
+                || engine.languages.understands(language)
+        }
+    }
+
     /// What Continue downloads. Nil when it downloads nothing.
     var expressTotal: String? {
         let plan = Self.expressPlan(inspection, selections)
@@ -319,6 +361,7 @@ final class SetupState: ObservableObject {
     /// Inspecting begins every walk, so nothing an earlier walk did carries over.
     private func forgetLastWalk() {
         summary = nil
+        switched = nil
         installNotice = nil
         voiceName = ""
         enrolled = nil

@@ -55,6 +55,34 @@ final class SetupStatusTests: XCTestCase {
         XCTAssertEqual(status.sttRunsOn, .server)
     }
 
+    func testARefreshWaitsForANewerOneThatTookItsPlace() async {
+        let first = Gate()
+        let second = Gate()
+        var runs = 0
+        let status = SetupStatus {
+            runs += 1
+            let isFirst = runs == 1
+            await (isFirst ? first : second).wait()
+            return .with { $0.sttLanguage = isFirst ? "en" : "de" }
+        }
+        var language: String?
+        let older = Task {
+            await status.refresh()
+            language = status.speechModels.language
+        }
+        await first.reached()
+        let newer = Task { await status.refresh() }
+        await second.reached()
+
+        first.open()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertNil(language, "its own answer was thrown away")
+        second.open()
+        await older.value
+        await newer.value
+        XCTAssertEqual(language, "de")
+    }
+
     func testTheSpeakerModelIsDownloadableOnlyWhenSetupWouldFetchIt() {
         func inspection(_ change: (inout Aria_Setup_V1_Model) -> Void) -> Aria_Setup_V1_Inspection {
             var inspection = SetupStateTests.freshMac()

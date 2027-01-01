@@ -61,7 +61,7 @@ extension SettingsRow {
         case .speechModel where values.runsOn == .server:
             SettingControl(
                 kind: .changesElsewhere(value: "Your server"),
-                offReason: "Your server recognizes speech. Change this in Recognition.")
+                offReason: "Your server recognizes speech and chooses the model.")
         case .speechModel:
             SettingControl(
                 kind: .changesElsewhere(
@@ -112,9 +112,15 @@ extension SettingsRow {
                 \.autoStopMs, DictationEdits.autoStopChoices(including: settings.autoStopMs),
                 chosen: settings.autoStopMs, note: help, title: DictationEdits.autoStopTitle)
         case .language:
-            return .options(
-                \.sttLanguage, DictationEdits.languageChoices(including: settings.sttLanguage),
-                chosen: settings.sttLanguage, title: DictationEdits.languageTitle)
+            // Another language needs another model, which the Recognition page offers.
+            let models = values.speechModels
+            let understood = models.languageChoices(including: settings.sttLanguage).filter {
+                $0 == settings.sttLanguage || models.understands($0)
+            }
+            var control = SettingControl.options(
+                \.sttLanguage, understood, chosen: settings.sttLanguage, title: DictationEdits.languageTitle)
+            control.isBusy = values.changingSpeechModel != nil
+            return control
         case .onlyTypeMyVoice:
             // It can still turn off when the owner's voice is gone, so a stale setting clears.
             return .toggle(
