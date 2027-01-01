@@ -1283,6 +1283,8 @@ pub(super) mod tests {
     #[case::holding_a_built_in_word(&["My Studio Four K"], "say My Studio Four K now")]
     #[case::ending_inside_a_built_in_word(&["My Grid Four"], "see My Grid Four K settings")]
     #[case::holding_a_known_name(&["Plan P Three"], "use the Plan P Three today")]
+    #[case::in_guillemets(&["Plan P Three"], "use the «Plan P Three» today")]
+    #[case::before_a_persian_comma(&["Plan P Three"], "use the Plan P Three، today")]
     #[case::ending_on_a_letter_of_a_known_name(&["Plan Q"], "we tried Plan Q three times")]
     #[case::holding_a_known_name_in_brackets(&["Project (V One)"], "open Project (V One) now")]
     #[case::opening_on_a_number(&["Three Rivers"], "use plan P Three Rivers today")]

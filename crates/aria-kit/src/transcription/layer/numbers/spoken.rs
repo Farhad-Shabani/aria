@@ -3,6 +3,7 @@ use super::super::number_words::{
     Next, NumberWord, compound_ordinal, continues, ends_on_hundred_or_scale, is_digit,
     is_number_word, is_oh, is_ordinal, ordinal_value,
 };
+use super::super::spoken_parts::{CLOSE_MARKS, OPEN_MARKS};
 use super::clock::{Form, Meridiem};
 use super::grammar::{self, Number};
 use super::is_in_digits;
@@ -12,10 +13,9 @@ use super::unit::Unit;
 /// number phrases whole.
 const MAX_NUMBER_PHRASE_WORDS: usize = 12;
 
-const OPEN_MARKS: [char; 7] = ['"', '\'', '(', '[', '{', '\u{201c}', '\u{2018}'];
-const CLOSE_MARKS: [char; 13] = [
-    '.', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '}', '\u{201d}', '\u{2019}',
-];
+fn closes(character: char) -> bool {
+    character == '.' || CLOSE_MARKS.contains(&character)
+}
 
 /// Pre-tokenized spoken words for matching [`WrittenNumber`] values against a
 /// word slice without repeated parsing.
@@ -282,8 +282,7 @@ fn heard_slice<'a>(raw: &'a str, parts: &Parts<'_>) -> &'a str {
 }
 
 fn trim_outer_marks(word: &str) -> &str {
-    word.trim_start_matches(OPEN_MARKS)
-        .trim_end_matches(CLOSE_MARKS)
+    word.trim_start_matches(OPEN_MARKS).trim_end_matches(closes)
 }
 
 fn parse_hyphenated_word(raw: &str) -> Option<Kind> {
@@ -827,7 +826,7 @@ pub(in crate::transcription) fn open_number_start<'a>(
     }
     let last_raw = word_at(len - 1);
     let last_parts = Parts::of(last_raw);
-    if !last_parts.trail.chars().all(|c| CLOSE_MARKS.contains(&c)) {
+    if !last_parts.trail.chars().all(closes) {
         return None;
     }
     let trailing_written = is_open_written_number(last_raw);
@@ -1447,6 +1446,16 @@ mod tests {
 
     fn spoken<'a>(words: &[&'a str]) -> SpokenWords<'a> {
         SpokenWords::from_words(words.iter().copied())
+    }
+
+    #[rstest]
+    #[case("20؟")]
+    #[case("20،")]
+    #[case("«20»")]
+    fn a_number_is_read_inside_persian_marks(#[case] written: &str) {
+        let number = WrittenNumber::parse(written).expect("the marks are not the number");
+
+        assert_eq!(number.said_in(&spoken(&["twenty"]), 0), Some(1));
     }
 
     #[rstest]

@@ -211,11 +211,14 @@ impl NativeState {
         if let Some(held) = self.held.take() {
             if emitted.joins_previous {
                 let first = &mut words[0];
-                if first.text.chars().all(super::sentence_punctuation)
+                if first
+                    .text
+                    .chars()
+                    .all(|character| super::MARKS.contains(&character))
                     && held
                         .text
                         .chars()
-                        .any(|character| !super::sentence_punctuation(character))
+                        .any(|character| !super::MARKS.contains(&character))
                 {
                     first.window.end = held.window.end;
                 }

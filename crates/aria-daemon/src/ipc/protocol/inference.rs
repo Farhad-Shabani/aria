@@ -348,6 +348,7 @@ fn wire_closing_mark(mark: ClosingMark) -> wire::ClosingMark {
     match mark {
         ClosingMark::Period => wire::ClosingMark::Period,
         ClosingMark::Question => wire::ClosingMark::Question,
+        ClosingMark::ArabicQuestion => wire::ClosingMark::ArabicQuestion,
         ClosingMark::Exclamation => wire::ClosingMark::Exclamation,
     }
 }
@@ -359,6 +360,7 @@ fn marked_word(mark: i32, word: Option<String>) -> Result<Option<MarkedWord>, Pr
         Ok(wire::ClosingMark::Unspecified) => return Err(ProtocolError::InvalidInference),
         Ok(wire::ClosingMark::Period) => Some(ClosingMark::Period),
         Ok(wire::ClosingMark::Question) => Some(ClosingMark::Question),
+        Ok(wire::ClosingMark::ArabicQuestion) => Some(ClosingMark::ArabicQuestion),
         Ok(wire::ClosingMark::Exclamation) => Some(ClosingMark::Exclamation),
         Err(_) => None,
     };

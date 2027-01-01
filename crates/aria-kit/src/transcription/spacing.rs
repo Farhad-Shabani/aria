@@ -162,8 +162,10 @@ impl Caret {
         };
         !previous.is_whitespace()
             && !self.opens_after(previous)
+            && !(previous == '«' && arabic_script(first))
             && !first.is_whitespace()
-            && (attachment == Attachment::Spaced || !attaches_before(text))
+            && (attachment == Attachment::Spaced
+                || !(attaches_before(text) || first == '»' && arabic_script(previous)))
             && !unspaced_script(previous)
             && !unspaced_script(first)
     }
@@ -176,6 +178,7 @@ impl Caret {
             && !unspaced_script(next)
             && !last.is_whitespace()
             && !OPENERS.contains(&last)
+            && !(last == '«' && arabic_script(next))
             && !unspaced_script(last)
     }
 
@@ -193,6 +196,12 @@ impl Caret {
 
 const OPENERS: [char; 9] = ['(', '[', '{', '/', '-', '@', '#', '“', '‘'];
 
+/// Guillemets hug the words inside them only in this script. German writes
+/// them the other way round, and French puts a space inside.
+fn arabic_script(character: char) -> bool {
+    matches!(character, '\u{600}'..='\u{6ff}')
+}
+
 /// Contraction endings an apostrophe joins to the word before, as in `it's`.
 const CONTRACTION_TAILS: [&str; 7] = ["s", "t", "d", "m", "re", "ll", "ve"];
 
@@ -202,7 +211,9 @@ const CONTRACTION_TAILS: [&str; 7] = ["s", "t", "d", "m", "re", "ll", "ve"];
 fn attaches_before(text: &str) -> bool {
     let mut chars = text.chars();
     match chars.next() {
-        Some('.' | ',' | '!' | '?' | ':' | ';' | ')' | ']' | '}' | '%' | '”') => true,
+        Some('.' | ',' | '!' | '?' | ':' | ';' | ')' | ']' | '}' | '%' | '”' | '،' | '؛' | '؟') => {
+            true
+        }
         Some('\'' | '’') => {
             let rest = chars.as_str();
             CONTRACTION_TAILS.iter().any(|tail| {
@@ -282,6 +293,23 @@ mod tests {
         assert_eq!(Caret::between("user", "").insert("_id"), " _id");
         assert_eq!(Caret::between("aria", "").insert("-kit"), " -kit");
         assert_eq!(Caret::between("is", "").insert("-5"), " -5");
+    }
+
+    #[test]
+    fn persian_marks_attach_as_their_latin_forms_do() {
+        for mark in ["،", "؛", "؟", "»"] {
+            assert_eq!(spaced("سلام", mark, ""), mark);
+        }
+        assert_eq!(spaced("«", "سلام", ""), "سلام");
+        assert_eq!(spaced("", "«", "سلام"), "«");
+    }
+
+    #[test]
+    fn german_and_french_keep_their_spaces_around_guillemets() {
+        assert_eq!(spaced("»Hallo«", "sagte", ""), " sagte");
+        assert_eq!(spaced("sagte", "»Hallo", ""), " »Hallo");
+        assert_eq!(spaced("«", "bonjour", ""), " bonjour");
+        assert_eq!(spaced("mot", "»", ""), " »");
     }
 
     #[test]

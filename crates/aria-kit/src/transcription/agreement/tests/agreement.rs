@@ -2586,6 +2586,62 @@ fn a_later_reading_corrects_the_rest_of_a_joined_word() {
 }
 
 #[test]
+fn a_half_space_in_a_later_decode_confirms_the_words_it_joins() {
+    let out = [("خطوط", 0.0, 0.3), ("تقسیم", 0.3, 0.6)];
+    let before = [out[0], out[1], ("کننده،", 0.6, 0.8)];
+    let mut agreement = before_revision(&out, &before);
+    let joined = [
+        ("خطوط", 0.0, 0.3),
+        ("تقسیم\u{200c}کننده", 0.3, 0.8),
+        ("تصویر", 0.9, 1.1),
+    ];
+
+    let (segment, standing) = agreement.agree(spoken_at(&joined), None);
+
+    assert_ne!(standing, Standing::Ignored);
+    let mut typed: Vec<_> = text_of(segment).into_iter().collect();
+    typed.extend(text_of(agreement.take_tail(None)));
+    assert_eq!(typed.join(" "), "کننده تصویر");
+}
+
+#[test]
+fn a_revised_word_with_a_half_space_blocks_no_later_speech() {
+    let out = [("از", 0.0, 0.2), ("سلسکوپ\u{200c}ها", 0.24, 0.96)];
+    let before = [out[0], out[1], ("در", 1.08, 1.12), ("فضا", 1.24, 1.44)];
+    let mut agreement = before_revision(&out, &before);
+    let revised = [
+        out[0],
+        ("تلسکوپ\u{200c}ها", 0.28, 1.04),
+        ("در", 1.2, 1.24),
+        ("فضا", 1.4, 1.6),
+        ("است", 1.8, 1.9),
+    ];
+
+    let (segment, standing) = agreement.agree(spoken_at(&revised), None);
+
+    assert_ne!(standing, Standing::Ignored);
+    assert_eq!(text_of(segment).as_deref(), Some("در فضا"));
+}
+
+#[test]
+fn a_typed_word_that_grows_a_half_space_is_not_typed_again() {
+    let out = [("اهمیت", 0.0, 0.4), ("جامعه", 0.5, 0.9)];
+    let before = [out[0], out[1], ("پذیری", 1.0, 1.4)];
+    let after = [
+        out[0],
+        ("جامعه\u{200c}پذیری", 0.5, 1.4),
+        ("استفاده", 1.6, 2.0),
+    ];
+    for before in [&before[..], &out[..]] {
+        assert_eq!(
+            typed_after(&out, before, &[&after, &after]),
+            "پذیری استفاده",
+            "{before:?}"
+        );
+    }
+}
+
+#[test]
 fn a_lookback_keeps_the_waiting_part_of_a_joined_word() {
     let mut before = spoken_from(0.0, &["at", "inbox", "dash"]);
     before.push(("route.example.org.", 0.6, 1.6));

@@ -192,6 +192,12 @@ final class SystemTranscriptTests: XCTestCase {
         transcript.apply(event(.segmentTranscribed, text: "Next."), at: start)
 
         XCTAssertEqual(transcript.lines.map(\.text), ["The report came in late when the review ended.", "Next."])
+
+        var persian = SystemTranscript()
+        persian.apply(event(.segmentTranscribed, text: "خوبی؟"), at: start)
+        persian.apply(event(.segmentTranscribed, text: "امروز؟", joining: .takesBackClosingMark), at: start)
+
+        XCTAssertEqual(persian.lines.map(\.text), ["خوبی امروز؟"])
     }
 
     func testASegmentAfterTheStreamWentDownOpensALine() {

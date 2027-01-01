@@ -6,14 +6,14 @@ use crate::cancel::CancelToken;
 use crate::primitives::error_chain;
 
 use super::layer::{
-    SpokenParts, SpokenWords, WrittenNumber, continues_written_number, hyphenated_letters,
-    is_capital, is_number_prefix, open_number_start, remainder_after, split_number_start,
-    trailing_number_start,
+    SpokenParts, SpokenWords, WrittenNumber, ZERO_WIDTH_NON_JOINER, continues_written_number,
+    hyphenated_letters, is_capital, is_number_prefix, open_number_start, remainder_after,
+    split_number_start, trailing_number_start,
 };
 use super::sentences::{HeardBoundary, ends_sentence, without_closing_mark};
 use super::{
-    ChunkStep, Horizon, Hypothesis, Ordinals, Pull, Pulled, SILENCE_FLOOR, TimedWord, Transcript,
-    TranscriptSegment, TranscriptUpdate, TranscriptionError, check_cancelled,
+    ChunkStep, Horizon, Hypothesis, MARKS, Ordinals, Pull, Pulled, SILENCE_FLOOR, TimedWord,
+    Transcript, TranscriptSegment, TranscriptUpdate, TranscriptionError, check_cancelled,
 };
 
 mod decode;
@@ -2587,9 +2587,6 @@ struct DeliveredPrefix {
     retiming: Option<Retiming>,
 }
 
-/// Marks a recognizer writes after a word.
-const MARKS: [char; 6] = ['.', ',', '?', '!', ';', ':'];
-
 /// How one decode stands in the agreement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Standing {
@@ -2635,7 +2632,8 @@ impl Word {
             .trim_end_matches(MARKS)
             .contains(|character: char| {
                 character.is_ascii_digit()
-                    || !(character.is_alphanumeric() || matches!(character, '\'' | '’'))
+                    || !(character.is_alphanumeric()
+                        || matches!(character, '\'' | '’' | ZERO_WIDTH_NON_JOINER))
             })
     }
 

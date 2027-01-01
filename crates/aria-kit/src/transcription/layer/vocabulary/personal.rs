@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::cancel::CancelToken;
 use crate::transcription::sentences::WordEnd;
-use crate::transcription::{ClosingMark, FavoredWords};
+use crate::transcription::{ClosingMark, FavoredWords, MARKS};
 
 use super::super::claim::{Claimed, Place, Word};
 use super::super::deferred::MAX_DEFERRED_WORDS;
@@ -1082,13 +1082,9 @@ fn says_the_start(phrase: &str, heard: &[&str]) -> bool {
 }
 
 fn phrase_word_matches(listed: &str, mut heard: &str, first: bool, last: bool) -> bool {
-    let opening = |c| super::OPENING_MARKS.contains(&c) || matches!(c, '‘' | '“');
-    let closing = |c| {
-        matches!(
-            c,
-            '.' | ',' | ':' | ';' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '’' | '”' | '…'
-        )
-    };
+    let opening = |c| super::OPENING_MARKS.contains(&c) || matches!(c, '‘' | '“' | '«');
+    let closing =
+        |c| MARKS.contains(&c) || matches!(c, ')' | ']' | '}' | '"' | '\'' | '’' | '”' | '…' | '»');
     if first && heard.starts_with(opening) {
         let outer = &heard[..heard.len() - heard.trim_start_matches(opening).len()];
         let required = &listed[..listed.len() - listed.trim_start_matches(opening).len()];

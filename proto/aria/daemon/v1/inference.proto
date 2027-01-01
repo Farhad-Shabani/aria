@@ -138,6 +138,8 @@ enum ClosingMark {
   CLOSING_MARK_PERIOD = 1;
   CLOSING_MARK_QUESTION = 2;
   CLOSING_MARK_EXCLAMATION = 3;
+  // The mirrored question mark Persian and Arabic write.
+  CLOSING_MARK_ARABIC_QUESTION = 4;
 }
 
 message InferenceSpan {
