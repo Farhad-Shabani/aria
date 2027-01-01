@@ -477,6 +477,7 @@ impl TextDelivery for PlacedDelivery {
             caret: PLACED,
             field: None,
             font: None,
+            line_start: None,
         })
     }
 }

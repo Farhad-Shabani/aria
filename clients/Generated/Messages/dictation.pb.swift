@@ -207,6 +207,46 @@ public nonisolated enum Aria_Daemon_V1_Loudness: SwiftProtobuf.Enum, Swift.CaseI
 
 }
 
+/// The side of the field that a line starts from, and that `caret` moves away
+/// from as words land.
+public nonisolated enum Aria_Daemon_V1_LineStart: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case left // = 1
+  case right // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .left
+    case 2: self = .right
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .left: return 1
+    case .right: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [Aria_Daemon_V1_LineStart] = [
+    .unspecified,
+    .left,
+    .right,
+  ]
+
+}
+
 public nonisolated enum Aria_Daemon_V1_DictationStage: SwiftProtobuf.Enum, Swift.CaseIterable {
   public typealias RawValue = Int
   case unspecified // = 0
@@ -932,6 +972,10 @@ public nonisolated struct Aria_Daemon_V1_Placement: Sendable {
 
   public var fontSize: Double = 0
 
+  /// Unspecified when the line is empty or the app doesn't tell. The words
+  /// then decide.
+  public var lineStart: Aria_Daemon_V1_LineStart = .unspecified
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1020,6 +1064,10 @@ nonisolated extension Aria_Daemon_V1_VocabularyReadiness: SwiftProtobuf._ProtoNa
 
 nonisolated extension Aria_Daemon_V1_Loudness: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LOUDNESS_UNSPECIFIED\0\u{1}LOUDNESS_TOO_QUIET\0\u{1}LOUDNESS_AUDIBLE\0")
+}
+
+nonisolated extension Aria_Daemon_V1_LineStart: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LINE_START_UNSPECIFIED\0\u{1}LINE_START_LEFT\0\u{1}LINE_START_RIGHT\0")
 }
 
 nonisolated extension Aria_Daemon_V1_DictationStage: SwiftProtobuf._ProtoNameProviding {
@@ -1703,7 +1751,7 @@ nonisolated extension Aria_Daemon_V1_GhostSnapshot: SwiftProtobuf.Message, Swift
 
 nonisolated extension Aria_Daemon_V1_Placement: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Placement"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}caret\0\u{1}field\0\u{3}font_name\0\u{3}font_size\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}caret\0\u{1}field\0\u{3}font_name\0\u{3}font_size\0\u{3}line_start\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1715,6 +1763,7 @@ nonisolated extension Aria_Daemon_V1_Placement: SwiftProtobuf.Message, SwiftProt
       case 2: try { try decoder.decodeSingularMessageField(value: &self._field) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.fontName) }()
       case 4: try { try decoder.decodeSingularDoubleField(value: &self.fontSize) }()
+      case 5: try { try decoder.decodeSingularEnumField(value: &self.lineStart) }()
       default: break
       }
     }
@@ -1737,6 +1786,9 @@ nonisolated extension Aria_Daemon_V1_Placement: SwiftProtobuf.Message, SwiftProt
     if self.fontSize.bitPattern != 0 {
       try visitor.visitSingularDoubleField(value: self.fontSize, fieldNumber: 4)
     }
+    if self.lineStart != .unspecified {
+      try visitor.visitSingularEnumField(value: self.lineStart, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1745,6 +1797,7 @@ nonisolated extension Aria_Daemon_V1_Placement: SwiftProtobuf.Message, SwiftProt
     if lhs._field != rhs._field {return false}
     if lhs.fontName != rhs.fontName {return false}
     if lhs.fontSize != rhs.fontSize {return false}
+    if lhs.lineStart != rhs.lineStart {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -25,7 +25,7 @@ use aria_kit::synthesis::{
     SpeakingRate, SpeakingRateError, SpeechText, SpeechTextError, Voice, VoiceError,
 };
 use aria_platform::app_audio::App;
-use aria_platform::delivery::{OutputMode, Placement, Rect};
+use aria_platform::delivery::{LineStart, OutputMode, Placement, Rect};
 use aria_platform::hotkey::{AriaKey, Combo, HotkeyState};
 use aria_settings::config::AssistantId;
 use aria_settings::rpc::{RpcErrorCode, RpcFailure};
@@ -729,6 +729,12 @@ impl From<Placement> for wire::Placement {
             field: placement.field.map(Into::into),
             font_name,
             font_size,
+            line_start: match placement.line_start {
+                None => wire::LineStart::Unspecified,
+                Some(LineStart::Left) => wire::LineStart::Left,
+                Some(LineStart::Right) => wire::LineStart::Right,
+            }
+            .into(),
         }
     }
 }
@@ -6073,6 +6079,7 @@ mod tests {
                     name: "Helvetica".to_owned(),
                     size: 13.0,
                 }),
+                line_start: Some(LineStart::Right),
             }),
             typed_scalars: 7,
         };
@@ -6087,6 +6094,7 @@ mod tests {
         assert_eq!(placement.field, None);
         assert_eq!(placement.font_name, "Helvetica");
         assert_eq!(placement.font_size, 13.0);
+        assert_eq!(placement.line_start(), wire::LineStart::Right);
     }
 
     #[test]

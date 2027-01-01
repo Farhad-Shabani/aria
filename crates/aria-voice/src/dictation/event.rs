@@ -342,6 +342,7 @@ mod tests {
                     name: "Helvetica".to_owned(),
                     size: 13.0,
                 }),
+                line_start: None,
             }),
         };
         assert!(!format!("{ghost:?}").contains("private"));

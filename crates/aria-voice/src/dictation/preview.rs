@@ -227,6 +227,7 @@ mod tests {
             },
             field: None,
             font: None,
+            line_start: None,
         })
     }
 

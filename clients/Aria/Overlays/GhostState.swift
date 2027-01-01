@@ -19,6 +19,17 @@ struct GhostState {
     private(set) var placement: Aria_Daemon_V1_Placement?
     private var recordingID: UInt64?
     private(set) var isNotes = false
+    /// Which way the recording's first letter reads. A name in another script
+    /// can open a later preview, but the paragraph keeps its direction.
+    private var direction: Bool?
+    /// The field knows which side its line starts from. On an empty line, the words decide.
+    var isRightToLeft: Bool {
+        switch placement?.lineStart {
+        case .left: false
+        case .right: true
+        default: direction ?? false
+        }
+    }
     private var spacing = Spacing()
     var tracking: CGFloat { spacing.tracking }
     var reducesMotion = false {
@@ -73,16 +84,29 @@ struct GhostState {
             recordingID = snapshot.recordingID
             // Focus can change mid-fade before the daemon clears the preview.
             isNotes = inNotes()
+            direction = nil
         } else if !keepsPlacement {
             updateSpacing(at: snapshot.placement, typed: typed, measuringWith: advance)
         }
         if !reducesMotion {
             updateFades(nextText: nextText, typed: typed, keepsPlacement: keepsPlacement, now: now)
         }
+        direction = direction ?? Self.readsRightToLeft(nextText)
         text = nextText
         typedScalars = typed
         placement = snapshot.placement
         updatedAt = now
+    }
+
+    /// `nil` when nothing in `text` has a direction, as in "20".
+    private static func readsRightToLeft(_ text: String) -> Bool? {
+        // Hebrew, Arabic and their presentation forms, with their digits and marks.
+        let rightToLeft: [ClosedRange<UInt32>] = [0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF]
+        for scalar in text.unicodeScalars {
+            if rightToLeft.contains(where: { $0.contains(scalar.value) }) { return true }
+            if scalar.properties.isAlphabetic { return false }
+        }
+        return nil
     }
 
     private mutating func updateSpacing(

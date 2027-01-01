@@ -81,7 +81,9 @@ final class GhostController {
             panel.hide()
             return
         }
-        panel.show(state.inkRuns(now: now), at: placement, isNotes: state.isNotes, tracking: state.tracking)
+        panel.show(
+            state.inkRuns(now: now), at: placement, isNotes: state.isNotes, isRightToLeft: state.isRightToLeft,
+            tracking: state.tracking)
         if state.isFading(now: now) {
             fading = Task { [weak self] in
                 try? await Task.sleep(for: Self.redrawInterval)
@@ -101,6 +103,7 @@ private final class GhostPanel {
         let placement: Aria_Daemon_V1_Placement
         let screens: [CGRect]
         let isNotes: Bool
+        let isRightToLeft: Bool
     }
 
     private var panel: NSPanel?
@@ -111,8 +114,11 @@ private final class GhostPanel {
         cached?.style.advance(of: text)
     }
 
-    func show(_ runs: [GhostState.InkRun], at placement: Aria_Daemon_V1_Placement, isNotes: Bool, tracking: CGFloat) {
-        guard let style = style(for: placement, isNotes: isNotes) else {
+    func show(
+        _ runs: [GhostState.InkRun], at placement: Aria_Daemon_V1_Placement, isNotes: Bool, isRightToLeft: Bool,
+        tracking: CGFloat
+    ) {
+        guard let style = style(for: placement, isNotes: isNotes, isRightToLeft: isRightToLeft) else {
             hide()
             return
         }
@@ -129,11 +135,17 @@ private final class GhostPanel {
         }
     }
 
-    private func style(for placement: Aria_Daemon_V1_Placement, isNotes: Bool) -> GhostText? {
+    private func style(
+        for placement: Aria_Daemon_V1_Placement, isNotes: Bool, isRightToLeft: Bool
+    ) -> GhostText? {
         let screens = NSScreen.screens.map(\.frame)
-        let key = StyleKey(placement: placement, screens: screens, isNotes: isNotes)
+        let key = StyleKey(
+            placement: placement, screens: screens, isNotes: isNotes, isRightToLeft: isRightToLeft)
         if let cached, cached.key == key { return cached.style }
-        guard let style = GhostText(placement: placement, screens: screens, isNotes: isNotes) else { return nil }
+        guard
+            let style = GhostText(
+                placement: placement, screens: screens, isNotes: isNotes, isRightToLeft: isRightToLeft)
+        else { return nil }
         cached = (key, style)
         return style
     }
@@ -145,7 +157,7 @@ private final class GhostPanel {
     }
 }
 
-/// Text drawn from the top-left with no insets, so the first line meets the caret exactly.
+/// Text drawn from the top with no insets, so the first line meets the caret exactly.
 private final class GhostTextView: NSView {
     var preview: (style: GhostText, runs: [GhostState.InkRun], tracking: CGFloat)? {
         didSet { needsDisplay = true }

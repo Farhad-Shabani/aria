@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use cidre::{arc, ax, cf};
 
 use super::element;
-use crate::delivery::{Font, Placement, Rect};
+use crate::delivery::{Font, LineStart, Placement, Rect};
 
 /// Past it, no ghost shows until the next preview.
 pub(super) const READ_BUDGET: Duration = Duration::from_millis(50);
@@ -48,18 +48,30 @@ pub(super) fn read(
             info.preceding,
             caret_rect.height,
         );
-        let field_rect = field_rect.map(|rect| {
-            let left = if caret == 0 || matches!(info.preceding, Preceding::LineBreak { .. }) {
-                Some(caret_rect.x)
-            } else {
-                line_start_x(field, caret, caret_rect, deadline)
-            };
-            left.map_or(rect, |left| trim_left(rect, left, caret_rect.x))
+        let line = field_rect.map(|frame| {
+            if caret == 0 || matches!(info.preceding, Preceding::LineBreak { .. }) {
+                return Line::empty(frame, caret_rect);
+            }
+            let after_right_to_left = info.before.is_some_and(reads_right_to_left);
+            read_line(
+                field,
+                caret,
+                caret_rect,
+                after_right_to_left,
+                frame,
+                deadline,
+            )
+            .unwrap_or(Line {
+                end: caret_rect,
+                field: frame,
+                start: None,
+            })
         });
         Placement {
-            caret: caret_rect,
-            field: field_rect,
+            caret: line.map_or(caret_rect, |line| line.end),
+            field: line.map(|line| line.field),
             font,
+            line_start: line.and_then(|line| line.start),
         }
     })
 }
@@ -110,6 +122,8 @@ fn measure<T>(
                     rect,
                     before: bounds(field, caret - 1, 0, deadline),
                 }
+            } else if before.is_some_and(reads_right_to_left) {
+                Previous::RightToLeft(rect)
             } else {
                 Previous::Character(rect)
             }
@@ -131,6 +145,8 @@ fn measure<T>(
 #[derive(Clone, Copy)]
 enum Previous {
     Character(Rect),
+    /// The caret after it sits at its left edge.
+    RightToLeft(Rect),
     /// Its rectangle can run to the end of its line, so its right edge is no
     /// caret.
     LineBreak {
@@ -152,9 +168,14 @@ fn choose_caret(
         Some(Previous::LineBreak { rect, before }) if plausible(&rect) => {
             next_line(at_caret?, rect, before)
         }
-        Some(Previous::Character(character)) if plausible(&character) => {
+        Some(previous @ (Previous::Character(character) | Previous::RightToLeft(character)))
+            if plausible(&character) =>
+        {
             let edge = Rect {
-                x: character.x + character.width,
+                x: match previous {
+                    Previous::RightToLeft(_) => character.x,
+                    _ => character.x + character.width,
+                },
                 width: 0.0,
                 ..character
             };
@@ -233,6 +254,79 @@ fn same_line(first: Rect, caret: Rect) -> bool {
     let first_mid = first.y + first.height / 2.0;
     let caret_mid = caret.y + caret.height / 2.0;
     (first_mid - caret_mid).abs() < first.height.max(caret.height) / 2.0
+}
+
+/// The line being typed on: where the next words go, and the part of the field
+/// its text wraps in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Line {
+    end: Rect,
+    field: Rect,
+    start: Option<LineStart>,
+}
+
+impl Line {
+    /// A field that starts Hebrew and Arabic at its right can still show the
+    /// caret of an empty line at its left, so only a caret at the right tells.
+    fn empty(field: Rect, caret: Rect) -> Self {
+        let (before, after) = (caret.x - field.x, field.x + field.width - caret.x);
+        // Centered text keeps its caret away from both sides.
+        if after < before / 3.0 {
+            return Self {
+                end: caret,
+                field: trim_right(field, caret.x),
+                start: Some(LineStart::Right),
+            };
+        }
+        Self {
+            end: caret,
+            field: trim_left(field, caret.x, caret.x),
+            start: None,
+        }
+    }
+
+    /// `text` runs from the line's start to the caret, and holds Hebrew or
+    /// Arabic. The caret can sit inside it, where new words don't go: they go
+    /// past the end that faces away from the line's start.
+    fn with_right_to_left(field: Rect, text: Rect, opens_right_to_left: bool) -> Self {
+        let right = text.x + text.width;
+        let (before, after) = (text.x - field.x, field.x + field.width - right);
+        // A full line nearly touches both sides, so its first letter decides.
+        let lean = if opens_right_to_left {
+            text.height
+        } else {
+            -text.height
+        };
+        let at = |x| Rect {
+            x,
+            width: 0.0,
+            ..text
+        };
+        if after <= before + lean {
+            Self {
+                end: at(text.x),
+                field: trim_right(field, right),
+                start: Some(LineStart::Right),
+            }
+        } else {
+            Self {
+                end: at(right),
+                field: trim_left(field, text.x, right),
+                start: Some(LineStart::Left),
+            }
+        }
+    }
+}
+
+fn trim_right(field: Rect, line_right: f64) -> Rect {
+    if line_right.is_finite() && line_right > field.x && line_right < field.x + field.width {
+        Rect {
+            width: line_right - field.x,
+            ..field
+        }
+    } else {
+        field
+    }
 }
 
 fn trim_left(field: Rect, line_left: f64, caret_x: f64) -> Rect {
@@ -318,12 +412,14 @@ fn frame(field: &ax::UiElement, deadline: Instant) -> Option<Rect> {
         .filter(plausible_field)
 }
 
-fn line_start_x(
+fn read_line(
     field: &ax::UiElement,
     caret: cf::Index,
     caret_rect: Rect,
+    after_right_to_left: bool,
+    frame: Rect,
     deadline: Instant,
-) -> Option<f64> {
+) -> Option<Line> {
     element::limit(field, deadline).ok()?;
     let index = cf::Number::from_i64(caret as i64);
     let line = element::parameterized(field, ax::param_attr::line_for_index(), &index)?;
@@ -337,11 +433,26 @@ fn line_start_x(
     let range = element::ax_value(&range_value)?.cf_range()?;
     let (loc, len) = line_range_for_caret(range, caret)?;
     if loc == caret {
-        return Some(caret_rect.x);
+        return Some(Line::empty(frame, caret_rect));
     }
-    bounds(field, loc, len, deadline)
-        .filter(|first| plausible(first) && same_line(*first, caret_rect))
-        .map(|first| first.x)
+    let on_line = |len| {
+        bounds(field, loc, len, deadline)
+            .filter(|rect| plausible(rect) && same_line(*rect, caret_rect))
+    };
+    let opens_right_to_left = attributed(field, loc, deadline)
+        .as_deref()
+        .and_then(attributes::attr_string)
+        .is_some_and(reads_right_to_left);
+    if opens_right_to_left || after_right_to_left {
+        let text = on_line(caret - loc)?;
+        return Some(Line::with_right_to_left(frame, text, opens_right_to_left));
+    }
+    let first = on_line(len)?;
+    Some(Line {
+        end: caret_rect,
+        field: trim_left(frame, first.x, caret_rect.x),
+        start: Some(LineStart::Left),
+    })
 }
 
 fn bounds(
@@ -370,6 +481,17 @@ fn attributed(
 fn breaks_line(character: &cf::AttrString) -> bool {
     let string = character.string();
     !string.is_empty() && matches!(string.character_at_index(0), 0x0A | 0x0D | 0x2028 | 0x2029)
+}
+
+/// Whether the character belongs to Hebrew or Arabic, presentation forms
+/// included.
+fn reads_right_to_left(character: &cf::AttrString) -> bool {
+    let string = character.string();
+    !string.is_empty()
+        && matches!(
+            string.character_at_index(0),
+            0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF
+        )
 }
 
 /// Another process's font arrives as an `AXFont` dictionary, never a font
@@ -512,6 +634,19 @@ mod tests {
             choose_caret(Some(stray), Some(Previous::Character(previous)), None),
             Some(rect(108.0, 50.0, 0.0, 16.0))
         );
+    }
+
+    #[test]
+    fn a_caret_after_a_right_to_left_character_sits_at_its_left() {
+        let previous = Previous::RightToLeft(rect(100.0, 50.0, 40.0, 16.0));
+        let at_left = rect(100.0, 50.0, 0.0, 16.0);
+        for reported in [Some(at_left), Some(rect(400.0, 50.0, 0.0, 16.0)), None] {
+            assert_eq!(choose_caret(reported, Some(previous), None), Some(at_left));
+        }
+        for (text, expected) in [("س", true), ("ש", true), ("s", false), (" ", false)] {
+            let character = cf::AttrString::new(&cf::String::from_str(text));
+            assert_eq!(reads_right_to_left(&character), expected, "{text}");
+        }
     }
 
     #[test]
@@ -732,6 +867,68 @@ mod tests {
         let caret = rect(200.0, 70.0, 0.0, 16.0);
         assert!(same_line(rect(120.0, 70.0, 8.0, 16.0), caret));
         assert!(!same_line(rect(120.0, 50.0, 8.0, 16.0), caret));
+    }
+
+    #[test]
+    fn words_go_past_the_end_of_a_line_that_holds_right_to_left_text() {
+        // Measured in AppKit and WebKit fields, 420 points wide.
+        let field = rect(0.0, 50.0, 420.0, 200.0);
+        let text = |left: f64, right: f64| rect(left, 50.0, right - left, 16.0);
+        let end = |x| rect(x, 50.0, 0.0, 16.0);
+        for (text, opens_right_to_left, expected) in [
+            // It hangs from the right, as in a newer text view.
+            (
+                text(359.0, 415.0),
+                true,
+                (end(359.0), 0.0, 415.0, LineStart::Right),
+            ),
+            (
+                text(3.0, 415.0),
+                true,
+                (end(3.0), 0.0, 415.0, LineStart::Right),
+            ),
+            // It hangs from the left, as in an older one, where the caret stays put.
+            (
+                text(5.0, 69.0),
+                true,
+                (end(69.0), 5.0, 415.0, LineStart::Left),
+            ),
+            // English opens it: "Hello سلام".
+            (
+                text(5.0, 75.0),
+                false,
+                (end(75.0), 5.0, 415.0, LineStart::Left),
+            ),
+            (
+                text(5.0, 416.0),
+                false,
+                (end(416.0), 5.0, 415.0, LineStart::Left),
+            ),
+        ] {
+            let line = Line::with_right_to_left(field, text, opens_right_to_left);
+            let (at, left, width, start) = expected;
+            assert_eq!(line.end, at);
+            assert_eq!(line.field, rect(left, 50.0, width, 200.0));
+            assert_eq!(line.start, Some(start));
+        }
+    }
+
+    #[test]
+    fn an_empty_line_starts_at_the_right_only_when_its_caret_does() {
+        let field = rect(0.0, 50.0, 420.0, 200.0);
+        for (x, left, width, start) in [
+            (5.0, 5.0, 415.0, None),
+            (210.0, 210.0, 210.0, None),
+            (415.0, 0.0, 415.0, Some(LineStart::Right)),
+        ] {
+            let caret = rect(x, 50.0, 0.0, 16.0);
+            let expected = Line {
+                end: caret,
+                field: rect(left, 50.0, width, 200.0),
+                start,
+            };
+            assert_eq!(Line::empty(field, caret), expected);
+        }
     }
 
     #[test]
