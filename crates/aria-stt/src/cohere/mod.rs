@@ -216,8 +216,7 @@ fn supported<'a>(
     let Language::Specific(code) = language else {
         return Ok(None);
     };
-    let primary = code.as_str().split('-').next().unwrap_or_default();
-    match languages.iter().find(|known| *known == primary) {
+    match languages.iter().find(|known| *known == code.primary()) {
         Some(known) => Ok(Some(known)),
         None => Err(TranscriptionError::UnsupportedLanguage {
             backend: BACKEND,

@@ -95,10 +95,53 @@ pub struct Whisper {
     /// The first special token id. Segment text leaves special tokens out,
     /// so the word timings must too.
     eot: WhisperTokenId,
+    languages: Languages,
+    speech_check: SpeechCheck,
+}
+
+#[derive(Clone, Copy)]
+enum Languages {
     /// A `.en` model decodes English whatever the request names, so other
     /// languages are refused rather than ignored.
-    multilingual: bool,
-    speech_check: SpeechCheck,
+    English,
+    /// How many languages the model has tokens for. Older models lack the
+    /// newest one, whose ID there would read as the translate token.
+    Multilingual { count: std::ffi::c_int },
+}
+
+impl Languages {
+    fn from_context(context: &WhisperContext) -> Self {
+        if !context.is_multilingual() {
+            return Self::English;
+        }
+        Self::Multilingual {
+            count: context.token_translate() - context.token_sot() - 1,
+        }
+    }
+
+    /// The code of whisper.cpp's that names `language` to this model.
+    fn code(self, language: &Language) -> Result<&str, TranscriptionError> {
+        let Language::Specific(code) = language else {
+            return Ok(language.as_str());
+        };
+        let Self::Multilingual { count } = self else {
+            english_only(BACKEND, language)?;
+            return Ok(code.primary());
+        };
+        let known = match code.primary() {
+            "nb" => "no",
+            "fil" => "tl",
+            "jv" => "jw",
+            primary => primary,
+        };
+        if whisper_rs::get_lang_id(known).is_some_and(|id| id < count) {
+            return Ok(known);
+        }
+        Err(TranscriptionError::UnsupportedLanguage {
+            backend: BACKEND,
+            language: code.as_str().to_owned(),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -168,7 +211,7 @@ impl Engine for Whisper {
         Ok(Self {
             state: Mutex::new(state),
             eot: context.token_eot(),
-            multilingual: context.is_multilingual(),
+            languages: Languages::from_context(&context),
             speech_check: config.speech_check,
         })
     }
@@ -190,7 +233,7 @@ impl Recognizer for Whisper {
         language: &Language,
         _cancel: &CancelToken,
     ) -> Result<(), TranscriptionError> {
-        supported_language(self.multilingual, language)
+        self.languages.code(language).map(drop)
     }
 
     fn recognize_with(
@@ -200,6 +243,7 @@ impl Recognizer for Whisper {
         cancel: &CancelToken,
     ) -> Result<Hypothesis, TranscriptionError> {
         check_cancelled(cancel)?;
+        let language = self.languages.code(language)?;
         if !self.speech_check.admits(samples) {
             return Ok(Hypothesis::new(""));
         }
@@ -230,13 +274,6 @@ fn load_failed(model: &Path, source: whisper_rs::WhisperError) -> TranscriptionE
     }
 }
 
-fn supported_language(multilingual: bool, language: &Language) -> Result<(), TranscriptionError> {
-    if multilingual {
-        return Ok(());
-    }
-    english_only(BACKEND, language)
-}
-
 fn inference_failed(source: whisper_rs::WhisperError) -> TranscriptionError {
     TranscriptionError::Inference {
         backend: BACKEND,
@@ -246,7 +283,7 @@ fn inference_failed(source: whisper_rs::WhisperError) -> TranscriptionError {
 
 fn run_inference(
     state: &mut WhisperState,
-    language: &Language,
+    language: &str,
     samples: &[f32],
     cancel: &CancelToken,
 ) -> Result<(), TranscriptionError> {
@@ -261,11 +298,11 @@ fn run_inference(
 }
 
 fn decode_params<'language>(
-    language: &'language Language,
+    language: &'language str,
     cancelled: &Arc<AtomicBool>,
 ) -> FullParams<'language, 'static> {
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_language(Some(language.as_str()));
+    params.set_language(Some(language));
     params.set_n_threads(decode_threads());
     params.set_token_timestamps(true);
     params.set_suppress_nst(true);
@@ -471,18 +508,39 @@ mod tests {
     }
 
     #[test]
-    fn an_english_only_model_refuses_other_languages_and_a_multilingual_one_takes_any() {
+    fn an_english_only_model_refuses_other_languages() {
         let french = Language::Specific(LanguageCode::new("fr").expect("fr is a valid code"));
-        let english = Language::ENGLISH;
 
-        assert!(supported_language(true, &french).is_ok());
-        assert!(supported_language(false, &english).is_ok());
-        assert!(supported_language(false, &Language::Automatic).is_ok());
+        assert!(Languages::English.code(&Language::ENGLISH).is_ok());
+        assert!(Languages::English.code(&Language::Automatic).is_ok());
         assert!(matches!(
-            supported_language(false, &french),
+            Languages::English.code(&french),
             Err(TranscriptionError::UnsupportedLanguage { backend, language })
                 if backend == BACKEND && language == "fr"
         ));
+    }
+
+    #[test]
+    fn a_multilingual_model_reads_a_region_as_its_language_and_refuses_an_unknown_code() {
+        let read = |count, code: &str| {
+            Languages::Multilingual { count }
+                .code(&code.parse().unwrap())
+                .map(str::to_owned)
+        };
+
+        assert_eq!(read(100, "en-us").unwrap(), "en");
+        assert_eq!(read(100, "fr").unwrap(), "fr");
+        assert_eq!(read(100, "auto").unwrap(), "auto");
+        assert_eq!(read(100, "yue").unwrap(), "yue");
+        assert_eq!(read(100, "nb").unwrap(), "no");
+        assert_eq!(read(100, "fil").unwrap(), "tl");
+        assert_eq!(read(100, "jv").unwrap(), "jw");
+        for (count, code) in [(100, "xx"), (100, "auto-us"), (99, "yue")] {
+            assert!(matches!(
+                read(count, code),
+                Err(TranscriptionError::UnsupportedLanguage { language, .. }) if language == code
+            ));
+        }
     }
 
     #[test]

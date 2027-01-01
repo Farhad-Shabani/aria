@@ -473,9 +473,8 @@ fn supported_language(available: &[&str], language: &Language) -> Result<(), Tra
     let Language::Specific(code) = language else {
         return Ok(());
     };
-    if code.as_str().split('-').next().is_some_and(|primary| {
-        primary != Language::Automatic.as_str() && available.contains(&primary)
-    }) {
+    let primary = code.primary();
+    if primary != Language::Automatic.as_str() && available.contains(&primary) {
         return Ok(());
     }
     Err(TranscriptionError::UnsupportedLanguage {

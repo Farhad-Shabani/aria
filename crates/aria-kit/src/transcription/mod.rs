@@ -1841,11 +1841,8 @@ impl Language {
         match self {
             Self::Automatic => false,
             Self::Specific(language) => {
-                let tag = language.as_str();
-                tag.eq_ignore_ascii_case(code)
-                    || tag
-                        .split_once('-')
-                        .is_some_and(|(primary, _)| primary.eq_ignore_ascii_case(code))
+                language.as_str().eq_ignore_ascii_case(code)
+                    || language.primary().eq_ignore_ascii_case(code)
             }
         }
     }
@@ -1900,6 +1897,13 @@ impl LanguageCode {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The language without its region or script: `en` of `en-us`.
+    pub fn primary(&self) -> &str {
+        self.0
+            .split_once('-')
+            .map_or(self.as_str(), |(primary, _)| primary)
     }
 }
 

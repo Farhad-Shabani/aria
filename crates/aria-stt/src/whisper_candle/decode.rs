@@ -68,7 +68,7 @@ fn language_token(tokenizer: &Tokenizer, language: &Language) -> Result<u32, Tra
             .token_to_id(ENGLISH_TOKEN)
             .ok_or_else(|| missing_control_token(ENGLISH_TOKEN));
     };
-    let primary = code.as_str().split('-').next().unwrap_or_default();
+    let primary = code.primary();
     tokenizer
         .token_to_id(&format!("<|{primary}|>"))
         .ok_or_else(|| TranscriptionError::UnsupportedLanguage {
