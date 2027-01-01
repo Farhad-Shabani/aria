@@ -54,7 +54,13 @@ final class DaemonSettings: ObservableObject {
     private struct PendingEdit {
         let patch: @MainActor (Aria_Daemon_V1_Settings) -> Aria_Daemon_V1_SettingsPatch?
         let accepted: (@MainActor (Aria_Daemon_V1_Settings) -> Void)?
+        var isLanguage = false
     }
+    private enum LanguageSwitch {
+        case awaitingInspection(engine: String, language: String, earlier: [PendingEdit])
+        case awaitingDaemon(String)
+    }
+    private var languageSwitch: LanguageSwitch?
     @Published private var pending: [PendingEdit] = []
     @Published private var isPushing = false
     /// A fetch that overlaps a push may predate it. The revision can't tell:
@@ -117,6 +123,62 @@ final class DaemonSettings: ObservableObject {
         await self.edit { _ in patch }
     }
 
+    func setLanguage(_ language: String) {
+        if case .awaitingInspection = languageSwitch { languageSwitch = nil }
+        let patch = Aria_Daemon_V1_SettingsPatch.with { $0.sttLanguage = language }
+        pending.append(PendingEdit(patch: { _ in patch }, accepted: nil, isLanguage: true))
+        show()
+        Task { await push() }
+    }
+
+    func replaceLanguage(
+        with language: String, engine: String, using change: @MainActor () async throws -> Void
+    ) async throws {
+        // Never remove the entry whose reply push() is about to consume.
+        while isPushing && pending.contains(where: \.isLanguage) {
+            for await pushing in $isPushing.values where !pushing { break }
+            try Task.checkCancellation()
+        }
+        let earlier: [PendingEdit]
+        if case .awaitingInspection(_, _, let held) = languageSwitch {
+            earlier = held
+        } else {
+            earlier = pending.filter(\.isLanguage)
+            if !earlier.isEmpty {
+                pending.removeAll(where: \.isLanguage)
+                show()
+            }
+        }
+        do {
+            try await change()
+        } catch {
+            // The helper can exit after the write but before its summary.
+            languageSwitch = .awaitingInspection(engine: engine, language: language, earlier: earlier)
+            throw error
+        }
+        languageSwitch = .awaitingDaemon(language)
+        show()
+    }
+
+    func inspectedSpeechModel(_ engine: String, language: String?) {
+        switch languageSwitch {
+        case .awaitingInspection(let requestedEngine, let requestedLanguage, let earlier):
+            if engine != requestedEngine || language != requestedLanguage {
+                pending.append(contentsOf: earlier)
+            }
+        case .awaitingDaemon(let written):
+            guard let language, language != written else { return }
+        case nil:
+            return
+        }
+        if let language, language != confirmed?.sttLanguage {
+            languageSwitch = .awaitingDaemon(language)
+        } else {
+            languageSwitch = nil
+        }
+        show()
+    }
+
     /// Shows the edit right away, then sends it. The daemon's answer replaces
     /// what was shown.
     func edit(_ edit: @escaping Edit) async {
@@ -141,6 +203,9 @@ final class DaemonSettings: ObservableObject {
     }
 
     private func adopt(_ answer: Aria_Daemon_V1_SettingsSnapshot) {
+        if case .awaitingDaemon(let language) = languageSwitch, answer.settings.sttLanguage == language {
+            languageSwitch = nil
+        }
         self.answer = answer
         assistantName = answer.assistantName.isEmpty ? nil : answer.assistantName
         assistantInUse = answer.assistantInUse == .unspecified ? nil : answer.assistantInUse
@@ -151,6 +216,7 @@ final class DaemonSettings: ObservableObject {
     /// older push never flips a control the user has since moved.
     private func show() {
         guard var shown = answer?.settings else { return }
+        if case .awaitingDaemon(let language) = languageSwitch { shown.sttLanguage = language }
         for edit in pending {
             edit.patch(shown)?.apply(to: &shown)
         }
@@ -201,6 +267,7 @@ final class DaemonSettings: ObservableObject {
                 switch try await transport.update(request).result {
                 case .snapshot(let answer):
                     pending.removeFirst()
+                    if patch.hasSttLanguage { languageSwitch = nil }
                     next.accepted?(answer.settings)
                     adopt(answer)
                     conflicts = 0

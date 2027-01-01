@@ -360,6 +360,7 @@ struct PaletteActions {
             case .startChat: "Send to \(model.assistantName ?? "Your Assistant")"
             case .useGuide: "Use in Chat"
             case .runPrompt, .runOneOff, .runBuiltInNote: "Run Prompt"
+            case .openSettings(.language(_)?): "Review Download"
             case .openSettings, .openSettingsFile, .openSetup, .newPrompt: "Open"
             case .changeSetting(_, let title): title
             case .clearHistory: "Clear…"

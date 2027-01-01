@@ -47,7 +47,11 @@ final class SttEngineChange: ObservableObject {
     }
 
     var hasFailed: Bool {
-        if case .failed = state { true } else { false }
+        failureMessage != nil
+    }
+
+    var failureMessage: String? {
+        if case .failed(let message) = state { message } else { nil }
     }
 
     var runningEngine: String? { isRunning ? engine : nil }
@@ -64,7 +68,9 @@ final class SttEngineChange: ObservableObject {
     /// `ended` runs however the run ends, even cancelled, since an interrupt
     /// can land after the settings were written.
     func start(
-        _ engine: String, language: String? = nil, then ended: @escaping @MainActor () async -> Void
+        _ engine: String, language: String? = nil, installedOnly: Bool = false,
+        replacingLanguageIn settings: DaemonSettings? = nil,
+        then ended: @escaping @MainActor () async -> Void
     ) {
         guard task == nil else { return }
         run = Run(engine: engine, language: language, state: .finishing)
@@ -74,11 +80,19 @@ final class SttEngineChange: ObservableObject {
             func settle() async { await Task { await ended() }.value }
             var request = Aria_Setup_V1_SetSttEngineRequest()
             request.engineID = engine
+            request.installedOnly = installedOnly
             if let language { request.sttLanguage = language }
+            @MainActor func change() async throws {
+                _ = try await effects.run(request) { event in
+                    Task { @MainActor in self.absorb(event) }
+                }
+            }
             do {
-                _ = try await runner.run {
-                    try await effects.run(request) { event in
-                        Task { @MainActor in self.absorb(event) }
+                try await runner.run {
+                    if let settings, let language {
+                        try await settings.replaceLanguage(with: language, engine: engine, using: change)
+                    } else {
+                        try await change()
                     }
                 }
             } catch  where Task.isCancelled {

@@ -23,6 +23,7 @@ struct SettingValues {
     var isPhonePairingBusy = false
     /// The speech model a running change ends with.
     var changingSpeechModel: String?
+    var speechModelFailure: String?
     var offersStats = false
 }
 
@@ -112,15 +113,25 @@ extension SettingsRow {
                 \.autoStopMs, DictationEdits.autoStopChoices(including: settings.autoStopMs),
                 chosen: settings.autoStopMs, note: help, title: DictationEdits.autoStopTitle)
         case .language:
-            // Another language needs another model, which the Recognition page offers.
             let models = values.speechModels
-            let understood = models.languageChoices(including: settings.sttLanguage).filter {
-                $0 == settings.sttLanguage || models.understands($0)
+            let options = models.languageChoices(including: settings.sttLanguage).map { language in
+                let title = DictationEdits.languageTitle(language)
+                switch LanguageChoice.Step.resolve(language, saved: settings.sttLanguage, in: models) {
+                case .save:
+                    return SettingOption(
+                        id: language, title: title, isChosen: language == settings.sttLanguage,
+                        edit: .language(language))
+                case .change(let model):
+                    return SettingOption(
+                        id: language, title: title, isChosen: false, edit: .speechModel(model, language: language))
+                case .offer(let model):
+                    return SettingOption(
+                        id: language, title: title, isChosen: false, edit: .speechModel(model, language: language),
+                        downloadSize: model.size)
+                }
             }
-            var control = SettingControl.options(
-                \.sttLanguage, understood, chosen: settings.sttLanguage, title: DictationEdits.languageTitle)
-            control.isBusy = values.changingSpeechModel != nil
-            return control
+            return SettingControl(
+                kind: .options(options), failure: values.speechModelFailure, isBusy: values.changingSpeechModel != nil)
         case .onlyTypeMyVoice:
             // It can still turn off when the owner's voice is gone, so a stale setting clears.
             return .toggle(

@@ -29,6 +29,7 @@ final class SttEngineChangeTests: XCTestCase {
         await eventually { model.state == halfway }
         XCTAssertEqual(model.state, halfway)
         XCTAssertEqual(requested?.engineID, "moonshine")
+        XCTAssertEqual(requested?.installedOnly, false)
         XCTAssertEqual(requested?.sttLanguage, "en")
         XCTAssertEqual(model.language, "en")
 

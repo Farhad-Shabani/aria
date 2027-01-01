@@ -22,6 +22,7 @@ struct SettingsView: View {
     @State private var history = SettingsHistory(current: .pane(.general))
     @State private var revealed: SettingsRow?
     @State private var focusRequest: SettingsRow?
+    @State private var requestedLanguage: String?
 
     private var setupItems: [SetupItem] {
         SetupItem.all(setup: setupStatus, health: settingsHealth, poller: poller)
@@ -70,11 +71,13 @@ struct SettingsView: View {
             // focus request, so a page that doesn't show the row drops both.
             if let revealed, !page.shows(revealed) { self.revealed = nil }
             if let focusRequest, !page.shows(focusRequest) { self.focusRequest = nil }
+            if !page.shows(.language) { requestedLanguage = nil }
         }
         .onChange(of: history.current.pane) { leaveMissingPane() }
         .onChange(of: setupItems.isEmpty, initial: true) { leaveMissingPane() }
         .onChange(of: showsStats) { leaveMissingPane() }
         .onChange(of: paneRequest.destination, initial: true) { openRequestedPage() }
+        .onDisappear { requestedLanguage = nil }
         // The speech model comes from the settings file, and another client can change it.
         .onChange(of: settingsHealth.status?.revision) { Task { await setupStatus.refresh() } }
         .task { await stats.run() }
@@ -151,7 +154,8 @@ struct SettingsView: View {
         case .recognition:
             RecognitionSettings(
                 settings: settings, voices: voices, serverStt: serverStt,
-                setup: setupStatus, engineChange: sttEngineChange, download: modelDownload)
+                setup: setupStatus, engineChange: sttEngineChange, download: modelDownload,
+                requestedLanguage: $requestedLanguage)
         case .shortcuts:
             ShortcutsSettings(
                 settings: settings,
@@ -176,6 +180,9 @@ struct SettingsView: View {
         case .pane(.stats) where !showsStats: focus(on: .keepUsageStats)
         case .pane(let pane): history.open(.pane(pane))
         case .row(let row): focus(on: row)
+        case .language(let language):
+            requestedLanguage = language
+            reveal(.language)
         case nil: return
         }
         paneRequest.destination = nil

@@ -264,6 +264,89 @@ final class AllSettingsTests: XCTestCase {
         watching.cancel()
     }
 
+    func testCancellationWaitsForTheSavedPairBeforeReplayingALanguage() async {
+        for (didWrite, readFails) in [(false, false), (true, false), (false, true), (true, true)] {
+            let before = SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "parakeet", language: "en")
+            let after = SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "whisper-candle", language: "ja")
+            let helper = Gate()
+            let inspection = Gate()
+            let setup = SetupStatus {
+                await inspection.wait()
+                if readFails { throw SetupClientError.failed("inspection failed") }
+                return didWrite ? after : before
+            }
+            setup.show(before)
+            let change = SttEngineChange(
+                effects: .init(run: { _, _ in
+                    await helper.wait()
+                    try Task.checkCancellation()
+                    return .init()
+                }), runner: SetupRunner())
+            let store = AllSettings.stub(setup: setup, engineChange: change)
+            let transport = FakeSettingsTransport()
+            let english = Aria_Daemon_V1_SettingsSnapshot.with { $0.settings.sttLanguage = "en" }
+            transport.snapshots = [english, english, .with { $0.settings.sttLanguage = didWrite ? "ja" : "en" }]
+            let settings = DaemonSettings(transport: transport)
+            await settings.sync()
+            store.track(settings)
+            settings.setLanguage("de")
+            await eventually { transport.sentUpdates.count == 1 && settings.hasUnsavedChange }
+
+            store.changeSpeechModel("whisper-candle", language: "ja", installedOnly: false)
+            await helper.reached()
+            change.cancel()
+            helper.open()
+            await inspection.reached()
+            await settings.sync()
+            XCTAssertEqual(transport.sentUpdates.count, 1, "don't replay before inspection")
+            inspection.open()
+            await eventually { !change.isRunning }
+            if readFails {
+                XCTAssertEqual(settings.snapshot?.sttLanguage, "en", "the old inspection isn't a fresh read")
+                XCTAssertFalse(settings.hasUnsavedChange)
+                setup.show(didWrite ? after : before)
+            }
+            XCTAssertEqual(settings.snapshot?.sttLanguage, didWrite ? "ja" : "de")
+
+            transport.updates = [.with { $0.snapshot.settings.sttLanguage = "de" }]
+            await settings.sync()
+            XCTAssertEqual(transport.sentUpdates.map(\.patch.sttLanguage), didWrite ? ["de"] : ["de", "de"])
+            XCTAssertEqual(settings.confirmed?.sttLanguage, didWrite ? "ja" : "de")
+        }
+    }
+
+    func testAnEarlierDaemonReplyCannotDisplaceANewerSwitchButAnOutsideEditCan() async {
+        var inspections = [
+            SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "parakeet", language: "de"),
+            SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "whisper-candle", language: "ja"),
+            SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "parakeet", language: "fr"),
+        ]
+        let setup = SetupStatus { inspections.removeFirst() }
+        let change = SttEngineChange(effects: .init(run: { _, _ in .init() }), runner: SetupRunner())
+        let store = AllSettings.stub(setup: setup, engineChange: change)
+        let transport = FakeSettingsTransport()
+        transport.snapshots = ["en", "de", "fr", "en"].map { language in
+            .with { $0.settings.sttLanguage = language }
+        }
+        let settings = DaemonSettings(transport: transport)
+        await settings.sync()
+        store.track(settings)
+
+        store.changeSpeechModel("parakeet", language: "de", installedOnly: true)
+        await eventually { !change.isRunning }
+        store.changeSpeechModel("whisper-candle", language: "ja", installedOnly: true)
+        await eventually { !change.isRunning }
+        await settings.sync()
+        XCTAssertEqual(settings.confirmed?.sttLanguage, "de")
+        XCTAssertEqual(store.control(.language)?.value, "Japanese")
+
+        await setup.refresh()
+        XCTAssertEqual(store.control(.language)?.value, "French")
+        await settings.sync()
+        await settings.sync()
+        XCTAssertEqual(store.control(.language)?.value, "English", "the daemon acknowledged French")
+    }
+
     func testAModelBeingChangedToShowsAtOnce() async {
         var inspection = Aria_Setup_V1_Inspection()
         inspection.defaults.sttEngineID = "parakeet"

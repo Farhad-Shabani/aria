@@ -271,6 +271,59 @@ final class DaemonSettingsTests: XCTestCase {
         XCTAssertEqual(settings.lastError as? DaemonFailure, .refused(.invalidRequest))
     }
 
+    func testAModelSwitchSupersedesOnlyTheOlderLanguageOnReconnect() async throws {
+        let transport = FakeSettingsTransport()
+        let before = snapshot(revision: 1)
+        let switched = snapshot(revision: 2, language: "ja")
+        transport.snapshots = [before, before, switched]
+        let settings = DaemonSettings(transport: transport)
+        await settings.sync()
+        let gate = Gate()
+        transport.duringUpdate = { await gate.wait() }
+        settings.setLanguage("de")
+        await gate.reached()
+        await settings.set { $0.muteSound = true }
+        let switchModel = Task {
+            try await settings.replaceLanguage(with: "ja", engine: "whisper") {
+                XCTAssertTrue(settings.hasUnsavedChange, "the mute edit must survive")
+            }
+        }
+        gate.open()
+        try await switchModel.value
+
+        XCTAssertEqual(settings.snapshot?.sttLanguage, "ja")
+        XCTAssertEqual(settings.confirmed?.sttLanguage, "en")
+        transport.updates = [accepted(snapshot(revision: 3, mute: true, language: "ja"))]
+        await settings.sync()
+        XCTAssertEqual(settings.snapshot?.sttLanguage, "ja")
+        XCTAssertEqual(transport.sentUpdates.map(\.patch.hasSttLanguage), [true, false])
+        XCTAssertTrue(transport.sentUpdates.last?.patch.muteSound == true)
+        XCTAssertFalse(settings.hasUnsavedChange)
+        await settings.sync()
+        XCTAssertEqual(settings.confirmed?.sttLanguage, "ja")
+    }
+
+    func testAFailedModelSwitchKeepsTheOlderLanguageEdit() async {
+        let transport = FakeSettingsTransport()
+        transport.snapshots = [snapshot(revision: 1), snapshot(revision: 1)]
+        let settings = DaemonSettings(transport: transport)
+        await settings.sync()
+        settings.setLanguage("de")
+        await eventually { transport.sentUpdates.count == 1 && settings.hasUnsavedChange }
+        do {
+            try await settings.replaceLanguage(with: "ja", engine: "whisper") { throw CancellationError() }
+            XCTFail("Expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        settings.inspectedSpeechModel("parakeet", language: "en")
+        XCTAssertEqual(settings.snapshot?.sttLanguage, "de")
+        transport.updates = [accepted(snapshot(revision: 2, language: "de"))]
+        await settings.sync()
+        XCTAssertEqual(transport.sentUpdates.map(\.patch.sttLanguage), ["de", "de"])
+        XCTAssertEqual(settings.confirmed?.sttLanguage, "de")
+    }
+
     func testATransientFailureKeepsEveryEditInOrder() async {
         for missingResult in [false, true] {
             let transport = FakeSettingsTransport()

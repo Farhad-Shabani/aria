@@ -55,13 +55,19 @@ final class AllSettings: ObservableObject {
         self.effects = effects
         follow(voices)
         follow(setup)
+        setup.$speechModels
+            .sink { [weak self] models in
+                guard let self, !engineChange.isRunning, let engine = models.current else { return }
+                daemon?.inspectedSpeechModel(engine, language: models.language)
+            }
+            .store(in: &changes)
         follow(microphones)
         follow(health)
-        // A download reports often, and only which model it changes to shows here.
+        // Download progress doesn't change the palette's rows.
         engineChange.objectWillChange
             .receive(on: DispatchQueue.main)
-            .map { [engineChange] in engineChange.runningEngine }
-            .removeDuplicates()
+            .map { [engineChange] in (engineChange.runningEngine, engineChange.failureMessage) }
+            .removeDuplicates(by: ==)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &changes)
         effects.localChanges.sink { [weak self] in self?.objectWillChange.send() }.store(in: &changes)
@@ -117,6 +123,7 @@ final class AllSettings: ObservableObject {
             isPhonePairingOn: isPhonePairingOn,
             isPhonePairingBusy: pairing?.isBusy ?? false,
             changingSpeechModel: engineChange.runningEngine,
+            speechModelFailure: engineChange.language == nil ? nil : engineChange.failureMessage,
             offersStats: offersStats)
     }
 
@@ -224,6 +231,15 @@ final class AllSettings: ObservableObject {
         await daemon?.edit(edit)
     }
 
+    func changeSpeechModel(_ id: String, language: String?, installedOnly: Bool) {
+        engineChange.start(id, language: language, installedOnly: installedOnly, replacingLanguageIn: daemon) {
+            [setup, daemon] in
+            if let models = await setup.refreshSpeechModels(), let engine = models.current {
+                daemon?.inspectedSpeechModel(engine, language: models.language)
+            }
+        }
+    }
+
     /// Changes nothing and returns what to ask when the person has to agree first.
     func apply(_ edit: SettingEdit, hasConsent: Bool = false) -> AskedEdit? {
         // What shows, since a change still on its way counts as made.
@@ -237,6 +253,11 @@ final class AllSettings: ObservableObject {
             effects.set(setting, isOn)
         case .daemon(let patch):
             Task { await daemon?.set { patch.apply(to: &$0) } }
+        case .language(let language):
+            engineChange.forgetFailure()
+            daemon?.setLanguage(language)
+        case .speechModel(let model, let language):
+            changeSpeechModel(model.id, language: language, installedOnly: true)
         case .phonePairing(let isOn):
             Task { await pairing?.turn(on: isOn) }
         case .file(let setting, let value):

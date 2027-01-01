@@ -36,6 +36,10 @@ Aria looks for a model on your Mac that does.
 - If not, click **Download** beside the model Aria suggests. You can keep
   dictating in your previous language until the download finishes.
 
+You can also choose **Language** in the [search bar](./search-bar.md#change-a-setting).
+If a language shows a download size, press **Return** to open **Recognition**.
+Nothing downloads until you click **Download**.
+
 ## Choose a model
 
 On a Mac, open **Settings → Recognition → Speech model** to see which models

@@ -31,6 +31,7 @@ extension Aria_Setup_V1_SpeechLanguages {
     /// Automatic needs a model that works out the language.
     func understands(_ language: String) -> Bool {
         guard language != DictationEdits.automaticLanguage else { return detects }
+        if codes.contains(language) { return true }
         let primary = SpokenLanguages.primary(language)
         return codes.contains { SpokenLanguages.primary($0) == primary }
     }

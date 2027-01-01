@@ -6,6 +6,7 @@ final class SettingsPaneRequest: ObservableObject {
     enum Destination: Equatable {
         case pane(SettingsPane)
         case row(SettingsRow)
+        case language(String)
     }
 
     @Published var destination: Destination?
