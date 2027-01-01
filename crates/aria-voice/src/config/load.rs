@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use aria_kit::audio::ReplayPace;
+use aria_kit::transcription::{Language, TranscriptionError};
 
 use super::{
     CaptureConfig, DictationConfig, PairingId, SpeakerConfig, SpeechDefaults, SttBackend,
@@ -19,10 +20,12 @@ use aria_settings::{
 pub const DEFAULT_PARAKEET_MLX_MODEL: &str = "mlx-community/parakeet-tdt-0.6b-v3";
 
 const DEFAULT_SPEAKERS_DIR: &str = ".aria/speakers";
-/// The engine that a setting makes system transcription run: its own backend, or the stt engine
-/// when that one streams. `None` when no setting chooses one.
+/// The engine that a setting makes system transcription run on a call in `language`: its own
+/// backend, or the stt engine when that one streams. `None` when no setting chooses one that can
+/// write the call.
 fn chosen_system_transcription_engine(
     settings: &CheckedSettings,
+    language: &Language,
     home: &Path,
 ) -> Option<SttConfig> {
     match settings.choices().system_transcription {
@@ -31,22 +34,42 @@ fn chosen_system_transcription_engine(
             settings.system_transcription.model.as_deref(),
             system_transcription_device(settings.system_transcription.device),
             home,
-        )),
+        ))
+        .filter(|engine| writes(engine, language)),
         // Auto stays on the CPU here: it picks the GPU for dictation alone.
         None => match settings.choices().stt_runs_on {
-            RunsOn::Local => {
-                Some(SttConfig::load(settings, home, SttDevice::Cpu)).filter(crate::stt::streams)
-            }
+            RunsOn::Local => Some(SttConfig::load(settings, home, SttDevice::Cpu))
+                .filter(crate::stt::streams)
+                .filter(|engine| writes(engine, language)),
             RunsOn::Server => None,
         },
     }
 }
 
+/// A model that can't be read passes, so that loading it says what is wrong.
+fn writes(engine: &SttConfig, language: &Language) -> bool {
+    // Nobody named the call's language, so it can be English. An engine that can't write English
+    // would write it in the one language it has.
+    if *language == Language::Automatic {
+        return crate::stt::check_language(engine, &Language::ENGLISH).is_ok();
+    }
+    !matches!(
+        crate::stt::check_language(engine, language),
+        Err(TranscriptionError::UnsupportedLanguage { .. })
+    )
+}
+
 impl SystemTranscriptionConfig {
+    /// The engine for a call in `language`, which a saved call keeps after the setting changes.
+    ///
     /// Parakeet stands in when no setting chooses an engine system transcription can run, so
     /// changing dictation's model never turns system transcription off.
-    pub fn load(settings: &CheckedSettings, home: &Path) -> Result<Self, ConfigError> {
-        let transcription = chosen_system_transcription_engine(settings, home)
+    pub fn load(
+        settings: &CheckedSettings,
+        language: &Language,
+        home: &Path,
+    ) -> Result<Self, ConfigError> {
+        let transcription = chosen_system_transcription_engine(settings, language, home)
             .unwrap_or_else(|| SttConfig::local(LocalStt::Parakeet, None, SttDevice::Cpu, home));
         Ok(Self {
             engine: SystemTranscriptionEngine::new(transcription)?,
@@ -172,8 +195,11 @@ pub fn loaded_models(settings: &CheckedSettings, home: &Path) -> Vec<LoadedModel
     }
     // Fallback Parakeet isn't any setting's choice, so it stays deletable.
     // System transcription then reports it missing when a session starts.
-    if let Some(engine) = chosen_system_transcription_engine(settings, home)
-        && let Ok(system_transcription) = SystemTranscriptionEngine::new(engine)
+    if let Some(engine) = chosen_system_transcription_engine(
+        settings,
+        &settings.choices().transcription_language,
+        home,
+    ) && let Ok(system_transcription) = SystemTranscriptionEngine::new(engine)
         && let Some(path) = system_transcription.config().clone().model_path()
     {
         add(
@@ -354,6 +380,13 @@ mod tests {
     use aria_settings::config::tts_backend;
     use aria_settings::testing::{file, test_home};
 
+    fn for_calls(
+        file: &CheckedSettings,
+        home: &Path,
+    ) -> Result<SystemTranscriptionConfig, ConfigError> {
+        SystemTranscriptionConfig::load(file, &file.choices().transcription_language, home)
+    }
+
     #[test]
     fn the_server_recognizes_and_the_local_model_stays_in_use() {
         let file = file(
@@ -375,7 +408,7 @@ mod tests {
     fn system_transcription_runs_locally_while_dictation_uses_a_server() {
         let server = "[stt]\nbackend = \"moonshine\"\nruns_on = \"server\"\n";
         let engine = |text: &str| {
-            SystemTranscriptionConfig::load(&file(text), &test_home())
+            for_calls(&file(text), &test_home())
                 .unwrap()
                 .engine
                 .backend_name()
@@ -507,7 +540,7 @@ mod tests {
     fn mac_audio_runs_an_auto_stt_table_on_the_cpu() {
         let file = file("[stt]\nbackend = \"parakeet\"\ndevice = \"auto\"\n");
 
-        let system_transcription = SystemTranscriptionConfig::load(&file, &test_home())
+        let system_transcription = for_calls(&file, &test_home())
             .expect("parakeet streams, so system transcription reuses it");
 
         assert_eq!(
@@ -674,11 +707,9 @@ mod tests {
 
     #[test]
     fn system_transcription_inherits_a_streaming_transcription_backend() {
-        let system_transcription = SystemTranscriptionConfig::load(
-            &file("[stt]\nbackend = \"moonshine\"\n"),
-            &test_home(),
-        )
-        .expect("moonshine must be inherited");
+        let system_transcription =
+            for_calls(&file("[stt]\nbackend = \"moonshine\"\n"), &test_home())
+                .expect("moonshine must be inherited");
 
         assert_eq!(
             system_transcription,
@@ -700,10 +731,10 @@ mod tests {
                 ""
             };
             let file = file(&format!("[stt]\nbackend = \"{engine}\"\n{interpreter}"));
-            let system_transcription = SystemTranscriptionConfig::load(&file, &test_home())
-                .expect("System transcription always loads");
+            let system_transcription =
+                for_calls(&file, &test_home()).expect("System transcription always loads");
             let ran = system_transcription.engine.backend_name();
-            let expected = if backend::STREAMING.contains(&engine) {
+            let expected = if backend::STREAMING.contains(&engine) && engine != backend::TINYASR {
                 engine
             } else {
                 backend::PARAKEET
@@ -712,14 +743,88 @@ mod tests {
         }
     }
 
+    fn home_with_a_persian_model() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let folder = aria_settings::config::models_dir(home.path()).join(model_folder::TINYASR);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("language.txt"), "fa\n").unwrap();
+        home
+    }
+
+    #[test]
+    fn a_one_language_model_takes_only_calls_in_the_language_it_writes() {
+        let home = home_with_a_persian_model();
+        let dictation = "[stt]\nbackend = \"tinyasr\"\n";
+        let own = "[transcription]\nbackend = \"tinyasr\"\n";
+        // What dictation is set to says nothing about the model.
+        let dictated_in = |language| format!("{dictation}language = \"{language}\"\n");
+        for settings in [
+            dictation.to_owned(),
+            dictated_in("fa"),
+            dictated_in("en"),
+            dictated_in("auto"),
+            own.to_owned(),
+        ] {
+            let file = file(&settings);
+            for (call, expected) in [
+                ("fa", backend::TINYASR),
+                ("fa-IR", backend::TINYASR),
+                ("en", backend::PARAKEET),
+                ("auto", backend::PARAKEET),
+            ] {
+                let loaded =
+                    SystemTranscriptionConfig::load(&file, &call.parse().unwrap(), home.path())
+                        .unwrap();
+
+                assert_eq!(
+                    loaded.engine.backend_name(),
+                    expected,
+                    "{call} call with {settings}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_in_a_language_an_english_model_lacks_runs_on_parakeet() {
+        for english in [backend::MOONSHINE, backend::NEMOTRON] {
+            let file = file(&format!("[transcription]\nbackend = \"{english}\"\n"));
+            for (call, expected) in [
+                ("fr", backend::PARAKEET),
+                ("en-GB", english),
+                ("auto", english),
+            ] {
+                let loaded =
+                    SystemTranscriptionConfig::load(&file, &call.parse().unwrap(), &test_home())
+                        .unwrap();
+
+                assert_eq!(
+                    loaded.engine.backend_name(),
+                    expected,
+                    "{english}, {call} call"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_one_language_model_that_is_missing_stays_chosen_so_a_call_reports_it() {
+        let file = file("[stt]\nbackend = \"tinyasr\"\n");
+
+        let loaded =
+            SystemTranscriptionConfig::load(&file, &"fa".parse().unwrap(), &test_home()).unwrap();
+
+        assert_eq!(loaded.engine.backend_name(), backend::TINYASR);
+    }
+
     #[test]
     fn an_own_system_transcription_backend_outranks_the_stt_table() {
         let file = file(
             "[stt]\nbackend = \"whisper\"\n[transcription]\nbackend = \"parakeet\"\nmodel = \"~/models/tdt\"\n",
         );
 
-        let system_transcription = SystemTranscriptionConfig::load(&file, &test_home())
-            .expect("the transcription table must win");
+        let system_transcription =
+            for_calls(&file, &test_home()).expect("the transcription table must win");
 
         assert_eq!(
             system_transcription.engine,
@@ -753,8 +858,8 @@ mod tests {
             SpeakerConfig::load(&empty.speaker, &home_dir)
         );
         assert_eq!(
-            SystemTranscriptionConfig::load(&defaults, &home_dir).unwrap(),
-            SystemTranscriptionConfig::load(&empty, &home_dir).unwrap()
+            for_calls(&defaults, &home_dir).unwrap(),
+            for_calls(&empty, &home_dir).unwrap()
         );
     }
 

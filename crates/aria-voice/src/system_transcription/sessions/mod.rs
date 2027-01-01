@@ -1079,11 +1079,18 @@ impl SessionsFolder {
         Ok(())
     }
 
+    /// The language the session was recorded under, whatever the setting is now.
+    pub fn language(&self, session_id: &str) -> Result<Language, SessionError> {
+        self.recorded_language(&SessionId::parse(session_id).ok_or(SessionError::InvalidId)?)
+    }
+
     fn language_of(&self, session_id: &SessionId) -> Result<SessionLanguage, SessionError> {
+        self.recorded_language(session_id).map(SessionLanguage::new)
+    }
+
+    fn recorded_language(&self, session_id: &SessionId) -> Result<Language, SessionError> {
         let session = self.catalog.get(session_id)?;
-        Ok(SessionLanguage::new(
-            session.map_or(Language::Automatic, |session| language_in(&session)),
-        ))
+        Ok(session.map_or(Language::Automatic, |session| language_in(&session)))
     }
 
     fn is_improving(&self, session_id: &SessionId) -> bool {

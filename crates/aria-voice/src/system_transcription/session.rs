@@ -107,6 +107,7 @@ pub fn run_session(
 }
 
 static DETECTED: Language = Language::Automatic;
+static ENGLISH: Language = Language::ENGLISH;
 
 #[derive(Clone, Debug)]
 pub struct SessionLanguage {
@@ -124,12 +125,20 @@ impl SessionLanguage {
 
     /// Calls `start` with the wanted language, or with detection when the model
     /// doesn't support that one. A session in a detected language beats none.
+    /// A model that can't write English has only its own language to hear, so
+    /// it refuses.
     pub(super) fn or_detected<'a, T>(
         &'a self,
         start: impl Fn(&'a Language) -> Result<T, TranscriptionError>,
     ) -> Result<T, TranscriptionError> {
         match start(&self.wanted) {
-            Err(TranscriptionError::UnsupportedLanguage { .. }) => {
+            Err(refused @ TranscriptionError::UnsupportedLanguage { .. }) => {
+                if matches!(
+                    start(&ENGLISH),
+                    Err(TranscriptionError::UnsupportedLanguage { .. })
+                ) {
+                    return Err(refused);
+                }
                 tracing::warn!(
                     language = self.wanted.as_str(),
                     "the speech model doesn't support the language; detecting it instead"
@@ -1677,6 +1686,25 @@ mod tests {
     }
 
     #[test]
+    fn a_model_of_one_other_language_refuses_the_language_the_call_names() {
+        let language = SessionLanguage::new("en".parse().unwrap());
+
+        let started = language.or_detected(|asked| match asked {
+            Language::Automatic => Ok(()),
+            Language::Specific(_) => Err(TranscriptionError::UnsupportedLanguage {
+                backend: "test",
+                language: asked.as_str().to_owned(),
+            }),
+        });
+
+        assert!(matches!(
+            started,
+            Err(TranscriptionError::UnsupportedLanguage { language, .. }) if language == "en"
+        ));
+        assert_eq!(language.unsupported(), None);
+    }
+
+    #[test]
     fn a_language_the_model_lacks_is_detected_and_named() {
         let french: Language = "fr".parse().unwrap();
         let language = SessionLanguage::new(french.clone());
@@ -1697,7 +1725,10 @@ mod tests {
 
         assert_eq!(used(&[french.clone(), Language::Automatic]), french);
         assert_eq!(language.unsupported(), None);
-        assert_eq!(used(&[Language::Automatic]), Language::Automatic);
+        assert_eq!(
+            used(&[Language::ENGLISH, Language::Automatic]),
+            Language::Automatic
+        );
         assert_eq!(language.unsupported(), Some(&french));
     }
 

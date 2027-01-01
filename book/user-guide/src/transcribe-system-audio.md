@@ -81,7 +81,10 @@ aria settings set transcription.language fr
 ```
 
 By default, calls and videos use your [speech model](./speech-model.md) if
-it runs on your Mac and types as you speak. Otherwise, they use Parakeet.
+it runs on your Mac, types as you speak, and can write the language you set.
+Otherwise, they use Parakeet. TinyASR can't detect a language, so it needs
+`transcription.language` set to the one its model writes.
+
 For English audio, you can choose Moonshine instead:
 
 1. Download it:

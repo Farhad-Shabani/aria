@@ -50,6 +50,7 @@ pub struct Choices {
     pub stt_runs_on: RunsOn,
     /// `None` while system transcription runs the stt engine.
     pub system_transcription: Option<LocalStt>,
+    pub transcription_language: Language,
     pub tts: TtsEngine,
     pub voices: Voices,
     pub rate: SpeakingRate,
