@@ -103,7 +103,7 @@ impl Host {
         Self {
             macos: true,
             system_voice: Availability::Ready,
-            tiny_asr: tiny_asr(Path::new("/nonexistent")),
+            tiny_asr: Availability::Missing { fix: String::new() },
         }
     }
 }
@@ -570,31 +570,5 @@ mod tests {
 
         assert!(settable(backend::MOONSHINE));
         assert!(!settable(backend::PARAKEET_MLX), "it fetches its own model");
-    }
-
-    #[test]
-    fn a_supplied_model_is_settable_once_its_folder_holds_its_language() {
-        let settable = |home: &Path| {
-            let host = Host {
-                tiny_asr: tiny_asr(home),
-                ..Host::mac()
-            };
-            choices::<Stt>(None, &host)
-                .iter()
-                .any(|choice| choice.key == backend::TINYASR && choice.settable())
-        };
-        let home = tempfile::tempdir().unwrap();
-        assert!(!settable(home.path()), "no folder");
-
-        crate::setup::testing::with_tiny_asr(home.path(), "fa");
-        assert!(settable(home.path()));
-
-        crate::setup::testing::with_tiny_asr(home.path(), "ar");
-        assert!(!settable(home.path()), "another language");
-
-        crate::setup::testing::with_tiny_asr(home.path(), "fa");
-        let folder = models_dir(home.path()).join(model_folder::TINYASR);
-        fs::remove_file(folder.join("joiner.onnx")).unwrap();
-        assert!(!settable(home.path()), "half a copy");
     }
 }

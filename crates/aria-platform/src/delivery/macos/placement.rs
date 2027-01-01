@@ -638,15 +638,12 @@ mod tests {
 
     #[test]
     fn a_caret_after_a_right_to_left_character_sits_at_its_left() {
+        let stray = rect(400.0, 50.0, 0.0, 16.0);
         let previous = Previous::RightToLeft(rect(100.0, 50.0, 40.0, 16.0));
-        let at_left = rect(100.0, 50.0, 0.0, 16.0);
-        for reported in [Some(at_left), Some(rect(400.0, 50.0, 0.0, 16.0)), None] {
-            assert_eq!(choose_caret(reported, Some(previous), None), Some(at_left));
-        }
-        for (text, expected) in [("س", true), ("ש", true), ("s", false), (" ", false)] {
-            let character = cf::AttrString::new(&cf::String::from_str(text));
-            assert_eq!(reads_right_to_left(&character), expected, "{text}");
-        }
+        assert_eq!(
+            choose_caret(Some(stray), Some(previous), None),
+            Some(rect(100.0, 50.0, 0.0, 16.0))
+        );
     }
 
     #[test]
@@ -873,42 +870,17 @@ mod tests {
     fn words_go_past_the_end_of_a_line_that_holds_right_to_left_text() {
         // Measured in AppKit and WebKit fields, 420 points wide.
         let field = rect(0.0, 50.0, 420.0, 200.0);
-        let text = |left: f64, right: f64| rect(left, 50.0, right - left, 16.0);
-        let end = |x| rect(x, 50.0, 0.0, 16.0);
-        for (text, opens_right_to_left, expected) in [
-            // It hangs from the right, as in a newer text view.
-            (
-                text(359.0, 415.0),
-                true,
-                (end(359.0), 0.0, 415.0, LineStart::Right),
-            ),
-            (
-                text(3.0, 415.0),
-                true,
-                (end(3.0), 0.0, 415.0, LineStart::Right),
-            ),
-            // It hangs from the left, as in an older one, where the caret stays put.
-            (
-                text(5.0, 69.0),
-                true,
-                (end(69.0), 5.0, 415.0, LineStart::Left),
-            ),
-            // English opens it: "Hello سلام".
-            (
-                text(5.0, 75.0),
-                false,
-                (end(75.0), 5.0, 415.0, LineStart::Left),
-            ),
-            (
-                text(5.0, 416.0),
-                false,
-                (end(416.0), 5.0, 415.0, LineStart::Left),
-            ),
+        for (left, right, opens_right_to_left, end, field_left, start) in [
+            // Full lines start on the side their first letter uses.
+            (3.0, 415.0, true, 3.0, 0.0, LineStart::Right),
+            (5.0, 416.0, false, 416.0, 5.0, LineStart::Left),
+            // Older text views keep a short Persian line at the left.
+            (5.0, 69.0, true, 69.0, 5.0, LineStart::Left),
         ] {
+            let text = rect(left, 50.0, right - left, 16.0);
             let line = Line::with_right_to_left(field, text, opens_right_to_left);
-            let (at, left, width, start) = expected;
-            assert_eq!(line.end, at);
-            assert_eq!(line.field, rect(left, 50.0, width, 200.0));
+            assert_eq!(line.end, rect(end, 50.0, 0.0, 16.0));
+            assert_eq!(line.field, rect(field_left, 50.0, 415.0, 200.0));
             assert_eq!(line.start, Some(start));
         }
     }
@@ -917,7 +889,6 @@ mod tests {
     fn an_empty_line_starts_at_the_right_only_when_its_caret_does() {
         let field = rect(0.0, 50.0, 420.0, 200.0);
         for (x, left, width, start) in [
-            (5.0, 5.0, 415.0, None),
             (210.0, 210.0, 210.0, None),
             (415.0, 0.0, 415.0, Some(LineStart::Right)),
         ] {

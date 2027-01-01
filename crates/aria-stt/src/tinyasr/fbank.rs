@@ -123,22 +123,19 @@ fn filters() -> Vec<Filter> {
 mod tests {
     use super::*;
 
-    /// Two tones over 8,040 samples, so the last frame reads past the end.
-    fn probe_signal() -> Vec<f32> {
-        (0..8_040)
+    /// Expected values come from kaldi-native-fbank 1.24 with `snip_edges`
+    /// off, `high_freq` -400 and dither 0 over the same signal.
+    #[test]
+    fn features_match_kaldi_inside_the_recording_and_at_its_edges() {
+        // Two tones over 8,040 samples, so the last frame reads past the end.
+        let signal: Vec<_> = (0..8_040)
             .map(|at| {
                 let seconds = f64::from(at) / SAMPLE_RATE;
                 (0.5 * (TAU * 440.0 * seconds).sin() + 0.25 * (TAU * 1_000.0 * seconds).sin())
                     as f32
             })
-            .collect()
-    }
-
-    /// Expected values come from kaldi-native-fbank 1.24 with `snip_edges`
-    /// off, `high_freq` -400 and dither 0 over the same signal.
-    #[test]
-    fn features_match_kaldi_inside_the_recording_and_at_its_edges() {
-        let features = fbank(&probe_signal());
+            .collect();
+        let features = fbank(&signal);
 
         assert_eq!(features.len(), 50 * MEL_BINS);
         for (frame, bin, expected) in KALDI {

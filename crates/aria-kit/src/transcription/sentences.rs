@@ -549,15 +549,19 @@ mod tests {
             after("Really?", SentenceBoundary::Ended, "Yes!"),
             opened_with_mark("? Yes", Ending::MarkDeferred)
         );
-    }
-
-    #[test]
-    fn a_persian_question_mark_ends_a_sentence_and_comes_back_as_written() {
-        assert_eq!(without_closing_mark("خوبی؟"), "خوبی");
         assert_eq!(
             after("خوبی؟", SentenceBoundary::Ended, "آره."),
             opened_with_mark("؟ آره", Ending::MarkDeferred)
         );
+    }
+
+    #[test]
+    fn stripping_a_persian_question_mark_preserves_the_word() {
+        assert_eq!(without_closing_mark("خوبی؟"), "خوبی");
+    }
+
+    #[test]
+    fn a_persian_comma_continues_the_sentence() {
         assert_eq!(
             SentenceBoundary::after("سلام،"),
             SentenceBoundary::GoesOnAfterComma

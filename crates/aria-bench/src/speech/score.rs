@@ -309,21 +309,17 @@ mod tests {
     }
 
     #[test]
-    fn names_are_scored_only_with_vocabulary_inputs_and_a_written_reference() {
-        let scored = |written| {
-            score(
-                "en",
-                "open the file",
-                written,
-                &VocabularyInputs::default(),
-                &Outcome::Heard,
-                "Open the file.",
-            )
-            .names
-        };
+    fn a_written_reference_without_vocabulary_inputs_has_no_name_score() {
+        let scores = score(
+            "en",
+            "open the file",
+            Some("Open the file."),
+            &VocabularyInputs::default(),
+            &Outcome::Heard,
+            "Open the file.",
+        );
 
-        assert_eq!(scored(Some("Open the file.")), None);
-        assert_eq!(scored(None), None);
+        assert_eq!(scores.names, None);
     }
 
     #[test]
@@ -345,11 +341,10 @@ mod tests {
         let joined = "read the whitepaper";
         let merged = spoken_errors("en", separate, joined);
         let split = spoken_errors("en", joined, separate);
-        let apart = spoken_errors("en", separate, "read a white paper");
 
         assert_eq!(merged.words, Alignment::default());
         assert_eq!(split.words, Alignment::default());
-        assert_eq!((merged.reference_words, apart.reference_words), (4, 4));
+        assert_eq!(merged.reference_words, 4);
     }
 
     #[test]

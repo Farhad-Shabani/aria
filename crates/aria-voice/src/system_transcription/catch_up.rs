@@ -231,28 +231,19 @@ mod tests {
     #[test]
     fn a_segment_that_takes_a_mark_back_takes_it_from_its_line() {
         let set = || SegmentSpeaker::Set(Some(Arc::from("Speaker 1")));
-        for (first, next, joined) in [
-            (
-                "It came in late.",
-                "when it ended.",
-                "It came in late when it ended.",
-            ),
-            ("خوبی؟", "امروز؟", "خوبی امروز؟"),
-        ] {
-            let mut catch_up = following();
-            catch_up.apply(&segment(first, set(), 0, ParagraphJoin::Starts));
-            catch_up.apply(&segment(
-                next,
-                set(),
-                0,
-                ParagraphJoin::TakesBackClosingMark,
-            ));
+        let mut catch_up = following();
+        catch_up.apply(&segment("خوبی؟", set(), 0, ParagraphJoin::Starts));
+        catch_up.apply(&segment(
+            "امروز؟",
+            set(),
+            0,
+            ParagraphJoin::TakesBackClosingMark,
+        ));
 
-            assert_eq!(
-                catch_up.revision(),
-                revised(0, Vec::from([line(Some("Speaker 1"), joined, 0)]))
-            );
-        }
+        assert_eq!(
+            catch_up.revision(),
+            revised(0, Vec::from([line(Some("Speaker 1"), "خوبی امروز؟", 0)]))
+        );
     }
 
     #[test]

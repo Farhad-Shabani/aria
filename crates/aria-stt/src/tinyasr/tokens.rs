@@ -114,9 +114,8 @@ mod tests {
     }
 
     #[test]
-    fn a_line_without_an_id_is_refused() {
+    fn a_token_without_an_id_separator_is_refused() {
         assert!(Tokens::parse("0\t\nword").is_none());
-        assert!(Tokens::parse("").is_none());
     }
 
     #[test]

@@ -227,15 +227,16 @@ pub(super) fn score_trial(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod fixture {
     use std::ops::Range;
 
-    use serde_json::json;
-
     use super::*;
-    use crate::latency::alignment::fixture::{parse, twenty_five};
 
-    fn edit(at_ms: u64, replaced: Range<usize>, inserted: &str) -> OutputEdit {
+    pub(in crate::latency) fn edit(
+        at_ms: u64,
+        replaced: Range<usize>,
+        inserted: &str,
+    ) -> OutputEdit {
         OutputEdit {
             at_ns: at_ms * 1_000_000,
             replaced,
@@ -243,7 +244,7 @@ mod tests {
         }
     }
 
-    fn typed<'a>(
+    pub(in crate::latency) fn typed<'a>(
         edits: &'a [OutputEdit],
         final_text: &'a str,
         trace: &'a Trace<'a>,
@@ -262,7 +263,10 @@ mod tests {
         }
     }
 
-    fn score_against(alignment: &Alignment, delivered: Delivered<'_>) -> TrialScore {
+    pub(in crate::latency) fn score_against(
+        alignment: &Alignment,
+        delivered: Delivered<'_>,
+    ) -> TrialScore {
         let reference = Reference {
             alignment,
             language: "en",
@@ -271,6 +275,15 @@ mod tests {
         };
         score_trial(reference, delivered).unwrap()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::fixture::{edit, score_against, typed};
+    use super::*;
+    use crate::latency::alignment::fixture::{parse, twenty_five};
 
     #[test]
     fn each_word_counts_from_its_own_spoken_end() {

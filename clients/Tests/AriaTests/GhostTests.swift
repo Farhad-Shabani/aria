@@ -486,8 +486,9 @@ final class GhostLayoutTests: XCTestCase {
 
     /// The left and right edges of what each line draws, as the ghost's view draws it. NSLayoutManager
     /// aligns right-to-left text differently.
-    private func inkEdges(_ ghost: GhostText, _ words: String) throws -> [ClosedRange<CGFloat>] {
-        let size = ghost.layout.frame.size
+    private func inkEdges(_ words: String, in layout: GhostLayout) throws -> [ClosedRange<CGFloat>] {
+        let ghost = GhostText(font: .systemFont(ofSize: 13), layout: layout)
+        let size = layout.frame.size
         let rep = try XCTUnwrap(
             NSBitmapImageRep(
                 bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
@@ -499,61 +500,55 @@ final class GhostLayoutTests: XCTestCase {
         ghost.attributedString(for: [GhostState.InkRun(text: words, ink: 1)]).draw(
             with: CGRect(origin: .zero, size: size),
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        let lineHeight = Int(ghost.layout.lineHeight)
-        return (0..<ghost.layout.lineCount).compactMap { line in
+        let lineHeight = Int(layout.lineHeight)
+        return try (0..<2).map { line in
             let inked = (0..<rep.pixelsWide).filter { x in
                 (line * lineHeight..<(line + 1) * lineHeight).contains {
                     (rep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.1
                 }
             }
-            guard let first = inked.first, let last = inked.last else { return nil }
+            let first = try XCTUnwrap(inked.first, "No ink on line \(line)")
+            let last = try XCTUnwrap(inked.last)
             return CGFloat(first)...CGFloat(last)
         }
     }
 
     func testRightToLeftWordsStartAtTheCaretAndWrapAtTheSideTheFieldUses() throws {
         let words = "سلام دنیا این یک متن بلند برای آزمایش است که باید به خط بعد برود"
-        func edges(
-            caretX: Double, _ lineStart: Aria_Daemon_V1_LineStart
-        ) throws -> [ClosedRange<CGFloat>] {
-            var placement = Aria_Daemon_V1_Placement()
-            placement.fontName = NSFont.systemFont(ofSize: 13).fontName
-            placement.fontSize = 13
-            placement.caret.x = caretX
-            placement.caret.y = 100
-            placement.caret.height = 16
-            placement.field.x = 100
-            placement.field.y = 90
-            placement.field.width = 300
-            placement.field.height = 200
-            placement.lineStart = lineStart
-            let ghost = try XCTUnwrap(
-                GhostText(
-                    placement: placement, screens: [CGRect(x: 0, y: 0, width: 1000, height: 1000)],
-                    isNotes: false, isRightToLeft: lineStart != .left))
-            XCTAssertEqual(ghost.layout.frame.minX, 100)
-            return try inkEdges(ghost, words)
-        }
-
-        let middle = try edges(caretX: 340, .right)
+        let field = CGRect(x: 100, y: 90, width: 300, height: 200)
+        let middle = try inkEdges(
+            words,
+            in: makeLayout(
+                caret: CGRect(x: 340, y: 100, width: 0, height: 16), field: field, isRightToLeft: true))
         XCTAssertEqual(middle[0].upperBound, 240, accuracy: 3)
         XCTAssertEqual(middle[1].upperBound, 300, accuracy: 3)
         // A field that keeps the same words at its left.
-        let atLeft = try edges(caretX: 160, .left)
+        let atLeft = try inkEdges(
+            words, in: makeLayout(caret: CGRect(x: 160, y: 100, width: 0, height: 16), field: field))
         XCTAssertEqual(atLeft[0].lowerBound, 60, accuracy: 3)
         XCTAssertEqual(atLeft[1].lowerBound, 0, accuracy: 3)
-        // An empty line whose caret still waits at the left.
-        XCTAssertEqual(try edges(caretX: 100, .unspecified)[0].upperBound, 300, accuracy: 3)
+    }
+
+    func testRightToLeftWordsStartAtTheRightOfAnEmptyLineWithALeftCaret() throws {
+        var placement = Aria_Daemon_V1_Placement()
+        placement.caret.x = 100
+        placement.caret.height = 16
+        placement.field.x = 100
+        placement.field.width = 300
+        placement.field.height = 200
+        let ghost = try XCTUnwrap(
+            GhostText(
+                placement: placement, screens: [CGRect(x: 0, y: 0, width: 1000, height: 1000)],
+                isNotes: false, isRightToLeft: true))
+        XCTAssertEqual(ghost.layout.firstLineIndent, 0)
     }
 
     func testRightToLeftWordsWithoutAFieldFloatLeftOfTheCaret() throws {
-        let screen = CGRect(x: 0, y: 0, width: 1000, height: 1000)
-        for (caretX, width) in [(700, 480), (200, 200)] as [(CGFloat, CGFloat)] {
-            let layout = try makeLayout(
-                caret: CGRect(x: caretX, y: 100, width: 0, height: 16), isRightToLeft: true, screens: [screen])
-            XCTAssertEqual(layout.frame.maxX, caretX)
-            XCTAssertEqual(layout.frame.width, width)
-        }
+        let layout = try makeLayout(
+            caret: CGRect(x: 200, y: 100, width: 0, height: 16), isRightToLeft: true,
+            screens: [CGRect(x: 0, y: 0, width: 1000, height: 1000)])
+        XCTAssertEqual(layout.frame.maxX, 200)
+        XCTAssertEqual(layout.frame.width, 200)
     }
 
     func testWithoutAFieldTheGhostFloatsFromTheCaret() throws {

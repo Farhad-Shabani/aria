@@ -743,78 +743,41 @@ mod tests {
         }
     }
 
-    fn home_with_a_persian_model() -> tempfile::TempDir {
+    #[test]
+    fn calls_fall_back_to_parakeet_only_for_an_unsupported_language() {
         let home = tempfile::tempdir().unwrap();
         let folder = aria_settings::config::models_dir(home.path()).join(model_folder::TINYASR);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("language.txt"), "fa\n").unwrap();
-        home
-    }
 
-    #[test]
-    fn a_one_language_model_takes_only_calls_in_the_language_it_writes() {
-        let home = home_with_a_persian_model();
-        let dictation = "[stt]\nbackend = \"tinyasr\"\n";
-        let own = "[transcription]\nbackend = \"tinyasr\"\n";
-        // What dictation is set to says nothing about the model.
-        let dictated_in = |language| format!("{dictation}language = \"{language}\"\n");
-        for settings in [
-            dictation.to_owned(),
-            dictated_in("fa"),
-            dictated_in("en"),
-            dictated_in("auto"),
-            own.to_owned(),
+        let missing = home.path().join("missing");
+        let home = home.path();
+        let inherited = "[stt]\nbackend = \"tinyasr\"\nlanguage = \"en\"\n";
+        let supplied = "[transcription]\nbackend = \"tinyasr\"\n";
+        let moonshine = "[transcription]\nbackend = \"moonshine\"\n";
+        let nemotron = "[transcription]\nbackend = \"nemotron\"\n";
+        for (root, settings, call, expected) in [
+            (home, inherited, "fa-IR", backend::TINYASR),
+            (home, inherited, "en", backend::PARAKEET),
+            (home, inherited, "auto", backend::PARAKEET),
+            (home, supplied, "fa", backend::TINYASR),
+            (home, supplied, "en", backend::PARAKEET),
+            (home, moonshine, "fr", backend::PARAKEET),
+            (home, moonshine, "en-GB", backend::MOONSHINE),
+            (home, nemotron, "fr", backend::PARAKEET),
+            (home, nemotron, "en-GB", backend::NEMOTRON),
+            // Loading the selected model must report its missing files.
+            (missing.as_path(), inherited, "fa", backend::TINYASR),
         ] {
-            let file = file(&settings);
-            for (call, expected) in [
-                ("fa", backend::TINYASR),
-                ("fa-IR", backend::TINYASR),
-                ("en", backend::PARAKEET),
-                ("auto", backend::PARAKEET),
-            ] {
-                let loaded =
-                    SystemTranscriptionConfig::load(&file, &call.parse().unwrap(), home.path())
-                        .unwrap();
-
-                assert_eq!(
-                    loaded.engine.backend_name(),
-                    expected,
-                    "{call} call with {settings}"
-                );
-            }
+            let loaded =
+                SystemTranscriptionConfig::load(&file(settings), &call.parse().unwrap(), root)
+                    .unwrap();
+            assert_eq!(
+                loaded.engine.backend_name(),
+                expected,
+                "{call} call with {settings} in {root:?}"
+            );
         }
-    }
-
-    #[test]
-    fn a_call_in_a_language_an_english_model_lacks_runs_on_parakeet() {
-        for english in [backend::MOONSHINE, backend::NEMOTRON] {
-            let file = file(&format!("[transcription]\nbackend = \"{english}\"\n"));
-            for (call, expected) in [
-                ("fr", backend::PARAKEET),
-                ("en-GB", english),
-                ("auto", english),
-            ] {
-                let loaded =
-                    SystemTranscriptionConfig::load(&file, &call.parse().unwrap(), &test_home())
-                        .unwrap();
-
-                assert_eq!(
-                    loaded.engine.backend_name(),
-                    expected,
-                    "{english}, {call} call"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_one_language_model_that_is_missing_stays_chosen_so_a_call_reports_it() {
-        let file = file("[stt]\nbackend = \"tinyasr\"\n");
-
-        let loaded =
-            SystemTranscriptionConfig::load(&file, &"fa".parse().unwrap(), &test_home()).unwrap();
-
-        assert_eq!(loaded.engine.backend_name(), backend::TINYASR);
     }
 
     #[test]

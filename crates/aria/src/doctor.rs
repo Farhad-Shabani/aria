@@ -862,26 +862,11 @@ mod tests {
 
     #[test]
     fn a_language_the_speech_model_cannot_write_fails() {
-        let folder = tempfile::TempDir::new().unwrap();
-        for (file, text) in [
-            ("encoder.onnx", ""),
-            ("decoder.onnx", ""),
-            ("joiner.onnx", ""),
-            ("tokens.txt", ""),
-            ("language.txt", "fa"),
-        ] {
-            fs::write(folder.path().join(file), text).unwrap();
-        }
+        let home = tempfile::tempdir().unwrap();
         let persian = SttBackend::Local(aria_voice::config::SttConfig::TinyAsr {
-            model_directory: folder.path().to_path_buf(),
+            model_directory: crate::setup::testing::with_tiny_asr(home.path(), "fa"),
         });
-        let checked = |language: &str| {
-            model(
-                &persian,
-                &language.parse().unwrap(),
-                Path::new("/nonexistent"),
-            )
-        };
+        let checked = |language: &str| model(&persian, &language.parse().unwrap(), home.path());
 
         for language in ["fa", "auto"] {
             assert_eq!(checked(language).status, Status::Ok, "{language}");

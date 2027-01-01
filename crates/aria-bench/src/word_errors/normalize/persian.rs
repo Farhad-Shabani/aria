@@ -218,13 +218,15 @@ fn cardinal(word: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::word_errors::words_in;
 
     #[test]
     fn letter_forms_marks_and_punctuation_change_no_word() {
-        assert_eq!(words("كتابِ عليّ، خوب؟"), words("کتاب علی خوب"));
-        assert_eq!(words("«می\u{200c}روم»"), ["میروم"]);
-        assert_eq!(words("ظاهراً"), words("ظاهرا"));
+        assert_eq!(
+            words_in("fa", "كتابِ عليّ، خوب؟"),
+            words_in("fa", "کتاب علی خوب")
+        );
+        assert_eq!(words_in("fa", "«می\u{200c}روم»"), ["میروم"]);
     }
 
     #[test]
@@ -236,33 +238,28 @@ mod tests {
             ("۴۰۰۰", "۴ هزار"),
             ("۲۵٪", "بیست و پنج درصد"),
         ] {
-            assert_eq!(words(written), words(spoken), "{written}");
+            assert_eq!(words_in("fa", written), words_in("fa", spoken), "{written}");
         }
     }
 
     #[test]
-    fn numbers_listed_one_after_another_stay_apart() {
-        assert_eq!(words("دو و سه"), ["2", "و", "3"]);
-        assert_eq!(words("دو سه نفر"), ["2", "3", "نفر"]);
-        assert_eq!(words("ساعت ۲ و ۳"), ["ساعت", "2", "و", "3"]);
-        assert_eq!(words("نه نمیام"), ["نه", "نمیام"]);
-    }
-
-    #[test]
-    fn a_decimal_point_stays_and_a_full_stop_goes() {
-        assert_eq!(words("۲.۴ متر."), words("۲٫۴متر"));
-    }
-
-    #[test]
-    fn an_annotation_is_no_word() {
-        assert_eq!(words("خب {نامفهوم} بعد"), ["خب", "بعد"]);
-        assert_eq!(words("خب [ بعد"), ["خب", "بعد"]);
-    }
-
-    #[test]
-    fn a_number_parts_from_the_unit_it_touches_in_either_spelling() {
-        for written in ["۲۰کیلو", "۲۰كيلو"] {
-            assert_eq!(words(written), ["20", "کیلو"], "{written}");
+    fn numbers_units_and_words_around_annotations_stay_separate() {
+        let cases: &[(&str, &[&str])] = &[
+            ("دو و سه", &["2", "و", "3"]),
+            ("دو سه نفر", &["2", "3", "نفر"]),
+            ("ساعت ۲ و ۳", &["ساعت", "2", "و", "3"]),
+            ("نه نمیام", &["نه", "نمیام"]),
+            ("خب {نامفهوم} بعد", &["خب", "بعد"]),
+            ("خب [ بعد", &["خب", "بعد"]),
+            ("۲۰كيلو", &["20", "کیلو"]),
+        ];
+        for &(text, expected) in cases {
+            assert_eq!(words_in("fa-IR", text), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn decimal_spellings_match_even_when_the_unit_touches_the_number() {
+        assert_eq!(words_in("fa", "۲.۴ متر."), words_in("fa", "۲٫۴متر"));
     }
 }

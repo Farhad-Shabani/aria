@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aria_settings::config::{model_folder, models_dir};
 
@@ -13,7 +13,7 @@ pub(super) fn home(settings: &str) -> tempfile::TempDir {
 }
 
 /// Every file of a TinyASR export for `language`, empty but for its language.
-pub(super) fn with_tiny_asr(home: &Path, language: &str) {
+pub(crate) fn with_tiny_asr(home: &Path, language: &str) -> PathBuf {
     let folder = models_dir(home).join(model_folder::TINYASR);
     fs::create_dir_all(&folder).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
@@ -28,4 +28,5 @@ pub(super) fn with_tiny_asr(home: &Path, language: &str) {
         fs::write(&file, text).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     }
+    folder
 }

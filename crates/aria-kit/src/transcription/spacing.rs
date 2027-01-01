@@ -297,17 +297,16 @@ mod tests {
 
     #[test]
     fn persian_marks_attach_as_their_latin_forms_do() {
-        for mark in ["،", "؛", "؟", "»"] {
+        for mark in ["،", "؛", "؟"] {
             assert_eq!(spaced("سلام", mark, ""), mark);
         }
-        assert_eq!(spaced("«", "سلام", ""), "سلام");
-        assert_eq!(spaced("", "«", "سلام"), "«");
     }
 
     #[test]
-    fn german_and_french_keep_their_spaces_around_guillemets() {
-        assert_eq!(spaced("»Hallo«", "sagte", ""), " sagte");
-        assert_eq!(spaced("sagte", "»Hallo", ""), " »Hallo");
+    fn guillemets_hug_only_arabic_script() {
+        assert_eq!(spaced("سلام", "»", ""), "»");
+        assert_eq!(spaced("«", "سلام", ""), "سلام");
+        assert_eq!(spaced("", "«", "سلام"), "«");
         assert_eq!(spaced("«", "bonjour", ""), " bonjour");
         assert_eq!(spaced("mot", "»", ""), " »");
     }

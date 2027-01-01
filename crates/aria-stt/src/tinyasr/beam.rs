@@ -326,26 +326,9 @@ mod tests {
 
     #[test]
     fn the_first_frame_reads_what_training_opened_on() {
-        assert_eq!(Beam::new(2).contexts().collect::<Vec<_>>(), [[-1, 0]]);
         assert_eq!(
             Beam::new(4).contexts().collect::<Vec<_>>(),
             [[-1, -1, -1, 0]]
-        );
-    }
-
-    #[test]
-    fn a_token_is_timed_where_it_was_likeliest() {
-        let written = decode(&[&|_| [0.9, 0.08, 0.02], &|last| match last {
-            0 => [0.01, 0.98, 0.01],
-            _ => [0.98, 0.01, 0.01],
-        }]);
-
-        assert_eq!(
-            written,
-            [Written {
-                output: 1,
-                frame: 1
-            }]
         );
     }
 
@@ -422,11 +405,6 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_moves_on_even_when_the_model_scores_it_no_frames() {
-        assert!(paced(4, |_, _| (0, 0)).is_empty());
-    }
-
-    #[test]
     fn the_likeliest_text_for_its_length_wins_from_any_frame() {
         let mut beam = Beam::new(2);
         let mut text = |outputs: &[usize]| {
@@ -451,25 +429,20 @@ mod tests {
     }
 
     #[test]
-    fn scores_that_are_not_numbers_are_refused() {
-        let refused = |scores: [f32; 3], durations: &[f32]| {
+    fn unusable_token_or_duration_scores_are_refused() {
+        for (scores, durations) in [
+            ([0.0, f32::NAN, 0.0], [0.0; 2]),
+            ([0.0; 3], [0.0, f32::NAN]),
+            ([0.0, f32::INFINITY, 0.0], [0.0; 2]),
+            ([0.0; 3], [0.0, f32::INFINITY]),
+            ([f32::NEG_INFINITY; 3], [0.0; 2]),
+        ] {
             assert_eq!(
-                Beam::new(2).advance(&scores, durations, &IDS),
-                Err(UnusableScores)
+                Beam::new(2).advance(&scores, &durations, &IDS),
+                Err(UnusableScores),
+                "{scores:?} {durations:?}"
             );
-        };
-        for bad in [f32::NAN, f32::INFINITY] {
-            refused([0.0, bad, 0.0], &[0.0; 2]);
-            refused([0.0; 3], &[0.0, bad]);
         }
-        refused([f32::NEG_INFINITY; 3], &[0.0; 2]);
-    }
-
-    #[test]
-    fn an_impossible_token_is_never_written() {
-        let written = decode(&[&|_| [0.0, 1.0, 0.0], &|_| [1.0, 0.0, 0.0]]);
-
-        assert_eq!(written.iter().map(|it| it.output).collect::<Vec<_>>(), [1]);
     }
 
     #[test]

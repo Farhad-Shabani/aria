@@ -183,14 +183,13 @@ mod tests {
         language: &str,
     ) -> Result<SetSttEngineSummary, SetupError> {
         let language: Language = language.parse().unwrap();
-        set_in(
-            home,
-            &Host::mac(),
-            engine,
-            Some(&language),
-            DOWNLOAD,
-            &mut |_| Ok(()),
-        )
+        let host = Host {
+            tiny_asr: tiny_asr(home),
+            ..Host::mac()
+        };
+        set_in(home, &host, engine, Some(&language), DOWNLOAD, &mut |_| {
+            Ok(())
+        })
     }
 
     fn saved(home: &Path) -> String {
@@ -246,22 +245,17 @@ mod tests {
     fn persian_switches_to_a_supplied_model_only_when_its_here() {
         let settings = "[stt]\nbackend = \"whisper\"\nlanguage = \"auto\"\n";
         let home = home(settings);
-        let persian: Language = "fa".parse().unwrap();
-        let switch = || {
-            let host = Host {
-                tiny_asr: tiny_asr(home.path()),
-                ..Host::mac()
-            };
-            set_in(
-                home.path(),
-                &host,
-                backend::TINYASR,
-                Some(&persian),
-                DOWNLOAD,
-                &mut |_| Ok(()),
-            )
-        };
+        let switch = || set_language(home.path(), backend::TINYASR, "fa");
 
+        assert!(matches!(switch(), Err(SetupError::NotSettable { .. })));
+        assert_eq!(saved(home.path()), settings);
+
+        with_tiny_asr(home.path(), "ar");
+        assert!(matches!(switch(), Err(SetupError::NotSettable { .. })));
+        assert_eq!(saved(home.path()), settings);
+
+        let folder = with_tiny_asr(home.path(), "fa");
+        fs::remove_file(folder.join("joiner.onnx")).unwrap();
         assert!(matches!(switch(), Err(SetupError::NotSettable { .. })));
         assert_eq!(saved(home.path()), settings);
 

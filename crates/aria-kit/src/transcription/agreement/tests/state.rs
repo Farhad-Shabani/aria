@@ -1313,10 +1313,7 @@ fn a_late_utterance_end_pads_once_even_when_the_unpadded_window_was_empty() {
 
 #[test]
 fn a_first_word_timed_in_the_pad_belongs_to_the_start_of_real_audio() {
-    let tolerant = WindowOpening::OnLeadIn {
-        first_word_tolerance: Duration::from_millis(200),
-    };
-    for (opening, expected) in [(ON_LEAD_IN, "usual"), (tolerant, "As usual")] {
+    for (opening, expected) in [(ON_LEAD_IN, "usual"), (TOLERANT, "As usual")] {
         let mut recording = RecordingReader::from_samples(&[0.5; 24_000]);
         let mut state = AgreementState::new(cadence(5_000), opening);
         state.skip_before(8_000);
@@ -1343,7 +1340,7 @@ fn a_first_word_timed_in_the_pad_belongs_to_the_start_of_real_audio() {
         };
         assert_eq!(segment.as_str(), expected);
         let spans = segment.word_spans().unwrap();
-        if opening == tolerant {
+        if opening == TOLERANT {
             assert_eq!(spans[0], 8_000..8_000);
         }
         assert_eq!(spans.last(), Some(&(10_000..24_000)));
@@ -1424,9 +1421,7 @@ fn typed_by(
     pulls.iter().map(&mut typed).collect()
 }
 
-fn tailed() -> Cadence {
-    cadence(20_000).with_unsettled_tail(600)
-}
+const TAIL_600_MS: Cadence = Cadence::from_millis(STRIDE_MS, 20_000).with_unsettled_tail(600);
 
 const TOLERANT: WindowOpening = WindowOpening::OnLeadIn {
     first_word_tolerance: Duration::from_millis(200),
@@ -1441,34 +1436,37 @@ fn loud_but_for(quiet: std::ops::Range<usize>) -> Vec<f32> {
 #[test]
 fn a_word_near_the_edge_waits_until_the_speech_ends() {
     let hello = Some("hello".to_owned());
-    let typed = |(start, end): (f32, f32), horizons: &[Horizon]| {
-        let said = [("hello", start, end)];
-        let pulls: Vec<_> = horizons.iter().map(|&at| (at, &said[..], 1)).collect();
-        typed_by(tailed(), WindowOpening::Anywhere, &[0.5; 48_000], &pulls)
-    };
+    let samples = &[0.5; 48_000];
+    let opening = WindowOpening::Anywhere;
     let (first, second) = (Horizon::Before(8_000), Horizon::Before(16_000));
 
-    for (span, end, expected) in [
+    for ((start, stop), end, expected) in [
         ((0.0, 0.1), second, hello.clone()),
-        // Exactly 600 ms from the edge, and just inside.
+        // Exactly 600 ms from the edge.
         ((0.1, 0.4), second, None),
-        ((0.2, 0.5), second, None),
         ((0.2, 0.5), Horizon::MayEndAt(8_100), hello.clone()),
     ] {
+        let said = [("hello", start, stop)];
+        let pulls = [(first, &said[..], 1), (end, &said[..], 1)];
         assert_eq!(
-            typed(span, &[first, end]),
-            [None, expected],
-            "{span:?} {end:?}"
+            typed_by(TAIL_600_MS, opening, samples, &pulls),
+            [None, expected]
         );
     }
 
     // The detector finds the end only after a decode already reached it.
+    let said = &[("hello", 0.2, 0.5)][..];
+    let pulls = [
+        (first, said, 1),
+        (second, said, 1),
+        (Horizon::MayEndAt(16_000), said, 1),
+    ];
     assert_eq!(
-        typed((0.2, 0.5), &[first, second, Horizon::MayEndAt(16_000)]),
+        typed_by(TAIL_600_MS, opening, samples, &pulls),
         [None, None, hello]
     );
     assert_eq!(
-        typed((0.2, 0.5), &[second, Horizon::MayEndAt(16_000)]),
+        typed_by(TAIL_600_MS, opening, samples, &pulls[1..]),
         [None, None],
         "one decode agrees with nothing"
     );
@@ -1478,7 +1476,7 @@ fn a_word_near_the_edge_waits_until_the_speech_ends() {
 fn the_end_of_speech_settles_no_word_the_engine_doubts() {
     let said = [("hello", 0.1, 0.4), ("world", 0.4, 0.5)];
     let typed = typed_by(
-        tailed(),
+        TAIL_600_MS,
         WindowOpening::Anywhere,
         &[0.5; 48_000],
         &[
@@ -1503,7 +1501,7 @@ fn the_end_of_speech_settles_no_word_only_one_decode_said() {
         ("test", 0.84, 0.96),
     ];
     let typed = typed_by(
-        tailed(),
+        TAIL_600_MS,
         TOLERANT,
         &loud_but_for(20_992..33_000),
         &[
@@ -1527,7 +1525,7 @@ fn the_end_of_speech_settles_no_word_only_one_decode_said() {
 #[test]
 fn a_joined_word_in_the_tail_waits_by_the_time_the_model_gave() {
     let typed = typed_by(
-        tailed(),
+        TAIL_600_MS,
         TOLERANT,
         &loud_but_for(6_144..15_872),
         &[
@@ -1563,7 +1561,7 @@ fn a_number_still_growing_in_the_tail_waits_for_a_second_decode() {
     let twenty = [("20", 0.64, 1.44), ("people", 1.44, 1.68)];
     let two_hundred = [("200", 0.64, 1.44), ("people", 1.44, 1.68)];
     let typed = typed_by(
-        tailed(),
+        TAIL_600_MS,
         TOLERANT,
         &loud_but_for(20_992..35_000),
         &[
@@ -1597,7 +1595,7 @@ fn a_pause_releases_no_word_that_only_waits_beside_an_agreed_one() {
         word.0 = said;
     }
     let typed = typed_by(
-        tailed(),
+        TAIL_600_MS,
         TOLERANT,
         &loud_but_for(5_120..18_944),
         &[

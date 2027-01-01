@@ -604,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spoken_decimal_leaves_the_original_suffix_after_the_last_part() {
+    fn a_spoken_prefix_leaves_the_original_suffix_after_the_last_part() {
         let word = SpokenParts::of("(İ1.5.RS),");
         assert_eq!(
             word.rest_after(&parts(&["İ", "one", "point"])),

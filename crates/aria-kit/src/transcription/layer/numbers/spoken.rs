@@ -1449,16 +1449,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case("20؟")]
-    #[case("20،")]
-    #[case("«20»")]
-    fn a_number_is_read_inside_persian_marks(#[case] written: &str) {
-        let number = WrittenNumber::parse(written).expect("the marks are not the number");
-
-        assert_eq!(number.said_in(&spoken(&["twenty"]), 0), Some(1));
-    }
-
-    #[rstest]
+    #[case::persian_question("20؟", &["twenty"], 1)]
+    #[case::guillemets("«20»", &["twenty"], 1)]
     #[case::year("2025", &["twenty", "twenty", "five", "and", "left"], 3)]
     #[case::year_hyphenated("2024", &["twenty", "twenty-four", "we"], 2)]
     #[case::year_counted("2003", &["two", "thousand", "and", "three", "then"], 4)]

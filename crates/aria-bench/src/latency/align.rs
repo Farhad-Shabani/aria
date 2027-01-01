@@ -216,7 +216,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::latency::score::{Delivered, Reference, score_trial};
+    use crate::latency::score::fixture::{edit, score_against, typed};
+    use crate::latency::stages::Trace;
     use crate::speech::corpus::fixture;
 
     const FAKE_MFA: &str = r#"#!/bin/sh
@@ -311,32 +312,8 @@ done
         let one = Alignment::load(&corpus, &corpus.entries()[1])
             .unwrap()
             .unwrap();
-        let typed = aria_bench_driver::OutputEdit {
-            at_ns: 1_000_000_000,
-            replaced: 0..0,
-            inserted: "words of one".to_owned(),
-        };
-        let score = score_trial(
-            Reference {
-                alignment: &one,
-                language: "en",
-                written: None,
-                vocabulary: corpus.vocabulary(),
-            },
-            Delivered {
-                edits: &[typed],
-                final_text: "words of one",
-                origin_ns: 0,
-                padding: 0,
-                runner: aria_bench_driver::RunnerKind::Pipeline,
-                press_ns: None,
-                ready_ns: 0,
-                release_ns: None,
-                returned_ns: 0,
-                trace: &crate::latency::Trace::default(),
-            },
-        )
-        .unwrap();
+        let edits = [edit(1_000, 0..0, "words of one")];
+        let score = score_against(&one, typed(&edits, "words of one", &Trace::default()));
         assert_eq!(score.words.last(), Some(&Some(700_000_000)));
     }
 }

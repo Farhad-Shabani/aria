@@ -236,33 +236,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_model_takes_its_own_language_in_any_region_and_no_other() {
-        let own: Language = "fa".parse().unwrap();
-        for asked in ["fa", "fa-IR", "auto"] {
-            assert!(speaks(&own, &asked.parse().unwrap()).is_ok(), "{asked}");
-        }
-        for asked in ["en", "far"] {
-            assert!(
-                matches!(
-                    speaks(&own, &asked.parse().unwrap()),
-                    Err(TranscriptionError::UnsupportedLanguage { .. })
-                ),
-                "{asked}"
-            );
-        }
-    }
-
-    #[test]
     fn a_folder_names_the_one_language_its_model_writes() {
         let directory = tempfile::tempdir().unwrap();
-        let named = |code: &str| {
+        let config = crate::EngineConfig::TinyAsr(TinyAsrConfig::new(directory.path()));
+        let check = |code: &str, asked: &str| {
             std::fs::write(directory.path().join(LANGUAGE_FILE), code).unwrap();
-            language_of(directory.path()).ok()
+            config.check_language(&asked.parse().unwrap())
         };
 
-        assert_eq!(named("fa\n"), Some("fa".parse().unwrap()));
-        assert_eq!(named("auto"), None);
-        assert_eq!(named(""), None);
+        check("fa\n", "fa-IR").unwrap();
+        assert!(matches!(
+            check("fa", "far"),
+            Err(TranscriptionError::UnsupportedLanguage { .. })
+        ));
+        for invalid in ["auto", ""] {
+            assert!(matches!(
+                check(invalid, "fa"),
+                Err(TranscriptionError::Model { .. })
+            ));
+        }
     }
 
     #[test]

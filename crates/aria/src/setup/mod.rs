@@ -48,7 +48,7 @@ mod settings_file;
 pub mod stt_engine;
 pub mod stt_runs_on;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 pub mod wire;
 
 use assets::{Asset, EXTRAS, SPEAKER as SPEAKER_ASSET};

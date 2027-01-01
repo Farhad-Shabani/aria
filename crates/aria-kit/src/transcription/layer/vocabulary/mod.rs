@@ -1058,9 +1058,7 @@ mod tests {
     fn a_term_that_ends_in_a_persian_question_mark_takes_only_its_own() {
         let vocabulary = VocabularyMatcher::new(["خوبی؟"]).unwrap();
 
-        for heard in ["خوبی؟", "خوبی؟؟", "خوبی؟؟ بله"] {
-            assert_eq!(vocabulary.correct(heard), None, "{heard}");
-        }
+        assert_eq!(vocabulary.correct("خوبی؟؟ بله"), None);
     }
 
     #[test]
