@@ -1381,3 +1381,236 @@ fn only_the_first_word_can_end_inside_the_models_timing_margin() {
         assert_eq!(hypothesis.words()[provisional].start, 0.25);
     }
 }
+
+type Said<'a> = &'a [(&'a str, f32, f32)];
+
+/// What each pull types, given what a decode it makes would say. Words are
+/// timed in seconds from the start of the audio decoded, and the count is how
+/// many of them the engine stands by.
+fn typed_by(
+    cadence: Cadence,
+    opening: WindowOpening,
+    samples: &[f32],
+    pulls: &[(Horizon, Said<'_>, usize)],
+) -> Vec<Option<String>> {
+    let mut state = AgreementState::new(cadence, opening);
+    let mut recording = RecordingReader::from_samples(samples);
+    let mut ordinals = Ordinals::default();
+    let mut typed = |&(horizon, said, sure): &(Horizon, Said<'_>, usize)| {
+        let pull = Pull {
+            previews: false,
+            horizon,
+        };
+        let step = state.next_within(
+            &mut recording,
+            &mut ordinals,
+            &CancelToken::never(),
+            pull,
+            |_| {
+                let text: Vec<_> = said.iter().map(|&(text, ..)| text).collect();
+                let times = said.iter().map(|&(_, start, end)| TimedWord { start, end });
+                Ok(Hypothesis::with_words(text.join(" "), times.collect())
+                    .with_provisional_from(sure))
+            },
+        );
+        match step.unwrap() {
+            Some(Pulled::Update(ChunkStep {
+                update: Some(TranscriptUpdate::Finalized(segment)),
+                ..
+            })) => Some(segment.into_text()),
+            _ => None,
+        }
+    };
+    pulls.iter().map(&mut typed).collect()
+}
+
+fn tailed() -> Cadence {
+    cadence(20_000).with_unsettled_tail(600)
+}
+
+const TOLERANT: WindowOpening = WindowOpening::OnLeadIn {
+    first_word_tolerance: Duration::from_millis(200),
+};
+
+fn loud_but_for(quiet: std::ops::Range<usize>) -> Vec<f32> {
+    let mut samples = vec![0.5; 49_152];
+    samples[quiet].fill(0.0);
+    samples
+}
+
+#[test]
+fn a_word_near_the_edge_waits_until_the_speech_ends() {
+    let hello = Some("hello".to_owned());
+    let typed = |(start, end): (f32, f32), horizons: &[Horizon]| {
+        let said = [("hello", start, end)];
+        let pulls: Vec<_> = horizons.iter().map(|&at| (at, &said[..], 1)).collect();
+        typed_by(tailed(), WindowOpening::Anywhere, &[0.5; 48_000], &pulls)
+    };
+    let (first, second) = (Horizon::Before(8_000), Horizon::Before(16_000));
+
+    for (span, end, expected) in [
+        ((0.0, 0.1), second, hello.clone()),
+        // Exactly 600 ms from the edge, and just inside.
+        ((0.1, 0.4), second, None),
+        ((0.2, 0.5), second, None),
+        ((0.2, 0.5), Horizon::MayEndAt(8_100), hello.clone()),
+    ] {
+        assert_eq!(
+            typed(span, &[first, end]),
+            [None, expected],
+            "{span:?} {end:?}"
+        );
+    }
+
+    // The detector finds the end only after a decode already reached it.
+    assert_eq!(
+        typed((0.2, 0.5), &[first, second, Horizon::MayEndAt(16_000)]),
+        [None, None, hello]
+    );
+    assert_eq!(
+        typed((0.2, 0.5), &[second, Horizon::MayEndAt(16_000)]),
+        [None, None],
+        "one decode agrees with nothing"
+    );
+}
+
+#[test]
+fn the_end_of_speech_settles_no_word_the_engine_doubts() {
+    let said = [("hello", 0.1, 0.4), ("world", 0.4, 0.5)];
+    let typed = typed_by(
+        tailed(),
+        WindowOpening::Anywhere,
+        &[0.5; 48_000],
+        &[
+            (Horizon::Before(8_000), &said, 1),
+            (Horizon::Before(16_000), &said, 1),
+            (Horizon::MayEndAt(16_000), &said, 1),
+        ],
+    );
+
+    assert_eq!(typed, [None, None, Some("hello".to_owned())]);
+}
+
+#[test]
+fn the_end_of_speech_settles_no_word_only_one_decode_said() {
+    let whole = [
+        ("sad", 0.12, 0.24),
+        ("we", 0.24, 0.36),
+        ("met", 0.36, 0.48),
+        ("this", 0.48, 0.6),
+        ("is", 0.6, 0.72),
+        ("a", 0.72, 0.84),
+        ("test", 0.84, 0.96),
+    ];
+    let typed = typed_by(
+        tailed(),
+        TOLERANT,
+        &loud_but_for(20_992..33_000),
+        &[
+            (Horizon::Before(15_872), &whole, 7),
+            (Horizon::Before(24_064), &whole[3..], 4),
+            (Horizon::Before(32_256), &whole[3..], 4),
+            (Horizon::MayEndAt(32_256), &whole[3..], 4),
+            // Shifted by the second of silence the closing decode opens on.
+            (
+                Horizon::EndsAt(32_256),
+                &[("a", 1.72, 1.84), ("test", 1.84, 1.96)],
+                2,
+            ),
+        ],
+    );
+
+    assert_eq!(typed[..4], [None, None, Some("sad we".to_owned()), None]);
+    assert!(!typed[4].as_deref().unwrap_or_default().contains("met"));
+}
+
+#[test]
+fn a_joined_word_in_the_tail_waits_by_the_time_the_model_gave() {
+    let typed = typed_by(
+        tailed(),
+        TOLERANT,
+        &loud_but_for(6_144..15_872),
+        &[
+            (Horizon::Before(12_800), &[("Main", 0.0, 0.36)], 1),
+            (
+                Horizon::Before(22_400),
+                &[("Main", 0.0, 0.36), ("Hall", 1.0, 1.24)],
+                2,
+            ),
+            (Horizon::Before(30_400), &[("Mainhall", 0.0, 1.56)], 1),
+        ],
+    );
+
+    assert_eq!(typed, [None, Some("Main".to_owned()), None]);
+}
+
+#[test]
+fn the_closing_audio_is_not_heard_twice() {
+    // A word with no length sits past loud audio no word covers.
+    let typed = typed_by(
+        cadence(20_000),
+        WindowOpening::Anywhere,
+        &[0.5; 32_000],
+        &[(Horizon::EndsAt(16_000), &[("hello", 0.8, 0.8)], 1)],
+    );
+
+    assert_eq!(typed, [Some("hello".to_owned())]);
+}
+
+#[test]
+fn a_number_still_growing_in_the_tail_waits_for_a_second_decode() {
+    let two = [("2", 0.64, 0.88)];
+    let twenty = [("20", 0.64, 1.44), ("people", 1.44, 1.68)];
+    let two_hundred = [("200", 0.64, 1.44), ("people", 1.44, 1.68)];
+    let typed = typed_by(
+        tailed(),
+        TOLERANT,
+        &loud_but_for(20_992..35_000),
+        &[
+            (Horizon::Before(15_872), &two, 1),
+            (Horizon::Before(24_064), &two, 1),
+            (Horizon::Before(32_256), &twenty, 2),
+            (Horizon::MayEndAt(32_256), &twenty, 2),
+            (Horizon::Before(40_448), &two_hundred, 2),
+            (Horizon::Before(48_640), &two_hundred, 2),
+        ],
+    );
+
+    let typed: Vec<_> = typed.into_iter().flatten().collect();
+    assert_eq!(typed.join(" "), "200 people");
+}
+
+#[test]
+fn a_pause_releases_no_word_that_only_waits_beside_an_agreed_one() {
+    let whole = [
+        ("we", 0.24, 0.48),
+        ("met", 0.48, 0.56),
+        ("them", 0.56, 0.64),
+        ("here", 0.64, 0.72),
+        ("this", 0.72, 0.8),
+        ("is", 0.8, 0.88),
+        ("a", 0.88, 0.96),
+        ("test", 0.96, 1.0),
+    ];
+    let mut corrected = whole;
+    for (word, said) in corrected[1..4].iter_mut().zip(["told", "her", "that"]) {
+        word.0 = said;
+    }
+    let typed = typed_by(
+        tailed(),
+        TOLERANT,
+        &loud_but_for(5_120..18_944),
+        &[
+            (Horizon::Before(8_192), &whole[..1], 1),
+            (Horizon::Before(16_384), &whole, 8),
+            (Horizon::MayEndAt(16_384), &whole, 8),
+            (Horizon::Before(24_576), &whole[4..], 4),
+            (Horizon::Before(32_768), &whole[4..], 4),
+            (Horizon::Before(40_960), &corrected, 8),
+            (Horizon::Before(49_152), &corrected, 8),
+        ],
+    );
+
+    let typed: Vec<_> = typed.into_iter().flatten().collect();
+    assert_eq!(typed.join(" "), "we told her that this is a test");
+}

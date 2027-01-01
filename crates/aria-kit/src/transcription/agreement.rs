@@ -36,6 +36,7 @@ pub struct Cadence {
     stride_samples: usize,
     max_buffer_samples: usize,
     predictions: u8,
+    unsettled_samples: u64,
 }
 
 impl Cadence {
@@ -50,6 +51,17 @@ impl Cadence {
             max_buffer_samples: canonical_samples(Duration::from_millis(max_buffer_millis as u64))
                 as usize,
             predictions: 2,
+            unsettled_samples: 0,
+        }
+    }
+
+    /// For a model that guesses at a word its window cuts, twice alike. A word
+    /// ending this close to the window's end waits for a later decode, unless
+    /// the speech ended there.
+    pub const fn with_unsettled_tail(self, millis: u16) -> Self {
+        Self {
+            unsettled_samples: canonical_samples(Duration::from_millis(millis as u64)),
+            ..self
         }
     }
 
@@ -291,6 +303,9 @@ enum Stride {
     /// The pull's horizon allows no full stride more, or it ends where
     /// decoding last stopped.
     Bounded,
+    /// The last decode turned out to reach where the speech may end, so the
+    /// words its tail held can go out without another.
+    ReleaseTail,
     /// The speech heard ended at this position, and was all decoded.
     Ended(u64),
 }
@@ -482,6 +497,7 @@ impl AgreementState {
                     self.finish_after(recording, ordinals, None, None, cancel, &mut decode)?
                 }
                 Stride::Bounded => return Ok(Some(Pulled::AtHorizon)),
+                Stride::ReleaseTail => self.release_tail(recording, ordinals),
                 Stride::Ended(at) => self.end(recording, ordinals, at, cancel, &mut decode)?,
             };
             // Every stride's provisional text goes out, changed or not. The caller
@@ -549,7 +565,14 @@ impl AgreementState {
             // here for a full stride could wait on capture.
             Horizon::Before(at) if stride_end > at => return Ok(Stride::Bounded),
             Horizon::Before(at) => (stride_end, at),
-            Horizon::MayEndAt(at) if self.decoded_end >= at => return Ok(Stride::Bounded),
+            Horizon::MayEndAt(at) if self.decoded_end >= at => {
+                let agreed = self.buffer.agreement.agreed_in_tail > 0;
+                return Ok(if agreed && self.decoded_end == at {
+                    Stride::ReleaseTail
+                } else {
+                    Stride::Bounded
+                });
+            }
             // Nothing decoded since the last end or skip: nothing to end.
             Horizon::EndsAt(at) if self.decoded_end >= at && self.decoded_end == self.read_from => {
                 return Ok(Stride::Bounded);
@@ -571,10 +594,13 @@ impl AgreementState {
         Ok(Stride::Through(available))
     }
 
+    /// `tail_start` is the stream position where the cadence's unsettled tail
+    /// starts, when the window has one.
     fn decode_window(
         &mut self,
         recording: &RecordingReader,
         window: DecodedWindow,
+        tail_start: Option<u64>,
         cancel: &CancelToken,
         decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
     ) -> Result<Decoded, TranscriptionError> {
@@ -599,7 +625,11 @@ impl AgreementState {
         if hypothesis.words().is_empty() && !hypothesis.as_str().is_empty() {
             self.untimed = true;
         }
-        Ok(self.words_of(&hypothesis, window.from, window.to))
+        let mut decoded = self.words_of(&hypothesis, window.from, window.to);
+        if let Some(at) = tail_start {
+            decoded.hold_ending_from(at);
+        }
+        Ok(decoded)
     }
 
     /// One decode of the buffer up to `available`. A `closing` decode
@@ -655,8 +685,13 @@ impl AgreementState {
             silence,
         };
         let first_decode = self.buffer.last_window.is_none();
-        let (heard, decode_ms) =
-            timed(|| self.decode_buffer(recording, window, pause, closing, cancel, decode));
+        let unsettled = self.cadence.unsettled_samples;
+        let tail_start = (unsettled > 0 && !at_end).then(|| available.saturating_sub(unsettled));
+        let (heard, decode_ms) = timed(|| {
+            self.decode_buffer(
+                recording, window, tail_start, pause, closing, cancel, decode,
+            )
+        });
         let heard = heard?;
         let heard_count = heard.words().len();
         let buffer_start = self.buffer.start();
@@ -669,13 +704,8 @@ impl AgreementState {
         } else {
             DecodeWindow::Stride
         };
-        let trailing_pause = |last: &Word| match &last.span {
-            Some(span) if !untimed => {
-                let frames = FrameGrid::new(buffer_start);
-                loudness.has_pause_after(frames.index(span.start)..frames.past(span.end))
-            }
-            _ => loudness.trailing_pause().is_some(),
-        };
+        let trailing_pause =
+            |last: &Word| pause_follows(last, &loudness, (!untimed).then_some(buffer_start));
         let (confirmed, standing) = self.buffer.agreement.agree_in(
             heard,
             decode_window,
@@ -754,16 +784,21 @@ impl AgreementState {
     /// do not align. A lookback decode keeps only the buffer's own words,
     /// and reads the cut from the one before them. Empty when none can go
     /// out.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the decode's window and tail, plus the cancel and decoder it runs with"
+    )]
     fn decode_buffer(
         &mut self,
         recording: &RecordingReader,
         window: DecodedWindow,
+        tail_start: Option<u64>,
         pause: BufferPause,
         closing: bool,
         cancel: &CancelToken,
         decode: &mut impl FnMut(&[f32]) -> Result<Hypothesis, TranscriptionError>,
     ) -> Result<Decoded, TranscriptionError> {
-        let decoded = self.decode_window(recording, window, cancel, decode)?;
+        let decoded = self.decode_window(recording, window, tail_start, cancel, decode)?;
         let pause_end = match pause {
             BufferPause::None => None,
             BufferPause::Unbroken => {
@@ -791,7 +826,7 @@ impl AgreementState {
                         from: self.buffer.start(),
                         ..window
                     };
-                    self.decode_window(recording, alone, cancel, decode)?
+                    self.decode_window(recording, alone, tail_start, cancel, decode)?
                 }
             }
         } else {
@@ -1107,6 +1142,30 @@ impl AgreementState {
         first
     }
 
+    /// Sends out the words two decodes agreed on that only the unsettled tail
+    /// held.
+    fn release_tail(
+        &mut self,
+        recording: &RecordingReader,
+        ordinals: &mut Ordinals,
+    ) -> Option<ChunkStep> {
+        let start = self.buffer.start();
+        let loudness = Loudness::of_with_peak(
+            recording.span(start..self.decoded_end),
+            &mut self.press_peak,
+        );
+        let timed_from = (!self.untimed).then_some(start);
+        let released = self
+            .buffer
+            .agreement
+            .release_tail(|last| pause_follows(last, &loudness, timed_from));
+        let segment = self.commit(ordinals, released)?;
+        Some(ChunkStep {
+            update: Some(TranscriptUpdate::Finalized(segment)),
+            transcript: None,
+        })
+    }
+
     /// The speech heard ended, and every decode of it is done: sends out
     /// the words still waiting, then starts afresh where decoding stopped.
     ///
@@ -1246,7 +1305,9 @@ impl AgreementState {
             silence: self.opening.closing_pad(),
         };
         let combined = if self.buffer.last_window != Some(window) && cut < end {
-            let words = self.decode_window(recording, window, cancel, decode)?.words;
+            let words = self
+                .decode_window(recording, window, None, cancel, decode)?
+                .words;
             let words = if crammed(&words) { Vec::new() } else { words };
             let reheard = strip_delivered_overlap(&self.buffer.agreement.delivered, words);
             splice_reheard(reheard, after_words)
@@ -1329,6 +1390,10 @@ struct Agreement {
     opened_late: bool,
     /// Ready waiting words held back as an open or split number phrase.
     agreed_waiting: usize,
+    /// Waiting words that two decodes agreed on and the engine doesn't doubt,
+    /// when the cadence's unsettled tail holds any of them. This count can
+    /// overlap `agreed_waiting` when a number phrase crosses the tail boundary.
+    agreed_in_tail: usize,
     /// What the last decode made of the words waiting.
     waiting_words: WaitingWords,
     /// Where the last joined reading that stayed out of the text ends. Decoding
@@ -1375,6 +1440,8 @@ struct UntimedLookback;
 struct Decoded {
     words: Vec<Word>,
     provisional_from: Option<usize>,
+    /// The first word in the cadence's unsettled tail.
+    unsettled_from: Option<usize>,
 }
 
 impl Decoded {
@@ -1383,11 +1450,32 @@ impl Decoded {
         Self {
             words,
             provisional_from,
+            unsettled_from: None,
         }
     }
 
     fn words(&self) -> &[Word] {
         &self.words
+    }
+
+    /// Holds back the words from the first that ends at `at` or later.
+    fn hold_ending_from(&mut self, at: u64) {
+        self.unsettled_from = self
+            .words
+            .iter()
+            .position(|word| word.span.as_ref().is_some_and(|span| span.end >= at));
+    }
+
+    /// The first word held back, for either reason.
+    fn held_from(&self) -> Option<usize> {
+        self.provisional_from
+            .into_iter()
+            .chain(self.unsettled_from)
+            .min()
+    }
+
+    fn holds_mut(&mut self) -> [&mut Option<usize>; 2] {
+        [&mut self.provisional_from, &mut self.unsettled_from]
     }
 
     fn replace_split(
@@ -1401,7 +1489,7 @@ impl Decoded {
         self.words[index] = tail;
         self.words.splice(index..index, prefix);
         let inserted = self.words.len() - before;
-        if let Some(from) = &mut self.provisional_from {
+        for from in self.holds_mut().into_iter().flatten() {
             if *from > index {
                 *from += inserted;
             } else if *from == index {
@@ -1413,23 +1501,30 @@ impl Decoded {
     fn prepend(&mut self, previous: &Self, count: usize) {
         self.words
             .splice(..0, previous.words[..count].iter().cloned());
-        self.provisional_from = previous
-            .provisional_from
-            .filter(|&from| from < count)
-            .or_else(|| self.provisional_from.map(|from| from + count));
+        for from in self.holds_mut().into_iter().flatten() {
+            *from += count;
+        }
+        // This decode didn't say a restored word, so the end of the speech
+        // can't settle one that was held.
+        let restored = previous.held_from().filter(|&from| from < count);
+        self.provisional_from = restored.or(self.provisional_from);
     }
 
     fn truncate(&mut self, count: usize) {
         self.words.truncate(count);
-        self.provisional_from = self.provisional_from.filter(|&from| from < count);
+        for held in self.holds_mut() {
+            *held = held.filter(|&from| from < count);
+        }
     }
 
     fn drain_prefix(&mut self, count: usize) {
         self.words.drain(..count);
-        self.provisional_from = self
-            .provisional_from
-            .map(|from| from.saturating_sub(count))
-            .filter(|&from| from < self.words.len());
+        let left = self.words.len();
+        for held in self.holds_mut() {
+            *held = held
+                .map(|from| from.saturating_sub(count))
+                .filter(|&from| from < left);
+        }
     }
 }
 
@@ -1464,6 +1559,7 @@ impl Agreement {
             kept_waiting,
             candidate: waiting,
             agreed_waiting: std::mem::take(&mut self.agreed_waiting),
+            agreed_in_tail: std::mem::take(&mut self.agreed_in_tail),
             waiting_words: std::mem::take(&mut self.waiting_words),
             ..self.next_buffer(start, lookback)
         }
@@ -1695,6 +1791,7 @@ impl Agreement {
         trailing_pause: impl FnOnce(&Word) -> bool,
         find_skipped: impl FnOnce(Option<u64>, &[Word]) -> Option<u64>,
     ) -> (Option<TranscriptSegment>, Standing) {
+        self.agreed_in_tail = 0;
         let empty = current.words().is_empty();
         let waiting = self.waiting();
         let mut said_again = (0..current.words().len())
@@ -1884,15 +1981,11 @@ impl Agreement {
         let before_provisional = current
             .provisional_from
             .map_or(agreed, |from| from.clamp(first_new, agreed));
-        let ready = agreed.min(before_skipped).min(before_provisional);
-        let mut deliverable = before_split_number(words, first_new, ready);
-        if deliverable == words.len()
-            && deliverable > first_new
-            && let Some(phrase) = before_open_number(words, first_new)
-            && !trailing_pause(&words[words.len() - 1])
-        {
-            deliverable = phrase;
-        }
+        let settled_by_end = agreed.min(before_skipped).min(before_provisional);
+        let ready = current
+            .unsettled_from
+            .map_or(settled_by_end, |from| from.clamp(first_new, settled_by_end));
+        let deliverable = before_unfinished_number(words, first_new, ready, trailing_pause);
         // A decode placed by timing alone has not agreed with anything yet.
         let settled = by_text
             && agreed == words.len()
@@ -1907,6 +2000,11 @@ impl Agreement {
             .unwrap_or(0)
             .saturating_sub(deliverable - first_new);
         self.agreed_waiting = ready.saturating_sub(deliverable).max(carried_agreed);
+        self.agreed_in_tail = if ready < settled_by_end {
+            settled_by_end - deliverable
+        } else {
+            0
+        };
         let standing = match skipped {
             _ if settled => Standing::Settled,
             Some(skipped) if matched > before_skipped => Standing::PastSkipped(skipped),
@@ -2212,7 +2310,7 @@ impl Agreement {
         {
             return false;
         }
-        if let Some(from) = self.candidate.provisional_from {
+        if let Some(from) = self.candidate.held_from() {
             let (established, provisional) = candidate.split_at(from.max(self.words_out));
             let prefix = Opening::of(established, false, &[], current, None);
             let replacement = &current[prefix.words..];
@@ -2304,10 +2402,24 @@ impl Agreement {
             })
     }
 
+    fn release_tail(
+        &mut self,
+        trailing_pause: impl FnOnce(&Word) -> bool,
+    ) -> Option<TranscriptSegment> {
+        let from = self.words_out;
+        let ready = from + std::mem::take(&mut self.agreed_in_tail);
+        let deliverable =
+            before_unfinished_number(self.candidate.words(), from, ready, trailing_pause);
+        let released = self.deliver(from..deliverable);
+        self.agreed_waiting = self.agreed_waiting.max(ready - deliverable);
+        released
+    }
+
     fn deliver(&mut self, range: std::ops::Range<usize>) -> Option<TranscriptSegment> {
         let released = range.end - self.words_out;
         self.confirmation.released(released);
         self.agreed_waiting = self.agreed_waiting.saturating_sub(released);
+        self.agreed_in_tail = self.agreed_in_tail.saturating_sub(released);
         self.words_out = range.end;
         if range.is_empty() {
             return None;
@@ -2342,6 +2454,7 @@ impl Agreement {
         self.delivered.push(words, &before);
         self.words_out = self.candidate.words.len();
         self.agreed_waiting = 0;
+        self.agreed_in_tail = 0;
         Some(segment.with_boundary_before(before))
     }
 
@@ -2368,7 +2481,7 @@ impl Agreement {
             };
             let split = self
                 .candidate
-                .provisional_from
+                .held_from()
                 .map_or(split, |from| split.min(from.saturating_sub(start)));
             let end = before_split_number(words, 0, split);
             if end == 0 || end >= words.len() {
@@ -2434,7 +2547,7 @@ impl Agreement {
 
     fn take_cap_tail(&mut self, skipped: Option<u64>) -> (Option<TranscriptSegment>, Option<u64>) {
         let mut range = self.tail_range(skipped);
-        let waiting_from = self.candidate.provisional_from.and_then(|from| {
+        let waiting_from = self.candidate.held_from().and_then(|from| {
             let end = from.clamp(range.start, range.end);
             let span = self.candidate.words.get(end)?.span.as_ref()?;
             if span.start <= self.start {
@@ -2828,6 +2941,37 @@ fn before_split_number(current: &[Word], start: usize, split: usize) -> usize {
     }
     split_number_start(current.len(), split, |i| current[i].text.as_str())
         .map_or(split, |phrase| phrase.max(start))
+}
+
+/// Where delivery stops so that no number goes out in part: before one that
+/// `ready` splits, or one still open at the end of the speech so far.
+fn before_unfinished_number(
+    words: &[Word],
+    start: usize,
+    ready: usize,
+    trailing_pause: impl FnOnce(&Word) -> bool,
+) -> usize {
+    let deliverable = before_split_number(words, start, ready);
+    if deliverable == words.len()
+        && deliverable > start
+        && let Some(phrase) = before_open_number(words, start)
+        && !trailing_pause(&words[words.len() - 1])
+    {
+        return phrase;
+    }
+    deliverable
+}
+
+/// Whether a pause follows the last word heard. `timed_from` is where the
+/// audio opened, or `None` when its words carry no times to trust.
+fn pause_follows(last: &Word, loudness: &Loudness, timed_from: Option<u64>) -> bool {
+    match (&last.span, timed_from) {
+        (Some(span), Some(from)) => {
+            let frames = FrameGrid::new(from);
+            loudness.has_pause_after(frames.index(span.start)..frames.past(span.end))
+        }
+        _ => loudness.trailing_pause().is_some(),
+    }
 }
 
 fn before_open_number(current: &[Word], start: usize) -> Option<usize> {
