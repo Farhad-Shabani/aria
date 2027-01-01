@@ -10,7 +10,7 @@ default.
 | Model | Languages | Types text | Download |
 |---|---|---|---|
 | **Parakeet** | 25 European languages | As you speak | 802 MB |
-| **Whisper Turbo** | 100 languages | As you speak | 875 MB |
+| **Whisper Turbo** | Many, including Persian | As you speak | 875 MB |
 | **Nemotron** | English | As you speak | 2.5 GB |
 | **Moonshine** | English | As you speak | 67 MB |
 | **Cohere Transcribe** | 14 languages | After recording stops | 3.2 GB |
@@ -26,25 +26,23 @@ Parakeet (MLX) runs only on a Mac. Set `stt.interpreter` to a Python that has
 
 ## Choose a language
 
-On a Mac, open **Settings → Recognition** and choose the language you speak
-under **Language**. **Automatic** lets the model detect the language. Your Mac's
-own languages come next.
+On a Mac, choose your dictation language in **Settings → Recognition →
+Language**. Choose **Automatic** to let Aria detect the language you speak.
 
-If your model doesn't understand the language, Aria switches to one on your Mac
-that does. If you have none, Aria names one. Click **Download** to get it. Your
-old language and model keep working until the download finishes.
+Aria keeps your current model if it understands that language. Otherwise,
+Aria looks for a model on your Mac that does.
 
-Going back to your old language keeps the new model. To change it, choose
-another under **Speech model**.
+- If Aria finds one, it switches models automatically.
+- If not, click **Download** beside the model Aria suggests. You can keep
+  dictating in your previous language until the download finishes.
 
 ## Choose a model
 
-On a Mac, open **Settings → Recognition → Speech model**. The list shows your
-current model and the models that understand your language. Models on your Mac
-come first. The rest sit under **Download**, with their size.
+On a Mac, open **Settings → Recognition → Speech model** to see which models
+understand your language. Models on your Mac appear first.
 
-Choosing a model that isn't on your Mac downloads it. Your current model works
-until the download finishes. **Cancel** stops the download.
+Under **Download**, you can check each model's size. Choosing a model there
+starts the download. Click **Cancel** to stop it.
 
 When an upgrade is available, click **Upgrade** in **Settings → Recognition**.
 Your current model keeps working until you upgrade.
@@ -58,14 +56,13 @@ A model that types after recording stops keeps
 own choice comes back when you switch models. While a
 [speech server](./server.md) is on, the server picks the model.
 
-To choose a model in a terminal:
+In a terminal, `aria setup --stt` checks whether the model understands your
+saved language. To switch to English and use Moonshine:
 
 ```sh
+aria settings set stt.language en
 aria setup --stt moonshine
 ```
-
-The model must understand your saved language. To change the language first, run
-`aria settings set stt.language en`.
 
 Setup keeps your other choices. `aria models list` shows each model, its size,
 and what uses it.
