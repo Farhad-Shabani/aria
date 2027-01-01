@@ -31,10 +31,10 @@ then wrap it in a [`Transcription`](https://docs.rs/aria-kit/latest/aria_kit/tra
   [Moonshine](https://docs.rs/aria-stt/latest/aria_stt/moonshine/constant.MODEL.html),
   [Nemotron](https://docs.rs/aria-stt/latest/aria_stt/nemotron/constant.MODEL.html),
   [Cohere](https://docs.rs/aria-stt/latest/aria_stt/cohere/constant.MODEL.html).
-- TinyASR runs a Zapformer model from
-  [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) that you export to
-  ONNX. Its `MODEL` constant lists no files to download. It transcribes the one
-  language its `language.txt` names.
+- Export a [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)
+  Zapformer model to ONNX. Put `encoder.onnx`, `decoder.onnx`, `joiner.onnx`,
+  and `tokens.txt` in one folder. In that folder, create `language.txt` with
+  just the model's language code, such as `fa` for Persian.
 - Whisper on Candle runs in pure Rust, and also builds for WebAssembly. It reads
   the files [its `MODEL`](https://docs.rs/aria-stt/latest/aria_stt/whisper_candle/constant.MODEL.html) lists.
 - Parakeet on MLX runs only on a Mac, in a Python child process with MLX. That

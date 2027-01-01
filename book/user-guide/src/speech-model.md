@@ -25,18 +25,13 @@ about 3.3 GB of memory.
 Parakeet (MLX) runs only on a Mac. Set `stt.interpreter` to a Python that has
 `parakeet-mlx` installed.
 
-Aria can't download a model for TinyASR. To use it, put a Persian TinyASR model
-converted to ONNX in `~/.aria/models/tinyasr/fa`. The folder needs
-`encoder.onnx`, `decoder.onnx`, `joiner.onnx`, `tokens.txt`, and a
-`language.txt` that contains `fa`.
-
 ## Choose a language
 
 On a Mac, choose your dictation language in **Settings → Recognition →
 Language**. Choose **Automatic** to let Aria detect the language you speak.
 
-Aria keeps your current model if it understands that language. Otherwise,
-Aria looks for a model on your Mac that does.
+Aria usually keeps your current model if it understands that language.
+Otherwise, Aria looks for a model on your Mac that does.
 
 - If Aria finds one, it switches models automatically.
 - If not, click **Download** beside the model Aria suggests. You can keep
@@ -46,9 +41,9 @@ You can also choose **Language** in the [search bar](./search-bar.md#change-a-se
 If a language shows a download size, press **Return** to open **Recognition**.
 Nothing downloads until you click **Download**.
 
-Persian works differently. If TinyASR's model is on your Mac, choosing
-**Persian** switches to TinyASR, even if your current model understands Persian.
-Aria doesn't switch if `stt.model` names a model of your own.
+If you have [TinyASR model files](../dev-guide/engines.html#speech-to-text)
+for Persian, put them in `~/.aria/models/tinyasr/fa`. Choosing **Persian**
+then switches to TinyASR unless you set a custom model with `stt.model`.
 
 ## Choose a model
 
