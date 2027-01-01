@@ -78,9 +78,13 @@ impl Field for Pasteboard {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use super::*;
+
+    // Even uniquely named boards share AppKit's type conversion cache.
+    static PASTEBOARD: Mutex<()> = Mutex::new(());
 
     fn copied() -> Pasteboard {
         let mut field = Pasteboard {
@@ -97,6 +101,7 @@ mod tests {
 
     #[test]
     fn stopping_before_the_driver_reports_its_copy_clears_the_trial() {
+        let _guard = PASTEBOARD.lock().unwrap();
         let field = copied();
         let board = field.board.clone();
         drop(field);
@@ -109,6 +114,7 @@ mod tests {
 
     #[test]
     fn an_expired_copy_is_rejected_and_cleared() {
+        let _guard = PASTEBOARD.lock().unwrap();
         let mut field = copied();
         let result = field.seal(Instant::now(), &CancelToken::never(), |text| {
             text == "trial"
@@ -124,6 +130,7 @@ mod tests {
 
     #[test]
     fn finishing_a_sealed_trial_leaves_later_copies_alone() {
+        let _guard = PASTEBOARD.lock().unwrap();
         let mut field = copied();
         let board = field.board.clone();
         let kind = NSString::from_str(PLAIN_TEXT);
