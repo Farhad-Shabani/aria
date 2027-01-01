@@ -1,8 +1,6 @@
 import Foundation
 
 enum SpokenLanguages {
-    static let automatic = "auto"
-
     static func choices(
         of models: [Aria_Setup_V1_SpeechLanguages], including saved: String,
         preferred: [String] = Locale.preferredLanguages
@@ -19,7 +17,7 @@ enum SpokenLanguages {
             DictationEdits.languageTitle($0).localizedStandardCompare(DictationEdits.languageTitle($1))
                 == .orderedAscending
         }
-        let choices = [automatic] + own + rest
+        let choices = [DictationEdits.automaticLanguage] + own + rest
         return saved.isEmpty || choices.contains(saved) ? choices : choices + [saved]
     }
 
@@ -32,7 +30,7 @@ enum SpokenLanguages {
 extension Aria_Setup_V1_SpeechLanguages {
     /// Automatic needs a model that works out the language.
     func understands(_ language: String) -> Bool {
-        guard language != SpokenLanguages.automatic else { return detects }
+        guard language != DictationEdits.automaticLanguage else { return detects }
         let primary = SpokenLanguages.primary(language)
         return codes.contains { SpokenLanguages.primary($0) == primary }
     }

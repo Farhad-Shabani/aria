@@ -6,8 +6,7 @@ struct SpeechModels: Equatable {
         let label: String
         /// Nil when the model is on your Mac or needs no download.
         let size: String?
-        /// Nil when nobody knows: for a model Aria doesn't ship, while a server
-        /// recognizes speech, or from an older setup.
+        /// Nil when nobody knows.
         let languages: Aria_Setup_V1_SpeechLanguages?
 
         func understands(_ language: String) -> Bool { languages?.understands(language) ?? true }
@@ -45,9 +44,8 @@ struct SpeechModels: Equatable {
                 case .size(let size): size
                 case .status: nil
                 }
-            let knowsLanguages = choice.hasLanguages && inspection.sttRunsOn != .server
             return Model(
-                id: choice.id, label: choice.label, size: size, languages: knowsLanguages ? choice.languages : nil)
+                id: choice.id, label: choice.label, size: size, languages: inspection.languages(of: choice))
         }
     }
 
@@ -87,7 +85,7 @@ struct SpeechModels: Equatable {
 
     func note(offering model: Model, for language: String) -> String {
         let current = currentLabel ?? ""
-        return language == SpokenLanguages.automatic
+        return language == DictationEdits.automaticLanguage
             ? "\(current) can’t detect languages. \(model.label) can."
             : "\(current) doesn’t understand \(DictationEdits.languageTitle(language)). \(model.label) does."
     }
@@ -95,14 +93,14 @@ struct SpeechModels: Equatable {
     /// Nil once the model or the language has changed since.
     func note(about change: Switch?) -> String? {
         guard let change, change.engine == current, change.language == language, let currentModel else { return nil }
-        return change.language == SpokenLanguages.automatic
+        return change.language == DictationEdits.automaticLanguage
             ? "Switched to \(currentModel.label), which detects the language you speak."
             : "Switched to \(currentModel.label) for \(DictationEdits.languageTitle(change.language))."
     }
 
     /// An English-only model takes Automatic and hears English, so that pair works.
     var savedProblem: String? {
-        guard let language, language != SpokenLanguages.automatic, let currentModel, !understands(language)
+        guard let language, language != DictationEdits.automaticLanguage, let currentModel, !understands(language)
         else { return nil }
         let hasOther = models.contains { $0.id != current && $0.understands(language) }
         return """
@@ -118,5 +116,13 @@ struct SpeechModels: Equatable {
 
     func model(_ id: String) -> Model? {
         models.first { $0.id == id }
+    }
+}
+
+extension Aria_Setup_V1_Inspection {
+    /// Nil when nobody knows: for a model Aria doesn't ship, while a server
+    /// recognizes speech, or from an older setup.
+    func languages(of engine: Aria_Setup_V1_Choice) -> Aria_Setup_V1_SpeechLanguages? {
+        engine.hasLanguages && sttRunsOn != .server ? engine.languages : nil
     }
 }

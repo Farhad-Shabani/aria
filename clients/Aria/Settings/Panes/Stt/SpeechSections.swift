@@ -46,7 +46,7 @@ struct SpeechSections: View {
     }
 
     private var modelsFooter: String {
-        language == SpokenLanguages.automatic
+        language == DictationEdits.automaticLanguage
             ? "Shows models that detect the language you speak."
             : "Shows models that understand \(DictationEdits.languageTitle(language))."
     }

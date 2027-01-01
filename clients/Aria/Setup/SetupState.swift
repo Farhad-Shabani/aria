@@ -254,8 +254,7 @@ final class SetupState: ObservableObject {
 
     var speechEngines: [Aria_Setup_V1_Choice] {
         inspection.sttChoices.filter { engine in
-            engine.id == selections.sttEngineID || inspection.sttRunsOn == .server || !engine.hasLanguages
-                || engine.languages.understands(language)
+            engine.id == selections.sttEngineID || inspection.languages(of: engine)?.understands(language) ?? true
         }
     }
 
