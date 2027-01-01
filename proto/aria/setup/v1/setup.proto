@@ -236,6 +236,9 @@ message SetSttEngineRequest {
   // While this Mac recognizes speech, the change is refused if the model Aria
   // ships for the engine doesn't understand the language.
   optional string stt_language = 2;
+  // An automatic switch has no download consent. Refuse it if files went
+  // missing since inspection. By default, fetch missing files before saving.
+  bool installed_only = 3;
 }
 
 // Events until the change ends, then exactly one summary. STEP_MODELS starts

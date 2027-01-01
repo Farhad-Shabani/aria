@@ -1,5 +1,6 @@
 use std::io::IsTerminal;
 
+use crate::setup::stt_engine::ModelPolicy;
 use crate::setup::{
     Enrolled, Grant, Options as SetupOptions, RestartReason, ServiceChange, SettingsWrite, TryOut,
 };
@@ -21,7 +22,10 @@ pub(super) enum SetupCommand {
     Apply,
     /// Read one SetSttEngineRequest, write responses until the summary
     #[command(hide = true)]
-    SetSttEngine,
+    SetSttEngine {
+        #[arg(long)]
+        installed_only: bool,
+    },
     /// Read one SetSttRunsOnRequest, write responses until the summary
     #[command(hide = true)]
     SetSttRunsOn,
@@ -51,7 +55,9 @@ pub(super) fn set_stt_engine(engine: &str) -> anyhow::Result<()> {
     let summary = crate::setup::stt_engine::set_stt_engine(
         engine,
         None,
-        std::io::stdout().is_terminal(),
+        ModelPolicy::DownloadMissing {
+            transfer_meter: std::io::stdout().is_terminal(),
+        },
         &mut |_| Ok(()),
     )
     .context("setting the speech model did not finish")?;
@@ -130,9 +136,11 @@ pub(super) fn run_for_app(command: SetupCommand) -> anyhow::Result<()> {
     match command {
         SetupCommand::Inspect => crate::setup::wire::inspect(&mut stdout),
         SetupCommand::Apply => crate::setup::wire::apply(&mut std::io::stdin().lock(), &mut stdout),
-        SetupCommand::SetSttEngine => {
-            crate::setup::wire::set_stt_engine(&mut std::io::stdin().lock(), &mut stdout)
-        }
+        SetupCommand::SetSttEngine { installed_only } => crate::setup::wire::set_stt_engine(
+            &mut std::io::stdin().lock(),
+            &mut stdout,
+            installed_only,
+        ),
         SetupCommand::SetSttRunsOn => {
             crate::setup::wire::set_stt_runs_on(&mut std::io::stdin().lock(), &mut stdout)
         }
@@ -268,14 +276,20 @@ mod tests {
                 ..
             }
         ));
-        let cli = Cli::try_parse_from(["aria", "setup", "set-stt-engine"]).unwrap();
-        assert!(matches!(
-            cli.command,
-            Command::Setup {
-                command: Some(SetupCommand::SetSttEngine),
-                ..
+        for installed in [false, true] {
+            let mut args = vec!["aria", "setup", "set-stt-engine"];
+            if installed {
+                args.push("--installed-only");
             }
-        ));
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert!(matches!(
+                cli.command,
+                Command::Setup {
+                    command: Some(SetupCommand::SetSttEngine { installed_only }),
+                    ..
+                } if installed_only == installed
+            ));
+        }
         let cli = Cli::try_parse_from(["aria", "setup", "download-model"]).unwrap();
         assert!(matches!(
             cli.command,

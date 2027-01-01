@@ -3,6 +3,13 @@ import XCTest
 @testable import Aria
 
 final class SetupProtocolTests: XCTestCase {
+    func testAutomaticSwitchesRequireAHelperThatUnderstandsInstalledOnly() {
+        var request = Aria_Setup_V1_SetSttEngineRequest()
+        XCTAssertEqual(SetupClient.engineArguments(for: request), ["set-stt-engine"])
+        request.installedOnly = true
+        XCTAssertEqual(SetupClient.engineArguments(for: request), ["set-stt-engine", "--installed-only"])
+    }
+
     func testFramesRejectMalformedLengths() throws {
         for lastByte: UInt8 in [2, 0x80, 0xff] {
             var reader = SetupFrames.Reader()

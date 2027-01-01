@@ -15,7 +15,7 @@ use aria_settings::RunsOn;
 
 use super::backends::ModelSource;
 use super::models::ModelFiles;
-use super::stt_engine::SetSttEngineSummary;
+use super::stt_engine::{ModelPolicy, SetSttEngineSummary};
 use super::stt_runs_on::SetSttRunsOnSummary;
 use super::{
     ApplyOptions, Availability, Choice, Grant, Inspection, Missing, ModelState, Outcome, Pairing,
@@ -57,16 +57,27 @@ pub fn apply(input: &mut impl Read, output: &mut impl Write) -> Result<(), Setup
 
 /// Reads one `SetSttEngineRequest`, then answers a response per
 /// event and one more carrying the summary.
-pub fn set_stt_engine(input: &mut impl Read, output: &mut impl Write) -> Result<(), SetupError> {
+pub fn set_stt_engine(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    installed_only: bool,
+) -> Result<(), SetupError> {
     use generated::set_stt_engine_response::Body;
     let request: generated::SetSttEngineRequest = request(input)?;
 
     let language = language(request.stt_language)?;
+    let policy = if installed_only || request.installed_only {
+        ModelPolicy::InstalledOnly
+    } else {
+        ModelPolicy::DownloadMissing {
+            transfer_meter: false,
+        }
+    };
 
     let summary = super::stt_engine::set_stt_engine(
         &request.engine_id,
         language.as_ref(),
-        false,
+        policy,
         &mut |event| {
             let response = generated::SetSttEngineResponse {
                 body: Some(Body::Event(event.into())),
