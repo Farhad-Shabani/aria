@@ -19,7 +19,7 @@ final class SttEngineChangeTests: XCTestCase {
                 return Aria_Setup_V1_SetSttEngineSummary()
             }), runner: SetupRunner())
 
-        model.start("moonshine") {
+        model.start("moonshine", language: "en") {
             XCTAssertEqual(model.engine, "moonshine", "the picker shows the new engine until settings catch up")
             ended += 1
         }
@@ -29,6 +29,8 @@ final class SttEngineChangeTests: XCTestCase {
         await eventually { model.state == halfway }
         XCTAssertEqual(model.state, halfway)
         XCTAssertEqual(requested?.engineID, "moonshine")
+        XCTAssertEqual(requested?.sttLanguage, "en")
+        XCTAssertEqual(model.language, "en")
 
         gate.open()
         await gate.reached()
@@ -36,7 +38,8 @@ final class SttEngineChangeTests: XCTestCase {
         XCTAssertEqual(model.state, .finishing)
 
         gate.open()
-        await eventually { ended == 1 }
+        await eventually { model.state == .idle }
+        XCTAssertEqual(ended, 1)
         XCTAssertEqual(model.state, .idle)
         XCTAssertNil(model.engine)
     }
@@ -51,7 +54,10 @@ final class SttEngineChangeTests: XCTestCase {
                 return Aria_Setup_V1_SetSttEngineSummary()
             }), runner: SetupRunner())
 
-        model.start("moonshine") { ended += 1 }
+        model.start("moonshine") {
+            XCTAssertFalse(Task.isCancelled, "a canceled task couldn't read what was saved")
+            ended += 1
+        }
         await gate.reached()
         model.cancel()
         gate.open()
@@ -67,11 +73,17 @@ final class SttEngineChangeTests: XCTestCase {
         let model = SttEngineChange(
             effects: .init(run: { _, _ in throw SetupClientError.failed("offline") }), runner: SetupRunner())
 
-        model.start("moonshine") { ended += 1 }
-        await eventually { ended == 1 }
+        model.start("moonshine") {
+            XCTAssertTrue(model.isRunning, "another change would be refused until this one settles")
+            ended += 1
+        }
+        await eventually { !model.isRunning }
 
+        XCTAssertEqual(ended, 1)
         XCTAssertEqual(model.state, .failed(SttEngineChange.failure))
         XCTAssertEqual(model.engine, "moonshine")
+        model.forgetFailure()
+        XCTAssertEqual(model.state, .idle)
     }
 
     func testAChangeWhileAnotherSetupRunsSaysSoAndStartsNothing() async {
@@ -88,8 +100,9 @@ final class SttEngineChangeTests: XCTestCase {
 
         var ended = 0
         model.start("moonshine") { ended += 1 }
-        await eventually { ended == 1 }
+        await eventually { !model.isRunning }
 
+        XCTAssertEqual(ended, 1)
         XCTAssertEqual(model.state, .failed(SetupClientError.busyMessage))
         XCTAssertEqual(runs, 0)
         gate.open()

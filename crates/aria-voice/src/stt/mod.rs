@@ -74,6 +74,7 @@ pub(crate) fn streams(config: &SttConfig) -> bool {
 
 fn parakeet_default_files_present(primary: &Path) -> bool {
     aria_stt::parakeet::MODEL
+        .files
         .iter()
         .all(|file| primary.join(file.file_name).is_file())
 }
@@ -381,7 +382,7 @@ mod tests {
             home.path(),
         ));
 
-        for file in aria_stt::parakeet::MODEL {
+        for file in aria_stt::parakeet::MODEL.files {
             write_model_file(&primary, file.file_name, SECURE_MODE);
         }
         assert_eq!(resolve(primary.clone()), primary);

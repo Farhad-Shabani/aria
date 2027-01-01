@@ -1146,6 +1146,7 @@ impl SettingsFile {
         let capture = self.validate_capture()?;
         Ok(Choices {
             stt,
+            stt_language: settings.stt_language.clone(),
             stt_runs_on: self.stt.runs_on.unwrap_or_default(),
             system_transcription,
             tts,

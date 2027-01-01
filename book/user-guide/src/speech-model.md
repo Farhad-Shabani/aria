@@ -10,7 +10,7 @@ default.
 | Model | Languages | Types text | Download |
 |---|---|---|---|
 | **Parakeet** | 25 European languages | As you speak | 802 MB |
-| **Whisper Turbo** | Many languages | As you speak | 875 MB |
+| **Whisper Turbo** | 100 languages | As you speak | 875 MB |
 | **Nemotron** | English | As you speak | 2.5 GB |
 | **Moonshine** | English | As you speak | 67 MB |
 | **Cohere Transcribe** | 14 languages | After recording stops | 3.2 GB |
@@ -18,21 +18,33 @@ default.
 | **Parakeet (MLX)** | 25 European languages | After recording stops | On first use |
 
 Parakeet detects the language you speak. Whisper Turbo and Cohere Transcribe
-follow **Language** in **Settings → Recognition**. Cohere Transcribe uses about
-3.3 GB of memory.
+follow the [language you choose](#choose-a-language). Cohere Transcribe uses
+about 3.3 GB of memory.
 
 Parakeet (MLX) runs only on a Mac. Set `stt.interpreter` to a Python that has
 `parakeet-mlx` installed.
 
+## Choose a language
+
+On a Mac, choose your dictation language in **Settings → Recognition →
+Language**. Choose **Automatic** to let Aria detect the language you speak.
+
+Aria keeps your current model if it understands that language. Otherwise,
+Aria looks for a model on your Mac that does.
+
+- If Aria finds one, it switches models automatically.
+- If not, click **Download** beside the model Aria suggests. You can keep
+  dictating in your previous language until the download finishes.
+
 ## Choose a model
 
-On a Mac, open **Settings → Dictation → Speech model**. Models on your Mac come
-first. The rest sit under **Download**, with their size.
+On a Mac, open **Settings → Recognition → Speech model** to see which models
+understand your language. Models on your Mac appear first.
 
-Choosing a model that isn't on your Mac downloads it. Your current model works
-until the download finishes. **Cancel** stops the download.
+Under **Download**, you can check each model's size. Choosing a model there
+starts the download. Click **Cancel** to stop it.
 
-When an upgrade is available, click **Upgrade** in **Settings → Dictation**.
+When an upgrade is available, click **Upgrade** in **Settings → Recognition**.
 Your current model keeps working until you upgrade.
 
 Changing models needs no restart. The first dictation after it may wait while
@@ -44,9 +56,11 @@ A model that types after recording stops keeps
 own choice comes back when you switch models. While a
 [speech server](./server.md) is on, the server picks the model.
 
-To choose a model in a terminal:
+In a terminal, `aria setup --stt` checks whether the model understands your
+saved language. To switch to English and use Moonshine:
 
 ```sh
+aria settings set stt.language en
 aria setup --stt moonshine
 ```
 

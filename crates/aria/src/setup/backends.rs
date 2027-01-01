@@ -1,7 +1,12 @@
 //! The choices setup offers, and what this machine can run.
 
-use aria_settings::config::{backend, tts_backend};
+use std::path::Path;
 
+use aria_kit::transcription::{Language, Languages, SpeechModel};
+use aria_settings::config::{backend, tts_backend};
+use aria_voice::config::DEFAULT_PARAKEET_MLX_MODEL;
+
+use super::SetupError;
 use super::assets::{self, Asset};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,6 +215,62 @@ impl Backend for Stt {
     }
 }
 
+impl Stt {
+    fn named(key: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|stt| stt.key() == key)
+    }
+
+    fn speech_model(self) -> SpeechModel {
+        match self {
+            Self::Whisper => aria_stt::whisper::MODEL,
+            Self::WhisperCandle => aria_stt::whisper_candle::MODEL,
+            Self::Parakeet => aria_stt::parakeet::MODEL,
+            Self::Moonshine => aria_stt::moonshine::MODEL,
+            Self::Nemotron => aria_stt::nemotron::MODEL,
+            Self::Cohere => aria_stt::cohere::MODEL,
+            Self::ParakeetMlx => aria_stt::parakeet_mlx::MODEL,
+        }
+    }
+}
+
+pub(super) fn shipped_languages(engine: &str) -> Option<Languages> {
+    Stt::named(engine).map(|stt| stt.speech_model().languages)
+}
+
+/// Whether the settings name a model of the person's own, and not the one setup
+/// downloads.
+pub(super) fn loads_own_model(stt: &aria_settings::Stt, home: &Path) -> bool {
+    let Some(model) = stt.model.as_deref() else {
+        return false;
+    };
+    let engine = Stt::named(aria_settings::config::stt_engine(stt));
+    // Its model is a Hugging Face repo, and setup downloads nothing for it.
+    if engine == Some(Stt::ParakeetMlx) {
+        return model != DEFAULT_PARAKEET_MLX_MODEL;
+    }
+    let models = aria_settings::config::models_dir(home);
+    !engine.is_some_and(|stt| {
+        stt.model()
+            .assets()
+            .iter()
+            .any(|asset| assets::destination(&models, asset, Path::new(model)))
+    })
+}
+
+/// Every engine takes `auto`.
+pub(super) fn check_shipped_language(engine: &str, language: &Language) -> Result<(), SetupError> {
+    let (Some(stt), Language::Specific(code)) = (Stt::named(engine), language) else {
+        return Ok(());
+    };
+    if stt.speech_model().languages.contains(code) {
+        return Ok(());
+    }
+    Err(SetupError::LanguageUnsupported {
+        model: stt.label(),
+        language: code.as_str().to_owned(),
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tts {
     System,
@@ -259,12 +320,39 @@ mod tests {
     use aria_kit::synthesis::Engine as _;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
 
     use super::*;
     use crate::primitives::error_chain;
     use aria_settings::SettingsFile;
     use aria_voice::config::{self, DictationConfig, TtsBackend, TtsConfig, TtsModel};
+
+    #[test]
+    fn an_engine_downloads_the_model_whose_languages_it_lists() {
+        for stt in Stt::ALL {
+            let downloads: Vec<_> = stt
+                .model()
+                .assets()
+                .iter()
+                .flat_map(Asset::files)
+                .map(|(_, file)| *file)
+                .collect();
+            assert_eq!(downloads, stt.speech_model().files, "{}", stt.key());
+        }
+    }
+
+    #[test]
+    fn only_another_mlx_repo_is_the_persons_own_model() {
+        for (model, own) in [
+            (DEFAULT_PARAKEET_MLX_MODEL, false),
+            ("someone/parakeet-ja", true),
+        ] {
+            let file = aria_settings::testing::file(&format!(
+                "[stt]\nbackend = \"parakeet-mlx\"\ninterpreter = \"/usr/bin/python3\"\nmodel = \"{model}\"\n"
+            ));
+            let home = Path::new("/home/someone");
+            assert_eq!(loads_own_model(&file.stt, home), own, "{model}");
+        }
+    }
 
     #[test]
     fn every_model_lands_where_the_daemon_loads_it() {

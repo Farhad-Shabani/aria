@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use aria_kit::backend::{ModelDownload, ModelError};
+use aria_kit::backend::ModelError;
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
-    Engine, TranscriptionError, check_cancelled, validate_model_directory,
+    Engine, SpeechModel, TranscriptionError, check_cancelled, validate_model_directory,
 };
 
 use super::{BACKEND, CONFIG_FILE, MODEL, NAME, TOKENIZER_FILE, WEIGHTS_FILE, WhisperCandle};
@@ -33,7 +33,7 @@ impl WhisperCandle {
 
 impl Engine for WhisperCandle {
     const NAME: &'static str = NAME;
-    const MODEL: &'static [ModelDownload] = MODEL;
+    const MODEL: SpeechModel = MODEL;
 
     type Config = WhisperCandleConfig;
 

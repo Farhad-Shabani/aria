@@ -37,6 +37,7 @@ final class SetupStatus: ObservableObject {
     /// Only the newest inspection may update the status. An older one could
     /// hide a change the person just made.
     private var inspectionID: UUID?
+    private var newestRefresh: Task<Void, Never>?
 
     init(inspect: @escaping @MainActor () async throws -> Aria_Setup_V1_Inspection = SetupClient.inspect) {
         self.inspect = inspect
@@ -52,7 +53,18 @@ final class SetupStatus: ObservableObject {
         downloadedModels = DownloadedModels(inspection)
     }
 
+    /// Returns once the newest inspection has landed, even one started after this.
     func refresh() async {
+        var refresh = Task { await inspectNow() }
+        newestRefresh = refresh
+        await refresh.value
+        while let newestRefresh, newestRefresh != refresh {
+            refresh = newestRefresh
+            await refresh.value
+        }
+    }
+
+    private func inspectNow() async {
         let inspectionID = UUID()
         self.inspectionID = inspectionID
         do {

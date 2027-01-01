@@ -59,6 +59,14 @@ pub mod parakeet;
     not(target_os = "ios")
 ))]
 pub mod parakeet_mlx;
+#[cfg(all(
+    not(target_family = "wasm"),
+    any(
+        feature = "parakeet",
+        all(feature = "parakeet-mlx", not(target_os = "ios"))
+    )
+))]
+mod tdt_v3;
 #[cfg(all(feature = "whisper", not(target_family = "wasm")))]
 pub mod whisper;
 #[cfg(feature = "whisper-candle")]

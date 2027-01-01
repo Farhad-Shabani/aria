@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use aria_kit::synthesis::{SpeakingRate, Voice};
+use aria_kit::transcription::Language;
 
 use crate::config::{backend, tts_backend, wake_backend};
 use crate::{AfterCall, PromptId, RunsOn, Settings, SettingsError, SettingsFile};
@@ -45,6 +46,7 @@ impl Deref for CheckedSettings {
 pub struct Choices {
     /// The local engine, kept while the server recognizes.
     pub stt: SttChoice,
+    pub stt_language: Language,
     pub stt_runs_on: RunsOn,
     /// `None` while system transcription runs the stt engine.
     pub system_transcription: Option<LocalStt>,

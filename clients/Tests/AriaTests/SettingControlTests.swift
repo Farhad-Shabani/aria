@@ -78,6 +78,36 @@ final class SettingControlTests: XCTestCase {
         XCTAssertEqual(control?.offReason, "Whisper can’t type while you speak.")
     }
 
+    func testTheLanguageListLeavesOutWhatTheSpeechModelDoesntUnderstand() {
+        var inspection = Aria_Setup_V1_Inspection()
+        inspection.defaults.sttEngineID = "moonshine"
+        inspection.sttChoices = [("moonshine", ["en"], false), ("parakeet", ["de", "en"], true)].map {
+            id, codes, detects in
+            .with {
+                $0.id = id
+                $0.settable = true
+                $0.languages.codes = codes
+                $0.languages.detects = detects
+            }
+        }
+        var values = SettingValues(daemon: settings)
+        func offered() -> Set<String> {
+            guard case .options(let options) = SettingsRow.language.control(in: values)?.kind else { return [] }
+            return Set(options.map(\.id))
+        }
+
+        values.speechModels = SpeechModels(inspection)
+        XCTAssertEqual(offered(), ["en"])
+        values.daemon?.sttLanguage = "auto"
+        XCTAssertEqual(offered(), ["auto", "en"], "the saved one always shows")
+        inspection.defaults.sttEngineID = "parakeet"
+        values.speechModels = SpeechModels(inspection)
+        XCTAssertEqual(offered(), ["auto", "de", "en"])
+
+        values.changingSpeechModel = "moonshine"
+        XCTAssertEqual(SettingsRow.language.control(in: values)?.isEnabled, false)
+    }
+
     func testTheSpeechModelNamesTheServerWhileItRecognizesSpeech() {
         var values = SettingValues(daemon: settings)
         XCTAssertEqual(SettingsRow.speechModel.control(in: values)?.isEnabled, true)

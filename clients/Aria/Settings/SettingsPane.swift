@@ -4,8 +4,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     /// Listed above the others only while something is left to set up.
     case finishSetup
     case general
-    case dictation
     case recognition
+    case dictation
     case shortcuts
     case prompts
     case apps
@@ -15,7 +15,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 
     static let sidebarGroups: [[SettingsPane]] = [
         [.general],
-        [.dictation, .recognition, .shortcuts, .prompts, .apps],
+        [.recognition, .dictation, .shortcuts, .prompts, .apps],
         [.privacy, .phone],
         [.about],
     ]

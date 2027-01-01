@@ -19,8 +19,8 @@ so “AirPods” finds **Microphone**. You can also
 |---|---|
 | **Finish Setting Up Aria** | Setup steps left, with a count. It shows only while some remain. |
 | **General** | Open at login, the status pill, captions, your assistant, storage |
-| **Dictation** | Speech model, delivery, output, text cleanup, microphone, auto-stop |
-| **Recognition** | Language, **Only type my voice**, project vocabulary, your server |
+| **Recognition** | [Language and speech model](./speech-model.md#choose-a-language), **Only type my voice**, project vocabulary, your server |
+| **Dictation** | Delivery, output, text cleanup, microphone, auto-stop |
 | **Shortcuts** | The Aria key, **Open Aria** (the search bar), and **Ask** |
 | **Prompts** | Your [prompts](./prompts.md) and their shortcuts |
 | **Apps** | [Per-app settings](./macos.md#per-app-settings) |

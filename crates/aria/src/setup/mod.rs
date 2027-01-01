@@ -30,6 +30,7 @@ use aria_daemon::{
     StopMode, guided,
 };
 use aria_kit::backend::download::DownloadError;
+use aria_kit::transcription::{Language, Languages};
 use aria_platform::hotkey::PlatformHotkeyListener;
 use aria_platform::runtime::PreparedRuntimePaths;
 use aria_settings::config::{backend, tts_backend};
@@ -52,7 +53,7 @@ pub mod wire;
 
 use assets::{Asset, EXTRAS, SPEAKER as SPEAKER_ASSET};
 pub use backends::{Availability, Choice};
-use backends::{Backend, Host, Stt, Tts, choices};
+use backends::{Backend, Host, Stt, Tts, choices, loads_own_model, shipped_languages};
 use models::ModelFiles;
 use prompt::Prompts;
 pub use service::{RestartReason, ServiceChange};
@@ -99,6 +100,8 @@ pub struct Inspection {
     pub grant: Grant,
     pub key_remapped: bool,
     pub stt_runs_on: RunsOn,
+    pub stt_language: Language,
+    has_own_stt_model: bool,
     /// Whether wake-word models ship beside the binary.
     wakeword_bundled: bool,
     pairing: Pairing,
@@ -329,6 +332,8 @@ pub fn inspect() -> Result<Inspection, SetupError> {
         wakeword_bundled: bundled_wakeword_dir(&exe).is_some(),
         pairing,
         stt_runs_on: file.choices().stt_runs_on,
+        stt_language: file.choices().stt_language.clone(),
+        has_own_stt_model: loads_own_model(&file.stt, &home),
         // A key that another key still sends may work, as after an Option
         // and Command swap, so only a key nothing sends counts as missing.
         key_remapped: PlatformHotkeyListener::remap(file.aria_key())
@@ -365,6 +370,15 @@ impl Inspection {
     /// wait: going back fetches them.
     fn local_stt<'a>(&self, engine: &'a str) -> Option<&'a str> {
         (self.stt_runs_on == RunsOn::Local).then_some(engine)
+    }
+
+    /// `None` when the settings load a model Aria doesn't ship.
+    fn languages(&self, engine: &str) -> Option<Languages> {
+        let current = self.existing.stt.as_deref().unwrap_or(backend::DEFAULT);
+        if self.has_own_stt_model && engine == current {
+            return None;
+        }
+        shipped_languages(engine)
     }
 
     /// The server recognizes, but no usable pin says where it is.
@@ -530,6 +544,7 @@ impl Selections {
             stt: configured(&existing.stt, &inspection.stt),
             tts: configured(&existing.tts, &inspection.tts),
             wake: existing.wake.unwrap_or(false),
+            stt_language: None,
         }
     }
 }
@@ -563,11 +578,11 @@ pub fn apply(
     }
     let _lock = lock_setup(&inspection.settings_path)?;
 
-    observe(SetupEvent::Started(Step::Settings))?;
-    // Checked here so a refused write fails before any download. Written
-    // after the models, so a failed download leaves the file untouched and
-    // the write keeps edits made meanwhile.
+    // Checked here so a refused write fails before any step. Written after
+    // the models, so a failed download leaves the file untouched and the
+    // write keeps edits made meanwhile.
     let planned = selections.check(&inspection.home)?;
+    observe(SetupEvent::Started(Step::Settings))?;
     if service::would_end_daemon(&inspection.service, planned).map_err(SetupError::Service)? {
         check_transcription_idle(&inspection.service.socket)?;
     }
@@ -586,7 +601,7 @@ pub fn apply(
         options.transfer_meter,
         observe,
     )?;
-    let wrote = selections.write(&inspection.home)?;
+    let wrote = selections.write(&inspection.home, &inspection.stt_language)?;
 
     observe(SetupEvent::Started(Step::Service))?;
     let legacy_agent =
@@ -771,6 +786,7 @@ fn ask_selections(
         } else {
             existing.wake.unwrap_or(false)
         },
+        stt_language: None,
     })
 }
 
@@ -1073,6 +1089,14 @@ pub enum SetupError {
     #[error("setup knows no speech model named {name}")]
     UnknownEngine { name: String },
 
+    #[error(
+        "{model} doesn't understand \"{language}\"; choose another model, or change stt.language first"
+    )]
+    LanguageUnsupported {
+        model: &'static str,
+        language: String,
+    },
+
     #[error("{name} can't be set in place; choose it in `aria setup`")]
     NotSettable { name: &'static str },
 
@@ -1319,6 +1343,8 @@ mod tests {
             wakeword_bundled: true,
             pairing: Pairing::Unpaired,
             stt_runs_on: RunsOn::Local,
+            stt_language: Language::ENGLISH,
+            has_own_stt_model: false,
             existing,
             service: Status {
                 unit: PathBuf::from("/nonexistent/aria.plist"),

@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use aria_kit::transcription::Language;
 use aria_settings::CheckedSettings;
 
 use crate::primitives::user_home;
@@ -19,13 +20,22 @@ pub struct SetSttEngineSummary {
     pub settings: SettingsWrite,
 }
 
+/// Without `language`, the saved one stays.
 pub fn set_stt_engine(
     engine: &str,
+    language: Option<&Language>,
     transfer_meter: bool,
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<SetSttEngineSummary, SetupError> {
     let home = user_home::resolve().map_err(SetupError::Home)?;
-    set_in(&home, &Host::probe(), engine, transfer_meter, observe)
+    set_in(
+        &home,
+        &Host::probe(),
+        engine,
+        language,
+        transfer_meter,
+        observe,
+    )
 }
 
 /// What setting `engine` downloads: its own models not on disk yet.
@@ -60,6 +70,7 @@ fn set_in(
     home: &Path,
     host: &Host,
     engine: &str,
+    language: Option<&Language>,
     transfer_meter: bool,
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<SetSttEngineSummary, SetupError> {
@@ -74,11 +85,12 @@ fn set_in(
     if !choice.settable() {
         return Err(SetupError::NotSettable { name: choice.key });
     }
-    settings_file::check_stt(home, &file, choice.key)?;
+    settings_file::check_stt(home, &file, choice.key, language)?;
     let models = fetch_engine_models(home, &file, choice.key, transfer_meter, observe)?;
 
     observe(SetupEvent::Started(Step::Settings))?;
-    let settings = settings_file::write_stt(home, choice.key)?;
+    let settings =
+        settings_file::write_stt(home, choice.key, language, &file.choices().stt_language)?;
     Ok(SetSttEngineSummary {
         engine: choice.key,
         models,
@@ -127,7 +139,7 @@ mod tests {
     ) -> (Result<SetSttEngineSummary, SetupError>, Vec<SetupEvent>) {
         let mut events = Vec::new();
         let host = Host::mac();
-        let result = set_in(home, &host, engine, false, &mut |event| {
+        let result = set_in(home, &host, engine, None, false, &mut |event| {
             events.push(event);
             Ok(())
         });
@@ -151,6 +163,150 @@ mod tests {
         assert_eq!(file.wake.enabled, Some(true));
     }
 
+    fn set_language(
+        home: &Path,
+        engine: &str,
+        language: &str,
+    ) -> Result<SetSttEngineSummary, SetupError> {
+        let language: Language = language.parse().unwrap();
+        set_in(
+            home,
+            &Host::mac(),
+            engine,
+            Some(&language),
+            false,
+            &mut |_| Ok(()),
+        )
+    }
+
+    fn saved(home: &Path) -> String {
+        fs::read_to_string(aria_settings::default_path(home)).unwrap()
+    }
+
+    #[test]
+    fn an_engine_and_its_language_land_in_one_write() {
+        let home = home("[stt]\nbackend = \"whisper\"\nlanguage = \"ja\"\n");
+        with_moonshine_on_disk(home.path());
+
+        set_language(home.path(), backend::MOONSHINE, "en-us").unwrap();
+
+        let file = settings_file::read(home.path()).unwrap();
+        assert_eq!(file.stt.backend.as_deref(), Some(backend::MOONSHINE));
+        assert_eq!(file.choices().stt_language.as_str(), "en-us");
+    }
+
+    #[test]
+    fn a_model_that_lacks_the_language_is_refused_before_anything_changes() {
+        let settings = "[stt]\nbackend = \"whisper\"\nlanguage = \"de\"\n";
+        let home = home(settings);
+        with_moonshine_on_disk(home.path());
+
+        let (keeping, events) = set_engine(home.path(), backend::MOONSHINE);
+        let choosing = set_language(home.path(), backend::MOONSHINE, "fr");
+
+        for (result, refused) in [(keeping, "de"), (choosing, "fr")] {
+            assert!(
+                matches!(
+                    &result,
+                    Err(SetupError::LanguageUnsupported { model: "Moonshine", language })
+                        if language == refused
+                ),
+                "{result:?}"
+            );
+        }
+        assert!(events.is_empty());
+        assert_eq!(saved(home.path()), settings);
+    }
+
+    #[test]
+    fn a_language_changed_during_the_download_is_checked_again_at_the_write() {
+        let home = home("[stt]\nbackend = \"whisper\"\nlanguage = \"en\"\n");
+        with_moonshine_on_disk(home.path());
+        let changed = "[stt]\nbackend = \"whisper\"\nlanguage = \"de\"\n";
+
+        let result = set_in(
+            home.path(),
+            &Host::mac(),
+            backend::MOONSHINE,
+            None,
+            false,
+            &mut |event| {
+                assert!(matches!(event, SetupEvent::Started(Step::Settings)));
+                fs::write(aria_settings::default_path(home.path()), changed).unwrap();
+                Ok(())
+            },
+        );
+
+        assert!(
+            matches!(result, Err(SetupError::LanguageUnsupported { .. })),
+            "{result:?}"
+        );
+        assert_eq!(saved(home.path()), changed);
+    }
+
+    #[test]
+    fn a_language_chosen_during_the_download_wins_over_the_one_being_set() {
+        let home = home("[stt]\nbackend = \"whisper\"\nlanguage = \"ja\"\n");
+        with_moonshine_on_disk(home.path());
+        let newer = "[stt]\nbackend = \"whisper\"\nlanguage = \"fr\"\n";
+
+        let result = set_in(
+            home.path(),
+            &Host::mac(),
+            backend::MOONSHINE,
+            Some(&Language::ENGLISH),
+            false,
+            &mut |_| {
+                fs::write(aria_settings::default_path(home.path()), newer).unwrap();
+                Ok(())
+            },
+        );
+
+        assert!(
+            matches!(result, Err(SetupError::SettingsChanging)),
+            "{result:?}"
+        );
+        assert_eq!(saved(home.path()), newer);
+    }
+
+    #[test]
+    fn only_a_change_to_a_shipped_model_that_runs_here_is_checked() {
+        for (case, settings) in [
+            (
+                "auto",
+                "[stt]\nbackend = \"whisper\"\nlanguage = \"auto\"\n",
+            ),
+            (
+                "a pair the file already holds",
+                "[stt]\nbackend = \"moonshine\"\nlanguage = \"de\"\n",
+            ),
+            (
+                "the server recognizes",
+                "[stt]\nbackend = \"whisper\"\nlanguage = \"de\"\nruns_on = \"server\"\n",
+            ),
+        ] {
+            let home = home(settings);
+            with_moonshine_on_disk(home.path());
+
+            let (result, _) = set_engine(home.path(), backend::MOONSHINE);
+
+            assert!(result.is_ok(), "{case}: {result:?}");
+        }
+
+        let shipped =
+            home("[stt]\nbackend = \"moonshine\"\nmodel = \"~/.aria/models/moonshine/base\"\n");
+        assert!(matches!(
+            set_language(shipped.path(), backend::MOONSHINE, "de"),
+            Err(SetupError::LanguageUnsupported { .. })
+        ));
+
+        let own = home("[stt]\nbackend = \"moonshine\"\nmodel = \"/mine/moonshine-de\"\n");
+        set_language(own.path(), backend::MOONSHINE, "de").unwrap();
+        let file = settings_file::read(own.path()).unwrap();
+        assert_eq!(file.choices().stt_language.as_str(), "de");
+        assert_eq!(file.stt.model.as_deref(), Some("/mine/moonshine-de"));
+    }
+
     #[test]
     fn every_key_setting_an_engine_writes_applies_without_a_restart() {
         for key in [
@@ -158,6 +314,7 @@ mod tests {
             Key::SttModel,
             Key::SttDevice,
             Key::SttInterpreter,
+            Key::SttLanguage,
         ] {
             assert_eq!(key.apply(), Apply::Live, "{}", key.path());
         }
@@ -199,6 +356,7 @@ mod tests {
             home.path(),
             &Host::mac(),
             backend::PARAKEET,
+            None,
             false,
             &mut |event| {
                 events.push(event);

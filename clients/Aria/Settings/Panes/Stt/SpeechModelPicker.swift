@@ -7,11 +7,19 @@ struct SpeechModelPicker: View {
     @ObservedObject var setup: SetupStatus
     @ObservedObject var engineChange: SttEngineChange
     let download: ModelDownload
+    let language: String
+    /// Set while `language` waits for a model that understands it.
+    let waiting: String?
+    /// The model to download for `waiting`.
+    let offer: SpeechModels.Model?
+    let note: String?
     @EnvironmentObject private var runner: SetupRunner
     @EnvironmentObject private var store: AllSettings
     @State private var confirmation: String?
 
     private var models: SpeechModels { setup.speechModels }
+
+    private var offered: SpeechModels { models.offering(language) }
 
     private var target: SpeechModels.Model? {
         engineChange.engine.flatMap(models.model)
@@ -21,7 +29,7 @@ struct SpeechModelPicker: View {
 
     private var shown: String {
         if usesServer { return Self.serverTag }
-        return models.shown(changingTo: engineChange.runningEngine)?.id ?? ""
+        return models.shown(changingTo: engineChange.runningEngine ?? offer?.id)?.id ?? ""
     }
 
     var body: some View {
@@ -40,7 +48,7 @@ struct SpeechModelPicker: View {
         }
         .onChange(of: models.current) { previous, current in
             guard previous != nil, let model = current.flatMap(models.model) else { return }
-            NSAccessibility.announce("Using \(model.label)")
+            NSAccessibility.announce(note ?? "Using \(model.label)")
         }
         .onChange(of: shown) { confirmation = nil }
         .settingsRow(.speechModel)
@@ -93,6 +101,12 @@ struct SpeechModelPicker: View {
             case .idle, .failed:
                 EmptyView()
             }
+        } else if let offer {
+            Button("Download") {
+                engineChange.start(offer.id, language: waiting) { await setup.refresh() }
+            }
+            .accessibilityLabel("Download \(offer.label)")
+            .disabled(runner.isRunning)
         } else if !usesServer, let download = models.currentDownload {
             Button("Download") {
                 engineChange.start(download.id) { await setup.refresh() }
@@ -119,6 +133,8 @@ struct SpeechModelPicker: View {
             }
         } else if case .failed(let message) = engineChange.state, target != nil {
             Text(message).foregroundStyle(.failure)
+        } else if !engineChange.isRunning, let note {
+            Text(note)
         }
     }
 
@@ -127,12 +143,12 @@ struct SpeechModelPicker: View {
             if usesServer {
                 Text(store.control(.speechModel)?.value ?? "").tag(Self.serverTag)
             }
-            ForEach(models.onMac) { model in
+            ForEach(offered.onMac) { model in
                 Text(model.label).tag(model.id)
             }
-            if !models.toDownload.isEmpty {
+            if !offered.toDownload.isEmpty {
                 Section("Download") {
-                    ForEach(models.toDownload) { model in
+                    ForEach(offered.toDownload) { model in
                         let size = model.size ?? ""
                         Text("\(model.label)   \(Text(size).foregroundStyle(.secondary))")
                             .accessibilityLabel("\(model.label), download size: \(size)")
@@ -143,11 +159,11 @@ struct SpeechModelPicker: View {
         }
         .labelsHidden()
         .fixedSize()
-        .disabled(usesServer || runner.isRunning)
+        .disabled(usesServer || runner.isRunning || engineChange.isRunning)
     }
 
     private func choose(_ id: String) {
         guard id != models.current, models.model(id) != nil else { return }
-        engineChange.start(id) { await setup.refresh() }
+        engineChange.start(id, language: waiting) { await setup.refresh() }
     }
 }

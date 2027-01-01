@@ -47,8 +47,10 @@ enum DictationEdits {
     static let languageFooter =
         "Only English uses the built-in rules for numbers, symbols, and filler words. Automatic skips them."
 
+    static let automaticLanguage = "auto"
+
     static func languageChoices(including current: String) -> [String] {
-        let standard = ["auto", "en"]
+        let standard = [automaticLanguage, "en"]
         if standard.contains(current) || current.isEmpty {
             return standard
         }
@@ -57,7 +59,7 @@ enum DictationEdits {
 
     static func languageTitle(_ code: String) -> String {
         switch code {
-        case "auto": return "Automatic"
+        case automaticLanguage: return "Automatic"
         case "en": return "English"
         default: return Locale.current.localizedString(forIdentifier: code) ?? code
         }

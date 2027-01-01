@@ -11,7 +11,12 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
     case speakingRate
     case storage
     case ariaSetup
+    case language
     case speechModel
+    case onlyTypeMyVoice
+    case useProjectVocabulary
+    case vocabularyFolder
+    case serverRecognition
     case deliver
     case output
     case cleanUpText
@@ -20,11 +25,6 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
     case keepMicrophoneOpen
     case returnSends
     case autoStop
-    case language
-    case onlyTypeMyVoice
-    case useProjectVocabulary
-    case vocabularyFolder
-    case serverRecognition
     case ariaKey
     case openAria
     case ask
@@ -171,10 +171,11 @@ enum SettingsRow: CaseIterable, Identifiable, Searchable {
         case .openAtLogin, .assistant, .showStatusPill, .glass, .showInlinePreview, .showCaptions,
             .speakingRate, .storage, .ariaSetup:
             .general
-        case .speechModel, .deliver, .output, .cleanUpText, .microphone, .muteWhileRecording,
+        case .deliver, .output, .cleanUpText, .microphone, .muteWhileRecording,
             .keepMicrophoneOpen, .returnSends, .autoStop:
             .dictation
-        case .language, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder, .serverRecognition: .recognition
+        case .language, .speechModel, .onlyTypeMyVoice, .useProjectVocabulary, .vocabularyFolder, .serverRecognition:
+            .recognition
         case .ariaKey, .openAria, .ask: .shortcuts
         case .saveHistory, .keepAudio, .transcriptsFolder, .callAlerts, .afterCall, .memory, .keepUsageStats: .privacy
         case .phonePairing, .phoneReturn: .phone

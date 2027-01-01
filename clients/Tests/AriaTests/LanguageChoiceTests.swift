@@ -1,0 +1,76 @@
+import XCTest
+
+@testable import Aria
+
+final class LanguageChoiceTests: XCTestCase {
+    private static func models(running current: String, language: String, hasParakeet: Bool = true) -> SpeechModels {
+        var inspection = SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: current, language: language)
+        if !hasParakeet { inspection.models[0].files = .absent }
+        return SpeechModels(inspection)
+    }
+
+    private let english = models(running: "moonshine", language: "en")
+    private let withoutParakeet = models(running: "moonshine", language: "en", hasParakeet: false)
+
+    func testAModelOnThisMacTakesOverAndSaysSo() throws {
+        let german = Self.models(running: "parakeet", language: "de")
+        var choice = LanguageChoice()
+
+        let step = choice.choose("de", saved: "en", in: english)
+        XCTAssertEqual(step, .change(to: try XCTUnwrap(english.model("parakeet"))))
+        XCTAssertEqual(choice.waiting, "de")
+        XCTAssertNil(choice.offer(in: english))
+        XCTAssertNil(choice.note(in: english), "nothing switched yet")
+
+        choice.follow(german)
+        choice.changeEnded(failed: false, in: german)
+        XCTAssertEqual(choice.waiting, "de", "the daemon still reads the old language")
+        choice.waiting = nil
+        XCTAssertEqual(choice.note(in: german), "Switched to Parakeet for German.")
+
+        XCTAssertEqual(choice.choose("en", saved: "de", in: german), .save, "the model stays")
+        XCTAssertNil(choice.note(in: german))
+    }
+
+    func testTheNoteSurvivesADaemonThatReadsThePairFirst() {
+        let detecting = Self.models(running: "parakeet", language: "auto")
+        var choice = LanguageChoice()
+        _ = choice.choose("auto", saved: "en", in: english)
+
+        choice.waiting = nil
+        choice.follow(detecting)
+        choice.changeEnded(failed: false, in: detecting)
+
+        XCTAssertEqual(choice.note(in: detecting), "Switched to Parakeet, which detects the language you speak.")
+    }
+
+    func testAModelToDownloadWaitsForThePerson() throws {
+        let parakeet = try XCTUnwrap(withoutParakeet.model("parakeet"))
+        var choice = LanguageChoice()
+
+        XCTAssertEqual(choice.choose("de", saved: "en", in: withoutParakeet), .offer(parakeet))
+        XCTAssertEqual(choice.note(in: withoutParakeet), "Moonshine doesn’t understand German. Parakeet does.")
+
+        choice.changeEnded(failed: true, in: withoutParakeet)
+        XCTAssertEqual(choice.offer(in: withoutParakeet), parakeet, "the download can be tried again")
+
+        XCTAssertNil(choice.choose("en", saved: "en", in: withoutParakeet), "nothing was saved, so nothing is now")
+        XCTAssertEqual(choice, LanguageChoice())
+    }
+
+    func testAChangeThatSavesNothingBringsTheOldLanguageBack() {
+        for (models, failed) in [(english, true), (withoutParakeet, false)] {
+            var choice = LanguageChoice()
+            _ = choice.choose("de", saved: "en", in: models)
+            choice.changeEnded(failed: failed, in: models)
+            XCTAssertEqual(choice, LanguageChoice())
+        }
+    }
+
+    func testAnotherClientsChangeEndsTheWait() {
+        var choice = LanguageChoice()
+        _ = choice.choose("de", saved: "en", in: withoutParakeet)
+        choice.follow(Self.models(running: "whisper-candle", language: "ja"))
+        XCTAssertEqual(choice, LanguageChoice())
+    }
+}

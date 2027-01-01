@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aria_kit::backend::ModelDownload;
+use aria_kit::transcription::Language;
 use aria_primitives::user_home::{self, UserHomeError};
 
-use crate::{InvalidValue, Key, Memory, SettingsError, Stt};
+use crate::{InvalidValue, Key, Memory, Settings, SettingsError, Stt};
 
 pub mod wake_backend {
     pub const OPEN_WAKE_WORD: &str = "openwakeword";
@@ -269,6 +270,15 @@ pub fn model_location(value: Option<&Path>, default: impl AsRef<Path>, home: &Pa
 /// The recognition engine the section names, or the default.
 pub fn stt_engine(file: &Stt) -> &str {
     file.backend.as_deref().unwrap_or(backend::DEFAULT)
+}
+
+/// The recognition language the section names, or the default. `None` for one
+/// that the settings check refuses.
+pub fn stt_language(file: &Stt) -> Option<Language> {
+    match file.language.as_deref() {
+        Some(language) => language.parse().ok(),
+        None => Some(Settings::default().stt_language),
+    }
 }
 
 pub fn models_dir(home: &Path) -> PathBuf {

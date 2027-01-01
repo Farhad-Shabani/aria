@@ -184,6 +184,8 @@ final class PaletteController: ObservableObject {
                 if settingsChange != nil {
                     Task { [allSettings] in await allSettings.refreshKeys() }
                 }
+                // The speech model, which decides the languages offered, is in the file too.
+                if panel.isVisible { Task { [setup] in await setup.refresh() } }
             }
         dictationChange = dictation.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         // A run's reply is saved under its entry, so the entry's count, its

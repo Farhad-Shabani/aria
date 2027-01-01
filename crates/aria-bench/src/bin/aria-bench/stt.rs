@@ -357,7 +357,7 @@ fn build_corpus(cli: &BuildCli) -> Result<Exit, Failure> {
 
 fn fetch_model(backend: ModelArg) -> Result<Exit, Failure> {
     let (files, folder) = match backend {
-        ModelArg::Parakeet => (aria_stt::parakeet::MODEL, model_folder::PARAKEET),
+        ModelArg::Parakeet => (aria_stt::parakeet::MODEL.files, model_folder::PARAKEET),
     };
     let folder = workspace_root().map_err(usage)?.join(MODELS).join(folder);
     let interrupt = arm_interrupt()?;

@@ -40,7 +40,8 @@ Transcription, synthesis, speaker, and segmentation engines also implement an
 `Engine` trait of their kind, with one construction shape:
 
 - `NAME`, the name it goes by in logs and errors.
-- `MODEL`, the files to download for it.
+- `MODEL`, the files to download. For transcription, it also lists the
+  languages the model understands.
 - A `Config` of its own, with `load_from` to load it and `check_from` to find
   its files without loading them. Transcription's `load_from` also takes a
   `CancelToken`.

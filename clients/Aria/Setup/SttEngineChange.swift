@@ -27,6 +27,7 @@ final class SttEngineChange: ObservableObject {
 
     private struct Run {
         let engine: String
+        let language: String?
         var state: State
     }
 
@@ -34,6 +35,8 @@ final class SttEngineChange: ObservableObject {
     @Published private var run: Run?
 
     var engine: String? { run?.engine }
+    /// Nil when the change keeps the saved language.
+    var language: String? { run?.language }
     var state: State { run?.state ?? .idle }
 
     var isRunning: Bool {
@@ -41,6 +44,10 @@ final class SttEngineChange: ObservableObject {
         case .downloading, .finishing: true
         case .idle, .failed: false
         }
+    }
+
+    var hasFailed: Bool {
+        if case .failed = state { true } else { false }
     }
 
     var runningEngine: String? { isRunning ? engine : nil }
@@ -56,13 +63,18 @@ final class SttEngineChange: ObservableObject {
 
     /// `ended` runs however the run ends, even cancelled, since an interrupt
     /// can land after the settings were written.
-    func start(_ engine: String, then ended: @escaping @MainActor () async -> Void) {
+    func start(
+        _ engine: String, language: String? = nil, then ended: @escaping @MainActor () async -> Void
+    ) {
         guard task == nil else { return }
-        run = Run(engine: engine, state: .finishing)
+        run = Run(engine: engine, language: language, state: .finishing)
         task = Task {
             defer { task = nil }
+            // A cancel must not reach `ended`, which reads back what was saved.
+            func settle() async { await Task { await ended() }.value }
             var request = Aria_Setup_V1_SetSttEngineRequest()
             request.engineID = engine
+            if let language { request.sttLanguage = language }
             do {
                 _ = try await runner.run {
                     try await effects.run(request) { event in
@@ -73,17 +85,22 @@ final class SttEngineChange: ObservableObject {
             } catch SetupClientError.cancelled {
             } catch {
                 log.error("Speech model change failed: \(String(describing: error), privacy: .private)")
+                // Still running until settled, since `start` refuses another change until then.
+                await settle()
                 run?.state = .failed(SetupClientError.message(for: error, otherwise: Self.failure))
-                await ended()
                 return
             }
-            await ended()
+            await settle()
             run = nil
         }
     }
 
     func cancel() {
         task?.cancel()
+    }
+
+    func forgetFailure() {
+        if hasFailed { run = nil }
     }
 
     private func absorb(_ event: Aria_Setup_V1_SetupEvent) {

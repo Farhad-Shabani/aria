@@ -2,18 +2,12 @@ import SwiftUI
 
 struct DictationSettings: View {
     let settings: DaemonSettings
-    @ObservedObject var setup: SetupStatus
-    let engineChange: SttEngineChange
-    let download: ModelDownload
     @EnvironmentObject private var store: AllSettings
 
     var body: some View {
         SettingsForm(settings: settings) { _ in
-            Section {
-                SpeechModelPicker(setup: setup, engineChange: engineChange, download: download)
-                SettingControlRow(.deliver)
-            }
             Section("Text") {
+                SettingControlRow(.deliver)
                 SettingControlRow(.output)
                 SettingControlRow(.cleanUpText)
             }
