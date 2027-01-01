@@ -182,6 +182,9 @@ pub enum SttConfig {
     Cohere {
         model_directory: PathBuf,
     },
+    TinyAsr {
+        model_directory: PathBuf,
+    },
     ParakeetMlx {
         model: String,
         interpreter: PathBuf,
@@ -201,7 +204,8 @@ impl SttConfig {
             }
             | Self::Moonshine { model_directory }
             | Self::Nemotron { model_directory }
-            | Self::Cohere { model_directory } => Some(model_directory),
+            | Self::Cohere { model_directory }
+            | Self::TinyAsr { model_directory } => Some(model_directory),
             Self::ParakeetMlx { .. } => None,
         }
     }
@@ -221,6 +225,7 @@ impl SttConfig {
             Self::Moonshine { .. } => backend::MOONSHINE,
             Self::Nemotron { .. } => backend::NEMOTRON,
             Self::Cohere { .. } => backend::COHERE,
+            Self::TinyAsr { .. } => backend::TINYASR,
             Self::ParakeetMlx { .. } => backend::PARAKEET_MLX,
         }
     }

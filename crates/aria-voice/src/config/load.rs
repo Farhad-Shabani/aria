@@ -303,6 +303,9 @@ impl SttConfig {
             LocalStt::Cohere => Self::Cohere {
                 model_directory: model_location(model, model_folder::COHERE, home),
             },
+            LocalStt::TinyAsr => Self::TinyAsr {
+                model_directory: model_location(model, model_folder::TINYASR, home),
+            },
         }
     }
 }
@@ -763,6 +766,7 @@ mod tests {
         assert_eq!(backend::MOONSHINE, aria_stt::moonshine::NAME);
         assert_eq!(backend::NEMOTRON, aria_stt::nemotron::NAME);
         assert_eq!(backend::COHERE, aria_stt::cohere::NAME);
+        assert_eq!(backend::TINYASR, aria_stt::tinyasr::NAME);
         #[cfg(not(target_os = "ios"))]
         assert_eq!(backend::PARAKEET_MLX, aria_stt::parakeet_mlx::NAME);
         assert_eq!(tts_backend::KOKORO, aria_tts::kokoro::NAME);

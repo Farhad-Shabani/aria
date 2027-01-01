@@ -2,7 +2,7 @@
 //!
 //! Each engine is a module behind a Cargo feature, and none is on by default:
 //! `cohere`, `moonshine`, `nemotron`, `parakeet`, `parakeet-mlx`, `whisper`,
-//! and `whisper-candle`. The `microphone` feature adds live capture.
+//! `whisper-candle`, and `tinyasr`. The `microphone` feature adds live capture.
 //! `EngineConfig` picks among the enabled engines at run time, on native
 //! targets.
 
@@ -18,7 +18,8 @@
         feature = "parakeet",
         all(feature = "parakeet-mlx", not(target_os = "ios")),
         feature = "whisper",
-        feature = "whisper-candle"
+        feature = "whisper-candle",
+        feature = "tinyasr"
     )
 ))]
 mod engine;
@@ -40,7 +41,8 @@ pub use aria_kit::transcription::prelude::*;
         feature = "parakeet",
         all(feature = "parakeet-mlx", not(target_os = "ios")),
         feature = "whisper",
-        feature = "whisper-candle"
+        feature = "whisper-candle",
+        feature = "tinyasr"
     )
 ))]
 pub use engine::EngineConfig;
@@ -67,12 +69,14 @@ pub mod parakeet_mlx;
     )
 ))]
 mod tdt_v3;
+#[cfg(all(feature = "tinyasr", not(target_family = "wasm")))]
+pub mod tinyasr;
 #[cfg(all(feature = "whisper", not(target_family = "wasm")))]
 pub mod whisper;
 #[cfg(feature = "whisper-candle")]
 pub mod whisper_candle;
 #[cfg(all(
-    any(feature = "cohere", feature = "parakeet"),
+    any(feature = "cohere", feature = "parakeet", feature = "tinyasr"),
     not(target_family = "wasm")
 ))]
 mod windows;

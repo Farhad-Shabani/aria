@@ -91,6 +91,8 @@ enum ModelSource {
   // The engine fetches it itself, so setup cannot tell its size.
   MODEL_SOURCE_FETCHED_ON_FIRST_USE = 2;
   MODEL_SOURCE_BUILT_IN = 3;
+  // The user names a model folder; setup has none to offer.
+  MODEL_SOURCE_SUPPLIED = 4;
 }
 
 enum Availability {

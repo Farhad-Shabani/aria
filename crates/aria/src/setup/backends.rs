@@ -113,13 +113,15 @@ pub enum ModelSource {
     /// The engine fetches its model itself, so setup cannot tell its size.
     FetchedOnFirstUse,
     BuiltIn,
+    /// The user names a model folder. Setup has none to offer.
+    Supplied,
 }
 
 impl ModelSource {
     pub(super) fn assets(self) -> &'static [Asset] {
         match self {
             Self::Downloads(assets) => assets,
-            Self::FetchedOnFirstUse | Self::BuiltIn => &[],
+            Self::FetchedOnFirstUse | Self::BuiltIn | Self::Supplied => &[],
         }
     }
 }
@@ -145,6 +147,7 @@ pub(super) enum Stt {
     Nemotron,
     Cohere,
     ParakeetMlx,
+    TinyAsr,
 }
 
 impl Backend for Stt {
@@ -157,6 +160,7 @@ impl Backend for Stt {
         Self::Nemotron,
         Self::Cohere,
         Self::ParakeetMlx,
+        Self::TinyAsr,
     ];
     const DEFAULT: &'static str = backend::DEFAULT;
 
@@ -169,6 +173,7 @@ impl Backend for Stt {
             Self::Nemotron => backend::NEMOTRON,
             Self::Cohere => backend::COHERE,
             Self::ParakeetMlx => backend::PARAKEET_MLX,
+            Self::TinyAsr => backend::TINYASR,
         }
     }
 
@@ -181,6 +186,7 @@ impl Backend for Stt {
             Self::Nemotron => "Nemotron",
             Self::Cohere => "Cohere Transcribe",
             Self::ParakeetMlx => "Parakeet (MLX)",
+            Self::TinyAsr => "TinyASR",
         }
     }
 
@@ -198,6 +204,10 @@ impl Backend for Stt {
             Self::ParakeetMlx => Availability::Missing {
                 fix: "set stt.interpreter to a Python with parakeet-mlx".to_owned(),
             },
+            Self::TinyAsr => Availability::Missing {
+                fix: "make sure stt.model names a TinyASR export and stt.language its language"
+                    .to_owned(),
+            },
         }
     }
 
@@ -211,6 +221,7 @@ impl Backend for Stt {
             Self::Cohere => ModelSource::Downloads(&[assets::COHERE]),
             // The sidecar downloads the model into its own Hugging Face cache.
             Self::ParakeetMlx => ModelSource::FetchedOnFirstUse,
+            Self::TinyAsr => ModelSource::Supplied,
         }
     }
 }
@@ -229,6 +240,7 @@ impl Stt {
             Self::Nemotron => aria_stt::nemotron::MODEL,
             Self::Cohere => aria_stt::cohere::MODEL,
             Self::ParakeetMlx => aria_stt::parakeet_mlx::MODEL,
+            Self::TinyAsr => aria_stt::tinyasr::MODEL,
         }
     }
 }
@@ -360,6 +372,7 @@ mod tests {
         let models_dir = aria_settings::config::models_dir(home);
         let engines = Stt::ALL
             .iter()
+            .filter(|stt| stt.model() != ModelSource::Supplied)
             .map(|stt| (config::Section::Stt, stt.key(), stt.model().assets()))
             .chain(
                 Tts::ALL

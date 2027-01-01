@@ -14,6 +14,9 @@ enum EngineDownload: Equatable {
         case .builtIn:
             self = .status("Built in")
             return
+        case .supplied:
+            self = .status("Custom model")
+            return
         case .unspecified, .UNRECOGNIZED:
             self = .status("Size unknown")
             return

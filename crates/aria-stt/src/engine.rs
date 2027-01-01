@@ -7,10 +7,13 @@ use aria_kit::cancel::CancelToken;
     feature = "moonshine",
     feature = "nemotron",
     feature = "parakeet",
-    feature = "whisper"
+    feature = "whisper",
+    feature = "tinyasr"
 ))]
 use aria_kit::transcription::StreamingEngine;
-use aria_kit::transcription::{Engine, Recognizer, Stream, TranscriptionError};
+#[cfg(any(feature = "moonshine", feature = "nemotron"))]
+use aria_kit::transcription::english_only;
+use aria_kit::transcription::{Engine, Language, Recognizer, Stream, TranscriptionError};
 
 /// One engine's configuration, for a caller that picks the engine at run time.
 ///
@@ -49,6 +52,8 @@ pub enum EngineConfig {
     Whisper(crate::whisper::WhisperConfig),
     #[cfg(feature = "whisper-candle")]
     WhisperCandle(crate::whisper_candle::WhisperCandleConfig),
+    #[cfg(feature = "tinyasr")]
+    TinyAsr(crate::tinyasr::TinyAsrConfig),
 }
 
 impl EngineConfig {
@@ -68,6 +73,8 @@ impl EngineConfig {
             Self::Whisper(_) => crate::whisper::NAME,
             #[cfg(feature = "whisper-candle")]
             Self::WhisperCandle(_) => crate::whisper_candle::NAME,
+            #[cfg(feature = "tinyasr")]
+            Self::TinyAsr(_) => crate::tinyasr::NAME,
         }
     }
 
@@ -89,6 +96,8 @@ impl EngineConfig {
             Self::Whisper(_) => Some(crate::whisper::Whisper::STREAM),
             #[cfg(feature = "whisper-candle")]
             Self::WhisperCandle(_) => None,
+            #[cfg(feature = "tinyasr")]
+            Self::TinyAsr(_) => Some(crate::tinyasr::TinyAsr::STREAM),
         }
     }
 
@@ -110,6 +119,32 @@ impl EngineConfig {
             Self::Whisper(config) => crate::whisper::Whisper::check_from(config),
             #[cfg(feature = "whisper-candle")]
             Self::WhisperCandle(config) => crate::whisper_candle::WhisperCandle::check_from(config),
+            #[cfg(feature = "tinyasr")]
+            Self::TinyAsr(config) => crate::tinyasr::TinyAsr::check_from(config),
+        }
+    }
+
+    /// Refuses a language that the engine or its model folder already rules
+    /// out. The other engines know their languages only once they load.
+    pub fn check_language(&self, language: &Language) -> Result<(), TranscriptionError> {
+        let _ = language;
+        match self {
+            #[cfg(feature = "cohere")]
+            Self::Cohere(_) => Ok(()),
+            #[cfg(feature = "moonshine")]
+            Self::Moonshine(_) => english_only(crate::moonshine::NAME, language),
+            #[cfg(feature = "nemotron")]
+            Self::Nemotron(_) => english_only(crate::nemotron::NAME, language),
+            #[cfg(feature = "parakeet")]
+            Self::Parakeet(_) => Ok(()),
+            #[cfg(all(feature = "parakeet-mlx", not(target_os = "ios")))]
+            Self::ParakeetMlx(_) => Ok(()),
+            #[cfg(feature = "whisper")]
+            Self::Whisper(_) => Ok(()),
+            #[cfg(feature = "whisper-candle")]
+            Self::WhisperCandle(_) => Ok(()),
+            #[cfg(feature = "tinyasr")]
+            Self::TinyAsr(config) => crate::tinyasr::check_language(config, language),
         }
     }
 
@@ -143,6 +178,8 @@ impl EngineConfig {
             Self::WhisperCandle(config) => {
                 crate::whisper_candle::WhisperCandle::load_from(config, cancel).map(boxed)
             }
+            #[cfg(feature = "tinyasr")]
+            Self::TinyAsr(config) => crate::tinyasr::TinyAsr::load_from(config, cancel).map(boxed),
         }
     }
 }
@@ -175,6 +212,8 @@ mod tests {
             EngineConfig::Whisper(crate::whisper::WhisperConfig::new(missing)),
             #[cfg(feature = "whisper-candle")]
             EngineConfig::WhisperCandle(crate::whisper_candle::WhisperCandleConfig::new(missing)),
+            #[cfg(feature = "tinyasr")]
+            EngineConfig::TinyAsr(crate::tinyasr::TinyAsrConfig::new(missing)),
         ]
     }
 
@@ -184,6 +223,29 @@ mod tests {
             TranscriptionError::Model { backend, .. } | TranscriptionError::Load { backend, .. }
                 if *backend == name
         )
+    }
+
+    #[cfg(all(feature = "moonshine", feature = "nemotron", feature = "tinyasr"))]
+    #[test]
+    fn a_model_of_one_language_refuses_others_before_it_loads() {
+        let directory = tempfile::tempdir().expect("test directory should be created");
+        std::fs::write(directory.path().join("language.txt"), "fa").unwrap();
+
+        for config in configs(directory.path()) {
+            let takes = |language: &str| config.check_language(&language.parse().unwrap()).is_ok();
+            let expected = match config.name() {
+                crate::moonshine::NAME | crate::nemotron::NAME => [false, true, true],
+                crate::tinyasr::NAME => [true, false, true],
+                _ => [true; 3],
+            };
+
+            assert_eq!(
+                ["fa", "en", "auto"].map(takes),
+                expected,
+                "{}",
+                config.name()
+            );
+        }
     }
 
     #[test]

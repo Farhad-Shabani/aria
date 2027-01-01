@@ -117,6 +117,7 @@ pub enum LocalStt {
     Moonshine,
     Nemotron,
     Cohere,
+    TinyAsr,
 }
 
 impl LocalStt {
@@ -128,6 +129,7 @@ impl LocalStt {
             backend::MOONSHINE => Some(Self::Moonshine),
             backend::NEMOTRON => Some(Self::Nemotron),
             backend::COHERE => Some(Self::Cohere),
+            backend::TINYASR => Some(Self::TinyAsr),
             _ => None,
         }
     }

@@ -86,6 +86,9 @@ public nonisolated enum Aria_Setup_V1_ModelSource: SwiftProtobuf.Enum, Swift.Cas
   /// The engine fetches it itself, so setup cannot tell its size.
   case fetchedOnFirstUse // = 2
   case builtIn // = 3
+
+  /// The user names a model folder; setup has none to offer.
+  case supplied // = 4
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -98,6 +101,7 @@ public nonisolated enum Aria_Setup_V1_ModelSource: SwiftProtobuf.Enum, Swift.Cas
     case 1: self = .downloads
     case 2: self = .fetchedOnFirstUse
     case 3: self = .builtIn
+    case 4: self = .supplied
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -108,6 +112,7 @@ public nonisolated enum Aria_Setup_V1_ModelSource: SwiftProtobuf.Enum, Swift.Cas
     case .downloads: return 1
     case .fetchedOnFirstUse: return 2
     case .builtIn: return 3
+    case .supplied: return 4
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -118,6 +123,7 @@ public nonisolated enum Aria_Setup_V1_ModelSource: SwiftProtobuf.Enum, Swift.Cas
     .downloads,
     .fetchedOnFirstUse,
     .builtIn,
+    .supplied,
   ]
 
 }
@@ -1265,7 +1271,7 @@ nonisolated extension Aria_Setup_V1_RunsOn: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension Aria_Setup_V1_ModelSource: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MODEL_SOURCE_UNSPECIFIED\0\u{1}MODEL_SOURCE_DOWNLOADS\0\u{1}MODEL_SOURCE_FETCHED_ON_FIRST_USE\0\u{1}MODEL_SOURCE_BUILT_IN\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MODEL_SOURCE_UNSPECIFIED\0\u{1}MODEL_SOURCE_DOWNLOADS\0\u{1}MODEL_SOURCE_FETCHED_ON_FIRST_USE\0\u{1}MODEL_SOURCE_BUILT_IN\0\u{1}MODEL_SOURCE_SUPPLIED\0")
 }
 
 nonisolated extension Aria_Setup_V1_Availability: SwiftProtobuf._ProtoNameProviding {

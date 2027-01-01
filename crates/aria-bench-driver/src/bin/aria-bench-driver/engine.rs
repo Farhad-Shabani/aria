@@ -94,9 +94,11 @@ pub(crate) fn resolve(engine: &Engine, home: &Path) -> Result<Resolved, Unsuppor
                 None => Device::Cpu,
             },
         )?,
-        LocalStt::WhisperCandle | LocalStt::Moonshine | LocalStt::Nemotron | LocalStt::Cohere => {
-            own_device(engine, Device::Cpu)?
-        }
+        LocalStt::WhisperCandle
+        | LocalStt::Moonshine
+        | LocalStt::Nemotron
+        | LocalStt::Cohere
+        | LocalStt::TinyAsr => own_device(engine, Device::Cpu)?,
     };
     let stt_device = match device {
         Device::Cpu => SttDevice::Cpu,
