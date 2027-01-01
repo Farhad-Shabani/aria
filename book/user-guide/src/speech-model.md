@@ -10,7 +10,7 @@ default.
 | Model | Languages | Types text | Download |
 |---|---|---|---|
 | **Parakeet** | 25 European languages | As you speak | 802 MB |
-| **Whisper Turbo** | Many, including Persian | As you speak | 875 MB |
+| **Whisper Turbo** | 100 languages | As you speak | 875 MB |
 | **Nemotron** | English | As you speak | 2.5 GB |
 | **Moonshine** | English | As you speak | 67 MB |
 | **Cohere Transcribe** | 14 languages | After recording stops | 3.2 GB |
