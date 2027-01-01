@@ -33,8 +33,8 @@ then wrap it in a [`Transcription`](https://docs.rs/aria-kit/latest/aria_kit/tra
   [Cohere](https://docs.rs/aria-stt/latest/aria_stt/cohere/constant.MODEL.html).
 - TinyASR runs a Zapformer model from
   [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) that you export to
-  ONNX. It has no `MODEL` to download, and transcribes the one language its
-  `language.txt` names.
+  ONNX. Its `MODEL` constant lists no files to download. It transcribes the one
+  language its `language.txt` names.
 - Whisper on Candle runs in pure Rust, and also builds for WebAssembly. It reads
   the files [its `MODEL`](https://docs.rs/aria-stt/latest/aria_stt/whisper_candle/constant.MODEL.html) lists.
 - Parakeet on MLX runs only on a Mac, in a Python child process with MLX. That

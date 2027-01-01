@@ -13,6 +13,7 @@ default.
 | **Whisper Turbo** | 100 languages | As you speak | 875 MB |
 | **Nemotron** | English | As you speak | 2.5 GB |
 | **Moonshine** | English | As you speak | 67 MB |
+| **TinyASR** | Persian | As you speak | Your own model |
 | **Cohere Transcribe** | 14 languages | After recording stops | 3.2 GB |
 | **Whisper Tiny** | English | After recording stops | 154 MB |
 | **Parakeet (MLX)** | 25 European languages | After recording stops | On first use |
@@ -23,6 +24,11 @@ about 3.3 GB of memory.
 
 Parakeet (MLX) runs only on a Mac. Set `stt.interpreter` to a Python that has
 `parakeet-mlx` installed.
+
+Aria can't download a model for TinyASR. To use it, put a Persian TinyASR model
+converted to ONNX in `~/.aria/models/tinyasr/fa`. The folder needs
+`encoder.onnx`, `decoder.onnx`, `joiner.onnx`, `tokens.txt`, and a
+`language.txt` that contains `fa`.
 
 ## Choose a language
 
@@ -39,6 +45,10 @@ Aria looks for a model on your Mac that does.
 You can also choose **Language** in the [search bar](./search-bar.md#change-a-setting).
 If a language shows a download size, press **Return** to open **Recognition**.
 Nothing downloads until you click **Download**.
+
+Persian works differently. If TinyASR's model is on your Mac, choosing
+**Persian** switches to TinyASR, even if your current model understands Persian.
+Aria doesn't switch if `stt.model` names a model of your own.
 
 ## Choose a model
 
