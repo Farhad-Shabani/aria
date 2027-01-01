@@ -887,13 +887,39 @@ impl VoiceActivityDetector for SilentVad {
 }
 
 fn whispered_audio() -> Vec<f32> {
-    let mut whisper = vec![0.0002_f32; 32_000];
-    for burst in [4_000..8_000, 14_000..19_000, 24_000..28_000] {
-        for (i, sample) in whisper[burst].iter_mut().enumerate() {
-            *sample = if i % 2 == 0 { 0.04 } else { -0.04 };
-        }
-    }
-    whisper
+    let whispers = [4_000..8_000, 14_000..19_000, 24_000..28_000];
+    (0..32_000)
+        .map(|at| {
+            let whispered = whispers.iter().any(|burst| burst.contains(&at));
+            let loud = if whispered { 0.04 } else { 0.0002 };
+            if at % 2 == 0 { loud } else { -loud }
+        })
+        .collect()
+}
+
+#[test]
+fn a_whisper_the_detector_misses_types_live_unless_only_the_owner_may() {
+    let press = |own_voice: bool| {
+        let settings = settings(DeliveryMode::Streaming, OutputMode::Insert);
+        filtered_pipeline(
+            Finished(whispered_audio()),
+            diarizer(Voice(OWN)),
+            Transcription::agreement(
+                Cadence::from_millis(100, 20_000),
+                Answering("whispered text"),
+            ),
+            ScriptedDelivery::default(),
+        )
+        .hearing_speech(Some(SilentVad))
+        .run(if own_voice {
+            own_voice_only(settings)
+        } else {
+            settings
+        })
+    };
+
+    assert_eq!(press(false).unwrap().text, "whispered text");
+    assert!(matches!(press(true), Err(DictationError::NoSpeech)));
 }
 
 #[test]
@@ -1319,16 +1345,16 @@ impl AudioCapture for ModeSpy {
 }
 
 #[test]
-fn a_manual_press_records_until_quiet_only_with_auto_stop_on() {
+fn auto_stop_ends_a_manual_press_and_hears_whispers_unless_only_the_owner_may() {
     let ten_seconds = aria_kit::audio::AutoStop::new(Duration::from_secs(10)).unwrap();
-    for (auto_stop, expected) in [
-        (
-            Some(ten_seconds),
-            RecordingMode::UntilQuiet {
-                auto_stop: ten_seconds,
-            },
-        ),
-        (None, RecordingMode::UntilStopped),
+    let until_quiet = |hears_whispers| RecordingMode::UntilQuiet {
+        auto_stop: ten_seconds,
+        hears_whispers,
+    };
+    for (auto_stop, own_voice_only, expected) in [
+        (Some(ten_seconds), false, until_quiet(true)),
+        (Some(ten_seconds), true, until_quiet(false)),
+        (None, false, RecordingMode::UntilStopped),
     ] {
         let capture = Arc::new(ModeSpy::default());
         let log = CallLog::default();
@@ -1340,10 +1366,12 @@ fn a_manual_press_records_until_quiet_only_with_auto_stop_on() {
         .saving_history(log.history());
         let mut settings = settings(DeliveryMode::Complete, OutputMode::Insert);
         settings.auto_stop = auto_stop;
+        settings.own_voice_only = own_voice_only;
 
-        pipeline.run(settings).expect("the press completes");
+        let result = pipeline.run(settings);
 
         assert_eq!(*capture.0.lock().unwrap(), [expected]);
+        assert_eq!(result.is_ok(), !own_voice_only, "nobody is enrolled");
     }
 }
 

@@ -8,6 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut microphone = Microphone::open()?;
     let (recording, _stopper) = microphone.record(RecordingMode::StopOnSilence {
         trailing_silence: Default::default(),
+        hears_whispers: true,
     })?;
     let mut session = Session::over(&transcription, &Language::Automatic, recording)?;
 

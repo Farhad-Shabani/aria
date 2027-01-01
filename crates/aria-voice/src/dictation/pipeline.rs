@@ -12,7 +12,7 @@ use aria_kit::speaker::{
 use aria_kit::transcription::Heard;
 use aria_kit::transcription::layer::Layer;
 use aria_kit::transcription::{Attachment, DroppedWords, FavoredWords, Writing, check_cancelled};
-use aria_kit::voice_activity::{SileroVad, SpeechDetector, VoiceActivityDetector};
+use aria_kit::voice_activity::{SileroVad, SpeechDetector, UnvoicedVad, VoiceActivityDetector};
 
 use crate::hearing::{
     Board, Decoding, Event, Hearing, HearingError, LeadingSilence, Pause, TrackingError,
@@ -192,6 +192,11 @@ fn load_diarizer<'a, E: Embedder>(
     })
 }
 
+/// A whisper has no voice to match to the owner.
+fn hears_whispers(own_voice_only: bool) -> bool {
+    !own_voice_only
+}
+
 impl<V: VoiceActivityDetector, E: Embedder, G: Segmenter> Listening<V, E, G> {
     /// The press's speech detector, and its owner tracker when only the
     /// owner's voice passes, both starting at `from`. The tracker is refused
@@ -205,10 +210,12 @@ impl<V: VoiceActivityDetector, E: Embedder, G: Segmenter> Listening<V, E, G> {
         own_voice_only: bool,
         from: u64,
     ) -> (
-        Option<SpeechDetector<&mut V>>,
+        Option<SpeechDetector<UnvoicedVad<&mut V>>>,
         Result<Option<VoiceprintTracker<'_, E, &mut G>>, DictationError>,
     ) {
-        let speech = self.vad.as_mut().map(|vad| SpeechDetector::new(vad, from));
+        let speech = self.vad.as_mut().map(|vad| {
+            SpeechDetector::new(UnvoicedVad::new(vad, hears_whispers(own_voice_only)), from)
+        });
         if !own_voice_only {
             return (speech, Ok(None));
         }
@@ -914,12 +921,17 @@ where
         stage_started: Instant,
     ) -> Result<RecordingReader, DictationError> {
         let guard = control.start_recording(settings.delivery_mode, settings.route, events)?;
+        let hears_whispers = hears_whispers(settings.own_voice_only);
         let mode = match settings.stop_mode {
             StopMode::OnSilence => RecordingMode::StopOnSilence {
                 trailing_silence: settings.silence_duration,
+                hears_whispers,
             },
             StopMode::Manual => match settings.auto_stop {
-                Some(auto_stop) => RecordingMode::UntilQuiet { auto_stop },
+                Some(auto_stop) => RecordingMode::UntilQuiet {
+                    auto_stop,
+                    hears_whispers,
+                },
                 None => RecordingMode::UntilStopped,
             },
         };
@@ -1231,7 +1243,7 @@ where
         &self,
         settings: &DictationSettings,
         recording: &mut RecordingReader,
-        feed: TurnFeed<&mut V, VoiceprintTracker<'_, E, &mut G>>,
+        feed: TurnFeed<UnvoicedVad<&mut V>, VoiceprintTracker<'_, E, &mut G>>,
         operation: Operation<'_, T>,
         mut publisher: Publisher<'_, '_, N, D, H>,
         control: &ExecutionControl,

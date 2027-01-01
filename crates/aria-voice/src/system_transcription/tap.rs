@@ -1636,7 +1636,10 @@ mod tests {
         let mut first = heard(0.0, 1.0, 0.5);
         first.push(Err(lost()));
 
-        let (samples, gaps) = recorded(vec![Ok(first), Ok(heard(1.04, 1.0, 0.25))], 2 * SECOND);
+        let (samples, gaps) = recorded(
+            vec![Ok(first), Ok(heard(1.04, 1.0, 0.25))],
+            2 * SECOND + SECOND / 25,
+        );
 
         assert_eq!(samples.len(), 2 * SECOND + SECOND / 25);
         assert_eq!(gaps, []);
@@ -1647,7 +1650,7 @@ mod tests {
         let mut steps = heard(0.0, 1.0, 0.5);
         steps.extend(heard(2.5, 1.0, 0.25));
 
-        let (samples, gaps) = recorded(vec![Ok(steps)], 3 * SECOND);
+        let (samples, gaps) = recorded(vec![Ok(steps)], 7 * SECOND / 2);
 
         assert_eq!(samples.len(), 7 * SECOND / 2);
         assert!(samples[SECOND..5 * SECOND / 2].iter().all(|&s| s == 0.0));

@@ -9,6 +9,7 @@ mod leveled;
 mod map;
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 mod silero;
+mod unvoiced;
 
 pub use endpointer::{Boundary, Endpointer};
 pub use leveled::LeveledVad;
@@ -18,6 +19,7 @@ pub(crate) use map::Progress;
 pub use map::{SpeechDetector, SpeechMap, Utterance};
 #[cfg(all(feature = "silero", not(target_family = "wasm")))]
 pub use silero::{SileroVad, Speech};
+pub use unvoiced::UnvoicedVad;
 
 pub const SPEECH_THRESHOLD: f32 = 0.5;
 

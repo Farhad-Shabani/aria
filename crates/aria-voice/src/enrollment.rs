@@ -417,6 +417,7 @@ impl<C: AudioCapture> Enroller<C> {
         let mut recording = self.capture.start(
             RecordingMode::StopOnSilence {
                 trailing_silence: SilenceDuration::default(),
+                hears_whispers: false,
             },
             // A voice profile is measured on the microphone that dictates.
             Source::Microphone(Inputs::Local),
