@@ -247,6 +247,9 @@ final class GhostStateTests: XCTestCase {
         next.recordingID = 2
         state.apply(next, now: 3)
         XCTAssertFalse(state.isRightToLeft)
+        next.placement.lineStart = .right
+        state.apply(next, now: 4)
+        XCTAssertTrue(state.isRightToLeft)
     }
 
     func testSwitchingAppsDuringAFadeKeepsTheOriginalPreviewStyle() {
@@ -529,18 +532,33 @@ final class GhostLayoutTests: XCTestCase {
         XCTAssertEqual(atLeft[1].lowerBound, 0, accuracy: 3)
     }
 
-    func testRightToLeftWordsStartAtTheRightOfAnEmptyLineWithALeftCaret() throws {
+    func testRightToLeftWordsMoveToTheRightOnlyForALeftCaretOnAnEmptyLine() throws {
         var placement = Aria_Daemon_V1_Placement()
-        placement.caret.x = 100
         placement.caret.height = 16
         placement.field.x = 100
         placement.field.width = 300
         placement.field.height = 200
-        let ghost = try XCTUnwrap(
-            GhostText(
-                placement: placement, screens: [CGRect(x: 0, y: 0, width: 1000, height: 1000)],
-                isNotes: false, isRightToLeft: true))
-        XCTAssertEqual(ghost.layout.firstLineIndent, 0)
+        let cases: [(Double, Aria_Daemon_V1_LineStart, CGFloat)] = [
+            (100, .unspecified, 0),
+            (250, .unspecified, 150),
+            (100, .right, 299),
+        ]
+        for (caret, start, indent) in cases {
+            placement.caret.x = caret
+            placement.lineStart = start
+            let ghost = try XCTUnwrap(
+                GhostText(
+                    placement: placement, screens: [CGRect(x: 0, y: 0, width: 1000, height: 1000)],
+                    isNotes: false, isRightToLeft: true))
+            XCTAssertEqual(ghost.layout.firstLineIndent, indent, "caret \(caret), start \(start)")
+        }
+    }
+
+    func testTrackingDoesNotPullJoinedPersianLettersApart() throws {
+        let layout = try makeLayout(caret: CGRect(x: 500, y: 100, width: 0, height: 16), isRightToLeft: true)
+        let ghost = GhostText(font: .systemFont(ofSize: 13), layout: layout)
+        let runs = [GhostState.InkRun(text: "سلام", ink: 1)]
+        XCTAssertEqual(ghost.attributedString(for: runs, tracking: 3), ghost.attributedString(for: runs))
     }
 
     func testRightToLeftWordsWithoutAFieldFloatLeftOfTheCaret() throws {

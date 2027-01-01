@@ -270,7 +270,6 @@ impl Line {
     /// caret of an empty line at its left, so only a caret at the right tells.
     fn empty(field: Rect, caret: Rect) -> Self {
         let (before, after) = (caret.x - field.x, field.x + field.width - caret.x);
-        // Centered text keeps its caret away from both sides.
         if after < before / 3.0 {
             return Self {
                 end: caret,
@@ -278,9 +277,15 @@ impl Line {
                 start: Some(LineStart::Right),
             };
         }
+        // Trimming a centered field would make its caret look left-aligned.
+        let field = if before < after / 3.0 {
+            trim_left(field, caret.x, caret.x)
+        } else {
+            field
+        };
         Self {
             end: caret,
-            field: trim_left(field, caret.x, caret.x),
+            field,
             start: None,
         }
     }
@@ -889,7 +894,10 @@ mod tests {
     fn an_empty_line_starts_at_the_right_only_when_its_caret_does() {
         let field = rect(0.0, 50.0, 420.0, 200.0);
         for (x, left, width, start) in [
-            (210.0, 210.0, 210.0, None),
+            (5.0, 5.0, 415.0, None),
+            (105.0, 0.0, 420.0, None),
+            (210.0, 0.0, 420.0, None),
+            (315.0, 0.0, 420.0, None),
             (415.0, 0.0, 415.0, Some(LineStart::Right)),
         ] {
             let caret = rect(x, 50.0, 0.0, 16.0);
