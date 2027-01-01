@@ -720,6 +720,7 @@ mod written {
         let score = score_trial(
             Reference {
                 alignment: &loaded,
+                language: "en",
                 written: None,
                 vocabulary: corpus.vocabulary(),
             },

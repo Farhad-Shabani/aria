@@ -319,6 +319,7 @@ done
         let score = score_trial(
             Reference {
                 alignment: &one,
+                language: "en",
                 written: None,
                 vocabulary: corpus.vocabulary(),
             },

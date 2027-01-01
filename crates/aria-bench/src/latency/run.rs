@@ -628,7 +628,8 @@ fn score(
             | Ended::Broken { .. } => read_partial_timeline_for(&timeline, ids)?,
         };
         identities.push(read.as_ref().map(|read| Identity::from(&read.header)));
-        let recorded = read.map_or_else(Vec::new, |read| read.trials);
+        let (language, recorded) =
+            read.map_or_else(Default::default, |read| (read.header.language, read.trials));
         warm_ups.push(WarmUpFile {
             side: block.side,
             outcome: warm_up_outcome(&recorded),
@@ -651,6 +652,7 @@ fn score(
                     },
                     reference: Reference {
                         alignment: &alignments[trial.entry],
+                        language: &language,
                         written: entries[trial.entry].written.as_deref(),
                         vocabulary: corpus.vocabulary(),
                     },

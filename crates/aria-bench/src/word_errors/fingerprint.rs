@@ -8,6 +8,7 @@ pub(crate) fn fingerprint() -> Result<String, ArtifactError> {
         include_str!(concat!(env!("OUT_DIR"), "/normalize.tokens")),
         include_str!(concat!(env!("OUT_DIR"), "/lexicon.tokens")),
         include_str!(concat!(env!("OUT_DIR"), "/numbers.tokens")),
+        include_str!(concat!(env!("OUT_DIR"), "/persian.tokens")),
         include_str!(concat!(env!("OUT_DIR"), "/spelling.tokens")),
         include_str!(concat!(env!("OUT_DIR"), "/symbols.tokens")),
         include_str!("normalize/british-american-spelling.json"),

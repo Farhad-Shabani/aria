@@ -1,15 +1,18 @@
-//! English text normalization, ported from Whisper's `EnglishTextNormalizer`.
+//! Text normalization for scoring. English follows Whisper's
+//! `EnglishTextNormalizer`, and Persian has rules of its own.
 //!
-//! Matches the reference normalizer so scoring differences do not come from
+//! The English port matches the reference normalizer so scoring differences do not come from
 //! different treatment of spelling, punctuation, or numbers.
 
 mod lexicon;
 mod numbers;
+mod persian;
 mod spelling;
 mod symbols;
 
 use std::sync::LazyLock;
 
+use aria_kit::transcription::LanguageCode;
 use regex::Regex;
 
 /// Symbols a number can be written with, kept until the number pass has read
@@ -31,7 +34,16 @@ fn normalize(text: &str) -> String {
     collapse_whitespace(&text)
 }
 
-/// The words a transcript is scored on.
+/// The words a transcript in `language` is scored on. A language without rules
+/// of its own reads by the English ones.
+pub(crate) fn words_in(language: &str, text: &str) -> Vec<String> {
+    if LanguageCode::new(language).is_ok_and(|code| code.primary() == "fa") {
+        return persian::words(text);
+    }
+    words(text)
+}
+
+/// The words an English transcript is scored on.
 pub(crate) fn words(text: &str) -> Vec<String> {
     normalize(text)
         .split_whitespace()

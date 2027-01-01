@@ -83,6 +83,9 @@ The bench saves results in `build/bench/runs` and reuses valid readouts from `bu
 RTFx equals audio duration divided by processing time, excluding startup.
 At 0.5 RTFx, processing takes twice the audio duration.
 
+Add `--language fa` for Persian recordings. The scorer then treats Arabic and Persian letter forms as the same, and numbers in digits or words.
+It also accepts one word written as two, or two as one.
+
 For pipeline depths, `--application com.apple.Notes` selects Notes formatting.
 
 For models that stream by agreement, add `--agreement 200x3` to `stt run` or `latency run`.
@@ -147,7 +150,7 @@ Use one line per recording in `manifest.tsv`. Separate the absolute WAV path and
 For written scoring, append two tab-separated fields for the written reference and comma-separated tags.
 Leave the last field empty if you have no tags.
 
-The scorer normalizes spoken words. End each written reference with `.`, `?`, `!` or `…`.
+The scorer normalizes spoken words. End each written reference with `.`, `?`, `؟`, `!` or `…`.
 The scorer treats `!` and `…` as periods. Omit commas between words.
 Keep meaningful symbols, such as the slash in `/docs` or the minus sign in `-15`.
 

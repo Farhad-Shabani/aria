@@ -261,6 +261,7 @@ impl Results {
             .zip(&readout.lines)
             .map(|(entry, line)| {
                 let scores = score::score(
+                    &header.readout.language,
                     &entry.spoken,
                     entry.written.as_deref(),
                     corpus.vocabulary(),

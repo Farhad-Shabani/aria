@@ -7,7 +7,7 @@ use super::{Receipt, receipts};
 use crate::speech::corpus::VocabularyInputs;
 use crate::speech::results::{NameScore, WrittenScore};
 use crate::speech::score::score_written;
-use crate::word_errors::{align, words};
+use crate::word_errors::{align, words_in};
 
 /// Trial timings use nanoseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +88,7 @@ impl Phases {
 #[derive(Clone, Copy)]
 pub(super) struct Reference<'a> {
     pub(super) alignment: &'a Alignment,
+    pub(super) language: &'a str,
     pub(super) written: Option<&'a str>,
     pub(super) vocabulary: &'a VocabularyInputs,
 }
@@ -137,8 +138,8 @@ pub(super) fn score_trial(
         .filter(|group| group.counts())
         .flat_map(|group| group.spoken())
         .collect();
-    let spoken = words(&spoken.join(" "));
-    let errors = align(&spoken, &words(final_text));
+    let spoken = words_in(reference.language, &spoken.join(" "));
+    let errors = align(&spoken, &words_in(reference.language, final_text));
     let (written, names) = reference
         .written
         .map(|written| score_written(written, reference.vocabulary, final_text))
@@ -264,6 +265,7 @@ mod tests {
     fn score_against(alignment: &Alignment, delivered: Delivered<'_>) -> TrialScore {
         let reference = Reference {
             alignment,
+            language: "en",
             written: None,
             vocabulary: &VocabularyInputs::default(),
         };
