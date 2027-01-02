@@ -13,7 +13,7 @@ use aria_daemon::PairedServer;
 use aria_kit::transcription::{Language, Languages};
 use aria_settings::RunsOn;
 
-use super::backends::ModelSource;
+use super::backends::{ModelSource, preferred_languages};
 use super::models::ModelFiles;
 use super::stt_engine::{ModelPolicy, SetSttEngineSummary};
 use super::stt_runs_on::SetSttRunsOnSummary;
@@ -210,7 +210,12 @@ impl From<&Inspection> for generated::Inspection {
                 .iter()
                 .map(|c| generated::Choice {
                     settable: c.settable(),
-                    languages: inspection.languages(c.key).map(Into::into),
+                    languages: inspection.languages(c.key).map(|languages| {
+                        generated::SpeechLanguages {
+                            preferred: owned(preferred_languages(c.key)),
+                            ..languages.into()
+                        }
+                    }),
                     ..choice(c)
                 })
                 .collect(),
@@ -276,14 +281,15 @@ fn choice(choice: &Choice) -> generated::Choice {
 impl From<Languages> for generated::SpeechLanguages {
     fn from(languages: Languages) -> Self {
         Self {
-            codes: languages
-                .codes
-                .iter()
-                .map(|&code| code.to_owned())
-                .collect(),
+            codes: owned(languages.codes),
             detects: languages.detects,
+            preferred: Vec::new(),
         }
     }
+}
+
+fn owned(codes: &[&str]) -> Vec<String> {
+    codes.iter().map(|&code| code.to_owned()).collect()
 }
 
 impl From<&ModelState> for generated::Model {
@@ -549,6 +555,8 @@ mod tests {
         let moonshine = languages(&inspection, "moonshine").unwrap();
         assert_eq!(moonshine.codes, ["en"]);
         assert!(!moonshine.detects);
+        assert!(moonshine.preferred.is_empty());
+        assert_eq!(languages(&inspection, "tinyasr").unwrap().preferred, ["fa"]);
 
         inspection.has_own_stt_model = true;
         assert!(languages(&inspection, "whisper").is_none());

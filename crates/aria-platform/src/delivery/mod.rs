@@ -303,12 +303,23 @@ pub trait TextDelivery: Send + Sync + 'static {
     }
 }
 
-/// The caret of the field being typed into, so text can be drawn beside it.
+/// Where the next words go in the field being typed into, so they can be drawn
+/// there first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placement {
     pub caret: Rect,
     pub field: Option<Rect>,
     pub font: Option<Font>,
+    /// `None` when the app doesn't tell. An empty line only gives a side
+    /// when its caret sits near the right edge.
+    pub line_start: Option<LineStart>,
+}
+
+/// The side of the field a line of text starts from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineStart {
+    Left,
+    Right,
 }
 
 /// Screen points measured from the primary display's top-left corner.

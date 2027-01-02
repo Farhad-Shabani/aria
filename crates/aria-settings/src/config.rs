@@ -42,6 +42,7 @@ pub mod backend {
     pub const MOONSHINE: &str = "moonshine";
     pub const NEMOTRON: &str = "nemotron";
     pub const COHERE: &str = "cohere";
+    pub const TINYASR: &str = "tinyasr";
     pub const PARAKEET_MLX: &str = "parakeet-mlx";
     pub const DEFAULT: &str = PARAKEET;
 
@@ -52,12 +53,13 @@ pub mod backend {
         MOONSHINE,
         NEMOTRON,
         COHERE,
+        TINYASR,
         PARAKEET_MLX,
     ];
 
     /// The local engines that decode while recording, so a dictation can type
     /// as you speak. A test in `aria-voice` pins this list to the engines.
-    pub const STREAMING: &[&str] = &[WHISPER, PARAKEET, MOONSHINE, NEMOTRON];
+    pub const STREAMING: &[&str] = &[WHISPER, PARAKEET, MOONSHINE, NEMOTRON, TINYASR];
 
     /// The canonical name of a local engine, or `None`.
     pub fn local(name: &str) -> Option<&'static str> {
@@ -236,6 +238,7 @@ pub mod model_folder {
     pub const MOONSHINE: &str = "moonshine/base";
     pub const NEMOTRON: &str = "nemotron/nemotron-speech-streaming-en-0.6b";
     pub const COHERE: &str = "cohere/cohere-transcribe-2.0";
+    pub const TINYASR: &str = "tinyasr/fa";
     pub const QWEN: &str = "qwen/qwen3-tts-0.6b-customvoice";
     pub const QWEN_TOKENIZER: &str = "qwen/qwen3-tts-tokenizer";
     pub const KOKORO: &str = "kokoro";

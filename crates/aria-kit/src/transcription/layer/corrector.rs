@@ -673,6 +673,8 @@ pub(super) mod tests {
         "example.org.?"
     )]
     #[case::exclamation("endpoint", "Yahoo!", "endpoint", "Yahoo!", "Yahoo!")]
+    #[case::persian_claimed("کی؟", "چه وقت؟", "کی؟", "چه وقت؟", "چه وقت؟")]
+    #[case::persian_shared("کی", "چه وقت؟", "کی؟", "چه وقت؟", "چه وقت؟")]
     fn a_learned_form_decides_which_mark_can_be_taken_back(
         #[case] spoken: &str,
         #[case] spelling: &str,
@@ -747,6 +749,18 @@ pub(super) mod tests {
         let expected = "(see example.org.) [alias.org.] \"Yahoo!\" ‘alias.org.’ endpoint.test";
         assert_eq!(whole(heard, &vocabulary, Writing::Commands), expected);
         assert_eq!(vocabulary.correct(heard).as_deref(), Some(expected));
+    }
+
+    #[test]
+    fn a_learned_form_ending_in_a_persian_question_mark_requires_a_word_boundary() {
+        let vocabulary = substitutions(&[("کی؟", "چه وقت؟")]);
+        let heard = "«کی؟» یکی؟ کی؟بعد کی؟؟ کی؟ بگو کی؟";
+        let expected = "«چه وقت؟» یکی؟ کی؟بعد کی؟؟ چه وقت؟ بگو چه وقت؟";
+        assert_eq!(whole(heard, &vocabulary, Writing::Prose), expected);
+        assert_eq!(
+            vocabulary.correct_segment(heard),
+            (Some(expected.into()), SentenceBoundary::Ended)
+        );
     }
 
     #[test]
@@ -1283,6 +1297,8 @@ pub(super) mod tests {
     #[case::holding_a_built_in_word(&["My Studio Four K"], "say My Studio Four K now")]
     #[case::ending_inside_a_built_in_word(&["My Grid Four"], "see My Grid Four K settings")]
     #[case::holding_a_known_name(&["Plan P Three"], "use the Plan P Three today")]
+    #[case::in_guillemets(&["Plan P Three"], "use the «Plan P Three» today")]
+    #[case::before_a_persian_comma(&["Plan P Three"], "use the Plan P Three، today")]
     #[case::ending_on_a_letter_of_a_known_name(&["Plan Q"], "we tried Plan Q three times")]
     #[case::holding_a_known_name_in_brackets(&["Project (V One)"], "open Project (V One) now")]
     #[case::opening_on_a_number(&["Three Rivers"], "use plan P Three Rivers today")]

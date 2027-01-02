@@ -9,7 +9,7 @@ readme.workspace     = true
 keywords             = [ "speech-to-text", "stt", "asr", "whisper", "parakeet" ]
 
 [package.metadata.docs.rs]
-features = [ "cohere", "microphone", "moonshine", "nemotron", "parakeet", "parakeet-gpu", "parakeet-mlx", "whisper", "whisper-candle" ]
+features = [ "cohere", "microphone", "moonshine", "nemotron", "parakeet", "parakeet-gpu", "parakeet-mlx", "tinyasr", "whisper", "whisper-candle" ]
 
 [lints]
 workspace = true
@@ -28,6 +28,7 @@ parakeet-gpu   = [ "parakeet", "parakeet-rs/webgpu", "dep:memmap2", "dep:rustix"
 parakeet-mlx   = [ "dep:base64", "dep:serde", "dep:serde_json", "dep:tracing" ]
 whisper        = [ "dep:tracing", "dep:whisper-rs" ]
 whisper-candle = [ "dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:serde_json", "dep:thiserror", "dep:tokenizers" ]
+tinyasr        = [ "aria-kit/onnx", "dep:ort", "dep:realfft" ]
 
 [dependencies]
 aria-kit            = { workspace = true }
@@ -43,6 +44,7 @@ tokenizers = { version = "0.23", default-features = false, features = [ "unstabl
 base64      = { version = "0.23", optional = true }
 ort         = { workspace = true, optional = true }
 parakeet-rs = { package = "aria-parakeet", version = "0.1.1", optional = true }
+realfft     = { version = "3.5", optional = true }
 serde       = { workspace = true, optional = true }
 tracing     = { workspace = true, optional = true }
 whisper-rs  = { version = "0.16", features = [ "tracing_backend" ], optional = true }

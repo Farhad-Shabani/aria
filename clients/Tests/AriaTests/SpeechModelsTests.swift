@@ -151,6 +151,40 @@ final class SpeechModelsTests: XCTestCase {
         XCTAssertNil(chosen("xx"))
     }
 
+    static func persianModels(whisper: Aria_Setup_V1_ModelFiles = .complete) -> Aria_Setup_V1_Inspection {
+        var inspection = Self.speaking(
+            ["parakeet": (["en"], true), "whisper-candle": (["en", "fa"], true)],
+            running: "parakeet", language: "auto")
+        var tinyasr = Self.engine("tinyasr")
+        tinyasr.label = "TinyASR"
+        tinyasr.languages.codes = ["fa"]
+        tinyasr.languages.preferred = ["fa"]
+        inspection.sttChoices.append(tinyasr)
+        inspection.models = [
+            model("parakeet", files: .complete), model("whisper-candle", files: whisper),
+            model("nemotron", files: .external), model("tinyasr", files: .absent),
+        ]
+        return inspection
+    }
+
+    func testALanguageSwitchesToTheModelThatHearsItBestOnceItsOnThisMac() {
+        var inspection = Self.persianModels()
+        func chosen(_ language: String) -> String? { SpeechModels(inspection).bestModel(for: language)?.id }
+
+        XCTAssertEqual(chosen("fa"), "whisper-candle", "another installed model understands Persian")
+        inspection.defaults.sttEngineID = "whisper-candle"
+        XCTAssertEqual(chosen("fa"), "whisper-candle", "the best one isn't here")
+        inspection.models[inspection.models.count - 1].files = .complete
+        XCTAssertEqual(chosen("fa-IR"), "tinyasr")
+        XCTAssertEqual(chosen("auto"), "whisper-candle")
+
+        inspection.defaults.sttEngineID = "nemotron"
+        XCTAssertEqual(chosen("fa"), "nemotron", "a model of the person's own stays")
+        inspection.defaults.sttEngineID = "parakeet"
+        inspection.sttRunsOn = .server
+        XCTAssertEqual(chosen("fa"), "parakeet")
+    }
+
     func testAModelWithUnknownLanguagesNeverHidesOrWarns() {
         let custom = SpeechModels(Self.speaking(Self.mixed, running: "nemotron", language: "ja"))
         XCTAssertNil(custom.savedProblem)

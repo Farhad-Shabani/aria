@@ -9,7 +9,7 @@ use aria_bench_driver::OutputEdit;
 /// Keep symbols such as `@` and `%` that can stand for spoken words.
 const EDGE_PUNCTUATION: &[char] = &[
     '.', ',', ';', ':', '!', '?', '…', '"', '\'', '“', '”', '‘', '’', '(', ')', '[', ']', '{', '}',
-    '«', '»', '¿', '¡',
+    '«', '»', '¿', '¡', '؟', '،', '؛',
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -229,6 +229,15 @@ mod tests {
             edit(30, 6..6, "."),
         ];
         assert_eq!(landed(&edits, "go now."), pairs(&[("go", 10), ("now", 20)]));
+    }
+
+    #[test]
+    fn a_persian_mark_leaves_its_word_alone() {
+        for mark in ["؟", "،", "؛"] {
+            let edits = [edit(10, 0..0, "خوبی"), edit(20, 4..4, mark)];
+            let text = format!("خوبی{mark}");
+            assert_eq!(landed(&edits, &text), pairs(&[("خوبی", 10)]));
+        }
     }
 
     #[test]

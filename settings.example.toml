@@ -75,7 +75,8 @@ keep_audio = false
 
 [transcription]
 # Transcribes your Mac's audio with an engine that streams. Absent uses the speech model,
-# or parakeet when that one can't stream.
+# or parakeet when that one can't stream or can't write `language` below. tinyasr can't
+# detect a language, so it needs `language` to name the one its model writes, not "auto".
 # backend = "moonshine"
 # Absent means setup's download for that engine.
 # model = "~/.aria/models/moonshine/base"
@@ -180,7 +181,7 @@ timeout_secs = 5.0
 # ---- Shared engines
 
 [stt]
-# whisper, whisper-candle, parakeet, moonshine, nemotron, cohere or parakeet-mlx.
+# whisper, whisper-candle, parakeet, moonshine, nemotron, cohere, tinyasr or parakeet-mlx.
 # A change applies between dictations, with no restart.
 backend = "parakeet"
 # A language code such as "en" or "en-us", or "auto" to detect.

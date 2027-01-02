@@ -50,6 +50,7 @@ pub struct Choices {
     pub stt_runs_on: RunsOn,
     /// `None` while system transcription runs the stt engine.
     pub system_transcription: Option<LocalStt>,
+    pub transcription_language: Language,
     pub tts: TtsEngine,
     pub voices: Voices,
     pub rate: SpeakingRate,
@@ -117,6 +118,7 @@ pub enum LocalStt {
     Moonshine,
     Nemotron,
     Cohere,
+    TinyAsr,
 }
 
 impl LocalStt {
@@ -128,6 +130,7 @@ impl LocalStt {
             backend::MOONSHINE => Some(Self::Moonshine),
             backend::NEMOTRON => Some(Self::Nemotron),
             backend::COHERE => Some(Self::Cohere),
+            backend::TINYASR => Some(Self::TinyAsr),
             _ => None,
         }
     }

@@ -156,6 +156,10 @@ pub(crate) struct RunCli {
     #[arg(long, value_enum, default_value_t = DeviceArg::Auto)]
     device: DeviceArg,
 
+    /// The language spoken, such as fa. Each driver's own default otherwise.
+    #[arg(long)]
+    language: Option<String>,
+
     /// Format text for an app by bundle ID, such as com.apple.Notes.
     #[arg(long)]
     application: Option<String>,
@@ -404,6 +408,7 @@ fn prepare_run(cli: &RunCli) -> Result<Ended, Failure> {
             .transpose()
             .map_err(usage)?,
         device: cli.device.device(),
+        language: cli.language.clone(),
         python: cli
             .python
             .as_deref()

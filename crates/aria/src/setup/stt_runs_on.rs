@@ -136,6 +136,20 @@ mod tests {
     }
 
     #[test]
+    fn coming_back_refuses_an_incompatible_model_before_leaving_the_server() {
+        let settings = "[stt]\nbackend = \"tinyasr\"\nlanguage = \"fa\"\nruns_on = \"server\"\n";
+        let home = home(settings);
+        crate::setup::testing::with_tiny_asr(home.path(), "ar");
+        let (result, events) = set(home.path(), RunsOn::Local);
+        assert!(matches!(result, Err(SetupError::IncompatibleModel(_))));
+        assert!(events.is_empty());
+        assert_eq!(
+            fs::read_to_string(aria_settings::default_path(home.path())).unwrap(),
+            settings
+        );
+    }
+
+    #[test]
     fn coming_back_to_parakeet_with_only_the_legacy_vocab_fetches_before_the_write() {
         let settings = "[stt]\nbackend = \"parakeet\"\nruns_on = \"server\"\n";
         let home = home(settings);

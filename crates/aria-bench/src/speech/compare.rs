@@ -1278,6 +1278,7 @@ mod tests {
                     row.written = Some("Hello world.".into());
                     row.text = text.into();
                     let scores = score::score(
+                        "en",
                         &row.spoken,
                         row.written.as_deref(),
                         &Default::default(),

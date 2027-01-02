@@ -28,7 +28,7 @@ use aria_voice::config::{
 };
 use aria_voice::dictation::{LlmCleanup, LlmCleanupError};
 use aria_voice::history::{HistoryFiles, Store as HistoryStore};
-use aria_voice::stt::check_model;
+use aria_voice::stt::{Language, TranscriptionError, check_language, check_model};
 use aria_wake::livekit::{Config as LiveKitConfig, LiveKitWakeWord};
 use aria_wake::openwakeword::{Config as OpenWakeWordConfig, OpenWakeWord};
 
@@ -190,22 +190,31 @@ fn capture_source(capture: &CaptureConfig, recording_timeout: Duration) -> Check
 fn stt_model(config: Option<&DictationConfig>) -> Check {
     match config {
         Some(config) => match aria_settings::config::home_directory() {
-            Ok(home) => model(&config.stt, &home),
+            Ok(home) => model(&config.stt, &config.stt_language, &home),
             Err(error) => Check::failed(SPEECH_MODEL, error_chain(&error)),
         },
         None => Check::warning(SPEECH_MODEL, SETTINGS_FAILED),
     }
 }
 
-fn model(stt: &SttBackend, home: &Path) -> Check {
+fn model(stt: &SttBackend, language: &Language, home: &Path) -> Check {
     let engine = match stt {
         SttBackend::Local(engine) => {
             aria_voice::stt::resolve_parakeet_fallback(engine.clone(), home)
         }
         SttBackend::Server(_) => return server(home),
     };
-    match check_model(&engine) {
+    let checked =
+        check_model(&engine).and_then(|detail| check_language(&engine, language).map(|()| detail));
+    match checked {
         Ok(detail) => Check::ok(SPEECH_MODEL, detail),
+        Err(error @ TranscriptionError::UnsupportedLanguage { .. }) => Check::failed(
+            SPEECH_MODEL,
+            format!(
+                "{}; set stt.language to the language this model writes",
+                error_chain(&error)
+            ),
+        ),
         Err(error) => Check::failed(SPEECH_MODEL, error_chain(&error)),
     }
 }
@@ -318,37 +327,39 @@ fn system_transcription(settings: Result<&(CheckedSettings, PathBuf), &ConfigErr
     let resolved = settings
         .map_err(|error| error_chain(error))
         .and_then(|(settings, home)| {
-            let transcripts = home.join(aria_settings::TRANSCRIPTS_DIRECTORY);
-            let mut config = SystemTranscriptionConfig::load(settings, home)
+            let language = &settings.choices().transcription_language;
+            let config = SystemTranscriptionConfig::load(settings, language, home)
                 .map_err(|error| error_chain(&error))?;
-            config.engine =
+            let engine =
                 aria_voice::stt::resolve_system_transcription_fallback(config.engine, home);
-            Ok((config, transcripts))
+            Ok((engine, language, home))
         });
-    match resolved {
-        Ok((config, transcripts)) => match config.engine.check_model() {
-            Ok(_) => Check::ok(
+    let (engine, language, home) = match resolved {
+        Ok(resolved) => resolved,
+        Err(detail) => {
+            return Check::warning(
                 SYSTEM_TRANSCRIPTION,
                 format!(
-                    "{} writing to {}",
-                    config.engine.backend_name(),
-                    transcripts.display()
+                    "{detail}; set transcription.backend to one of {} to transcribe your Mac's audio",
+                    aria_settings::config::backend::STREAMING.join(", ")
                 ),
-            ),
-            Err(error) => Check::warning(
+            );
+        }
+    };
+    let backend = engine.backend_name();
+    match engine.check_model(language) {
+        Ok(()) => {
+            let transcripts = home.join(aria_settings::TRANSCRIPTS_DIRECTORY);
+            Check::ok(
                 SYSTEM_TRANSCRIPTION,
-                format!(
-                    "{}; Transcription can't start until {} is downloaded",
-                    error_chain(&error),
-                    config.engine.backend_name()
-                ),
-            ),
-        },
-        Err(detail) => Check::warning(
+                format!("{backend} writing to {}", transcripts.display()),
+            )
+        }
+        Err(error) => Check::warning(
             SYSTEM_TRANSCRIPTION,
             format!(
-                "{detail}; set transcription.backend to one of {} to transcribe your Mac's audio",
-                aria_settings::config::backend::STREAMING.join(", ")
+                "{}; Transcription can't start until the {backend} model is in place",
+                error_chain(&error)
             ),
         ),
     }
@@ -784,7 +795,7 @@ mod tests {
         let home = tempfile::TempDir::new().unwrap();
         aria_daemon::pair_server_for_tests(home.path(), "https://example.test:9851");
 
-        let check = model(&SttBackend::Server(None), home.path());
+        let check = model(&SttBackend::Server(None), &Language::ENGLISH, home.path());
 
         assert_eq!(check.status, Status::Ok);
         assert!(check.detail.contains("https://example.test:9851"));
@@ -794,7 +805,7 @@ mod tests {
     fn the_server_without_a_pairing_fails() {
         let home = tempfile::TempDir::new().unwrap();
 
-        let unpaired = model(&SttBackend::Server(None), home.path());
+        let unpaired = model(&SttBackend::Server(None), &Language::ENGLISH, home.path());
 
         assert_eq!(unpaired.status, Status::Failed);
         assert!(unpaired.detail.contains("aria remote pair"));
@@ -838,12 +849,46 @@ mod tests {
             &SttBackend::Local(aria_voice::config::SttConfig::Whisper {
                 model: PathBuf::from("/nonexistent/model.bin"),
             }),
+            &Language::ENGLISH,
             Path::new("/nonexistent"),
         );
 
         assert_eq!(check.status, Status::Failed);
         assert!(check.detail.contains("whisper"));
         assert!(check.detail.contains("/nonexistent/model.bin"));
+    }
+
+    #[test]
+    fn a_language_the_speech_model_cannot_write_fails() {
+        let home = tempfile::tempdir().unwrap();
+        let persian = SttBackend::Local(aria_voice::config::SttConfig::TinyAsr {
+            model_directory: crate::setup::testing::with_tiny_asr(home.path(), "fa"),
+        });
+        let checked = |language: &str| model(&persian, &language.parse().unwrap(), home.path());
+
+        for language in ["fa", "auto"] {
+            assert_eq!(checked(language).status, Status::Ok, "{language}");
+        }
+        let check = checked("en");
+        assert_eq!(check.status, Status::Failed);
+        assert!(check.detail.contains("stt.language"), "{}", check.detail);
+    }
+
+    #[test]
+    fn system_transcription_warns_when_the_model_names_no_language() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = aria_settings::testing::file(
+            "[transcription]\nbackend = \"tinyasr\"\nlanguage = \"fa\"\n",
+        );
+        let loaded = (settings, home.path().to_path_buf());
+        let folder = crate::setup::testing::with_tiny_asr(home.path(), "auto");
+
+        let check = system_transcription(Ok(&loaded));
+        assert_eq!(check.status, Status::Warning);
+        assert!(check.detail.contains("language.txt"), "{}", check.detail);
+
+        fs::write(folder.join("language.txt"), "fa\n").unwrap();
+        assert_eq!(system_transcription(Ok(&loaded)).status, Status::Ok);
     }
 
     #[test]

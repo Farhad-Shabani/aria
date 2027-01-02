@@ -14,6 +14,7 @@ use aria_stt::parakeet::ParakeetConfig;
 // Apple hardware.
 #[cfg(target_os = "macos")]
 use aria_stt::parakeet_mlx::ParakeetMlxConfig;
+use aria_stt::tinyasr::TinyAsrConfig;
 use aria_stt::whisper::{SpeechCheck, WhisperConfig};
 use aria_stt::whisper_candle::WhisperCandleConfig;
 
@@ -46,6 +47,9 @@ impl TryFrom<SttConfig> for EngineConfig {
             SttConfig::Cohere { model_directory } => {
                 Ok(Self::Cohere(CohereConfig::new(model_directory)))
             }
+            SttConfig::TinyAsr { model_directory } => {
+                Ok(Self::TinyAsr(TinyAsrConfig::new(model_directory)))
+            }
             #[cfg(target_os = "macos")]
             SttConfig::ParakeetMlx { model, interpreter } => {
                 Ok(Self::ParakeetMlx(ParakeetMlxConfig { interpreter, model }))
@@ -70,6 +74,12 @@ pub fn behind_speech_gate(mut engine: EngineConfig) -> EngineConfig {
 /// Whether the engine decodes while audio arrives, as the engine declares.
 pub(crate) fn streams(config: &SttConfig) -> bool {
     EngineConfig::try_from(config.clone()).is_ok_and(|engine| engine.stream().is_some())
+}
+
+/// Refuses a language the engine can't write, as far as its folder tells
+/// without loading it.
+pub fn check_language(config: &SttConfig, language: &Language) -> Result<(), TranscriptionError> {
+    EngineConfig::try_from(config.clone())?.check_language(language)
 }
 
 fn parakeet_default_files_present(primary: &Path) -> bool {
@@ -157,7 +167,8 @@ pub fn check_model(config: &SttConfig) -> Result<String, TranscriptionError> {
         | SttConfig::Parakeet { .. }
         | SttConfig::Moonshine { .. }
         | SttConfig::Nemotron { .. }
-        | SttConfig::Cohere { .. } => checked.to_string(),
+        | SttConfig::Cohere { .. }
+        | SttConfig::TinyAsr { .. } => checked.to_string(),
     })
 }
 
@@ -196,6 +207,9 @@ mod tests {
                 model_directory: models.to_path_buf(),
             },
             SttConfig::Cohere {
+                model_directory: models.to_path_buf(),
+            },
+            SttConfig::TinyAsr {
                 model_directory: models.to_path_buf(),
             },
             #[cfg(target_os = "macos")]

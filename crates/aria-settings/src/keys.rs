@@ -253,7 +253,7 @@ keys! {
     DeliveryTimeoutSecs: "delivery.timeout_secs", Restart, Mac, Linux, [], Kind::Number, Some("5.0"),
         "The longest typing or pasting a result may take on Linux, for dictation, chats and the phone.";
     SttBackend: "stt.backend", Live, Mac, Everyone, [], Kind::Choice(backend::LOCAL), Some(backend::DEFAULT),
-        "whisper, whisper-candle, parakeet, moonshine, nemotron, cohere or parakeet-mlx.";
+        "whisper, whisper-candle, parakeet, moonshine, nemotron, cohere, tinyasr or parakeet-mlx.";
     SttLanguage: "stt.language", Live, Phone, Everyone, [], Kind::Text, Some("\"en\""),
         "A language code such as \"en\" or \"en-us\", or \"auto\" to detect.";
     SttModel: "stt.model", Live, Mac, Everyone, [], Kind::Text, None,

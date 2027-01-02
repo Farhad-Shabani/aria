@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use aria_kit::audio::{RecordingReader, Stopper};
 use aria_kit::cancel::CancelToken;
+use aria_kit::transcription::Language;
 use aria_platform::app_audio::{self, Changes};
 use aria_platform::{call_site, power};
 use aria_primitives::error_chain;
@@ -349,14 +350,14 @@ impl SystemTranscriptionState {
         let Ok((folder, history)) = self.sessions.with_history() else {
             return Ok(false);
         };
-        let Some(session_id) = folder.waiting()? else {
+        let Some(waiting) = folder.waiting()? else {
             return Ok(false);
         };
-        let Ok(decoder) = self.decoder() else {
+        let Ok(decoder) = self.decoder(waiting.language()) else {
             return Ok(false);
         };
         let save = self.sessions.save_history();
-        let improved = folder.improve(&session_id, &decoder, &history, save, proceed);
+        let improved = folder.improve(&waiting, &decoder, &history, save, proceed);
         self.sessions.observe(improved)
     }
 
@@ -418,8 +419,6 @@ impl SystemTranscriptionState {
         if let Some(running) = self.make_way(output.as_deref(), &flow)? {
             return Ok(running);
         }
-        // `files` keeps another Start out until this one fills the slot.
-        let decoder = self.decoder()?;
         // An unreadable settings file refuses the session rather than guess whether to save
         // history.
         let settings = self
@@ -427,6 +426,8 @@ impl SystemTranscriptionState {
             .snapshot()
             .map_err(|error| RpcFailure::from(&error))?
             .settings;
+        // `files` keeps another Start out until this one fills the slot.
+        let decoder = self.decoder(&settings.transcription_language)?;
         let language = SessionLanguage::new(settings.transcription_language.clone());
         let save = if settings.history_enabled {
             SaveHistory::On
@@ -876,9 +877,10 @@ impl SystemTranscriptionState {
         Ok(())
     }
 
-    fn decoder(&self) -> Result<Decoder, RpcFailure> {
+    /// What transcribes a session in `language`.
+    fn decoder(&self, language: &Language) -> Result<Decoder, RpcFailure> {
         let settings = self.cache.effective();
-        let mut config = SystemTranscriptionConfig::load(&settings, &self.home)
+        let mut config = SystemTranscriptionConfig::load(&settings, language, &self.home)
             .map_err(|error| RpcFailure::new(RpcErrorCode::Internal, error_chain(&error)))?;
         config.engine =
             aria_voice::stt::resolve_system_transcription_fallback(config.engine, &self.home);
@@ -1072,7 +1074,6 @@ impl SystemTranscriptionState {
         session_id: &str,
     ) -> Result<(), RpcFailure> {
         let (folder, history) = self.sessions.with_history()?;
-        let decoder = self.decoder()?;
         let save = self.sessions.save_history();
         // Held until the session is claimed, so a Start after it sees the claim.
         let active = self.lock();
@@ -1087,6 +1088,7 @@ impl SystemTranscriptionState {
             .map_err(|error| RpcFailure::from(&error))?;
         folder.stop_improving();
         drop(active);
+        let decoder = self.decoder(session.language())?;
         let run = move || session.run(&decoder, &history, save);
         let thread = spawn_finishing(Arc::clone(&self.passes), run)
             .map_err(|error| RpcFailure::new(RpcErrorCode::Internal, error_chain(&error)))?;

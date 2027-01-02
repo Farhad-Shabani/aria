@@ -106,8 +106,6 @@ pub fn run_session(
     )
 }
 
-static DETECTED: Language = Language::Automatic;
-
 #[derive(Clone, Debug)]
 pub struct SessionLanguage {
     wanted: Language,
@@ -122,22 +120,36 @@ impl SessionLanguage {
         }
     }
 
-    /// Calls `start` with the wanted language, or with detection when the model
-    /// doesn't support that one. A session in a detected language beats none.
-    pub(super) fn or_detected<'a, T>(
-        &'a self,
-        start: impl Fn(&'a Language) -> Result<T, TranscriptionError>,
-    ) -> Result<T, TranscriptionError> {
-        match start(&self.wanted) {
-            Err(TranscriptionError::UnsupportedLanguage { .. }) => {
+    fn check_live(
+        &self,
+        validate: impl Fn(&Language) -> Result<(), TranscriptionError>,
+    ) -> Result<(), TranscriptionError> {
+        let refused = match validate(&self.wanted) {
+            Err(error @ TranscriptionError::UnsupportedLanguage { .. }) => error,
+            result => return result,
+        };
+        if self.wanted == Language::Automatic || self.wanted.is_english() {
+            return Err(refused);
+        }
+        // A single-language model can accept Automatic and write only Persian.
+        match validate(&Language::ENGLISH) {
+            Ok(()) => {
                 tracing::warn!(
-                    language = self.wanted.as_str(),
                     "the speech model doesn't support the language; detecting it instead"
                 );
                 self.is_unsupported.store(true, Ordering::Relaxed);
-                start(&DETECTED)
+                Ok(())
             }
-            started => started,
+            Err(TranscriptionError::UnsupportedLanguage { .. }) => Err(refused),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn live(&self) -> &Language {
+        if self.unsupported().is_some() {
+            &Language::Automatic
+        } else {
+            &self.wanted
         }
     }
 
@@ -215,11 +227,14 @@ impl Listening<aria_kit::voice_activity::SileroVad> {
 /// `SystemTranscriptionEngine` admits only an engine that streams.
 fn load(
     transcription: &SystemTranscriptionEngine,
+    language: &SessionLanguage,
     cancel: &CancelToken,
 ) -> Result<(Stream, Box<dyn Recognizer>), TranscriptionError> {
     let engine = EngineConfig::try_from(transcription.config().clone())?;
     let stream = engine.stream().ok_or(TranscriptionError::NoNativeStream)?;
-    Ok((stream, engine.load(cancel)?))
+    let engine = engine.load(cancel)?;
+    language.check_live(|asked| engine.validate_language(asked, cancel))?;
+    Ok((stream, engine))
 }
 
 impl Session<'_> {
@@ -233,7 +248,7 @@ impl Session<'_> {
         mut sink: TranscriptFile,
     ) -> Result<Transcribed, SystemTranscriptionError> {
         let meter = self.meter(&audio.recording, cancel);
-        let result = match load(transcription, cancel) {
+        let result = match load(transcription, self.language, cancel) {
             Ok((stream, engine)) => self.transcribe_all(
                 audio,
                 &Transcription::stream(stream, engine),
@@ -296,10 +311,8 @@ impl Session<'_> {
         let board = Board::new();
         let cancel = board.token(|| false);
         let from = recording.held_from();
-        let started = self
-            .language
-            .or_detected(|language| transcription.start_with(language, &cancel));
-        let operation = match started {
+        let language = self.language.live();
+        let operation = match transcription.start_with(language, &cancel) {
             Ok(operation) => operation,
             Err(error) => {
                 end_capture();
@@ -336,7 +349,7 @@ impl Session<'_> {
             };
             let mut live = Live::new(sink, naming);
             let mut ear = yours.and_then(|audio| {
-                YourEar::spawn(scope, audio, transcription, self.language, load_yours)
+                YourEar::spawn(scope, audio, transcription, language, load_yours)
                     .inspect_err(|error| {
                         tracing::warn!(%error, "your side could not be heard; the other side goes on");
                     })
@@ -1677,14 +1690,34 @@ mod tests {
     }
 
     #[test]
+    fn a_model_of_one_other_language_refuses_the_language_the_call_names() {
+        for wanted in ["en", "ja"] {
+            let language = SessionLanguage::new(wanted.parse().unwrap());
+            let checked = language.check_live(|asked| match asked.as_str() {
+                "auto" | "fa" => Ok(()),
+                _ => Err(TranscriptionError::UnsupportedLanguage {
+                    backend: "test",
+                    language: asked.as_str().to_owned(),
+                }),
+            });
+
+            assert!(matches!(
+                checked,
+                Err(TranscriptionError::UnsupportedLanguage { language, .. }) if language == wanted
+            ));
+            assert_eq!(language.unsupported(), None);
+        }
+    }
+
+    #[test]
     fn a_language_the_model_lacks_is_detected_and_named() {
         let french: Language = "fr".parse().unwrap();
         let language = SessionLanguage::new(french.clone());
         let used = |supported: &[Language]| {
             language
-                .or_detected(|wanted| {
+                .check_live(|wanted| {
                     if supported.contains(wanted) {
-                        Ok(wanted.clone())
+                        Ok(())
                     } else {
                         Err(TranscriptionError::UnsupportedLanguage {
                             backend: "test",
@@ -1692,12 +1725,16 @@ mod tests {
                         })
                     }
                 })
-                .unwrap()
+                .unwrap();
+            language.live().clone()
         };
 
         assert_eq!(used(&[french.clone(), Language::Automatic]), french);
         assert_eq!(language.unsupported(), None);
-        assert_eq!(used(&[Language::Automatic]), Language::Automatic);
+        assert_eq!(
+            used(&[Language::ENGLISH, Language::Automatic]),
+            Language::Automatic
+        );
         assert_eq!(language.unsupported(), Some(&french));
     }
 

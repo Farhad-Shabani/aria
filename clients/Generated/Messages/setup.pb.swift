@@ -693,6 +693,10 @@ public nonisolated struct Aria_Setup_V1_SpeechLanguages: Sendable {
   /// still takes "auto", and hears its own language.
   public var detects: Bool = false
 
+  /// The `codes` it hears better than every other model Aria offers, where Aria
+  /// measured it. Prefer this model when installed or when a download is needed.
+  public var preferred: [String] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1564,7 +1568,7 @@ nonisolated extension Aria_Setup_V1_Choice: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension Aria_Setup_V1_SpeechLanguages: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SpeechLanguages"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}codes\0\u{1}detects\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}codes\0\u{1}detects\0\u{1}preferred\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1574,6 +1578,7 @@ nonisolated extension Aria_Setup_V1_SpeechLanguages: SwiftProtobuf.Message, Swif
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedStringField(value: &self.codes) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.detects) }()
+      case 3: try { try decoder.decodeRepeatedStringField(value: &self.preferred) }()
       default: break
       }
     }
@@ -1586,12 +1591,16 @@ nonisolated extension Aria_Setup_V1_SpeechLanguages: SwiftProtobuf.Message, Swif
     if self.detects != false {
       try visitor.visitSingularBoolField(value: self.detects, fieldNumber: 2)
     }
+    if !self.preferred.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.preferred, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Setup_V1_SpeechLanguages, rhs: Aria_Setup_V1_SpeechLanguages) -> Bool {
     if lhs.codes != rhs.codes {return false}
     if lhs.detects != rhs.detects {return false}
+    if lhs.preferred != rhs.preferred {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

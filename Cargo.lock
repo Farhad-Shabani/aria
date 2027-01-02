@@ -500,6 +500,7 @@ dependencies = [
  "libc",
  "memmap2",
  "ort",
+ "realfft",
  "rustix",
  "serde",
  "serde_json",

@@ -5,7 +5,7 @@ use aria_testkit::artifact::{ArtifactError, fingerprint_value};
 
 use super::corpus::VocabularyInputs;
 use crate::word_errors::{
-    self, Alignment, Edit, Pairing, PathStep, align_compounds, cheapest_path, words,
+    self, Alignment, Edit, Pairing, PathStep, align_compounds, cheapest_path, words_in,
 };
 
 pub(super) fn fingerprint() -> Result<String, ArtifactError> {
@@ -36,6 +36,7 @@ pub(super) struct Scores {
 }
 
 pub(super) fn score(
+    language: &str,
     spoken: &str,
     written: Option<&str>,
     vocabulary: &VocabularyInputs,
@@ -50,7 +51,7 @@ pub(super) fn score(
         .map(|written| score_written(written, vocabulary, text))
         .unzip();
     Scores {
-        spoken: spoken_errors(spoken, text),
+        spoken: spoken_errors(language, spoken, text),
         written,
         names: names.flatten(),
     }
@@ -76,10 +77,10 @@ pub(super) struct SpokenErrors {
     pub reference_words: usize,
 }
 
-fn spoken_errors(reference: &str, text: &str) -> SpokenErrors {
-    let reference = words(reference);
+fn spoken_errors(language: &str, reference: &str, text: &str) -> SpokenErrors {
+    let reference = words_in(language, reference);
     SpokenErrors {
-        words: align_compounds(&reference, &words(text)),
+        words: align_compounds(&reference, &words_in(language, text)),
         reference_words: reference.len(),
     }
 }
@@ -164,7 +165,7 @@ impl<'a> Written<'a> {
 pub enum WrittenReferenceError {
     #[error("it holds `{0}`, a mark the written score drops")]
     UnscoredMark(char),
-    #[error("it does not end with `.`, `?`, or `!`")]
+    #[error("it does not end with `.`, `?`, `؟`, or `!`")]
     Unended,
 }
 
@@ -194,7 +195,7 @@ pub(super) fn validate_written(reference: &str) -> Result<(), WrittenReferenceEr
 fn scored_mark(character: char) -> Option<char> {
     match character {
         '.' | '!' | '…' => Some('.'),
-        '?' => Some('?'),
+        '?' | '؟' => Some('?'),
         _ => None,
     }
 }
@@ -217,7 +218,12 @@ fn written_tokens(text: &str) -> Vec<Written<'_>> {
 }
 
 fn split_word(piece: &str) -> (&str, &str) {
-    let prose = |c| matches!(c, ',' | ';' | ':' | '"' | '\'' | '“' | '”' | '‘' | '’');
+    let prose = |c| {
+        matches!(
+            c,
+            ',' | ';' | ':' | '"' | '\'' | '“' | '”' | '‘' | '’' | '،' | '؛' | '«' | '»'
+        )
+    };
     let body = piece.trim_end_matches(|c| prose(c) || scored_mark(c).is_some());
     let word = body.trim_start_matches(prose);
     let start = body.len() - word.len();
@@ -285,6 +291,7 @@ mod tests {
     #[test]
     fn a_failed_entry_counts_as_all_deletions_whatever_it_kept() {
         let scores = score(
+            "en",
             "words of b",
             Some("Words of b."),
             &VocabularyInputs::default(),
@@ -302,20 +309,17 @@ mod tests {
     }
 
     #[test]
-    fn names_are_scored_only_with_vocabulary_inputs_and_a_written_reference() {
-        let scored = |written| {
-            score(
-                "open the file",
-                written,
-                &VocabularyInputs::default(),
-                &Outcome::Heard,
-                "Open the file.",
-            )
-            .names
-        };
+    fn a_written_reference_without_vocabulary_inputs_has_no_name_score() {
+        let scores = score(
+            "en",
+            "open the file",
+            Some("Open the file."),
+            &VocabularyInputs::default(),
+            &Outcome::Heard,
+            "Open the file.",
+        );
 
-        assert_eq!(scored(Some("Open the file.")), None);
-        assert_eq!(scored(None), None);
+        assert_eq!(scores.names, None);
     }
 
     #[test]
@@ -335,18 +339,17 @@ mod tests {
     fn compounds_match_in_either_direction_and_keep_the_spoken_word_count() {
         let separate = "read the white paper";
         let joined = "read the whitepaper";
-        let merged = spoken_errors(separate, joined);
-        let split = spoken_errors(joined, separate);
-        let apart = spoken_errors(separate, "read a white paper");
+        let merged = spoken_errors("en", separate, joined);
+        let split = spoken_errors("en", joined, separate);
 
         assert_eq!(merged.words, Alignment::default());
         assert_eq!(split.words, Alignment::default());
-        assert_eq!((merged.reference_words, apart.reference_words), (4, 4));
+        assert_eq!(merged.reference_words, 4);
     }
 
     #[test]
     fn words_that_match_apart_are_not_merged_into_a_compound() {
-        let errors = spoken_errors("white paper whitepaper", "white paper");
+        let errors = spoken_errors("en", "white paper whitepaper", "white paper");
 
         assert_eq!(
             errors.words,
@@ -405,6 +408,18 @@ mod tests {
             assert_eq!(errors.punctuation, Alignment::default());
             assert_eq!(validate_written(changed), Ok(()));
         }
+    }
+
+    #[test]
+    fn a_persian_question_mark_matches_an_ascii_question_mark_but_cannot_be_omitted() {
+        let matched = written_errors("سلام خوبی؟", "«سلام»، خوبی?");
+        let missing = written_errors("سلام خوبی؟", "«سلام»، خوبی");
+
+        assert_eq!(matched.reference_marks, 1);
+        assert_eq!(matched.words, Alignment::default());
+        assert_eq!(matched.punctuation, Alignment::default());
+        assert_eq!(missing.words, Alignment::default());
+        assert_eq!(missing.punctuation.deletions, 1);
     }
 
     #[test]
@@ -502,6 +517,11 @@ mod tests {
             Err(WrittenReferenceError::Unended)
         );
         assert_eq!(validate_written("Don't open the U.S. files!"), Ok(()));
+        assert_eq!(validate_written("خوبی؟"), Ok(()));
+        assert_eq!(
+            validate_written("سلام، خوبی؟"),
+            Err(WrittenReferenceError::UnscoredMark('،'))
+        );
         assert_eq!(validate_written("Is it done? Yes."), Ok(()));
         assert_eq!(validate_written("Ship it to the U.S."), Ok(()));
     }

@@ -42,9 +42,7 @@ use super::lines::HeardLine;
 use super::search;
 use super::side::Side;
 use super::unsaved::CopiedText;
-use super::{
-    RecordedLength, SessionLanguage, SystemAudioCapture, SystemTranscriptionError, TranscriptSaving,
-};
+use super::{RecordedLength, SystemAudioCapture, SystemTranscriptionError, TranscriptSaving};
 use crate::history::{ClearHistoryResult, HistoryError, HistorySection, Store, now_ms};
 use crate::stt::Language;
 use crate::transcript_file;
@@ -242,6 +240,18 @@ pub struct SessionTranscript {
     /// theirs, so Aria refuses it.
     pub is_changed_outside: bool,
     pub final_pass: FinalPass,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Waiting {
+    session_id: SessionId,
+    language: Language,
+}
+
+impl Waiting {
+    pub fn language(&self) -> &Language {
+        &self.language
+    }
 }
 
 /// `~/.aria/sessions`, which one daemon holds at a time.
@@ -910,11 +920,17 @@ impl SessionsFolder {
 
     /// The session whose final pass is next. `None` while a session records or
     /// is being finished, because that needs the machine.
-    pub fn waiting(&self) -> Result<Option<String>, SessionError> {
+    pub fn waiting(&self) -> Result<Option<Waiting>, SessionError> {
         if self.is_taken() {
             return Ok(None);
         }
-        Ok(self.catalog.waiting()?.map(|id| id.0))
+        let Some((id, language)) = self.catalog.waiting()? else {
+            return Ok(None);
+        };
+        Ok(Some(Waiting {
+            session_id: SessionId::parse(&id).ok_or(SessionError::InvalidId)?,
+            language: recorded_language(language.as_deref()),
+        }))
     }
 
     /// Transcribes a waiting session's whole recording again. The better
@@ -924,20 +940,20 @@ impl SessionsFolder {
     /// `false` when other work called it off.
     pub fn improve(
         self: &Arc<Self>,
-        session_id: &str,
+        waiting: &Waiting,
         decoder: &Decoder,
         history: &Store,
         save: SaveHistory,
         mut proceed: impl FnMut(&CancelToken) -> bool,
     ) -> Result<bool, SessionError> {
-        let session_id = SessionId::parse(session_id).ok_or(SessionError::InvalidId)?;
-        let language = self.language_of(&session_id)?;
-        self.improve_by(&session_id, history, save, |audio, cancel| {
+        self.improve_by(&waiting.session_id, history, save, |audio, cancel| {
             // Asked before the models load, since loading them takes a while.
             if !proceed(cancel) {
                 return Err(SessionError::CalledOff);
             }
-            whole::transcribe(audio, decoder, &language, cancel, || proceed(cancel))
+            whole::transcribe(audio, decoder, waiting.language(), cancel, || {
+                proceed(cancel)
+            })
         })
     }
 
@@ -1077,13 +1093,6 @@ impl SessionsFolder {
             .set_final(&session.id, due_after(now_ms(), session.retention))?;
         self.expire_final(&session.id, Pass::Done, session.retention);
         Ok(())
-    }
-
-    fn language_of(&self, session_id: &SessionId) -> Result<SessionLanguage, SessionError> {
-        let session = self.catalog.get(session_id)?;
-        Ok(SessionLanguage::new(
-            session.map_or(Language::Automatic, |session| language_in(&session)),
-        ))
     }
 
     fn is_improving(&self, session_id: &SessionId) -> bool {
@@ -1628,7 +1637,11 @@ impl SessionsFolder {
             return Err(SessionError::Busy);
         }
         self.works().failed.remove(&claim.session_id);
-        Ok(Finishing { claim, cancel })
+        Ok(Finishing {
+            claim,
+            language: recorded_language(session.language.as_deref()),
+            cancel,
+        })
     }
 
     /// Asks the session being finished to give up. It stays interrupted.
@@ -2072,11 +2085,8 @@ fn is_nearly_due(session: &Session, now: u64) -> bool {
     session.due_at_ms.is_some_and(|due| due <= now + NOTICE_MS)
 }
 
-fn language_in(session: &Session) -> Language {
-    session
-        .language
-        .as_ref()
-        .and_then(|code| code.parse().ok())
+fn recorded_language(code: Option<&str>) -> Language {
+    code.and_then(|code| code.parse().ok())
         .unwrap_or(Language::Automatic)
 }
 

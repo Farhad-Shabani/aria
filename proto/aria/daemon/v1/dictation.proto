@@ -206,6 +206,18 @@ message Placement {
   // Empty when the app reports no font.
   string font_name = 3;
   double font_size = 4;
+  // Unspecified when the app doesn't tell. The words then decide.
+  // An empty line gives RIGHT only when the caret sits near the right edge.
+  // Otherwise it leaves the side unspecified.
+  LineStart line_start = 5;
+}
+
+// The side of the field that a line starts from, and that `caret` moves away
+// from as words land.
+enum LineStart {
+  LINE_START_UNSPECIFIED = 0;
+  LINE_START_LEFT = 1;
+  LINE_START_RIGHT = 2;
 }
 
 // Show the insertion point only while the matching recording is active,

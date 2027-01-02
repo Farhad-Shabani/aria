@@ -87,6 +87,8 @@ pub struct MarkedWord {
 pub enum ClosingMark {
     Period,
     Question,
+    /// `؟`, which Persian and Arabic write.
+    ArabicQuestion,
     Exclamation,
 }
 
@@ -98,17 +100,23 @@ pub(super) enum WordEnd {
     Number,
 }
 
+const COMMAS: [char; 2] = [',', '،'];
+
 impl ClosingMark {
     pub(super) fn ends_form(next: Option<char>) -> bool {
         next.is_none_or(|c| {
-            c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'' | '’' | '”')
+            c.is_whitespace() || matches!(c, ')' | ']' | '}' | '"' | '\'' | '’' | '”' | '»')
         })
     }
 
-    pub(super) fn shared_by(spelling: &str, mut rest: impl Iterator<Item = char>) -> bool {
-        rest.next().is_some_and(|c| {
-            Self::from_char(c).is_some() && spelling.ends_with(c) && Self::ends_form(rest.next())
-        })
+    pub(super) fn shared_by(spelling: &str, mut rest: impl Iterator<Item = char>) -> Option<char> {
+        let mark = rest.next()?;
+        (Self::is_mark(mark) && spelling.ends_with(mark) && Self::ends_form(rest.next()))
+            .then_some(mark)
+    }
+
+    pub(super) fn is_mark(character: char) -> bool {
+        Self::from_char(character).is_some()
     }
 
     fn trailing(text: &str) -> Option<Self> {
@@ -122,6 +130,7 @@ impl ClosingMark {
         match mark {
             '.' => Some(Self::Period),
             '?' => Some(Self::Question),
+            '؟' => Some(Self::ArabicQuestion),
             '!' => Some(Self::Exclamation),
             _ => None,
         }
@@ -131,6 +140,7 @@ impl ClosingMark {
         match self {
             Self::Period => '.',
             Self::Question => '?',
+            Self::ArabicQuestion => '؟',
             Self::Exclamation => '!',
         }
     }
@@ -172,7 +182,7 @@ impl HeardBoundary {
     pub(crate) fn between(text: &str, next: Option<&str>) -> Self {
         match closing(text) {
             Some((word, mark)) => Self::Marked(MarkedWord::new(word, mark)),
-            None if text.ends_with(',') => Self::GoesOnAfterComma,
+            None if text.ends_with(COMMAS) => Self::GoesOnAfterComma,
             // A dot the time formatter retains may end the sentence too.
             // Neither erase a deferred one nor add one to a bare word.
             None if super::layer::retains_meridiem_period(text, next) => Self::Unknown,
@@ -233,7 +243,7 @@ impl SentenceBoundary {
         if end == WordEnd::Number && ClosingMark::trailing(decoded).is_some() {
             return Self::after(corrected);
         }
-        if corrected.ends_with(',') {
+        if corrected.ends_with(COMMAS) {
             Self::GoesOnAfterComma
         } else {
             Self::GoesOn
@@ -243,7 +253,7 @@ impl SentenceBoundary {
     pub fn after(text: &str) -> Self {
         match closing(text) {
             Some((_, mark)) => Self::Marked(mark),
-            None if text.ends_with(',') => Self::GoesOnAfterComma,
+            None if text.ends_with(COMMAS) => Self::GoesOnAfterComma,
             None => Self::GoesOn,
         }
     }
@@ -453,7 +463,7 @@ pub fn ends_sentence(word: &str) -> bool {
 /// `text` without the mark that ends it as a sentence.
 pub fn without_closing_mark(text: &str) -> &str {
     match closing(text) {
-        Some(_) => &text[..text.len() - 1],
+        Some((_, mark)) => &text[..text.len() - mark.as_char().len_utf8()],
         None => text,
     }
 }
@@ -465,7 +475,7 @@ pub fn without_owed_mark(text: &str, lead: Lead) -> &str {
     match lead {
         Lead::Own => text,
         Lead::DeferredEnding => text
-            .strip_prefix(['.', '?', '!', ','])
+            .strip_prefix(|c| ClosingMark::is_mark(c) || COMMAS.contains(&c))
             .map_or(text, str::trim_start),
     }
 }
@@ -538,6 +548,23 @@ mod tests {
         assert_eq!(
             after("Really?", SentenceBoundary::Ended, "Yes!"),
             opened_with_mark("? Yes", Ending::MarkDeferred)
+        );
+        assert_eq!(
+            after("خوبی؟", SentenceBoundary::Ended, "آره."),
+            opened_with_mark("؟ آره", Ending::MarkDeferred)
+        );
+    }
+
+    #[test]
+    fn stripping_a_persian_question_mark_preserves_the_word() {
+        assert_eq!(without_closing_mark("خوبی؟"), "خوبی");
+    }
+
+    #[test]
+    fn a_persian_comma_continues_the_sentence() {
+        assert_eq!(
+            SentenceBoundary::after("سلام،"),
+            SentenceBoundary::GoesOnAfterComma
         );
     }
 

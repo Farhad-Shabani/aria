@@ -330,19 +330,7 @@ mod tests {
             recording: RecordingId(42),
             text: Arc::from("private unconfirmed words"),
             typed_scalars: 0,
-            placement: Some(Placement {
-                caret: aria_platform::delivery::Rect {
-                    x: 10.0,
-                    y: 20.0,
-                    width: 1.0,
-                    height: 16.0,
-                },
-                field: None,
-                font: Some(aria_platform::delivery::Font {
-                    name: "Helvetica".to_owned(),
-                    size: 13.0,
-                }),
-            }),
+            placement: None,
         };
         assert!(!format!("{ghost:?}").contains("private"));
     }

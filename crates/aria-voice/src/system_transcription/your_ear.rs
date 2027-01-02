@@ -10,13 +10,13 @@ use aria_kit::voice_activity::{SpeechDetector, VoiceActivityDetector};
 use aria_primitives::error_chain;
 use aria_speaker::wespeaker::WeSpeaker;
 
+use super::SystemTranscriptionError;
 use super::session::LiveSegment;
 use super::tap::Gaps;
 use super::your_side::{Erased, YourRecording};
-use super::{SessionLanguage, SystemTranscriptionError};
 use crate::hearing::{Board, Decoding, Event, Hearing, LeadingSilence};
 use crate::speaker::{Diarizer, VoiceprintTracker};
-use crate::stt::{Recognizer, Streaming, Transcription};
+use crate::stt::{Language, Recognizer, Streaming, Transcription};
 
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 
@@ -73,7 +73,7 @@ impl<'scope> YourEar<'scope> {
         scope: &'scope Scope<'scope, 'env>,
         audio: YourSideFeed,
         transcription: &'env Transcription<T, Streaming>,
-        language: &'env SessionLanguage,
+        language: &'env Language,
         load: impl FnOnce() -> YourListening<V> + Send + 'scope,
     ) -> std::io::Result<Self>
     where
@@ -130,7 +130,7 @@ impl<'scope> YourEar<'scope> {
 fn hear<T, V>(
     recording: YourRecording,
     transcription: &Transcription<T, Streaming>,
-    language: &SessionLanguage,
+    language: &Language,
     mut listening: YourListening<V>,
     say: &Sender<YourSaid>,
 ) -> Result<(), SystemTranscriptionError>
@@ -147,8 +147,8 @@ where
     let _ = say.send(YourSaid::Began { at: from, gaps });
     let board = Board::new();
     let cancel = board.token(|| false);
-    let mut operation = language
-        .or_detected(|language| transcription.start_with(language, &cancel))
+    let mut operation = transcription
+        .start_with(language, &cancel)
         .map_err(SystemTranscriptionError::from)?;
     operation
         .skip_before(&mut recording, from)

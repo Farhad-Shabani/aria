@@ -15,6 +15,7 @@ const SCORER_SOURCES: &[(&str, &str)] = &[
     ("src/word_errors/normalize/mod.rs", "normalize"),
     ("src/word_errors/normalize/lexicon.rs", "lexicon"),
     ("src/word_errors/normalize/numbers.rs", "numbers"),
+    ("src/word_errors/normalize/persian.rs", "persian"),
     ("src/word_errors/normalize/spelling.rs", "spelling"),
     ("src/word_errors/normalize/symbols.rs", "symbols"),
     ("src/speech/score.rs", "speech-score"),

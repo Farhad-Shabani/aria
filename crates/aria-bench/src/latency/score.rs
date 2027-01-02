@@ -7,7 +7,7 @@ use super::{Receipt, receipts};
 use crate::speech::corpus::VocabularyInputs;
 use crate::speech::results::{NameScore, WrittenScore};
 use crate::speech::score::score_written;
-use crate::word_errors::{align, words};
+use crate::word_errors::{align, words_in};
 
 /// Trial timings use nanoseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +88,7 @@ impl Phases {
 #[derive(Clone, Copy)]
 pub(super) struct Reference<'a> {
     pub(super) alignment: &'a Alignment,
+    pub(super) language: &'a str,
     pub(super) written: Option<&'a str>,
     pub(super) vocabulary: &'a VocabularyInputs,
 }
@@ -137,8 +138,8 @@ pub(super) fn score_trial(
         .filter(|group| group.counts())
         .flat_map(|group| group.spoken())
         .collect();
-    let spoken = words(&spoken.join(" "));
-    let errors = align(&spoken, &words(final_text));
+    let spoken = words_in(reference.language, &spoken.join(" "));
+    let errors = align(&spoken, &words_in(reference.language, final_text));
     let (written, names) = reference
         .written
         .map(|written| score_written(written, reference.vocabulary, final_text))
@@ -226,15 +227,16 @@ pub(super) fn score_trial(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod fixture {
     use std::ops::Range;
 
-    use serde_json::json;
-
     use super::*;
-    use crate::latency::alignment::fixture::{parse, twenty_five};
 
-    fn edit(at_ms: u64, replaced: Range<usize>, inserted: &str) -> OutputEdit {
+    pub(in crate::latency) fn edit(
+        at_ms: u64,
+        replaced: Range<usize>,
+        inserted: &str,
+    ) -> OutputEdit {
         OutputEdit {
             at_ns: at_ms * 1_000_000,
             replaced,
@@ -242,7 +244,7 @@ mod tests {
         }
     }
 
-    fn typed<'a>(
+    pub(in crate::latency) fn typed<'a>(
         edits: &'a [OutputEdit],
         final_text: &'a str,
         trace: &'a Trace<'a>,
@@ -261,14 +263,27 @@ mod tests {
         }
     }
 
-    fn score_against(alignment: &Alignment, delivered: Delivered<'_>) -> TrialScore {
+    pub(in crate::latency) fn score_against(
+        alignment: &Alignment,
+        delivered: Delivered<'_>,
+    ) -> TrialScore {
         let reference = Reference {
             alignment,
+            language: "en",
             written: None,
             vocabulary: &VocabularyInputs::default(),
         };
         score_trial(reference, delivered).unwrap()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::fixture::{edit, score_against, typed};
+    use super::*;
+    use crate::latency::alignment::fixture::{parse, twenty_five};
 
     #[test]
     fn each_word_counts_from_its_own_spoken_end() {

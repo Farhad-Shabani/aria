@@ -33,7 +33,7 @@ mod repeats;
 mod spoken_parts;
 pub(super) use remainder::remainder_after;
 pub use repeats::RemoveRepeats;
-pub(super) use spoken_parts::SpokenParts;
+pub(super) use spoken_parts::{SpokenParts, ZERO_WIDTH_NON_JOINER};
 mod symbol_words;
 mod symbols;
 pub mod vocabulary;

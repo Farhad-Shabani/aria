@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
-use aria_kit::transcription::{Language, Languages, SpeechModel};
-use aria_settings::config::{backend, tts_backend};
-use aria_voice::config::DEFAULT_PARAKEET_MLX_MODEL;
+use aria_kit::backend::ModelError;
+use aria_kit::transcription::{Language, Languages, SpeechModel, TranscriptionError};
+use aria_settings::config::{backend, model_folder, models_dir, tts_backend};
+use aria_voice::config::{DEFAULT_PARAKEET_MLX_MODEL, SttConfig};
 
 use super::SetupError;
 use super::assets::{self, Asset};
@@ -38,11 +39,9 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// Whether it can be set in place: it runs here, and setup downloads its
-    /// model or needs none.
+    /// Whether it can be set in place: it runs here and doesn't fetch its own model.
     pub fn settable(&self) -> bool {
-        self.availability == Availability::Ready
-            && matches!(self.model, ModelSource::Downloads(_) | ModelSource::BuiltIn)
+        self.availability == Availability::Ready && self.model != ModelSource::FetchedOnFirstUse
     }
 }
 
@@ -82,6 +81,7 @@ pub(super) fn choices<B: Backend>(current: Option<&str>, host: &Host) -> Vec<Cho
 pub(super) struct Host {
     pub(super) macos: bool,
     pub(super) system_voice: Availability,
+    pub(super) tiny_asr: Availability,
 }
 
 impl Host {
@@ -94,6 +94,7 @@ impl Host {
                     fix: error.to_string(),
                 },
             },
+            tiny_asr: Availability::Ready,
         }
     }
 
@@ -102,7 +103,35 @@ impl Host {
         Self {
             macos: true,
             system_voice: Availability::Ready,
+            tiny_asr: Availability::Ready,
         }
+    }
+}
+
+// Setup fills gaps but never overwrites a language file from another export.
+pub(super) fn tiny_asr(home: &Path) -> Availability {
+    let model_directory = models_dir(home).join(model_folder::TINYASR);
+    if matches!(model_directory.try_exists(), Ok(false)) {
+        return Availability::Ready;
+    }
+    let config = SttConfig::TinyAsr { model_directory };
+    let declared = Stt::TinyAsr.speech_model().languages.codes;
+    if declared.iter().all(|code| {
+        code.parse().is_ok_and(|language| {
+            matches!(
+                aria_voice::stt::check_language(&config, &language),
+                Ok(())
+                    | Err(TranscriptionError::Model {
+                        source: ModelError::Missing { .. },
+                        ..
+                    })
+            )
+        })
+    }) {
+        return Availability::Ready;
+    }
+    Availability::Unsupported {
+        why: "the model in tinyasr/fa must be a readable Persian export",
     }
 }
 
@@ -145,6 +174,7 @@ pub(super) enum Stt {
     Nemotron,
     Cohere,
     ParakeetMlx,
+    TinyAsr,
 }
 
 impl Backend for Stt {
@@ -157,6 +187,7 @@ impl Backend for Stt {
         Self::Nemotron,
         Self::Cohere,
         Self::ParakeetMlx,
+        Self::TinyAsr,
     ];
     const DEFAULT: &'static str = backend::DEFAULT;
 
@@ -169,6 +200,7 @@ impl Backend for Stt {
             Self::Nemotron => backend::NEMOTRON,
             Self::Cohere => backend::COHERE,
             Self::ParakeetMlx => backend::PARAKEET_MLX,
+            Self::TinyAsr => backend::TINYASR,
         }
     }
 
@@ -181,6 +213,7 @@ impl Backend for Stt {
             Self::Nemotron => "Nemotron",
             Self::Cohere => "Cohere Transcribe",
             Self::ParakeetMlx => "Parakeet (MLX)",
+            Self::TinyAsr => "TinyASR",
         }
     }
 
@@ -198,6 +231,7 @@ impl Backend for Stt {
             Self::ParakeetMlx => Availability::Missing {
                 fix: "set stt.interpreter to a Python with parakeet-mlx".to_owned(),
             },
+            Self::TinyAsr => host.tiny_asr.clone(),
         }
     }
 
@@ -211,6 +245,7 @@ impl Backend for Stt {
             Self::Cohere => ModelSource::Downloads(&[assets::COHERE]),
             // The sidecar downloads the model into its own Hugging Face cache.
             Self::ParakeetMlx => ModelSource::FetchedOnFirstUse,
+            Self::TinyAsr => ModelSource::Downloads(&[assets::TINYASR]),
         }
     }
 }
@@ -229,7 +264,17 @@ impl Stt {
             Self::Nemotron => aria_stt::nemotron::MODEL,
             Self::Cohere => aria_stt::cohere::MODEL,
             Self::ParakeetMlx => aria_stt::parakeet_mlx::MODEL,
+            Self::TinyAsr => aria_stt::tinyasr::MODEL,
         }
+    }
+}
+
+/// The languages `engine` hears better than every other model here, where
+/// Aria measured it.
+pub(super) fn preferred_languages(engine: &str) -> &'static [&'static str] {
+    match Stt::named(engine) {
+        Some(Stt::TinyAsr) => aria_stt::tinyasr::MODEL.languages.codes,
+        _ => &[],
     }
 }
 
@@ -248,7 +293,7 @@ pub(super) fn loads_own_model(stt: &aria_settings::Stt, home: &Path) -> bool {
     if engine == Some(Stt::ParakeetMlx) {
         return model != DEFAULT_PARAKEET_MLX_MODEL;
     }
-    let models = aria_settings::config::models_dir(home);
+    let models = models_dir(home);
     !engine.is_some_and(|stt| {
         stt.model()
             .assets()
@@ -488,7 +533,7 @@ mod tests {
     fn mlx_needs_macos() {
         let host = Host {
             macos: false,
-            system_voice: Availability::Ready,
+            ..Host::mac()
         };
 
         assert!(matches!(

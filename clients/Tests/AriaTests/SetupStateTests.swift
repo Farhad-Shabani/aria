@@ -235,6 +235,28 @@ final class SetupStateTests: XCTestCase {
         XCTAssertEqual(state.downloads, ["parakeet", "kokoro", "segmentation"])
     }
 
+    func testFreshSetupPicksThePreferredDownloadUntilAnotherModelIsChosen() async {
+        let harness = Harness()
+        let persian = SpeechModelsTests.persianModels()
+        harness.inspection.sttLanguage = "auto"
+        harness.inspection.sttChoices = persian.sttChoices
+        harness.inspection.models.append(Self.model("whisper-candle", engine: "whisper-candle"))
+        harness.inspection.models.append(Self.model("tinyasr", engine: "tinyasr"))
+        let state = await welcome(harness)
+        state.next()
+
+        state.language = "fa"
+        XCTAssertEqual(state.selections.sttEngineID, "tinyasr")
+        XCTAssertTrue(state.downloads.contains("tinyasr"))
+        XCTAssertFalse(state.downloads.contains("whisper-candle"))
+        XCTAssertNil(harness.applied)
+
+        state.selections.sttEngineID = "whisper-candle"
+        XCTAssertNil(state.speechModelNote)
+        XCTAssertTrue(state.downloads.contains("whisper-candle"))
+        XCTAssertFalse(state.downloads.contains("tinyasr"))
+    }
+
     func testALanguageTheModelLacksBringsAModelThatHasIt() async {
         let harness = Harness()
         harness.inspection.sttLanguage = "en-us"

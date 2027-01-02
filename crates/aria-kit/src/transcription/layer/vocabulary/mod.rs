@@ -576,10 +576,13 @@ impl VocabularyMatcher {
                 emit(plain(start..position));
             }
             let term = settled.typed().unwrap_or(&text[position..end]);
-            let shared = !text[position..end].ends_with(['.', '!', '?'])
-                && ClosingMark::shared_by(term, text[end..].chars());
-            let end = end + usize::from(shared);
-            emit(Word::spelled(position..end, term, shared));
+            let shared = if text[position..end].ends_with(ClosingMark::is_mark) {
+                None
+            } else {
+                ClosingMark::shared_by(term, text[end..].chars())
+            };
+            let end = end + shared.map_or(0, char::len_utf8);
+            emit(Word::spelled(position..end, term, shared.is_some()));
             position = end;
         }
         if let Some(start) = word_start {
@@ -1049,6 +1052,13 @@ mod tests {
             combined.correct("aria-stt x"),
             Some(format!("aria-stt {}", "y".repeat(8)))
         );
+    }
+
+    #[test]
+    fn a_term_that_ends_in_a_persian_question_mark_takes_only_its_own() {
+        let vocabulary = VocabularyMatcher::new(["خوبی؟"]).unwrap();
+
+        assert_eq!(vocabulary.correct("خوبی؟؟ بله"), None);
     }
 
     #[test]

@@ -232,6 +232,40 @@ final class GhostStateTests: XCTestCase {
         assertRuns(state, now: 3, [("🇸🇪", 0)])
     }
 
+    func testARecordingKeepsTheDirectionOfItsFirstLetter() {
+        var state = enabled(showing: snapshot(text: " 20"))
+        XCTAssertFalse(state.isRightToLeft)
+        state.apply(snapshot(text: " 20 سلام"), now: 1)
+        XCTAssertTrue(state.isRightToLeft)
+        state.apply(snapshot(text: "iPhone جدید"), now: 2)
+        XCTAssertTrue(state.isRightToLeft)
+        var inEnglishLine = snapshot(text: "جدید")
+        inEnglishLine.placement.lineStart = .left
+        state.apply(inEnglishLine, now: 2)
+        XCTAssertFalse(state.isRightToLeft)
+        var next = snapshot(text: "hello سلام")
+        next.recordingID = 2
+        state.apply(next, now: 3)
+        XCTAssertFalse(state.isRightToLeft)
+        next.placement.lineStart = .right
+        state.apply(next, now: 4)
+        XCTAssertTrue(state.isRightToLeft)
+    }
+
+    func testPersianDigitsPunctuationAndMarksWaitForALetterToSetDirection() {
+        for prefix in ["۱۲", "،", "\u{064E}"] {
+            var state = enabled(showing: snapshot(text: prefix))
+            XCTAssertFalse(state.isRightToLeft)
+            state.apply(snapshot(text: "\(prefix) hello"), now: 1)
+            XCTAssertFalse(state.isRightToLeft)
+            state.apply(snapshot(text: "سلام"), now: 2)
+            XCTAssertFalse(state.isRightToLeft)
+        }
+        var state = enabled(showing: snapshot(text: "۱۲،"))
+        state.apply(snapshot(text: "۱۲، سلام"), now: 1)
+        XCTAssertTrue(state.isRightToLeft)
+    }
+
     func testSwitchingAppsDuringAFadeKeepsTheOriginalPreviewStyle() {
         var state = enabled()
         var words = snapshot(text: "a")
@@ -391,6 +425,7 @@ final class GhostLayoutTests: XCTestCase {
     private func makeLayout(
         caret: CGRect,
         field: CGRect? = nil,
+        isRightToLeft: Bool = false,
         primaryScreenHeight: CGFloat = 1000,
         screens: [CGRect] = [],
         ascender: CGFloat = 12,
@@ -400,6 +435,7 @@ final class GhostLayoutTests: XCTestCase {
             GhostLayout(
                 caret: caret,
                 field: field,
+                isRightToLeft: isRightToLeft,
                 primaryScreenHeight: primaryScreenHeight,
                 screens: screens,
                 ascender: ascender,
@@ -463,6 +499,88 @@ final class GhostLayoutTests: XCTestCase {
         )
         XCTAssertEqual(layout.lineCount, 1)
         XCTAssertEqual(layout.frame.height, 20)
+    }
+
+    /// The left and right edges of what each line draws, as the ghost's view draws it. NSLayoutManager
+    /// aligns right-to-left text differently.
+    private func inkEdges(_ words: String, in layout: GhostLayout) throws -> [ClosedRange<CGFloat>] {
+        let ghost = GhostText(font: .systemFont(ofSize: 13), layout: layout)
+        let size = layout.frame.size
+        let rep = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+                bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        ghost.attributedString(for: [GhostState.InkRun(text: words, ink: 1)]).draw(
+            with: CGRect(origin: .zero, size: size),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        let lineHeight = Int(layout.lineHeight)
+        return try (0..<2).map { line in
+            let inked = (0..<rep.pixelsWide).filter { x in
+                (line * lineHeight..<(line + 1) * lineHeight).contains {
+                    (rep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.1
+                }
+            }
+            let first = try XCTUnwrap(inked.first, "No ink on line \(line)")
+            let last = try XCTUnwrap(inked.last)
+            return CGFloat(first)...CGFloat(last)
+        }
+    }
+
+    func testRightToLeftWordsStartAtTheCaretAndWrapAtTheSideTheFieldUses() throws {
+        let words = "سلام دنیا این یک متن بلند برای آزمایش است که باید به خط بعد برود"
+        let field = CGRect(x: 100, y: 90, width: 300, height: 200)
+        let middle = try inkEdges(
+            words,
+            in: makeLayout(
+                caret: CGRect(x: 340, y: 100, width: 0, height: 16), field: field, isRightToLeft: true))
+        XCTAssertEqual(middle[0].upperBound, 240, accuracy: 3)
+        XCTAssertEqual(middle[1].upperBound, 300, accuracy: 3)
+        // A field that keeps the same words at its left.
+        let atLeft = try inkEdges(
+            words, in: makeLayout(caret: CGRect(x: 160, y: 100, width: 0, height: 16), field: field))
+        XCTAssertEqual(atLeft[0].lowerBound, 60, accuracy: 3)
+        XCTAssertEqual(atLeft[1].lowerBound, 0, accuracy: 3)
+    }
+
+    func testRightToLeftWordsMoveToTheRightOnlyForALeftCaretOnAnEmptyLine() throws {
+        var placement = Aria_Daemon_V1_Placement()
+        placement.caret.height = 16
+        placement.field.x = 100
+        placement.field.width = 300
+        placement.field.height = 200
+        let cases: [(Double, Aria_Daemon_V1_LineStart, CGFloat)] = [
+            (100, .unspecified, 0),
+            (250, .unspecified, 150),
+            (100, .right, 299),
+        ]
+        for (caret, start, indent) in cases {
+            placement.caret.x = caret
+            placement.lineStart = start
+            let ghost = try XCTUnwrap(
+                GhostText(
+                    placement: placement, screens: [CGRect(x: 0, y: 0, width: 1000, height: 1000)],
+                    isNotes: false, isRightToLeft: true))
+            XCTAssertEqual(ghost.layout.firstLineIndent, indent, "caret \(caret), start \(start)")
+        }
+    }
+
+    func testTrackingDoesNotPullJoinedPersianLettersApart() throws {
+        let layout = try makeLayout(caret: CGRect(x: 500, y: 100, width: 0, height: 16), isRightToLeft: true)
+        let ghost = GhostText(font: .systemFont(ofSize: 13), layout: layout)
+        let runs = [GhostState.InkRun(text: "سلام", ink: 1)]
+        XCTAssertEqual(ghost.attributedString(for: runs, tracking: 3), ghost.attributedString(for: runs))
+    }
+
+    func testRightToLeftWordsWithoutAFieldFloatLeftOfTheCaret() throws {
+        let layout = try makeLayout(
+            caret: CGRect(x: 200, y: 100, width: 0, height: 16), isRightToLeft: true,
+            screens: [CGRect(x: 0, y: 0, width: 1000, height: 1000)])
+        XCTAssertEqual(layout.frame.maxX, 200)
+        XCTAssertEqual(layout.frame.width, 200)
     }
 
     func testWithoutAFieldTheGhostFloatsFromTheCaret() throws {

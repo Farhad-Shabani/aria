@@ -13,6 +13,7 @@ default.
 | **Whisper Turbo** | 100 languages | As you speak | 875 MB |
 | **Nemotron** | English | As you speak | 2.5 GB |
 | **Moonshine** | English | As you speak | 67 MB |
+| **TinyASR** | Persian | As you speak | 69 MB |
 | **Cohere Transcribe** | 14 languages | After recording stops | 3.2 GB |
 | **Whisper Tiny** | English | After recording stops | 154 MB |
 | **Parakeet (MLX)** | 25 European languages | After recording stops | On first use |
@@ -29,8 +30,8 @@ Parakeet (MLX) runs only on a Mac. Set `stt.interpreter` to a Python that has
 On a Mac, choose your dictation language in **Settings → Recognition →
 Language**. Choose **Automatic** to let Aria detect the language you speak.
 
-Aria keeps your current model if it understands that language. Otherwise,
-Aria looks for a model on your Mac that does.
+Aria usually keeps your current model if it understands that language.
+Otherwise, Aria looks for a model on your Mac that does.
 
 - If Aria finds one, it switches models automatically.
 - If not, click **Download** beside the model Aria suggests. You can keep
@@ -39,6 +40,10 @@ Aria looks for a model on your Mac that does.
 You can also choose **Language** in the [search bar](./search-bar.md#change-a-setting).
 If a language shows a download size, press **Return** to open **Recognition**.
 Nothing downloads until you click **Download**.
+
+For **Persian**, Aria prefers **TinyASR**. If Aria picks Whisper Turbo
+because it's already on your Mac, choose **TinyASR** under **Speech model**
+to download it instead.
 
 ## Choose a model
 

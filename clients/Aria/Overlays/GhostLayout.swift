@@ -7,6 +7,8 @@ struct GhostLayout: Equatable {
     private static let maxLines: CGFloat = 6
 
     let frame: CGRect
+    let isRightToLeft: Bool
+    /// From the edge that lines start at: the right one when `isRightToLeft`.
     let firstLineIndent: CGFloat
     let lineHeight: CGFloat
     let lineCount: Int
@@ -58,6 +60,7 @@ struct GhostLayout: Equatable {
     init?(
         caret: CGRect,
         field: CGRect?,
+        isRightToLeft: Bool = false,
         primaryScreenHeight: CGFloat,
         screens: [CGRect] = [],
         ascender: CGFloat,
@@ -67,6 +70,7 @@ struct GhostLayout: Equatable {
             primaryScreenHeight.isFinite,
             ascender.isFinite, descender.isFinite
         else { return nil }
+        self.isRightToLeft = isRightToLeft
         lineHeight = caret.size.height
         baselineOffset = (caret.size.height - ascender - abs(descender)) / 2
         let activeScreen = Self.screen(
@@ -79,20 +83,30 @@ struct GhostLayout: Equatable {
         let available: CGFloat
         if let field = Self.validField(field) {
             left = min(field.origin.x, caret.origin.x)
-            width = field.maxX - left
-            let rawIndent = max(0, caret.origin.x - left)
+            let rawIndent: CGFloat
+            if isRightToLeft {
+                let right = max(field.maxX, caret.origin.x)
+                width = right - left
+                rawIndent = right - caret.origin.x
+            } else {
+                width = field.maxX - left
+                rawIndent = max(0, caret.origin.x - left)
+            }
             // NSStringDrawing stops wrapping onto line 2 when firstLineHeadIndent >= width.
             firstLineIndent = width >= 1 ? min(rawIndent, width - 1) : 0
             let fieldAvailable = field.maxY - caret.origin.y
             available = screenAvailable.map { min(fieldAvailable, $0) } ?? fieldAvailable
         } else {
-            left = caret.origin.x
             firstLineIndent = 0
-            if let activeScreen, activeScreen.maxX > left {
-                width = min(Self.floatingWidth, max(lineHeight, activeScreen.maxX - left))
+            let room = activeScreen.map {
+                isRightToLeft ? caret.origin.x - $0.minX : $0.maxX - caret.origin.x
+            }
+            if let room, room > 0 {
+                width = min(Self.floatingWidth, max(lineHeight, room))
             } else {
                 width = Self.floatingWidth
             }
+            left = isRightToLeft ? caret.origin.x - width : caret.origin.x
             available = screenAvailable ?? (lineHeight * Self.maxLines)
         }
         let lines = Int(max(1, min(Self.maxLines, floor(available / lineHeight))))
@@ -112,7 +126,7 @@ struct GhostText {
     private static let ink: CGFloat = 0.4
     private static let caretToFontSize = 0.83
     private static let closingPunctuation: Set<Character> = [
-        ".", ",", "!", "?", ":", ";", ")", "]", "}", "%", "”", "'", "’",
+        ".", ",", "!", "?", ":", ";", ")", "]", "}", "%", "”", "'", "’", "،", "؛", "؟", "»",
     ]
 
     let layout: GhostLayout
@@ -120,12 +134,17 @@ struct GhostText {
     private let firstParagraph: NSParagraphStyle
     private let followingParagraph: NSParagraphStyle
 
-    init?(placement: Aria_Daemon_V1_Placement, screens: [CGRect], isNotes: Bool) {
+    init?(placement: Aria_Daemon_V1_Placement, screens: [CGRect], isNotes: Bool, isRightToLeft: Bool = false) {
         func rect(_ value: Aria_Daemon_V1_Rect) -> CGRect {
             CGRect(x: value.x, y: value.y, width: value.width, height: value.height)
         }
         var caret = rect(placement.caret)
         guard let primary = screens.first, GhostLayout.isValidCaret(caret) else { return nil }
+        let field = placement.hasField ? rect(placement.field) : nil
+        // Many fields show an empty line's caret at the left, then start the line at the right.
+        if isRightToLeft, placement.lineStart != .right, let field, abs(caret.minX - field.minX) < 0.5 {
+            caret.origin.x = field.maxX
+        }
         let font: NSFont
         if placement.fontSize.isFinite, placement.fontSize > 0,
             let reported = NSFont(name: placement.fontName, size: placement.fontSize)
@@ -148,7 +167,8 @@ struct GhostText {
         guard
             let layout = GhostLayout(
                 caret: caret,
-                field: placement.hasField ? rect(placement.field) : nil,
+                field: field,
+                isRightToLeft: isRightToLeft,
                 primaryScreenHeight: primary.height,
                 screens: screens,
                 ascender: font.ascender,
@@ -171,16 +191,18 @@ struct GhostText {
     init(font: NSFont, layout: GhostLayout) {
         self.font = font
         self.layout = layout
-        firstParagraph = Self.paragraphStyle(
-            lineHeight: layout.lineHeight, firstLineIndent: layout.firstLineIndent)
-        followingParagraph = Self.paragraphStyle(lineHeight: layout.lineHeight, firstLineIndent: 0)
+        firstParagraph = Self.paragraphStyle(for: layout, firstLineIndent: layout.firstLineIndent)
+        followingParagraph = Self.paragraphStyle(for: layout, firstLineIndent: 0)
     }
 
-    private static func paragraphStyle(lineHeight: CGFloat, firstLineIndent: CGFloat) -> NSParagraphStyle {
+    private static func paragraphStyle(for layout: GhostLayout, firstLineIndent: CGFloat) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
+        // Head indents count from the side the line starts on. Left natural, the words would choose it.
+        style.baseWritingDirection = layout.isRightToLeft ? .rightToLeft : .leftToRight
+        style.alignment = layout.isRightToLeft ? .right : .left
         style.firstLineHeadIndent = firstLineIndent
-        style.minimumLineHeight = lineHeight
-        style.maximumLineHeight = lineHeight
+        style.minimumLineHeight = layout.lineHeight
+        style.maximumLineHeight = layout.lineHeight
         style.lineBreakMode = .byWordWrapping
         return style
     }
@@ -228,7 +250,8 @@ struct GhostText {
                 append(run.text, color: color, paragraph: inFirstParagraph ? firstParagraph : followingParagraph)
             }
         }
-        if tracking != 0, content.length > textStart {
+        // Tracking would pull joined Arabic letters apart.
+        if tracking != 0, !layout.isRightToLeft, content.length > textStart {
             content.addAttribute(
                 .tracking, value: tracking, range: NSRange(location: textStart, length: content.length - textStart))
         }

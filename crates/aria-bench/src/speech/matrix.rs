@@ -53,6 +53,7 @@ pub struct Shared {
     pub agreement: Option<aria_bench_driver::AgreementProfile>,
     pub model: Option<PathBuf>,
     pub device: Option<Device>,
+    pub language: Option<String>,
     pub python: Option<PathBuf>,
 }
 
@@ -136,7 +137,7 @@ impl Matrix {
                 backend,
                 model: shared.model.clone(),
                 device: shared.device,
-                language: None,
+                language: shared.language.clone(),
             })
             .collect();
         let matrix = Self {

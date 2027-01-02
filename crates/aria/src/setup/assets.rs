@@ -95,6 +95,14 @@ pub(super) const COHERE: Asset = Asset {
     legacy_files: &[],
 };
 
+pub(super) const TINYASR: Asset = Asset {
+    name: "tinyasr",
+    title: "TinyASR Persian",
+    default: true,
+    folders: &[(model_folder::TINYASR, aria_stt::tinyasr::MODEL.files)],
+    legacy_files: &[],
+};
+
 pub(super) const KOKORO: Asset = Asset {
     name: "kokoro",
     title: "Kokoro TTS",
@@ -474,6 +482,7 @@ mod tests {
             &MOONSHINE,
             &NEMOTRON,
             &COHERE,
+            &TINYASR,
             &KOKORO,
             &QWEN,
         ];

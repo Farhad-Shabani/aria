@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::cancel::CancelToken;
 use crate::transcription::sentences::WordEnd;
-use crate::transcription::{ClosingMark, FavoredWords};
+use crate::transcription::{ClosingMark, FavoredWords, MARKS};
 
 use super::super::claim::{Claimed, Place, Word};
 use super::super::deferred::MAX_DEFERRED_WORDS;
@@ -400,7 +400,9 @@ impl PersonalRules {
             check()?;
             let end = position + form.len();
             let ends_form = || match form.last() {
-                Some('.' | '!' | '?') => ClosingMark::ends_form(chars.get(end).copied()),
+                Some(&mark) if ClosingMark::is_mark(mark) => {
+                    ClosingMark::ends_form(chars.get(end).copied())
+                }
                 _ => boundary(chars, end),
             };
             if end <= chars.len()
@@ -413,7 +415,7 @@ impl PersonalRules {
             {
                 let shared = ClosingMark::shared_by(correct, chars[end..].iter().copied());
                 return Ok(Some(MatchedForm {
-                    span: position..end + usize::from(shared),
+                    span: position..end + usize::from(shared.is_some()),
                     spoken_end: end,
                     typed: correct,
                 }));
@@ -1082,13 +1084,9 @@ fn says_the_start(phrase: &str, heard: &[&str]) -> bool {
 }
 
 fn phrase_word_matches(listed: &str, mut heard: &str, first: bool, last: bool) -> bool {
-    let opening = |c| super::OPENING_MARKS.contains(&c) || matches!(c, '‘' | '“');
-    let closing = |c| {
-        matches!(
-            c,
-            '.' | ',' | ':' | ';' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '’' | '”' | '…'
-        )
-    };
+    let opening = |c| super::OPENING_MARKS.contains(&c) || matches!(c, '‘' | '“' | '«');
+    let closing =
+        |c| MARKS.contains(&c) || matches!(c, ')' | ']' | '}' | '"' | '\'' | '’' | '”' | '…' | '»');
     if first && heard.starts_with(opening) {
         let outer = &heard[..heard.len() - heard.trim_start_matches(opening).len()];
         let required = &listed[..listed.len() - listed.trim_start_matches(opening).len()];

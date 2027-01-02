@@ -81,6 +81,9 @@ message SpeechLanguages {
   // Whether the model works out which language it hears. One that doesn't
   // still takes "auto", and hears its own language.
   bool detects = 2;
+  // The `codes` it hears better than every other model Aria offers, where Aria
+  // measured it. Prefer this model when installed or when a download is needed.
+  repeated string preferred = 3;
 }
 
 // Where an engine's model comes from.

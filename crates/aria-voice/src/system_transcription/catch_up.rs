@@ -94,14 +94,11 @@ impl CatchUp {
         let Some(last) = self.lines.back_mut().filter(|_| line.number + 1 == next) else {
             return;
         };
-        let held = match line.join {
-            ParagraphJoin::TakesBackClosingMark => last
-                .text
-                .strip_suffix(['.', '?', '!'])
-                .unwrap_or(&last.text),
-            ParagraphJoin::Starts | ParagraphJoin::Continues => &last.text,
-        };
-        last.text = Arc::from(format!("{held} {text}"));
+        let mut held = last.text.chars();
+        if line.join == ParagraphJoin::TakesBackClosingMark {
+            held.next_back();
+        }
+        last.text = Arc::from(format!("{} {text}", held.as_str()));
     }
 
     fn revise(&mut self, from: u32, lines: &[TranscriptLine]) {
@@ -233,16 +230,11 @@ mod tests {
 
     #[test]
     fn a_segment_that_takes_a_mark_back_takes_it_from_its_line() {
-        let mut catch_up = following();
         let set = || SegmentSpeaker::Set(Some(Arc::from("Speaker 1")));
+        let mut catch_up = following();
+        catch_up.apply(&segment("خوبی؟", set(), 0, ParagraphJoin::Starts));
         catch_up.apply(&segment(
-            "It came in late.",
-            set(),
-            0,
-            ParagraphJoin::Starts,
-        ));
-        catch_up.apply(&segment(
-            "when it ended.",
+            "امروز؟",
             set(),
             0,
             ParagraphJoin::TakesBackClosingMark,
@@ -250,10 +242,7 @@ mod tests {
 
         assert_eq!(
             catch_up.revision(),
-            revised(
-                0,
-                Vec::from([line(Some("Speaker 1"), "It came in late when it ended.", 0)])
-            )
+            revised(0, Vec::from([line(Some("Speaker 1"), "خوبی امروز؟", 0)]))
         );
     }
 

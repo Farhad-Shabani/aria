@@ -628,7 +628,8 @@ fn score(
             | Ended::Broken { .. } => read_partial_timeline_for(&timeline, ids)?,
         };
         identities.push(read.as_ref().map(|read| Identity::from(&read.header)));
-        let recorded = read.map_or_else(Vec::new, |read| read.trials);
+        let (language, recorded) =
+            read.map_or_else(Default::default, |read| (read.header.language, read.trials));
         warm_ups.push(WarmUpFile {
             side: block.side,
             outcome: warm_up_outcome(&recorded),
@@ -651,6 +652,7 @@ fn score(
                     },
                     reference: Reference {
                         alignment: &alignments[trial.entry],
+                        language: &language,
                         written: entries[trial.entry].written.as_deref(),
                         vocabulary: corpus.vocabulary(),
                     },
@@ -1354,15 +1356,17 @@ exit 1
         assert_eq!(written["scoring"], json!(SCORING));
         let path = out.join(RUN_FILE);
         let mut record: RunFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        record.scoring = SCORING + 1;
-        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        for scoring in [2, 3, SCORING + 1] {
+            record.scoring = scoring;
+            fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
 
-        let refused = compare_run(&out, NO_MARGINS);
+            let refused = compare_run(&out, NO_MARGINS);
 
-        assert!(
-            matches!(refused, Err(LatencyRunError::Scoring(found)) if found == SCORING + 1),
-            "{refused:?}"
-        );
+            assert!(
+                matches!(refused, Err(LatencyRunError::Scoring(found)) if found == scoring),
+                "rules {scoring}: {refused:?}"
+            );
+        }
     }
 
     #[test]

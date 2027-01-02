@@ -122,9 +122,7 @@ struct SystemTranscript: Equatable {
         // `paragraphJoin` is for followers that print as heard. A numbered line goes by `lineJoin`.
         let join = number == nil ? event.paragraphJoin : event.lineJoin
         if let last = lines.indices.last, !opensLine {
-            if join == .takesBackClosingMark, let mark = lines[last].text.last, ".?!".contains(mark) {
-                lines[last].text.removeLast()
-            }
+            if join == .takesBackClosingMark { _ = lines[last].text.popLast() }
             lines[last].text += " " + text
             return
         }

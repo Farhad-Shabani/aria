@@ -446,7 +446,7 @@ pub fn word_timings<'a>(tokens: impl IntoIterator<Item = (&'a str, TimedWord)>) 
                 has_content = false;
                 continue;
             }
-            let punctuation = sentence_punctuation(character);
+            let punctuation = MARKS.contains(&character);
             match words.last_mut() {
                 Some(word) if open => {
                     // Sentence punctuation can arrive after the speech it punctuates.
@@ -465,9 +465,8 @@ pub fn word_timings<'a>(tokens: impl IntoIterator<Item = (&'a str, TimedWord)>) 
     words
 }
 
-fn sentence_punctuation(character: char) -> bool {
-    matches!(character, '.' | ',' | '!' | '?' | ':' | ';')
-}
+/// Marks a recognizer writes after a word.
+const MARKS: [char; 9] = ['.', ',', '?', '!', ';', ':', '،', '؛', '؟'];
 
 impl std::fmt::Debug for Hypothesis {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1868,6 +1867,14 @@ impl Language {
     /// language, so layers that read English words skip it.
     pub fn is_english(&self) -> bool {
         self.matches(LanguageCode::ENGLISH)
+    }
+
+    /// Whether both name one language, in any region. `Automatic` names none.
+    pub fn same_language(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Specific(one), Self::Specific(other)) => one.primary() == other.primary(),
+            _ => false,
+        }
     }
 
     fn matches(&self, code: &str) -> bool {

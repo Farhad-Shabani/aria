@@ -1,9 +1,13 @@
 use super::super::sentences::ends_sentence;
 use super::{is_capital, number_words, symbol_words};
 
-pub(super) const OPEN_MARKS: [char; 7] = ['"', '\'', '(', '[', '{', '“', '‘'];
-pub(super) const CLOSE_MARKS: [char; 12] =
-    [',', ';', ':', '!', '?', '"', '\'', ')', ']', '}', '”', '’'];
+pub(super) const OPEN_MARKS: [char; 8] = ['"', '\'', '(', '[', '{', '“', '‘', '«'];
+pub(super) const CLOSE_MARKS: [char; 16] = [
+    ',', ';', ':', '!', '?', '"', '\'', ')', ']', '}', '”', '’', '،', '؛', '؟', '»',
+];
+/// Persian writes it between the parts of one word, as in «می‌روم». Nobody
+/// says it, and a recognizer may write a space there instead.
+pub(in crate::transcription) const ZERO_WIDTH_NON_JOINER: char = '\u{200c}';
 
 /// A written word cut into the parts a speaker says: `QA2-step` is "qa",
 /// "2", "-", "step". A number word up to twenty is its digits and a
@@ -74,6 +78,12 @@ impl Part {
         let mut parts = Vec::new();
         let mut from = 0;
         for (at, character) in said.char_indices() {
+            if character == ZERO_WIDTH_NON_JOINER {
+                let end = at + character.len_utf8();
+                parts.extend(Self::named(&said[from..at], start + end));
+                from = end;
+                continue;
+            }
             let symbol = !character.is_alphanumeric();
             if symbol && !symbol_words::has_spoken_name(character) {
                 return Vec::new();
@@ -486,6 +496,7 @@ mod tests {
     #[case::a_name_of_two_words("src/main", &["src", "forward", "slash", "main"])]
     #[case::marks_around_it("(2-step),", &["two", "dash", "step"])]
     #[case::a_final_sigma("ΑΣ", &["Α", "Σ"])]
+    #[case::a_half_space("تقسیم\u{200c}کننده،", &["تقسیم", "کننده"])]
     fn a_word_is_said_in_the_words_that_spell_it_out(#[case] word: &str, #[case] run: &[&str]) {
         let followed: Vec<&str> = run.iter().copied().chain(["next"]).collect();
 
@@ -593,13 +604,15 @@ mod tests {
     }
 
     #[test]
-    fn a_spoken_decimal_leaves_the_original_suffix_after_the_last_part() {
+    fn a_spoken_prefix_leaves_the_original_suffix_after_the_last_part() {
         let word = SpokenParts::of("(İ1.5.RS),");
         assert_eq!(
             word.rest_after(&parts(&["İ", "one", "point"])),
             Some("5.RS),")
         );
         assert_eq!(word.rest_after(&parts(&["İ", "1point5"])), Some(".RS),"));
+        let halves = SpokenParts::of("می\u{200c}روم");
+        assert_eq!(halves.rest_after(&parts(&["می"])), Some("روم"));
     }
 
     #[rstest]

@@ -44,6 +44,9 @@ fn downloads(
     engine: &str,
 ) -> Result<Vec<ModelState>, SetupError> {
     let (mut models, _) = inspect_models(home, file, |_, key| key == Some(engine))?;
+    for model in &models {
+        model.check_export(home)?;
+    }
     models.retain(ModelState::requires_download);
     Ok(models)
 }
@@ -123,7 +126,7 @@ mod tests {
     use aria_settings::{Apply, Key};
 
     use super::super::assets;
-    use super::super::testing::home;
+    use super::super::testing::{home, with_tiny_asr};
     use super::*;
 
     const DOWNLOAD: ModelPolicy = ModelPolicy::DownloadMissing {
@@ -181,7 +184,12 @@ mod tests {
             engine,
             Some(&language),
             DOWNLOAD,
-            &mut |_| Ok(()),
+            &mut |event| {
+                if event == SetupEvent::Started(Step::Models) {
+                    return Err(SetupError::Invalid("stop before the download"));
+                }
+                Ok(())
+            },
         )
     }
 
@@ -232,6 +240,39 @@ mod tests {
         let file = settings_file::read(home.path()).unwrap();
         assert_eq!(file.stt.backend.as_deref(), Some(backend::MOONSHINE));
         assert_eq!(file.choices().stt_language.as_str(), "en-us");
+    }
+
+    #[test]
+    fn persian_waits_for_the_download_and_keeps_an_installed_export() {
+        let settings = "[stt]\nbackend = \"whisper\"\nlanguage = \"auto\"\n";
+        let home = home(settings);
+        let switch = || set_language(home.path(), backend::TINYASR, "fa");
+        let waits_for_download = || {
+            assert!(matches!(
+                switch(),
+                Err(SetupError::Invalid("stop before the download"))
+            ));
+            assert_eq!(saved(home.path()), settings);
+        };
+        waits_for_download();
+
+        let other = with_tiny_asr(home.path(), "ar");
+        assert!(matches!(switch(), Err(SetupError::IncompatibleModel(_))));
+        fs::remove_file(other.join("joiner.onnx")).unwrap();
+        assert!(matches!(switch(), Err(SetupError::IncompatibleModel(_))));
+        assert_eq!(saved(home.path()), settings);
+
+        let folder = with_tiny_asr(home.path(), "fa");
+        fs::remove_file(folder.join("joiner.onnx")).unwrap();
+        waits_for_download();
+        fs::remove_file(folder.join("language.txt")).unwrap();
+        waits_for_download();
+
+        with_tiny_asr(home.path(), "fa");
+        assert!(switch().unwrap().models.is_empty());
+        let file = settings_file::read(home.path()).unwrap();
+        assert_eq!(file.stt.backend.as_deref(), Some(backend::TINYASR));
+        assert_eq!(file.choices().stt_language.as_str(), "fa");
     }
 
     #[test]
@@ -344,6 +385,19 @@ mod tests {
         let file = settings_file::read(own.path()).unwrap();
         assert_eq!(file.choices().stt_language.as_str(), "de");
         assert_eq!(file.stt.model.as_deref(), Some("/mine/moonshine-de"));
+
+        let own = home("[stt]\nbackend = \"tinyasr\"\nmodel = \"/mine/tinyasr-ar\"\n");
+        with_tiny_asr(own.path(), "ar");
+        let unchanged = set_language(own.path(), backend::TINYASR, "ar").unwrap();
+        assert!(unchanged.models.is_empty());
+        assert_eq!(
+            settings_file::read(own.path())
+                .unwrap()
+                .choices()
+                .stt_language
+                .as_str(),
+            "ar"
+        );
     }
 
     #[test]

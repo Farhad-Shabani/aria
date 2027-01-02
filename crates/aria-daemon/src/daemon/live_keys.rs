@@ -115,7 +115,11 @@ impl LiveHarness {
         let settings = self.cache.effective();
         format!(
             "{:?}",
-            SystemTranscriptionConfig::load(&settings, &self.home)
+            SystemTranscriptionConfig::load(
+                &settings,
+                &settings.choices().transcription_language,
+                &self.home
+            )
         )
     }
 

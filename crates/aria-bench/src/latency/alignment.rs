@@ -658,10 +658,8 @@ mod tests {
 mod written {
     use std::path::Path;
 
-    use aria_bench_driver::OutputEdit;
-
     use super::*;
-    use crate::latency::score::{Delivered, Reference, score_trial};
+    use crate::latency::score::fixture::{edit, score_against, typed};
     use crate::latency::stages::Trace;
     use crate::speech::corpus::fixture;
 
@@ -712,31 +710,8 @@ mod written {
         Alignment::write(&corpus, entry, "test", words.clone()).unwrap();
 
         let loaded = Alignment::load(&corpus, entry).unwrap().unwrap();
-        let typed = OutputEdit {
-            at_ns: 500_000_000,
-            replaced: 0..0,
-            inserted: "hello".to_owned(),
-        };
-        let score = score_trial(
-            Reference {
-                alignment: &loaded,
-                written: None,
-                vocabulary: corpus.vocabulary(),
-            },
-            Delivered {
-                edits: &[typed],
-                final_text: "hello",
-                origin_ns: 0,
-                padding: 0,
-                runner: aria_bench_driver::RunnerKind::Pipeline,
-                press_ns: None,
-                ready_ns: 0,
-                release_ns: None,
-                returned_ns: 0,
-                trace: &Trace::default(),
-            },
-        )
-        .unwrap();
+        let edits = [edit(500, 0..0, "hello")];
+        let score = score_against(&loaded, typed(&edits, "hello", &Trace::default()));
         assert_eq!(score.words, [Some(450_000_000)]);
         assert!(matches!(
             Alignment::write(&corpus, entry, "test", words),

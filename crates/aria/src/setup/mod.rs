@@ -48,7 +48,7 @@ mod settings_file;
 pub mod stt_engine;
 pub mod stt_runs_on;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 pub mod wire;
 
 use assets::{Asset, EXTRAS, SPEAKER as SPEAKER_ASSET};
@@ -312,8 +312,12 @@ pub fn inspect() -> Result<Inspection, SetupError> {
         .and_then(fs::canonicalize)
         .map_err(SetupError::CurrentExe)?;
     let settings_path = aria_settings::default_path(&home);
-    let host = Host::probe();
     let file = settings_file::read(&home)?;
+    let mut host = Host::probe();
+    let has_own_stt_model = loads_own_model(&file.stt, &home);
+    if !(has_own_stt_model && file.stt.backend.as_deref() == Some(backend::TINYASR)) {
+        host.tiny_asr = backends::tiny_asr(&home);
+    }
     let pairing = Pairing::read(&home);
     let existing = Existing::of(&file);
     let service = Supervisor::open()
@@ -333,7 +337,7 @@ pub fn inspect() -> Result<Inspection, SetupError> {
         pairing,
         stt_runs_on: file.choices().stt_runs_on,
         stt_language: file.choices().stt_language.clone(),
-        has_own_stt_model: loads_own_model(&file.stt, &home),
+        has_own_stt_model,
         // A key that another key still sends may work, as after an Option
         // and Command swap, so only a key nothing sends counts as missing.
         key_remapped: PlatformHotkeyListener::remap(file.aria_key())
@@ -424,6 +428,17 @@ impl Inspection {
 }
 
 impl ModelState {
+    // A download fills gaps without replacing existing files. Never mix exports.
+    fn check_export(&self, home: &Path) -> Result<(), SetupError> {
+        if self.engine == Some(backend::TINYASR)
+            && self.files != ModelFiles::External
+            && let Availability::Unsupported { why } = backends::tiny_asr(home)
+        {
+            return Err(SetupError::IncompatibleModel(why));
+        }
+        Ok(())
+    }
+
     fn can_download(&self) -> bool {
         self.files.needs_download() || self.upgrade_available
     }
@@ -577,6 +592,9 @@ pub fn apply(
         });
     }
     let _lock = lock_setup(&inspection.settings_path)?;
+    for model in inspection.wanted(selections) {
+        model.check_export(&inspection.home)?;
+    }
 
     // Checked here so a refused write fails before any step. Written after
     // the models, so a failed download leaves the file untouched and the
@@ -776,8 +794,33 @@ fn ask_selections(
     inspection: &Inspection,
 ) -> Result<Selections, SetupError> {
     let existing = &inspection.existing;
+    let (stt, stt_language) = loop {
+        let choice = prompts.pick(Stt::TITLE, &inspection.stt)?;
+        let engine = choice.key;
+        if inspection.local_stt(engine).is_some()
+            && existing.stt.as_deref() != Some(engine)
+            && let Language::Specific(saved) = &inspection.stt_language
+            && let Some(languages) = inspection.languages(engine)
+            && !languages.contains(saved)
+            && let &[code] = languages.codes
+        {
+            let question = format!(
+                "Switch dictation from {} to {code} for {}?",
+                saved.as_str(),
+                choice.label
+            );
+            if !prompts.confirm(&question, false)? {
+                continue;
+            }
+            let language = code
+                .parse()
+                .map_err(|_| SetupError::Invalid("invalid model language"))?;
+            break (engine, Some(language));
+        }
+        break (engine, None);
+    };
     Ok(Selections {
-        stt: prompts.pick(Stt::TITLE, &inspection.stt)?.key.to_owned(),
+        stt: stt.to_owned(),
         tts: prompts.pick(Tts::TITLE, &inspection.tts)?.key.to_owned(),
         // With no model to load, a yes would leave the daemon unable to start
         // dictation. A hand-written choice stays as it is.
@@ -786,7 +829,7 @@ fn ask_selections(
         } else {
             existing.wake.unwrap_or(false)
         },
-        stt_language: None,
+        stt_language,
     })
 }
 
@@ -1088,6 +1131,9 @@ pub enum SetupError {
 
     #[error("setup knows no speech model named {name}")]
     UnknownEngine { name: String },
+
+    #[error("{0}")]
+    IncompatibleModel(&'static str),
 
     #[error(
         "{model} doesn't understand \"{language}\"; choose another model, or change stt.language first"
@@ -1731,6 +1777,42 @@ mod tests {
             .collect();
 
         assert!(wanted.contains(&"moonshine"), "{wanted:?}");
+    }
+
+    #[test]
+    fn interactive_setup_asks_before_changing_to_a_models_only_language() {
+        let inspection = inspection(Existing::default());
+        let tiny = inspection
+            .stt
+            .iter()
+            .position(|choice| choice.key == backend::TINYASR)
+            .unwrap()
+            + 1;
+        let choose = |answer| {
+            let input = format!("{tiny}\n{answer}\n\n\n\n");
+            let mut input = input.as_bytes();
+            let mut output = Vec::new();
+            let mut prompts = Prompts::new(&mut input, &mut output, false, true, false);
+            ask_selections(&mut prompts, &inspection).unwrap()
+        };
+        let persian = choose("y");
+        assert_eq!(persian.stt, backend::TINYASR);
+        assert_eq!(persian.stt_language.unwrap().as_str(), "fa");
+        assert_eq!(choose("n"), Selections::defaults(&inspection));
+    }
+
+    #[test]
+    fn full_setup_rechecks_the_export_before_applying_a_selection() {
+        let home = testing::home("");
+        let inspection = writable_inspection(home.path());
+        let mut selections = Selections::defaults(&inspection);
+        selections.stt = backend::TINYASR.to_owned();
+        selections.stt_language = Some("fa".parse().unwrap());
+        testing::with_tiny_asr(home.path(), "ar");
+        let result = apply(&selections, &no_downloads(), &inspection, &mut |_| {
+            panic!("setup must refuse the export before its first step")
+        });
+        assert!(matches!(result, Err(SetupError::IncompatibleModel(_))));
     }
 
     #[test]
