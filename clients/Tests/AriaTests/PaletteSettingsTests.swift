@@ -92,7 +92,8 @@ final class PaletteSettingsTests: XCTestCase {
         setup.show(SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "moonshine", language: "en"))
         var requested: Aria_Setup_V1_SetSttEngineRequest?
         let change = SttEngineChange(
-            effects: .init(run: { request, _ in
+            effects: .init(run: { request, installedOnly, _ in
+                XCTAssertTrue(installedOnly)
                 await MainActor.run { requested = request }
                 return .init()
             }), runner: SetupRunner())
@@ -106,7 +107,6 @@ final class PaletteSettingsTests: XCTestCase {
         try await waitForViews { !change.isRunning && setup.speechModels.current == "parakeet" }
         XCTAssertEqual(requested?.engineID, "parakeet")
         XCTAssertEqual(requested?.sttLanguage, "de")
-        XCTAssertEqual(requested?.installedOnly, true)
         XCTAssertTrue(transport.sentUpdates.isEmpty)
         XCTAssertEqual(controller.model.listing, .settings)
 

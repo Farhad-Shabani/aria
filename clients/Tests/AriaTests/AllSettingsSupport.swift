@@ -20,7 +20,7 @@ extension AllSettings {
                 effects: .init(list: { [] }, enroll: { _, _ in }, remove: { _ in }, setOwner: { _ in })),
             setup: setup,
             engineChange: engineChange
-                ?? SttEngineChange(effects: .init(run: { _, _ in .init() }), runner: SetupRunner()),
+                ?? SttEngineChange(effects: .init(run: { _, _, _ in .init() }), runner: SetupRunner()),
             microphones: Microphones(
                 fetch: microphones, defaults: UserDefaults(suiteName: "AllSettingsTests") ?? UserDefaults()),
             health: SettingsHealth(

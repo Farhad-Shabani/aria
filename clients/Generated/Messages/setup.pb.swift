@@ -1024,10 +1024,6 @@ public nonisolated struct Aria_Setup_V1_SetSttEngineRequest: Sendable {
   /// Clears the value of `sttLanguage`. Subsequent reads from it will return its default value.
   public mutating func clearSttLanguage() {self._sttLanguage = nil}
 
-  /// An automatic switch has no download consent. Refuse it if files went
-  /// missing since inspection. By default, fetch missing files before saving.
-  public var installedOnly: Bool = false
-
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -2047,7 +2043,7 @@ nonisolated extension Aria_Setup_V1_Summary: SwiftProtobuf.Message, SwiftProtobu
 
 nonisolated extension Aria_Setup_V1_SetSttEngineRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SetSttEngineRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_id\0\u{3}stt_language\0\u{3}installed_only\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}engine_id\0\u{3}stt_language\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2057,7 +2053,6 @@ nonisolated extension Aria_Setup_V1_SetSttEngineRequest: SwiftProtobuf.Message, 
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.engineID) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self._sttLanguage) }()
-      case 3: try { try decoder.decodeSingularBoolField(value: &self.installedOnly) }()
       default: break
       }
     }
@@ -2074,16 +2069,12 @@ nonisolated extension Aria_Setup_V1_SetSttEngineRequest: SwiftProtobuf.Message, 
     try { if let v = self._sttLanguage {
       try visitor.visitSingularStringField(value: v, fieldNumber: 2)
     } }()
-    if self.installedOnly != false {
-      try visitor.visitSingularBoolField(value: self.installedOnly, fieldNumber: 3)
-    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Aria_Setup_V1_SetSttEngineRequest, rhs: Aria_Setup_V1_SetSttEngineRequest) -> Bool {
     if lhs.engineID != rhs.engineID {return false}
     if lhs._sttLanguage != rhs._sttLanguage {return false}
-    if lhs.installedOnly != rhs.installedOnly {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

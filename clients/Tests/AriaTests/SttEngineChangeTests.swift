@@ -9,7 +9,8 @@ final class SttEngineChangeTests: XCTestCase {
         var requested: Aria_Setup_V1_SetSttEngineRequest?
         var ended = 0
         let model = SttEngineChange(
-            effects: .init(run: { request, onEvent in
+            effects: .init(run: { request, installedOnly, onEvent in
+                XCTAssertFalse(installedOnly)
                 await MainActor.run { requested = request }
                 onEvent(.started(.models))
                 onEvent(.download(received: 50, of: 100))
@@ -29,7 +30,6 @@ final class SttEngineChangeTests: XCTestCase {
         await eventually { model.state == halfway }
         XCTAssertEqual(model.state, halfway)
         XCTAssertEqual(requested?.engineID, "moonshine")
-        XCTAssertEqual(requested?.installedOnly, false)
         XCTAssertEqual(requested?.sttLanguage, "en")
         XCTAssertEqual(model.language, "en")
 
@@ -49,7 +49,7 @@ final class SttEngineChangeTests: XCTestCase {
         let gate = Gate()
         var ended = 0
         let model = SttEngineChange(
-            effects: .init(run: { _, _ in
+            effects: .init(run: { _, _, _ in
                 await gate.wait()
                 if Task.isCancelled { throw SetupClientError.cancelled }
                 return Aria_Setup_V1_SetSttEngineSummary()
@@ -72,7 +72,7 @@ final class SttEngineChangeTests: XCTestCase {
     func testAFailedChangeKeepsItsEngineSoItsRowCanSaySo() async {
         var ended = 0
         let model = SttEngineChange(
-            effects: .init(run: { _, _ in throw SetupClientError.failed("offline") }), runner: SetupRunner())
+            effects: .init(run: { _, _, _ in throw SetupClientError.failed("offline") }), runner: SetupRunner())
 
         model.start("moonshine") {
             XCTAssertTrue(model.isRunning, "another change would be refused until this one settles")
@@ -92,7 +92,7 @@ final class SttEngineChangeTests: XCTestCase {
         let runner = SetupRunner()
         var runs = 0
         let model = SttEngineChange(
-            effects: .init(run: { _, _ in
+            effects: .init(run: { _, _, _ in
                 runs += 1
                 return Aria_Setup_V1_SetSttEngineSummary()
             }), runner: runner)

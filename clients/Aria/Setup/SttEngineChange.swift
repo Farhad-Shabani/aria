@@ -11,6 +11,7 @@ final class SttEngineChange: ObservableObject {
         var run:
             (
                 Aria_Setup_V1_SetSttEngineRequest,
+                _ installedOnly: Bool,
                 @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
             ) async throws -> Aria_Setup_V1_SetSttEngineSummary
     }
@@ -80,10 +81,9 @@ final class SttEngineChange: ObservableObject {
             func settle() async { await Task { await ended() }.value }
             var request = Aria_Setup_V1_SetSttEngineRequest()
             request.engineID = engine
-            request.installedOnly = installedOnly
             if let language { request.sttLanguage = language }
             @MainActor func change() async throws {
-                _ = try await effects.run(request) { event in
+                _ = try await effects.run(request, installedOnly) { event in
                     Task { @MainActor in self.absorb(event) }
                 }
             }
@@ -131,6 +131,6 @@ final class SttEngineChange: ObservableObject {
 
 extension SttEngineChange.Effects {
     static var live: Self {
-        .init(run: { request, onEvent in try await SetupClient.setSttEngine(request, onEvent: onEvent) })
+        .init(run: SetupClient.setSttEngine)
     }
 }

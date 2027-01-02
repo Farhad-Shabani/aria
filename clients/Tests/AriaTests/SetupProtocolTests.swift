@@ -4,10 +4,8 @@ import XCTest
 
 final class SetupProtocolTests: XCTestCase {
     func testAutomaticSwitchesRequireAHelperThatUnderstandsInstalledOnly() {
-        var request = Aria_Setup_V1_SetSttEngineRequest()
-        XCTAssertEqual(SetupClient.engineArguments(for: request), ["set-stt-engine"])
-        request.installedOnly = true
-        XCTAssertEqual(SetupClient.engineArguments(for: request), ["set-stt-engine", "--installed-only"])
+        XCTAssertEqual(SetupClient.engineArguments(installedOnly: false), ["set-stt-engine"])
+        XCTAssertEqual(SetupClient.engineArguments(installedOnly: true), ["set-stt-engine", "--installed-only"])
     }
 
     func testFramesRejectMalformedLengths() throws {

@@ -77,16 +77,17 @@ enum SetupClient {
         }
     }
 
-    static func engineArguments(for request: Aria_Setup_V1_SetSttEngineRequest) -> [String] {
+    static func engineArguments(installedOnly: Bool) -> [String] {
         // An older helper ignores unknown protobuf fields but rejects unknown flags.
-        request.installedOnly ? ["set-stt-engine", "--installed-only"] : ["set-stt-engine"]
+        installedOnly ? ["set-stt-engine", "--installed-only"] : ["set-stt-engine"]
     }
 
     static func setSttEngine(
         _ request: Aria_Setup_V1_SetSttEngineRequest,
+        installedOnly: Bool,
         onEvent: @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
     ) async throws -> Aria_Setup_V1_SetSttEngineSummary {
-        try await run(engineArguments(for: request), request, onEvent: onEvent) { bytes in
+        try await run(engineArguments(installedOnly: installedOnly), request, onEvent: onEvent) { bytes in
             switch try Aria_Setup_V1_SetSttEngineResponse(serializedBytes: bytes).body {
             case .event(let event): .event(event)
             case .summary(let summary): .summary(summary)

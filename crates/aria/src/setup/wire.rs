@@ -66,7 +66,7 @@ pub fn set_stt_engine(
     let request: generated::SetSttEngineRequest = request(input)?;
 
     let language = language(request.stt_language)?;
-    let policy = if installed_only || request.installed_only {
+    let policy = if installed_only {
         ModelPolicy::InstalledOnly
     } else {
         ModelPolicy::DownloadMissing {

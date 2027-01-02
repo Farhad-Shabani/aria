@@ -277,7 +277,7 @@ final class AllSettingsTests: XCTestCase {
             }
             setup.show(before)
             let change = SttEngineChange(
-                effects: .init(run: { _, _ in
+                effects: .init(run: { _, _, _ in
                     await helper.wait()
                     try Task.checkCancellation()
                     return .init()
@@ -322,7 +322,7 @@ final class AllSettingsTests: XCTestCase {
             SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "parakeet", language: "fr"),
         ]
         let setup = SetupStatus { inspections.removeFirst() }
-        let change = SttEngineChange(effects: .init(run: { _, _ in .init() }), runner: SetupRunner())
+        let change = SttEngineChange(effects: .init(run: { _, _, _ in .init() }), runner: SetupRunner())
         let store = AllSettings.stub(setup: setup, engineChange: change)
         let transport = FakeSettingsTransport()
         transport.snapshots = ["en", "de", "fr", "en"].map { language in
@@ -361,7 +361,7 @@ final class AllSettingsTests: XCTestCase {
         setup.show(inspection)
         let gate = Gate()
         let change = SttEngineChange(
-            effects: .init(run: { _, _ in
+            effects: .init(run: { _, _, _ in
                 await gate.wait()
                 return .init()
             }), runner: SetupRunner())
