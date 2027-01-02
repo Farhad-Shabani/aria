@@ -68,7 +68,7 @@ enum SetupClient {
         _ request: Aria_Setup_V1_ApplyRequest,
         onEvent: @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
     ) async throws -> Aria_Setup_V1_Summary {
-        try await run("apply", request, onEvent: onEvent) { bytes in
+        try await run(["apply"], request, onEvent: onEvent) { bytes in
             switch try Aria_Setup_V1_ApplyResponse(serializedBytes: bytes).body {
             case .event(let event): .event(event)
             case .summary(let summary): .summary(summary)
@@ -77,13 +77,17 @@ enum SetupClient {
         }
     }
 
-    /// Fetches the engine's missing models, then writes the settings that name
-    /// it. Cancelling interrupts the run as it interrupts `apply`.
+    static func engineArguments(installedOnly: Bool) -> [String] {
+        // An older helper ignores unknown protobuf fields but rejects unknown flags.
+        installedOnly ? ["set-stt-engine", "--installed-only"] : ["set-stt-engine"]
+    }
+
     static func setSttEngine(
         _ request: Aria_Setup_V1_SetSttEngineRequest,
+        installedOnly: Bool,
         onEvent: @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
     ) async throws -> Aria_Setup_V1_SetSttEngineSummary {
-        try await run("set-stt-engine", request, onEvent: onEvent) { bytes in
+        try await run(engineArguments(installedOnly: installedOnly), request, onEvent: onEvent) { bytes in
             switch try Aria_Setup_V1_SetSttEngineResponse(serializedBytes: bytes).body {
             case .event(let event): .event(event)
             case .summary(let summary): .summary(summary)
@@ -98,7 +102,7 @@ enum SetupClient {
         _ request: Aria_Setup_V1_SetSttRunsOnRequest,
         onEvent: @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
     ) async throws -> Aria_Setup_V1_SetSttRunsOnSummary {
-        try await run("set-stt-runs-on", request, onEvent: onEvent) { bytes in
+        try await run(["set-stt-runs-on"], request, onEvent: onEvent) { bytes in
             switch try Aria_Setup_V1_SetSttRunsOnResponse(serializedBytes: bytes).body {
             case .event(let event): .event(event)
             case .summary(let summary): .summary(summary)
@@ -111,7 +115,7 @@ enum SetupClient {
         _ request: Aria_Setup_V1_DownloadModelRequest,
         onEvent: @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
     ) async throws -> Aria_Setup_V1_DownloadModelSummary {
-        try await run("download-model", request, onEvent: onEvent) { bytes in
+        try await run(["download-model"], request, onEvent: onEvent) { bytes in
             switch try Aria_Setup_V1_DownloadModelResponse(serializedBytes: bytes).body {
             case .event(let event): .event(event)
             case .summary(let summary): .summary(summary)
@@ -126,13 +130,13 @@ enum SetupClient {
     }
 
     private static func run<Summary: Sendable>(
-        _ command: String,
+        _ command: [String],
         _ request: some SwiftProtobuf.Message,
         onEvent: @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void,
         decode: @escaping @Sendable (Data) throws -> Response<Summary>?
     ) async throws -> Summary {
         let frame = try SetupFrames.encode(request)
-        let child = ChildProcess(try DaemonProcess.ariaBinary(), ["setup", command])
+        let child = ChildProcess(try DaemonProcess.ariaBinary(), ["setup"] + command)
         let frames = Mutex(ResponseFrames<Summary>(decode: decode))
         try child.launch(input: frame) { chunk in
             let readable = frames.withLock { $0.push(chunk, onEvent: onEvent) }

@@ -86,7 +86,7 @@ final class SpeechModelsTests: XCTestCase {
         setup.show(inspection)
         let runner = SetupRunner()
         let change = SttEngineChange(
-            effects: .init(run: { _, _ in throw SetupClientError.failed("offline") }), runner: runner)
+            effects: .init(run: { _, _, _ in throw SetupClientError.failed("offline") }), runner: runner)
         let picker = SpeechModelPicker(
             setup: setup, engineChange: change, download: ModelDownload(effects: .live, runner: runner),
             language: "en", waiting: nil, offer: nil, note: nil)

@@ -11,6 +11,7 @@ final class SttEngineChange: ObservableObject {
         var run:
             (
                 Aria_Setup_V1_SetSttEngineRequest,
+                _ installedOnly: Bool,
                 @escaping @Sendable (Aria_Setup_V1_SetupEvent) -> Void
             ) async throws -> Aria_Setup_V1_SetSttEngineSummary
     }
@@ -47,7 +48,11 @@ final class SttEngineChange: ObservableObject {
     }
 
     var hasFailed: Bool {
-        if case .failed = state { true } else { false }
+        failureMessage != nil
+    }
+
+    var failureMessage: String? {
+        if case .failed(let message) = state { message } else { nil }
     }
 
     var runningEngine: String? { isRunning ? engine : nil }
@@ -64,7 +69,9 @@ final class SttEngineChange: ObservableObject {
     /// `ended` runs however the run ends, even cancelled, since an interrupt
     /// can land after the settings were written.
     func start(
-        _ engine: String, language: String? = nil, then ended: @escaping @MainActor () async -> Void
+        _ engine: String, language: String? = nil, installedOnly: Bool = false,
+        replacingLanguageIn settings: DaemonSettings? = nil,
+        then ended: @escaping @MainActor () async -> Void
     ) {
         guard task == nil else { return }
         run = Run(engine: engine, language: language, state: .finishing)
@@ -75,10 +82,17 @@ final class SttEngineChange: ObservableObject {
             var request = Aria_Setup_V1_SetSttEngineRequest()
             request.engineID = engine
             if let language { request.sttLanguage = language }
+            @MainActor func change() async throws {
+                _ = try await effects.run(request, installedOnly) { event in
+                    Task { @MainActor in self.absorb(event) }
+                }
+            }
             do {
-                _ = try await runner.run {
-                    try await effects.run(request) { event in
-                        Task { @MainActor in self.absorb(event) }
+                try await runner.run {
+                    if let settings, let language {
+                        try await settings.replaceLanguage(with: language, engine: engine, using: change)
+                    } else {
+                        try await change()
                     }
                 }
             } catch  where Task.isCancelled {
@@ -117,6 +131,6 @@ final class SttEngineChange: ObservableObject {
 
 extension SttEngineChange.Effects {
     static var live: Self {
-        .init(run: { request, onEvent in try await SetupClient.setSttEngine(request, onEvent: onEvent) })
+        .init(run: SetupClient.setSttEngine)
     }
 }

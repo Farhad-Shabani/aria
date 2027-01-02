@@ -34,6 +34,10 @@ struct PaletteCommandRow: View {
 
     private var hint: String? {
         if command.action == .showLiveTranscript { return "Shows the transcript." }
+        if case .openSettings(.language(_)?) = command.action { return "Opens Recognition to review the download." }
+        if case .changeSetting(.speechModel(let model, _), _) = command.action {
+            return "Switches to \(model.label)."
+        }
         guard case .openSettings(.row(let row)?) = command.action else { return nil }
         return [command.offReason, "Opens \(row.title) in Settings."].compactMap(\.self).joined(separator: " ")
     }

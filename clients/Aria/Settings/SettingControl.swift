@@ -2,6 +2,8 @@ import Foundation
 
 enum SettingEdit: Equatable {
     case daemon(Aria_Daemon_V1_SettingsPatch)
+    case language(String)
+    case speechModel(SpeechModels.Model, language: String)
     case local(LocalSetting, Bool)
     case phonePairing(Bool)
     /// A key only the settings file holds. Nil goes back to the default.
@@ -39,6 +41,7 @@ struct SettingOption: Equatable, Identifiable {
     let title: String
     let isChosen: Bool
     let edit: SettingEdit
+    var downloadSize: String?
 }
 
 /// What a setting holds and how it changes. The Settings window and the search bar both draw it.

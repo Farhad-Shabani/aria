@@ -78,31 +78,15 @@ final class SettingControlTests: XCTestCase {
         XCTAssertEqual(control?.offReason, "Whisper can’t type while you speak.")
     }
 
-    func testTheLanguageListLeavesOutWhatTheSpeechModelDoesntUnderstand() {
-        var inspection = Aria_Setup_V1_Inspection()
-        inspection.defaults.sttEngineID = "moonshine"
-        inspection.sttChoices = [("moonshine", ["en"], false), ("parakeet", ["de", "en"], true)].map {
-            id, codes, detects in
-            .with {
-                $0.id = id
-                $0.settable = true
-                $0.languages.codes = codes
-                $0.languages.detects = detects
-            }
+    func testLanguageKeepsTheSavedChoiceEvenWhenOnlyAnotherModelUnderstandsIt() {
+        let inspection = SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "moonshine", language: "de")
+        var values = SettingValues(daemon: settings, speechModels: SpeechModels(inspection))
+        values.daemon?.sttLanguage = "de"
+        guard case .options(let options) = SettingsRow.language.control(in: values)?.kind else {
+            return XCTFail("Expected language options")
         }
-        var values = SettingValues(daemon: settings)
-        func offered() -> Set<String> {
-            guard case .options(let options) = SettingsRow.language.control(in: values)?.kind else { return [] }
-            return Set(options.map(\.id))
-        }
-
-        values.speechModels = SpeechModels(inspection)
-        XCTAssertEqual(offered(), ["en"])
-        values.daemon?.sttLanguage = "auto"
-        XCTAssertEqual(offered(), ["auto", "en"], "the saved one always shows")
-        inspection.defaults.sttEngineID = "parakeet"
-        values.speechModels = SpeechModels(inspection)
-        XCTAssertEqual(offered(), ["auto", "de", "en"])
+        XCTAssertEqual(options.filter(\.isChosen).map(\.id), ["de"])
+        XCTAssertEqual(Set(options.map(\.id)), ["auto", "en", "de", "fr", "ja"])
 
         values.changingSpeechModel = "moonshine"
         XCTAssertEqual(SettingsRow.language.control(in: values)?.isEnabled, false)

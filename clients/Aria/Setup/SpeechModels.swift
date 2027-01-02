@@ -80,7 +80,12 @@ struct SpeechModels: Equatable {
     /// download. Nil when no model is known to.
     func bestModel(for language: String) -> Model? {
         if understands(language) { return currentModel }
-        return (onMac + toDownload).first { $0.languages?.understands(language) == true }
+        var download: Model?
+        for model in models where model.languages?.understands(language) == true {
+            if model.size == nil { return model }
+            if download == nil { download = model }
+        }
+        return download
     }
 
     func note(offering model: Model, for language: String) -> String {

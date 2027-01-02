@@ -171,9 +171,18 @@ struct PaletteCommand: Equatable, Identifiable, Searchable {
         }
     }
     static func option(_ option: SettingOption, of setting: Setting) -> PaletteCommand {
-        PaletteCommand(
+        var detail: String?
+        var action = Action.changeSetting(option.edit, title: "Use")
+        if case .speechModel(let model, let language) = option.edit {
+            detail = model.label
+            if let size = option.downloadSize {
+                detail = "\(model.label) · \(size)"
+                action = .openSettings(.language(language))
+            }
+        }
+        return PaletteCommand(
             id: "option-\(option.id)", title: option.title, symbol: option.isChosen ? "checkmark" : setting.symbol,
-            number: nil, chord: nil, isChosen: option.isChosen, action: .changeSetting(option.edit, title: "Use"))
+            number: nil, chord: nil, isChosen: option.isChosen, detail: detail, action: action)
     }
     static let finishSetup = PaletteCommand(
         id: "finish-setup", title: "\(SettingsPane.finishSetup.title)…", symbol: SettingsPane.finishSetup.symbol,

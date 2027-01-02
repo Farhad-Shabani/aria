@@ -64,6 +64,12 @@ final class SetupStatus: ObservableObject {
         }
     }
 
+    func refreshSpeechModels() async -> SpeechModels? {
+        await refresh()
+        // A failed inspection leaves the last good models on screen, not proof of a write.
+        return inspectionID == nil ? speechModels : nil
+    }
+
     private func inspectNow() async {
         let inspectionID = UUID()
         self.inspectionID = inspectionID

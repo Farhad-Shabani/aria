@@ -10,7 +10,7 @@ use aria_settings::RunsOn;
 use crate::primitives::user_home;
 
 use super::settings_file::{self, SettingsWrite};
-use super::stt_engine::fetch_engine_models;
+use super::stt_engine::{ModelPolicy, fetch_engine_models};
 use super::{Outcome, Pairing, SetupError, SetupEvent, Step, lock_setup};
 
 #[derive(Debug)]
@@ -47,7 +47,8 @@ fn set_in(
         }
         RunsOn::Local => {
             let engine = aria_settings::config::stt_engine(&file.stt);
-            fetch_engine_models(home, &file, engine, transfer_meter, observe)?
+            let policy = ModelPolicy::DownloadMissing { transfer_meter };
+            fetch_engine_models(home, &file, engine, policy, observe)?
         }
     };
 

@@ -67,19 +67,77 @@ final class PaletteSettingsTests: XCTestCase {
     func testPickingAnOptionSavesItAndGoesBackToItsRow() async throws {
         let before = Aria_Daemon_V1_Settings.with { $0.sttLanguage = "en" }
         let after = Aria_Daemon_V1_Settings.with { $0.sttLanguage = "auto" }
-        let (controller, transport) = try await openSettings(.stub(), daemon: before, answers: [after])
+        let setup = SetupStatus()
+        setup.show(SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "parakeet", language: "en"))
+        let (controller, transport) = try await openSettings(.stub(setup: setup), daemon: before, answers: [after])
         XCTAssertEqual(select("language", in: controller)?.value, "English")
         XCTAssertTrue(controller.press(Self.tab))
         XCTAssertEqual(controller.model.setting?.title, "Language")
         XCTAssertEqual(controller.model.selected?.command?.title, "English", "the current value is selected")
 
         XCTAssertEqual(select("auto", in: controller)?.title, "Automatic")
+        XCTAssertNil(controller.model.selected?.command?.detail)
         controller.chooseSelected()
 
         XCTAssertEqual(controller.model.listing, .settings)
         XCTAssertEqual(controller.model.query, "language")
         try await waitForViews { controller.model.selected?.command?.value == "Automatic" }
         XCTAssertEqual(transport.sentUpdates.map(\.patch.sttLanguage), ["auto"])
+    }
+
+    func testLanguageSwitchesToAnInstalledModelInOneChange() async throws {
+        let setup = SetupStatus {
+            SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "parakeet", language: "de")
+        }
+        setup.show(SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "moonshine", language: "en"))
+        var requested: Aria_Setup_V1_SetSttEngineRequest?
+        let change = SttEngineChange(
+            effects: .init(run: { request, installedOnly, _ in
+                XCTAssertTrue(installedOnly)
+                await MainActor.run { requested = request }
+                return .init()
+            }), runner: SetupRunner())
+        let (controller, transport) = try await openSettings(
+            .stub(setup: setup, engineChange: change), daemon: .with { $0.sttLanguage = "en" })
+        _ = select("language", in: controller)
+        controller.chooseSelected()
+        XCTAssertEqual(select("German", in: controller)?.detail, "Parakeet")
+        controller.chooseSelected()
+
+        try await waitForViews { !change.isRunning && setup.speechModels.current == "parakeet" }
+        XCTAssertEqual(requested?.engineID, "parakeet")
+        XCTAssertEqual(requested?.sttLanguage, "de")
+        XCTAssertTrue(transport.sentUpdates.isEmpty)
+        XCTAssertEqual(controller.model.listing, .settings)
+
+        try await waitForViews {
+            controller.model.selected?.command?.action == .listOptions(.row(.language))
+        }
+        XCTAssertEqual(controller.model.selected?.command?.value, "German")
+        XCTAssertEqual(settings?.confirmed?.sttLanguage, "en")
+        controller.chooseSelected()
+        XCTAssertEqual(select("English", in: controller)?.isChosen, false)
+        transport.updates = [.with { $0.snapshot.settings.sttLanguage = "en" }]
+        controller.chooseSelected()
+        try await waitForViews { controller.model.selected?.command?.value == "English" }
+        XCTAssertEqual(transport.sentUpdates.map(\.patch.sttLanguage), ["en"])
+    }
+
+    func testLanguageNeedingADownloadOpensRecognitionInsteadOfApplyingAnEdit() async throws {
+        var inspection = SpeechModelsTests.speaking(SpeechModelsTests.mixed, running: "moonshine", language: "en")
+        inspection.models[0].files = .absent
+        let setup = SetupStatus()
+        setup.show(inspection)
+        let (controller, transport) = try await openSettings(
+            .stub(setup: setup), daemon: .with { $0.sttLanguage = "en" })
+        _ = select("language", in: controller)
+        controller.chooseSelected()
+        let german = try XCTUnwrap(select("German", in: controller))
+        XCTAssertEqual(german.detail, "Parakeet · \(ModelSize.text(250_000_000))")
+        XCTAssertEqual(german.action, .openSettings(.language("de")))
+        XCTAssertEqual(controller.returnTitle, "Review Download")
+        controller.escape()
+        XCTAssertTrue(transport.sentUpdates.isEmpty)
     }
 
     func testEscapeStepsBackThroughTheListsWithoutAChange() async throws {

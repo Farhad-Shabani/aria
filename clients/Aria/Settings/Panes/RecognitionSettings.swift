@@ -7,6 +7,7 @@ struct RecognitionSettings: View {
     @ObservedObject var setup: SetupStatus
     let engineChange: SttEngineChange
     let download: ModelDownload
+    @Binding var requestedLanguage: String?
     @EnvironmentObject private var store: AllSettings
 
     var body: some View {
@@ -21,7 +22,8 @@ struct RecognitionSettings: View {
     private var form: some View {
         SettingsForm(settings: settings) { editor in
             SpeechSections(
-                setup: setup, engineChange: engineChange, download: download, saved: editor.snapshot.sttLanguage)
+                setup: setup, engineChange: engineChange, download: download, saved: editor.snapshot.sttLanguage,
+                requestedLanguage: $requestedLanguage)
             VoiceSection(
                 voices: voices, setup: setup, download: download, editor: editor)
             Section("Vocabulary") {

@@ -13,6 +13,11 @@ use super::backends::{Host, Stt, choices};
 use super::settings_file::{self, SettingsWrite};
 use super::{ModelState, Outcome, SetupError, SetupEvent, Step, fetch, inspect_models, lock_setup};
 
+pub(crate) enum ModelPolicy {
+    InstalledOnly,
+    DownloadMissing { transfer_meter: bool },
+}
+
 #[derive(Debug)]
 pub struct SetSttEngineSummary {
     pub engine: &'static str,
@@ -21,21 +26,14 @@ pub struct SetSttEngineSummary {
 }
 
 /// Without `language`, the saved one stays.
-pub fn set_stt_engine(
+pub(crate) fn set_stt_engine(
     engine: &str,
     language: Option<&Language>,
-    transfer_meter: bool,
+    policy: ModelPolicy,
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<SetSttEngineSummary, SetupError> {
     let home = user_home::resolve().map_err(SetupError::Home)?;
-    set_in(
-        &home,
-        &Host::probe(),
-        engine,
-        language,
-        transfer_meter,
-        observe,
-    )
+    set_in(&home, &Host::probe(), engine, language, policy, observe)
 }
 
 /// What setting `engine` downloads: its own models not on disk yet.
@@ -56,13 +54,17 @@ pub(super) fn fetch_engine_models(
     home: &Path,
     file: &CheckedSettings,
     engine: &str,
-    transfer_meter: bool,
+    policy: ModelPolicy,
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<Vec<(&'static str, Outcome)>, SetupError> {
     let wanted = downloads(home, file, engine)?;
-    if !wanted.is_empty() {
-        observe(SetupEvent::Started(Step::Models))?;
-    }
+    let Some(missing) = wanted.first() else {
+        return Ok(Vec::new());
+    };
+    let ModelPolicy::DownloadMissing { transfer_meter } = policy else {
+        return Err(SetupError::ModelNotInstalled { name: missing.name });
+    };
+    observe(SetupEvent::Started(Step::Models))?;
     fetch(home, wanted.iter(), |_| true, transfer_meter, observe)
 }
 
@@ -71,7 +73,7 @@ fn set_in(
     host: &Host,
     engine: &str,
     language: Option<&Language>,
-    transfer_meter: bool,
+    policy: ModelPolicy,
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<SetSttEngineSummary, SetupError> {
     let _lock = lock_setup(&aria_settings::default_path(home))?;
@@ -86,7 +88,7 @@ fn set_in(
         return Err(SetupError::NotSettable { name: choice.key });
     }
     settings_file::check_stt(home, &file, choice.key, language)?;
-    let models = fetch_engine_models(home, &file, choice.key, transfer_meter, observe)?;
+    let models = fetch_engine_models(home, &file, choice.key, policy, observe)?;
 
     observe(SetupEvent::Started(Step::Settings))?;
     let settings =
@@ -124,6 +126,10 @@ mod tests {
     use super::super::testing::home;
     use super::*;
 
+    const DOWNLOAD: ModelPolicy = ModelPolicy::DownloadMissing {
+        transfer_meter: false,
+    };
+
     fn with_moonshine_on_disk(home: &Path) {
         let models = aria_settings::config::models_dir(home);
         for (relative, _) in assets::MOONSHINE.files() {
@@ -139,7 +145,7 @@ mod tests {
     ) -> (Result<SetSttEngineSummary, SetupError>, Vec<SetupEvent>) {
         let mut events = Vec::new();
         let host = Host::mac();
-        let result = set_in(home, &host, engine, None, false, &mut |event| {
+        let result = set_in(home, &host, engine, None, DOWNLOAD, &mut |event| {
             events.push(event);
             Ok(())
         });
@@ -174,7 +180,7 @@ mod tests {
             &Host::mac(),
             engine,
             Some(&language),
-            false,
+            DOWNLOAD,
             &mut |_| Ok(()),
         )
     }
@@ -184,12 +190,45 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_and_its_language_land_in_one_write() {
+    fn installed_only_refuses_a_missing_model_before_downloading_or_writing() {
+        let settings = "[stt]\nbackend = \"whisper\"\nlanguage = \"ja\"\n";
+        let home = home(settings);
+
+        let result = set_in(
+            home.path(),
+            &Host::mac(),
+            backend::MOONSHINE,
+            Some(&Language::ENGLISH),
+            ModelPolicy::InstalledOnly,
+            &mut |event| panic!("unexpected setup event: {event:?}"),
+        );
+
+        assert!(matches!(
+            result,
+            Err(SetupError::ModelNotInstalled { name: "moonshine" })
+        ));
+        assert_eq!(saved(home.path()), settings);
+    }
+
+    #[test]
+    fn installed_only_sets_an_engine_and_its_language_in_one_write() {
         let home = home("[stt]\nbackend = \"whisper\"\nlanguage = \"ja\"\n");
         with_moonshine_on_disk(home.path());
 
-        set_language(home.path(), backend::MOONSHINE, "en-us").unwrap();
+        let summary = set_in(
+            home.path(),
+            &Host::mac(),
+            backend::MOONSHINE,
+            Some(&"en-us".parse().unwrap()),
+            ModelPolicy::InstalledOnly,
+            &mut |event| {
+                assert_eq!(event, SetupEvent::Started(Step::Settings));
+                Ok(())
+            },
+        )
+        .unwrap();
 
+        assert!(summary.models.is_empty());
         let file = settings_file::read(home.path()).unwrap();
         assert_eq!(file.stt.backend.as_deref(), Some(backend::MOONSHINE));
         assert_eq!(file.choices().stt_language.as_str(), "en-us");
@@ -229,7 +268,7 @@ mod tests {
             &Host::mac(),
             backend::MOONSHINE,
             None,
-            false,
+            DOWNLOAD,
             &mut |event| {
                 assert!(matches!(event, SetupEvent::Started(Step::Settings)));
                 fs::write(aria_settings::default_path(home.path()), changed).unwrap();
@@ -255,7 +294,7 @@ mod tests {
             &Host::mac(),
             backend::MOONSHINE,
             Some(&Language::ENGLISH),
-            false,
+            DOWNLOAD,
             &mut |_| {
                 fs::write(aria_settings::default_path(home.path()), newer).unwrap();
                 Ok(())
@@ -357,7 +396,7 @@ mod tests {
             &Host::mac(),
             backend::PARAKEET,
             None,
-            false,
+            DOWNLOAD,
             &mut |event| {
                 events.push(event);
                 Err(SetupError::Invalid("stop before the download"))

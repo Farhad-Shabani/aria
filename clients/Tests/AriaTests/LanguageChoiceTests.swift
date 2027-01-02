@@ -22,7 +22,7 @@ final class LanguageChoiceTests: XCTestCase {
         XCTAssertNil(choice.offer(in: english))
         XCTAssertNil(choice.note(in: english), "nothing switched yet")
 
-        choice.follow(german)
+        choice.follow(german, from: english, isChanging: true)
         choice.changeEnded(failed: false, in: german)
         XCTAssertEqual(choice.waiting, "de", "the daemon still reads the old language")
         choice.waiting = nil
@@ -38,7 +38,7 @@ final class LanguageChoiceTests: XCTestCase {
         _ = choice.choose("auto", saved: "en", in: english)
 
         choice.waiting = nil
-        choice.follow(detecting)
+        choice.follow(detecting, from: english, isChanging: true)
         choice.changeEnded(failed: false, in: detecting)
 
         XCTAssertEqual(choice.note(in: detecting), "Switched to Parakeet, which detects the language you speak.")
@@ -58,6 +58,71 @@ final class LanguageChoiceTests: XCTestCase {
         XCTAssertEqual(choice, LanguageChoice())
     }
 
+    func testAPaletteRequestWaitsForInspectionAndOffersTheDownloadOnlyOnce() {
+        var request: String? = "de"
+        var choice = LanguageChoice()
+        XCTAssertNil(choice.consume(&request, saved: "en", in: SpeechModels()))
+        XCTAssertNil(choice.waiting)
+
+        XCTAssertEqual(
+            choice.consume(&request, saved: "en", in: withoutParakeet),
+            "Moonshine doesn’t understand German. Parakeet does.")
+        XCTAssertEqual(choice.waiting, "de")
+        XCTAssertEqual(choice.offer(in: withoutParakeet)?.id, "parakeet")
+        XCTAssertNil(request)
+
+        _ = choice.choose("fr", saved: "en", in: withoutParakeet)
+        XCTAssertNil(choice.consume(&request, saved: "en", in: withoutParakeet))
+        XCTAssertEqual(choice.waiting, "fr")
+    }
+
+    func testAStalePaletteRequestDoesNotLeaveAnUnsavedLanguageSelected() {
+        for (language, models) in [("de", english), ("ja", english), ("de-AT", withoutParakeet), ("xx", english)] {
+            var choice = LanguageChoice(waiting: "fr")
+            var request: String? = language
+            XCTAssertNil(choice.consume(&request, saved: "en", in: models))
+            XCTAssertNil(request)
+            XCTAssertNil(choice.waiting)
+        }
+    }
+
+    func testAPaletteOfferSurvivesEitherReaderCatchingUpToFrench() {
+        func models(_ language: String) -> SpeechModels {
+            var inspection = SpeechModelsTests.speaking(
+                SpeechModelsTests.mixed, running: "parakeet", language: language)
+            inspection.models[2].files = .absent
+            return SpeechModels(inspection)
+        }
+        let french = models("fr")
+        let english = models("en")
+        for daemonFirst in [true, false] {
+            var choice = LanguageChoice()
+            var request: String? = "ja"
+            _ = choice.consume(&request, saved: daemonFirst ? "fr" : "en", in: daemonFirst ? english : french)
+            if daemonFirst {
+                choice.follow(french, from: english, isChanging: false)
+            } else {
+                choice.savedChanged(to: "fr", in: french)
+            }
+            XCTAssertEqual(choice.waiting, "ja")
+            XCTAssertEqual(choice.offer(in: french)?.id, "whisper-candle")
+            choice.follow(models("de"), from: french, isChanging: false)
+            XCTAssertNil(choice.waiting, "a new edit still cancels the offer")
+        }
+    }
+
+    func testInstallingTheOfferedModelElsewhereRestoresTheSavedLanguage() {
+        var choice = LanguageChoice(waiting: "de")
+        choice.follow(english, from: withoutParakeet, isChanging: false)
+        XCTAssertNil(choice.waiting)
+    }
+
+    func testFinishingADownloadKeepsTheLanguageUntilTheSwitchLands() {
+        var choice = LanguageChoice(waiting: "de")
+        choice.follow(english, from: withoutParakeet, isChanging: true)
+        XCTAssertEqual(choice.waiting, "de")
+    }
+
     func testAChangeThatSavesNothingBringsTheOldLanguageBack() {
         for (models, failed) in [(english, true), (withoutParakeet, false)] {
             var choice = LanguageChoice()
@@ -70,7 +135,8 @@ final class LanguageChoiceTests: XCTestCase {
     func testAnotherClientsChangeEndsTheWait() {
         var choice = LanguageChoice()
         _ = choice.choose("de", saved: "en", in: withoutParakeet)
-        choice.follow(Self.models(running: "whisper-candle", language: "ja"))
+        choice.follow(
+            Self.models(running: "whisper-candle", language: "ja"), from: withoutParakeet, isChanging: false)
         XCTAssertEqual(choice, LanguageChoice())
     }
 }

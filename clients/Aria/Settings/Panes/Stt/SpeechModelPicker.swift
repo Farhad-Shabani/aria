@@ -103,7 +103,7 @@ struct SpeechModelPicker: View {
             }
         } else if let offer {
             Button("Download") {
-                engineChange.start(offer.id, language: waiting) { await setup.refresh() }
+                store.changeSpeechModel(offer.id, language: waiting, installedOnly: false)
             }
             .accessibilityLabel("Download \(offer.label)")
             .disabled(runner.isRunning)
@@ -164,6 +164,6 @@ struct SpeechModelPicker: View {
 
     private func choose(_ id: String) {
         guard id != models.current, models.model(id) != nil else { return }
-        engineChange.start(id, language: waiting) { await setup.refresh() }
+        store.changeSpeechModel(id, language: waiting, installedOnly: false)
     }
 }
