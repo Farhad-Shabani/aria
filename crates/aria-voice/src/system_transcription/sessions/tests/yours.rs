@@ -232,7 +232,7 @@ fn a_crash_at_any_step_of_erasing_your_side_only_delays_it() {
         );
         assert!(!is_stored(&folder, "quartz"), "after {steps} steps");
         assert!(!row(&folder, &session_id).unwrap().is_erasing_yours);
-        assert_eq!(folder.waiting().unwrap(), Some(session_id.0.clone()));
+        assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
     }
 }
 
@@ -263,7 +263,7 @@ fn erasing_your_side_calls_off_the_final_pass_that_has_it() {
     });
 
     assert_eq!(fs::read_to_string(&path).unwrap(), THEIRS_LEFT);
-    assert_eq!(folder.waiting().unwrap(), Some(session_id.0));
+    assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
 }
 
 #[test]
@@ -598,7 +598,7 @@ fn audio_that_cannot_be_erased_yet_is_never_used_and_goes_later() {
     sweep(&home, &folder);
     let yours = played(&audio_of(&folder, &session_id), Side::Yours);
     assert!(yours.iter().all(|&sample| sample == 0));
-    assert_eq!(folder.waiting().unwrap(), Some(session_id.0));
+    assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
 }
 
 #[test]
@@ -650,7 +650,7 @@ fn a_dictation_inside_your_only_line_leaves_the_rest_to_the_final_pass() {
         assert!(!is_stored(&folder, "quartz"));
         assert!(states(&folder, &home.history).is_empty());
         sweep(&home, &folder);
-        assert_eq!(folder.waiting().unwrap(), Some(session_id.0.clone()));
+        assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
         let words: &[_] = if finds_words {
             &[(0, None, "a long line")]
         } else {
@@ -710,7 +710,7 @@ fn a_failed_pass_of_a_session_without_words_can_run_again() {
     assert!(failed.is_err());
     assert_eq!(states(&folder, &home.history), [SavedState::PassFailed]);
     folder.retry_pass(&session_id.0).unwrap();
-    assert_eq!(folder.waiting().unwrap(), Some(session_id.0));
+    assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
 }
 
 #[test]
@@ -926,7 +926,7 @@ fn words_of_theirs_nobody_judged_yet_outlive_your_side() {
             erase_all(&home, &folder, &session_id);
         }
 
-        assert_eq!(folder.waiting().unwrap(), Some(session_id.0.clone()));
+        assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
         folder
             .improve_by(&session_id, &home.history, SaveHistory::On, |audio, _| {
                 assert_eq!(audio.saved_to(Side::Theirs).unwrap(), 2 * SECOND);

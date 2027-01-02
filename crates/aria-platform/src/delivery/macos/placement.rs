@@ -1,6 +1,6 @@
 //! Where the caret sits on screen, so the Mac app can draw the words not yet
-//! typed beside it. Reads geometry and the character before the caret, and
-//! logs neither.
+//! typed beside it. Reads geometry and characters at the line start and
+//! caret, and logs neither.
 
 use std::time::{Duration, Instant};
 
@@ -52,16 +52,7 @@ pub(super) fn read(
             if caret == 0 || matches!(info.preceding, Preceding::LineBreak { .. }) {
                 return Line::empty(frame, caret_rect);
             }
-            let after_right_to_left = info.before.is_some_and(reads_right_to_left);
-            read_line(
-                field,
-                caret,
-                caret_rect,
-                after_right_to_left,
-                frame,
-                deadline,
-            )
-            .unwrap_or(Line {
+            read_line(field, caret, caret_rect, info, frame, deadline).unwrap_or(Line {
                 end: caret_rect,
                 field: frame,
                 start: None,
@@ -93,6 +84,7 @@ enum Preceding {
 struct Measured<'a> {
     before: Option<&'a cf::AttrString>,
     preceding: Preceding,
+    previous: Option<Previous>,
 }
 
 fn measure<T>(
@@ -138,7 +130,12 @@ fn measure<T>(
         Preceding::Text
     };
     let caret_rect = choose_caret(at_caret, previous, frame)?;
-    Some(measured(caret_rect, frame, Measured { before, preceding }))
+    let info = Measured {
+        before,
+        preceding,
+        previous,
+    };
+    Some(measured(caret_rect, frame, info))
 }
 
 /// The character before the caret, as the app measures it.
@@ -189,7 +186,7 @@ fn choose_caret(
     let Some(field) = field else {
         return Some(chosen);
     };
-    inside(chosen, field).then(|| below_top(chosen, field))
+    in_field(chosen, field)
 }
 
 fn plausible(rect: &Rect) -> bool {
@@ -247,7 +244,7 @@ fn line_range_for_caret(range: cf::Range, caret: cf::Index) -> Option<(cf::Index
     if caret > end {
         return None;
     }
-    Some((range.loc, if range.len > 0 { 1 } else { 0 }))
+    Some((range.loc, caret - range.loc))
 }
 
 fn same_line(first: Rect, caret: Rect) -> bool {
@@ -290,10 +287,39 @@ impl Line {
         }
     }
 
+    fn from_text(
+        field: Rect,
+        caret: Rect,
+        opens_right_to_left: bool,
+        info: Measured<'_>,
+        len: cf::Index,
+        bounds: impl Fn(cf::Index) -> Option<Rect>,
+    ) -> Option<Self> {
+        if opens_right_to_left || info.before.is_some_and(reads_right_to_left) {
+            return Self::with_right_to_left(field, bounds(len)?, opens_right_to_left);
+        }
+        let first = bounds(1)?;
+        // Quotes can hide the script at both ends. Their order on screen still
+        // tells us which way the line reads.
+        if len > 1
+            && let Some(Previous::Character(last)) = info.previous
+            && plausible(&last)
+            && same_line(last, caret)
+            && first.x > last.x
+        {
+            return Self::with_right_to_left(field, bounds(len)?, true);
+        }
+        Some(Self {
+            end: caret,
+            field: trim_left(field, first.x, caret.x),
+            start: Some(LineStart::Left),
+        })
+    }
+
     /// `text` runs from the line's start to the caret, and holds Hebrew or
     /// Arabic. The caret can sit inside it, where new words don't go: they go
     /// past the end that faces away from the line's start.
-    fn with_right_to_left(field: Rect, text: Rect, opens_right_to_left: bool) -> Self {
+    fn with_right_to_left(field: Rect, text: Rect, opens_right_to_left: bool) -> Option<Self> {
         let right = text.x + text.width;
         let (before, after) = (text.x - field.x, field.x + field.width - right);
         // A full line nearly touches both sides, so its first letter decides.
@@ -302,24 +328,21 @@ impl Line {
         } else {
             -text.height
         };
-        let at = |x| Rect {
+        let (x, wrap, start) = if after <= before + lean {
+            (text.x, trim_right(field, right), LineStart::Right)
+        } else {
+            (right, trim_left(field, text.x, right), LineStart::Left)
+        };
+        let end = Rect {
             x,
             width: 0.0,
             ..text
         };
-        if after <= before + lean {
-            Self {
-                end: at(text.x),
-                field: trim_right(field, right),
-                start: Some(LineStart::Right),
-            }
-        } else {
-            Self {
-                end: at(right),
-                field: trim_left(field, text.x, right),
-                start: Some(LineStart::Left),
-            }
-        }
+        Some(Self {
+            end: in_field(end, field)?,
+            field: wrap,
+            start: Some(start),
+        })
     }
 }
 
@@ -393,11 +416,11 @@ fn first_caret(caret: Rect, field: Rect, empty: impl FnOnce() -> bool) -> Rect {
     caret
 }
 
-fn below_top(caret: Rect, field: Rect) -> Rect {
-    Rect {
+fn in_field(caret: Rect, field: Rect) -> Option<Rect> {
+    inside(caret, field).then(|| Rect {
         y: caret.y.max(field.y),
         ..caret
-    }
+    })
 }
 
 fn inside(rect: Rect, field: Rect) -> bool {
@@ -421,7 +444,7 @@ fn read_line(
     field: &ax::UiElement,
     caret: cf::Index,
     caret_rect: Rect,
-    after_right_to_left: bool,
+    info: Measured<'_>,
     frame: Rect,
     deadline: Instant,
 ) -> Option<Line> {
@@ -448,16 +471,7 @@ fn read_line(
         .as_deref()
         .and_then(attributes::attr_string)
         .is_some_and(reads_right_to_left);
-    if opens_right_to_left || after_right_to_left {
-        let text = on_line(caret - loc)?;
-        return Some(Line::with_right_to_left(frame, text, opens_right_to_left));
-    }
-    let first = on_line(len)?;
-    Some(Line {
-        end: caret_rect,
-        field: trim_left(frame, first.x, caret_rect.x),
-        start: Some(LineStart::Left),
-    })
+    Line::from_text(frame, caret_rect, opens_right_to_left, info, len, on_line)
 }
 
 fn bounds(
@@ -847,7 +861,7 @@ mod tests {
     fn line_start_rejects_out_of_range_or_other_line_measurements() {
         assert_eq!(
             line_range_for_caret(cf::Range { loc: 10, len: 5 }, 12),
-            Some((10, 1))
+            Some((10, 2))
         );
         assert_eq!(
             line_range_for_caret(cf::Range { loc: 10, len: 0 }, 10),
@@ -883,11 +897,41 @@ mod tests {
             (5.0, 69.0, true, 69.0, 5.0, LineStart::Left),
         ] {
             let text = rect(left, 50.0, right - left, 16.0);
-            let line = Line::with_right_to_left(field, text, opens_right_to_left);
+            let line = Line::with_right_to_left(field, text, opens_right_to_left).unwrap();
             assert_eq!(line.end, rect(end, 50.0, 0.0, 16.0));
             assert_eq!(line.field, rect(field_left, 50.0, 415.0, 200.0));
             assert_eq!(line.start, Some(start));
         }
+    }
+
+    #[test]
+    fn a_quoted_persian_line_runs_left_even_when_neither_quote_has_a_direction() {
+        let field = rect(0.0, 50.0, 420.0, 200.0);
+        let caret = rect(358.0, 50.0, 0.0, 16.0);
+        let quote = cf::AttrString::new(&cf::String::from_str("»"));
+        let info = Measured {
+            before: Some(&quote),
+            preceding: Preceding::Text,
+            previous: Some(Previous::Character(rect(351.0, 50.0, 7.0, 16.0))),
+        };
+        let line = Line::from_text(field, caret, false, info, 6, |len| match len {
+            1 => Some(rect(408.0, 50.0, 7.0, 16.0)),
+            6 => Some(rect(351.0, 50.0, 64.0, 16.0)),
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(line.start, Some(LineStart::Right));
+        assert_eq!(line.end, rect(351.0, 50.0, 0.0, 16.0));
+    }
+
+    #[test]
+    fn a_measured_line_end_obeys_the_same_field_limits_as_the_caret() {
+        let field = rect(0.0, 50.0, 420.0, 200.0);
+        let clipped = rect(351.0, 46.0, 64.0, 16.0);
+        let line = Line::with_right_to_left(field, clipped, true).unwrap();
+        assert_eq!(line.end, rect(351.0, 50.0, 0.0, 16.0));
+        let scrolled = rect(-80.0, 50.0, 580.0, 16.0);
+        assert_eq!(Line::with_right_to_left(field, scrolled, true), None);
     }
 
     #[test]

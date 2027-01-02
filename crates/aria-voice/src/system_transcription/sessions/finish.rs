@@ -17,6 +17,7 @@ use super::whole::Heard;
 use super::{Claim, SaveHistory, SessionError, merge, whole};
 use crate::config::{SpeakerConfig, SystemTranscriptionConfig};
 use crate::history::Store;
+use crate::stt::Language;
 use crate::transcript_file;
 
 pub struct Decoder {
@@ -28,10 +29,15 @@ pub struct Decoder {
 
 pub struct Finishing {
     pub(super) claim: Claim,
+    pub(super) language: Language,
     pub(super) cancel: CancelToken,
 }
 
 impl Finishing {
+    pub fn language(&self) -> &Language {
+        &self.language
+    }
+
     /// Transcribes the saved audio, which can take minutes.
     pub fn run(self, decoder: &Decoder, history: &Store, save: SaveHistory) {
         let finished = self.finish(decoder, history, save);
@@ -54,13 +60,7 @@ impl Finishing {
         let audio = AudioFile::open(&folder.audio_path(session_id), &folder.at_rest)?;
         let unsaved = unsaved_spans(&audio)?;
 
-        let heard = whole::transcribe(
-            &audio,
-            decoder,
-            &folder.language_of(session_id)?,
-            &self.cancel,
-            || true,
-        )?;
+        let heard = whole::transcribe(&audio, decoder, self.language(), &self.cancel, || true)?;
         self.keep(&heard, &unsaved, history, save)
     }
 

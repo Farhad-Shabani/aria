@@ -20,12 +20,9 @@ use aria_settings::{
 pub const DEFAULT_PARAKEET_MLX_MODEL: &str = "mlx-community/parakeet-tdt-0.6b-v3";
 
 const DEFAULT_SPEAKERS_DIR: &str = ".aria/speakers";
-/// The engine that a setting makes system transcription run on a call in `language`: its own
-/// backend, or the stt engine when that one streams. `None` when no setting chooses one that can
-/// write the call.
+// Saved calls can still need this model after the language setting changes.
 fn chosen_system_transcription_engine(
     settings: &CheckedSettings,
-    language: &Language,
     home: &Path,
 ) -> Option<SttConfig> {
     match settings.choices().system_transcription {
@@ -34,25 +31,24 @@ fn chosen_system_transcription_engine(
             settings.system_transcription.model.as_deref(),
             system_transcription_device(settings.system_transcription.device),
             home,
-        ))
-        .filter(|engine| writes(engine, language)),
+        )),
         // Auto stays on the CPU here: it picks the GPU for dictation alone.
         None => match settings.choices().stt_runs_on {
-            RunsOn::Local => Some(SttConfig::load(settings, home, SttDevice::Cpu))
-                .filter(crate::stt::streams)
-                .filter(|engine| writes(engine, language)),
+            RunsOn::Local => {
+                Some(SttConfig::load(settings, home, SttDevice::Cpu)).filter(crate::stt::streams)
+            }
             RunsOn::Server => None,
         },
     }
 }
 
-/// A model that can't be read passes, so that loading it says what is wrong.
 fn writes(engine: &SttConfig, language: &Language) -> bool {
     // Nobody named the call's language, so it can be English. An engine that can't write English
     // would write it in the one language it has.
     if *language == Language::Automatic {
         return crate::stt::check_language(engine, &Language::ENGLISH).is_ok();
     }
+    // For a named language, let loading report an unreadable model.
     !matches!(
         crate::stt::check_language(engine, language),
         Err(TranscriptionError::UnsupportedLanguage { .. })
@@ -69,7 +65,8 @@ impl SystemTranscriptionConfig {
         language: &Language,
         home: &Path,
     ) -> Result<Self, ConfigError> {
-        let transcription = chosen_system_transcription_engine(settings, language, home)
+        let transcription = chosen_system_transcription_engine(settings, home)
+            .filter(|engine| writes(engine, language))
             .unwrap_or_else(|| SttConfig::local(LocalStt::Parakeet, None, SttDevice::Cpu, home));
         Ok(Self {
             engine: SystemTranscriptionEngine::new(transcription)?,
@@ -195,11 +192,8 @@ pub fn loaded_models(settings: &CheckedSettings, home: &Path) -> Vec<LoadedModel
     }
     // Fallback Parakeet isn't any setting's choice, so it stays deletable.
     // System transcription then reports it missing when a session starts.
-    if let Some(engine) = chosen_system_transcription_engine(
-        settings,
-        &settings.choices().transcription_language,
-        home,
-    ) && let Ok(system_transcription) = SystemTranscriptionEngine::new(engine)
+    if let Some(engine) = chosen_system_transcription_engine(settings, home)
+        && let Ok(system_transcription) = SystemTranscriptionEngine::new(engine)
         && let Some(path) = system_transcription.config().clone().model_path()
     {
         add(

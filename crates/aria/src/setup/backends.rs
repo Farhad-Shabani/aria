@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use aria_kit::transcription::{Language, Languages, SpeechModel};
+use aria_kit::backend::ModelError;
+use aria_kit::transcription::{Language, Languages, SpeechModel, TranscriptionError};
 use aria_settings::config::{backend, model_folder, models_dir, tts_backend};
 use aria_voice::config::{DEFAULT_PARAKEET_MLX_MODEL, SttConfig};
 
@@ -38,8 +39,7 @@ pub struct Choice {
 }
 
 impl Choice {
-    /// Whether it can be set in place: it runs here, and its model is one setup
-    /// downloads, one it found, or none.
+    /// Whether it can be set in place: it runs here and doesn't fetch its own model.
     pub fn settable(&self) -> bool {
         self.availability == Availability::Ready && self.model != ModelSource::FetchedOnFirstUse
     }
@@ -85,7 +85,7 @@ pub(super) struct Host {
 }
 
 impl Host {
-    pub(super) fn probe(home: &Path) -> Self {
+    pub(super) fn probe() -> Self {
         Self {
             macos: cfg!(target_os = "macos"),
             system_voice: match aria_tts::system::SystemVoice::new() {
@@ -94,7 +94,7 @@ impl Host {
                     fix: error.to_string(),
                 },
             },
-            tiny_asr: tiny_asr(home),
+            tiny_asr: Availability::Ready,
         }
     }
 
@@ -103,28 +103,35 @@ impl Host {
         Self {
             macos: true,
             system_voice: Availability::Ready,
-            tiny_asr: Availability::Missing { fix: String::new() },
+            tiny_asr: Availability::Ready,
         }
     }
 }
 
-/// Ready once the folder Aria loads by default holds a whole model for the
-/// language `SpeechModel` declares.
+// Setup fills gaps but never overwrites a language file from another export.
 pub(super) fn tiny_asr(home: &Path) -> Availability {
-    let config = SttConfig::TinyAsr {
-        model_directory: models_dir(home).join(model_folder::TINYASR),
-    };
-    let declared = Stt::TinyAsr.speech_model().languages.codes;
-    let found = aria_voice::stt::check_model(&config).is_ok()
-        && declared.iter().all(|code| {
-            code.parse()
-                .is_ok_and(|language| aria_voice::stt::check_language(&config, &language).is_ok())
-        });
-    if found {
+    let model_directory = models_dir(home).join(model_folder::TINYASR);
+    if matches!(model_directory.try_exists(), Ok(false)) {
         return Availability::Ready;
     }
-    Availability::Missing {
-        fix: "make sure stt.model names a TinyASR export and stt.language its language".to_owned(),
+    let config = SttConfig::TinyAsr { model_directory };
+    let declared = Stt::TinyAsr.speech_model().languages.codes;
+    if declared.iter().all(|code| {
+        code.parse().is_ok_and(|language| {
+            matches!(
+                aria_voice::stt::check_language(&config, &language),
+                Ok(())
+                    | Err(TranscriptionError::Model {
+                        source: ModelError::Missing { .. },
+                        ..
+                    })
+            )
+        })
+    }) {
+        return Availability::Ready;
+    }
+    Availability::Unsupported {
+        why: "the model in tinyasr/fa must be a readable Persian export",
     }
 }
 
@@ -135,15 +142,13 @@ pub enum ModelSource {
     /// The engine fetches its model itself, so setup cannot tell its size.
     FetchedOnFirstUse,
     BuiltIn,
-    /// The user brings the model. Setup has none to download.
-    Supplied,
 }
 
 impl ModelSource {
     pub(super) fn assets(self) -> &'static [Asset] {
         match self {
             Self::Downloads(assets) => assets,
-            Self::FetchedOnFirstUse | Self::BuiltIn | Self::Supplied => &[],
+            Self::FetchedOnFirstUse | Self::BuiltIn => &[],
         }
     }
 }
@@ -240,7 +245,7 @@ impl Backend for Stt {
             Self::Cohere => ModelSource::Downloads(&[assets::COHERE]),
             // The sidecar downloads the model into its own Hugging Face cache.
             Self::ParakeetMlx => ModelSource::FetchedOnFirstUse,
-            Self::TinyAsr => ModelSource::Supplied,
+            Self::TinyAsr => ModelSource::Downloads(&[assets::TINYASR]),
         }
     }
 }
@@ -400,7 +405,6 @@ mod tests {
         let models_dir = aria_settings::config::models_dir(home);
         let engines = Stt::ALL
             .iter()
-            .filter(|stt| stt.model() != ModelSource::Supplied)
             .map(|stt| (config::Section::Stt, stt.key(), stt.model().assets()))
             .chain(
                 Tts::ALL

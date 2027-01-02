@@ -78,15 +78,17 @@ struct SpeechModels: Equatable {
     /// Whether the current model understands `language`, as far as anyone knows.
     func understands(_ language: String) -> Bool { currentModel?.understands(language) ?? true }
 
-    /// A model on your Mac that hears `language` best, then the current model
-    /// when it can, then one on your Mac before one to download. A current model
-    /// with unknown languages stays. Nil when no model is known to.
     func bestModel(for language: String) -> Model? {
-        if currentModel?.languages != nil, let best = onMac.first(where: { $0.isBest(for: language) }) {
-            return best
+        guard let currentModel, currentModel.languages != nil else { return currentModel }
+        var preferredDownload: Model?
+        for model in models where model.isBest(for: language) {
+            if model.size == nil { return model }
+            if preferredDownload == nil { preferredDownload = model }
         }
-        if understands(language) { return currentModel }
-        var download: Model?
+        if currentModel.understands(language), currentModel.size == nil || preferredDownload == nil {
+            return currentModel
+        }
+        var download = preferredDownload
         for model in models where model.languages?.understands(language) == true {
             if model.size == nil { return model }
             if download == nil { download = model }
@@ -95,6 +97,7 @@ struct SpeechModels: Equatable {
     }
 
     func note(offering model: Model, for language: String) -> String {
+        if understands(language) { return "Download \(model.label) for \(DictationEdits.languageTitle(language))." }
         let current = currentLabel ?? ""
         return language == DictationEdits.automaticLanguage
             ? "\(current) can’t detect languages. \(model.label) can."

@@ -8,20 +8,26 @@
 //! reads. The joiner returns `logits`, and `durations`: scores for how many
 //! encoder frames each token lasts, from zero up.
 //!
+//! With the `tinyasr` and `microphone` features, speak Persian and pause.
+//! Each finalized segment prints on its own line, followed by the full transcript.
+//!
 //! ```no_run
 //! use aria_stt::{tinyasr::TinyAsr, prelude::*};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let transcription = Transcription::streaming(TinyAsr::load("model")?);
 //! let persian = "fa".parse()?;
-//! let mut session = Session::microphone(&transcription, &persian)?;
+//! let mut microphone = Microphone::open()?;
+//! let (recording, _stopper) = microphone.record(RecordingMode::StopOnSilence {
+//!     trailing_silence: Default::default(),
+//!     hears_whispers: true,
+//! })?;
+//! let mut session = Session::over(&transcription, &persian, recording)?;
 //!
-//! // Committed words arrive as you speak and are never revised.
-//! while let Some(words) = session.next_finalized()? {
-//!     print!("{}", words.as_str());
+//! while let Some(segment) = session.next_finalized()? {
+//!     println!("{}", segment.as_str());
 //! }
-//!
-//! let transcript = session.finish()?;
+//! println!("Complete: {}", session.finish()?.as_str());
 //! # Ok(())
 //! # }
 //! ```
@@ -39,7 +45,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use aria_kit::audio::canonical_duration;
-use aria_kit::backend::ModelError;
+use aria_kit::backend::{ModelDownload, ModelError, Unpack};
 use aria_kit::cancel::CancelToken;
 use aria_kit::transcription::{
     Cadence, Engine, Hypothesis, Language, Languages, Recognizer, SpeechModel, Stream,
@@ -57,10 +63,45 @@ const BACKEND: &str = NAME;
 
 const LANGUAGE_FILE: &str = "language.txt";
 
-/// The Persian model. Nobody publishes its export, so there is nothing to
-/// download. An export of another language names it in `language.txt`.
+/// The Persian model. An export of another language names it in `language.txt`.
 pub const MODEL: SpeechModel = SpeechModel {
-    files: &[],
+    files: &[
+        ModelDownload {
+            file_name: graphs::ENCODER_FILE,
+            url: "https://huggingface.co/FarhadShabani/tinyasr-fa-onnx-int8/resolve/40301f4fc5494ae2deeb10c3dc241b6fbc1eab8d/encoder.onnx",
+            bytes: 66_620_524,
+            sha256: "65af764aeaf0cba93ec3ff0e9de7c8aeba494a8842dc4e25798f5fa42ad36621",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: graphs::DECODER_FILE,
+            url: "https://huggingface.co/FarhadShabani/tinyasr-fa-onnx-int8/resolve/40301f4fc5494ae2deeb10c3dc241b6fbc1eab8d/decoder.onnx",
+            bytes: 1_243_878,
+            sha256: "dafd1553eebc6e1c02fd07ec68a561ecb2140910cdf83a1db9ce7c1c90ef93c8",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: graphs::JOINER_FILE,
+            url: "https://huggingface.co/FarhadShabani/tinyasr-fa-onnx-int8/resolve/40301f4fc5494ae2deeb10c3dc241b6fbc1eab8d/joiner.onnx",
+            bytes: 549_123,
+            sha256: "5e5b06037db2c1140d98ad208c29c88d49b368e8546319723752b8bc573e00a6",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: tokens::TOKENS_FILE,
+            url: "https://huggingface.co/FarhadShabani/tinyasr-fa-onnx-int8/resolve/40301f4fc5494ae2deeb10c3dc241b6fbc1eab8d/tokens.txt",
+            bytes: 12_353,
+            sha256: "c6a79d3792392b1f3613d92576dcb76a972274638fcb7cc0b61baccf26798e3d",
+            unpack: Unpack::Plain,
+        },
+        ModelDownload {
+            file_name: LANGUAGE_FILE,
+            url: "https://huggingface.co/FarhadShabani/tinyasr-fa-onnx-int8/resolve/40301f4fc5494ae2deeb10c3dc241b6fbc1eab8d/language.txt",
+            bytes: 3,
+            sha256: "83170d1119c054cefcd3d2f2192b2e6e93b0a7664b934ef559ab11ceae5b482b",
+            unpack: Unpack::Plain,
+        },
+    ],
     languages: Languages {
         codes: &["fa"],
         detects: false,
@@ -127,9 +168,11 @@ impl Engine for TinyAsr {
     fn load_from(config: TinyAsrConfig, cancel: &CancelToken) -> Result<Self, TranscriptionError> {
         check_cancelled(cancel)?;
         let directory = Self::check_from(&config)?;
-        let language = language_of(&directory)?;
+        check_cancelled(cancel)?;
+        let language = read_language(&directory)?;
+        check_cancelled(cancel)?;
         let tokens = Tokens::load(&directory).map_err(unusable)?;
-        let graphs = Graphs::load(&directory)?;
+        let graphs = Graphs::load(&directory, cancel)?;
         if graphs
             .outputs()
             .is_some_and(|outputs| outputs != tokens.ids().len())
@@ -193,11 +236,12 @@ pub(crate) fn check_language(
     config: &TinyAsrConfig,
     language: &Language,
 ) -> Result<(), TranscriptionError> {
-    speaks(&language_of(&config.model_directory)?, language)
+    let directory =
+        validate_model_directory(config.model_directory.clone(), BACKEND, &[LANGUAGE_FILE])?;
+    speaks(&read_language(&directory)?, language)
 }
 
-fn language_of(directory: &Path) -> Result<Language, TranscriptionError> {
-    let directory = validate_model_directory(directory.to_path_buf(), BACKEND, &[LANGUAGE_FILE])?;
+fn read_language(directory: &Path) -> Result<Language, TranscriptionError> {
     let path = directory.join(LANGUAGE_FILE);
     let code = std::fs::read_to_string(&path).map_err(|source| {
         unusable(ModelError::Unreadable {
@@ -255,6 +299,41 @@ mod tests {
                 Err(TranscriptionError::Model { .. })
             ));
         }
+    }
+
+    fn empty_export() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        for file in MODEL.files {
+            std::fs::write(directory.path().join(file.file_name), []).unwrap();
+        }
+        directory
+    }
+
+    #[test]
+    fn resolving_files_leaves_malformed_language_metadata_for_load() {
+        let directory = empty_export();
+        let config = TinyAsrConfig::new(directory.path());
+        TinyAsr::check_from(&config).unwrap();
+        assert!(matches!(
+            TinyAsr::load_from(config, &CancelToken::never()),
+            Err(TranscriptionError::Model {
+                source: ModelError::Malformed { path, .. },
+                ..
+            }) if path.ends_with(LANGUAGE_FILE)
+        ));
+    }
+
+    #[test]
+    fn cancellation_during_model_validation_preempts_malformed_metadata() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let directory = empty_export();
+        let started = AtomicBool::new(false);
+        let cancel = CancelToken::from_fn(move || started.swap(true, Ordering::Relaxed));
+        assert!(matches!(
+            TinyAsr::load_from(TinyAsrConfig::new(directory.path()), &cancel),
+            Err(TranscriptionError::Cancelled)
+        ));
     }
 
     #[test]

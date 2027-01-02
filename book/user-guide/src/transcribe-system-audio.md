@@ -101,6 +101,7 @@ For English audio, you can choose Moonshine instead:
    ```toml
    [transcription]
    backend = "moonshine"
+   language = "en"
    model = "~/.aria/models/moonshine/base"
    ```
 

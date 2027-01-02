@@ -576,13 +576,13 @@ impl VocabularyMatcher {
                 emit(plain(start..position));
             }
             let term = settled.typed().unwrap_or(&text[position..end]);
-            let shared = !text[position..end].ends_with(ClosingMark::is_mark)
-                && ClosingMark::shared_by(term, text[end..].chars());
-            let end = match text[end..].chars().next() {
-                Some(mark) if shared => end + mark.len_utf8(),
-                _ => end,
+            let shared = if text[position..end].ends_with(ClosingMark::is_mark) {
+                None
+            } else {
+                ClosingMark::shared_by(term, text[end..].chars())
             };
-            emit(Word::spelled(position..end, term, shared));
+            let end = end + shared.map_or(0, char::len_utf8);
+            emit(Word::spelled(position..end, term, shared.is_some()));
             position = end;
         }
         if let Some(start) = word_start {

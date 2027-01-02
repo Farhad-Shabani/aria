@@ -163,7 +163,7 @@ struct SpeechModelPicker: View {
     }
 
     private func choose(_ id: String) {
-        guard id != models.current, models.model(id) != nil else { return }
+        guard id != shown, models.model(id) != nil else { return }
         store.changeSpeechModel(id, language: waiting, installedOnly: false)
     }
 }

@@ -83,8 +83,21 @@ The bench saves results in `build/bench/runs` and reuses valid readouts from `bu
 RTFx equals audio duration divided by processing time, excluding startup.
 At 0.5 RTFx, processing takes twice the audio duration.
 
-Add `--language fa` for Persian recordings. The scorer then treats Arabic and Persian letter forms as the same, and numbers in digits or words.
-It also accepts one word written as two, or two as one.
+For Persian, [prepare a corpus](#use-an-existing-corpus) of Persian recordings and references in `build/corpora/fa`.
+With the TinyASR model installed, run:
+
+```sh
+target/release/aria-bench stt run \
+    --driver HEAD \
+    --depth model,stream \
+    --backend tinyasr \
+    --corpus fa \
+    --language fa
+```
+
+For spoken WER, `stt run` treats Arabic and Persian letter variants alike and matches numbers such as `بیست و پنج` and `۲۵`.
+It also matches one word with two adjacent words that spell it together.
+Written scoring keeps these distinctions.
 
 For pipeline depths, `--application com.apple.Notes` selects Notes formatting.
 

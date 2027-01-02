@@ -1,5 +1,7 @@
 //! Spacing between inserted text and the text already beside the caret.
 
+use super::MARKS;
+
 /// The cursor in a text field, which adds the spaces text needs when typed
 /// there.
 ///
@@ -157,7 +159,8 @@ impl Caret {
         let Some(previous) = self.before else {
             return false;
         };
-        let Some(first) = text.chars().next() else {
+        let mut chars = text.chars();
+        let Some(first) = chars.next() else {
             return false;
         };
         !previous.is_whitespace()
@@ -165,7 +168,8 @@ impl Caret {
             && !(previous == '«' && arabic_script(first))
             && !first.is_whitespace()
             && (attachment == Attachment::Spaced
-                || !(attaches_before(text) || first == '»' && arabic_script(previous)))
+                || !(attaches_before(first, chars.as_str())
+                    || first == '»' && arabic_script(previous)))
             && !unspaced_script(previous)
             && !unspaced_script(first)
     }
@@ -205,23 +209,16 @@ fn arabic_script(character: char) -> bool {
 /// Contraction endings an apostrophe joins to the word before, as in `it's`.
 const CONTRACTION_TAILS: [&str; 7] = ["s", "t", "d", "m", "re", "ll", "ve"];
 
-/// Whether `text` begins with something that attaches to the text before it:
+/// Whether `first` attaches to the text before it:
 /// closing punctuation, or an apostrophe that starts a contraction ending.
 /// An apostrophe before anything else opens a word, as in `'90s` or `'cause`.
-fn attaches_before(text: &str) -> bool {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some('.' | ',' | '!' | '?' | ':' | ';' | ')' | ']' | '}' | '%' | '”' | '،' | '؛' | '؟') => {
-            true
-        }
-        Some('\'' | '’') => {
-            let rest = chars.as_str();
-            CONTRACTION_TAILS.iter().any(|tail| {
-                rest.strip_prefix(tail)
-                    .is_some_and(|after| !after.starts_with(char::is_alphanumeric))
-            })
-        }
-        _ => false,
+fn attaches_before(first: char, rest: &str) -> bool {
+    match first {
+        '\'' | '’' => CONTRACTION_TAILS.iter().any(|tail| {
+            rest.strip_prefix(tail)
+                .is_some_and(|after| !after.starts_with(char::is_alphanumeric))
+        }),
+        _ => MARKS.contains(&first) || matches!(first, ')' | ']' | '}' | '%' | '”'),
     }
 }
 
@@ -336,7 +333,7 @@ mod tests {
     #[test]
     fn punctuation_attaches_to_the_text_before_it() {
         for text in [
-            ".", ", right?", "!", "?", ":", ";", ")", "%", "”", "'s", " already",
+            ".", ", right?", "!", "?", ":", ";", ")", "]", "}", "%", "”", "'s", " already",
         ] {
             assert_eq!(spaced("word", text, ""), text, "for {text:?}");
         }

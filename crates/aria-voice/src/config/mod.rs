@@ -5,7 +5,7 @@ mod load;
 use std::path::PathBuf;
 
 use aria_kit::synthesis::{SpeakingRate, Voice};
-use aria_kit::transcription::Language;
+use aria_kit::transcription::{Language, TranscriptionError};
 use aria_settings::DictationTimeouts;
 use aria_settings::config::{ConfigError, backend, tts_backend};
 
@@ -135,9 +135,10 @@ impl SystemTranscriptionEngine {
         self.0.backend_name()
     }
 
-    /// Resolves the model a session would load, without reading it.
-    pub fn check_model(&self) -> Result<String, crate::stt::TranscriptionError> {
-        crate::stt::check_model(&self.0)
+    pub fn check_model(self, language: &Language) -> Result<(), TranscriptionError> {
+        let engine = aria_stt::EngineConfig::try_from(self.0)?;
+        engine.check()?;
+        engine.check_language(language)
     }
 
     pub(crate) fn map_config(self, f: impl FnOnce(SttConfig) -> SttConfig) -> Self {

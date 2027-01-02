@@ -22,7 +22,8 @@ struct GhostState {
     /// Which way the recording's first letter reads. A name in another script
     /// can open a later preview, but the paragraph keeps its direction.
     private var direction: Bool?
-    /// The field knows which side its line starts from. On an empty line, the words decide.
+    /// The words decide when the field gives no side. On an empty line,
+    /// only a caret near the right edge gives a side.
     var isRightToLeft: Bool {
         switch placement?.lineStart {
         case .left: false
@@ -100,11 +101,15 @@ struct GhostState {
 
     /// `nil` when nothing in `text` has a direction, as in "20".
     private static func readsRightToLeft(_ text: String) -> Bool? {
-        // Hebrew, Arabic and their presentation forms, with their digits and marks.
-        let rightToLeft: [ClosedRange<UInt32>] = [0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF]
         for scalar in text.unicodeScalars {
-            if rightToLeft.contains(where: { $0.contains(scalar.value) }) { return true }
-            if scalar.properties.isAlphabetic { return false }
+            switch scalar.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter:
+                switch scalar.value {
+                case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF: return true
+                default: return false
+                }
+            default: continue
+            }
         }
         return nil
     }

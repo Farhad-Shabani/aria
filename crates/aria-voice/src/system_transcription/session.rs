@@ -106,9 +106,6 @@ pub fn run_session(
     )
 }
 
-static DETECTED: Language = Language::Automatic;
-static ENGLISH: Language = Language::ENGLISH;
-
 #[derive(Clone, Debug)]
 pub struct SessionLanguage {
     wanted: Language,
@@ -123,30 +120,36 @@ impl SessionLanguage {
         }
     }
 
-    /// Calls `start` with the wanted language, or with detection when the model
-    /// doesn't support that one. A session in a detected language beats none.
-    /// A model that can't write English has only its own language to hear, so
-    /// it refuses.
-    pub(super) fn or_detected<'a, T>(
-        &'a self,
-        start: impl Fn(&'a Language) -> Result<T, TranscriptionError>,
-    ) -> Result<T, TranscriptionError> {
-        match start(&self.wanted) {
-            Err(refused @ TranscriptionError::UnsupportedLanguage { .. }) => {
-                if matches!(
-                    start(&ENGLISH),
-                    Err(TranscriptionError::UnsupportedLanguage { .. })
-                ) {
-                    return Err(refused);
-                }
+    fn check_live(
+        &self,
+        validate: impl Fn(&Language) -> Result<(), TranscriptionError>,
+    ) -> Result<(), TranscriptionError> {
+        let refused = match validate(&self.wanted) {
+            Err(error @ TranscriptionError::UnsupportedLanguage { .. }) => error,
+            result => return result,
+        };
+        if self.wanted == Language::Automatic || self.wanted.is_english() {
+            return Err(refused);
+        }
+        // A single-language model can accept Automatic and write only Persian.
+        match validate(&Language::ENGLISH) {
+            Ok(()) => {
                 tracing::warn!(
-                    language = self.wanted.as_str(),
                     "the speech model doesn't support the language; detecting it instead"
                 );
                 self.is_unsupported.store(true, Ordering::Relaxed);
-                start(&DETECTED)
+                Ok(())
             }
-            started => started,
+            Err(TranscriptionError::UnsupportedLanguage { .. }) => Err(refused),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn live(&self) -> &Language {
+        if self.unsupported().is_some() {
+            &Language::Automatic
+        } else {
+            &self.wanted
         }
     }
 
@@ -224,11 +227,14 @@ impl Listening<aria_kit::voice_activity::SileroVad> {
 /// `SystemTranscriptionEngine` admits only an engine that streams.
 fn load(
     transcription: &SystemTranscriptionEngine,
+    language: &SessionLanguage,
     cancel: &CancelToken,
 ) -> Result<(Stream, Box<dyn Recognizer>), TranscriptionError> {
     let engine = EngineConfig::try_from(transcription.config().clone())?;
     let stream = engine.stream().ok_or(TranscriptionError::NoNativeStream)?;
-    Ok((stream, engine.load(cancel)?))
+    let engine = engine.load(cancel)?;
+    language.check_live(|asked| engine.validate_language(asked, cancel))?;
+    Ok((stream, engine))
 }
 
 impl Session<'_> {
@@ -242,7 +248,7 @@ impl Session<'_> {
         mut sink: TranscriptFile,
     ) -> Result<Transcribed, SystemTranscriptionError> {
         let meter = self.meter(&audio.recording, cancel);
-        let result = match load(transcription, cancel) {
+        let result = match load(transcription, self.language, cancel) {
             Ok((stream, engine)) => self.transcribe_all(
                 audio,
                 &Transcription::stream(stream, engine),
@@ -305,10 +311,8 @@ impl Session<'_> {
         let board = Board::new();
         let cancel = board.token(|| false);
         let from = recording.held_from();
-        let started = self
-            .language
-            .or_detected(|language| transcription.start_with(language, &cancel));
-        let operation = match started {
+        let language = self.language.live();
+        let operation = match transcription.start_with(language, &cancel) {
             Ok(operation) => operation,
             Err(error) => {
                 end_capture();
@@ -345,7 +349,7 @@ impl Session<'_> {
             };
             let mut live = Live::new(sink, naming);
             let mut ear = yours.and_then(|audio| {
-                YourEar::spawn(scope, audio, transcription, self.language, load_yours)
+                YourEar::spawn(scope, audio, transcription, language, load_yours)
                     .inspect_err(|error| {
                         tracing::warn!(%error, "your side could not be heard; the other side goes on");
                     })
@@ -1687,21 +1691,22 @@ mod tests {
 
     #[test]
     fn a_model_of_one_other_language_refuses_the_language_the_call_names() {
-        let language = SessionLanguage::new("en".parse().unwrap());
+        for wanted in ["en", "ja"] {
+            let language = SessionLanguage::new(wanted.parse().unwrap());
+            let checked = language.check_live(|asked| match asked.as_str() {
+                "auto" | "fa" => Ok(()),
+                _ => Err(TranscriptionError::UnsupportedLanguage {
+                    backend: "test",
+                    language: asked.as_str().to_owned(),
+                }),
+            });
 
-        let started = language.or_detected(|asked| match asked {
-            Language::Automatic => Ok(()),
-            Language::Specific(_) => Err(TranscriptionError::UnsupportedLanguage {
-                backend: "test",
-                language: asked.as_str().to_owned(),
-            }),
-        });
-
-        assert!(matches!(
-            started,
-            Err(TranscriptionError::UnsupportedLanguage { language, .. }) if language == "en"
-        ));
-        assert_eq!(language.unsupported(), None);
+            assert!(matches!(
+                checked,
+                Err(TranscriptionError::UnsupportedLanguage { language, .. }) if language == wanted
+            ));
+            assert_eq!(language.unsupported(), None);
+        }
     }
 
     #[test]
@@ -1710,9 +1715,9 @@ mod tests {
         let language = SessionLanguage::new(french.clone());
         let used = |supported: &[Language]| {
             language
-                .or_detected(|wanted| {
+                .check_live(|wanted| {
                     if supported.contains(wanted) {
-                        Ok(wanted.clone())
+                        Ok(())
                     } else {
                         Err(TranscriptionError::UnsupportedLanguage {
                             backend: "test",
@@ -1720,7 +1725,8 @@ mod tests {
                         })
                     }
                 })
-                .unwrap()
+                .unwrap();
+            language.live().clone()
         };
 
         assert_eq!(used(&[french.clone(), Language::Automatic]), french);

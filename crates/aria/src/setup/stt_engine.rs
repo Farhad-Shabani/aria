@@ -33,14 +33,7 @@ pub(crate) fn set_stt_engine(
     observe: &mut dyn FnMut(SetupEvent) -> Result<(), SetupError>,
 ) -> Result<SetSttEngineSummary, SetupError> {
     let home = user_home::resolve().map_err(SetupError::Home)?;
-    set_in(
-        &home,
-        &Host::probe(&home),
-        engine,
-        language,
-        policy,
-        observe,
-    )
+    set_in(&home, &Host::probe(), engine, language, policy, observe)
 }
 
 /// What setting `engine` downloads: its own models not on disk yet.
@@ -51,6 +44,9 @@ fn downloads(
     engine: &str,
 ) -> Result<Vec<ModelState>, SetupError> {
     let (mut models, _) = inspect_models(home, file, |_, key| key == Some(engine))?;
+    for model in &models {
+        model.check_export(home)?;
+    }
     models.retain(ModelState::requires_download);
     Ok(models)
 }
@@ -130,7 +126,6 @@ mod tests {
     use aria_settings::{Apply, Key};
 
     use super::super::assets;
-    use super::super::backends::tiny_asr;
     use super::super::testing::{home, with_tiny_asr};
     use super::*;
 
@@ -183,13 +178,19 @@ mod tests {
         language: &str,
     ) -> Result<SetSttEngineSummary, SetupError> {
         let language: Language = language.parse().unwrap();
-        let host = Host {
-            tiny_asr: tiny_asr(home),
-            ..Host::mac()
-        };
-        set_in(home, &host, engine, Some(&language), DOWNLOAD, &mut |_| {
-            Ok(())
-        })
+        set_in(
+            home,
+            &Host::mac(),
+            engine,
+            Some(&language),
+            DOWNLOAD,
+            &mut |event| {
+                if event == SetupEvent::Started(Step::Models) {
+                    return Err(SetupError::Invalid("stop before the download"));
+                }
+                Ok(())
+            },
+        )
     }
 
     fn saved(home: &Path) -> String {
@@ -242,22 +243,30 @@ mod tests {
     }
 
     #[test]
-    fn persian_switches_to_a_supplied_model_only_when_its_here() {
+    fn persian_waits_for_the_download_and_keeps_an_installed_export() {
         let settings = "[stt]\nbackend = \"whisper\"\nlanguage = \"auto\"\n";
         let home = home(settings);
         let switch = || set_language(home.path(), backend::TINYASR, "fa");
+        let waits_for_download = || {
+            assert!(matches!(
+                switch(),
+                Err(SetupError::Invalid("stop before the download"))
+            ));
+            assert_eq!(saved(home.path()), settings);
+        };
+        waits_for_download();
 
-        assert!(matches!(switch(), Err(SetupError::NotSettable { .. })));
-        assert_eq!(saved(home.path()), settings);
-
-        with_tiny_asr(home.path(), "ar");
-        assert!(matches!(switch(), Err(SetupError::NotSettable { .. })));
+        let other = with_tiny_asr(home.path(), "ar");
+        assert!(matches!(switch(), Err(SetupError::IncompatibleModel(_))));
+        fs::remove_file(other.join("joiner.onnx")).unwrap();
+        assert!(matches!(switch(), Err(SetupError::IncompatibleModel(_))));
         assert_eq!(saved(home.path()), settings);
 
         let folder = with_tiny_asr(home.path(), "fa");
         fs::remove_file(folder.join("joiner.onnx")).unwrap();
-        assert!(matches!(switch(), Err(SetupError::NotSettable { .. })));
-        assert_eq!(saved(home.path()), settings);
+        waits_for_download();
+        fs::remove_file(folder.join("language.txt")).unwrap();
+        waits_for_download();
 
         with_tiny_asr(home.path(), "fa");
         assert!(switch().unwrap().models.is_empty());
@@ -376,6 +385,19 @@ mod tests {
         let file = settings_file::read(own.path()).unwrap();
         assert_eq!(file.choices().stt_language.as_str(), "de");
         assert_eq!(file.stt.model.as_deref(), Some("/mine/moonshine-de"));
+
+        let own = home("[stt]\nbackend = \"tinyasr\"\nmodel = \"/mine/tinyasr-ar\"\n");
+        with_tiny_asr(own.path(), "ar");
+        let unchanged = set_language(own.path(), backend::TINYASR, "ar").unwrap();
+        assert!(unchanged.models.is_empty());
+        assert_eq!(
+            settings_file::read(own.path())
+                .unwrap()
+                .choices()
+                .stt_language
+                .as_str(),
+            "ar"
+        );
     }
 
     #[test]

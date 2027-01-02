@@ -211,7 +211,7 @@ fn a_final_pass_replaces_the_live_text_in_its_file_and_entry() {
     let home = Home::new();
     let folder = home.folder();
     let (session_id, path) = hello(&home, &folder);
-    assert_eq!(folder.waiting().unwrap(), Some(session_id.0.clone()));
+    assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
     drop(folder);
     let folder = home.folder();
     let transcript = folder.transcript(&session_id.0).unwrap();
@@ -322,7 +322,12 @@ fn a_name_given_during_the_final_pass_is_in_its_result() {
 fn a_failed_final_pass_leaves_the_live_text_and_can_run_again() {
     let home = Home::new();
     let folder = home.folder();
-    let (session_id, path) = hello(&home, &folder);
+    let (session_id, path) = home.ended(
+        &folder,
+        SaveHistory::On,
+        AudioRetention::UntilFinal,
+        "[00:00:01] helo\n",
+    );
 
     let failed = folder.improve_by(&session_id, &home.history, SaveHistory::On, |_, _| {
         Err(SessionError::SpeakerModel)
@@ -330,10 +335,11 @@ fn a_failed_final_pass_leaves_the_live_text_and_can_run_again() {
 
     assert!(matches!(failed, Err(SessionError::SpeakerModel)));
     assert_eq!(fs::read_to_string(&path).unwrap(), "[00:00:01] helo\n");
+    assert!(folder.audio_path(&session_id).exists());
     assert_eq!(states(&folder, &home.history), [SavedState::PassFailed]);
     assert_eq!(folder.waiting().unwrap(), None);
     folder.retry_pass(&session_id.0).unwrap();
-    assert_eq!(folder.waiting().unwrap(), Some(session_id.0.clone()));
+    assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
     improve(&home, &folder, &session_id, "Hello.").unwrap();
     assert!(states(&folder, &home.history).is_empty());
 }
@@ -355,7 +361,7 @@ fn a_final_pass_called_off_waits_for_its_next_turn() {
     folder.works().is_clearing = false;
 
     assert_eq!(fs::read_to_string(&path).unwrap(), "[00:00:01] helo\n");
-    assert_eq!(folder.waiting().unwrap(), Some(session_id.0.clone()));
+    assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
     assert!(improve(&home, &folder, &session_id, "Hello.").unwrap());
 }
 
@@ -418,7 +424,7 @@ fn a_final_pass_that_panics_fails_only_its_own_session() {
     });
 
     assert!(matches!(failed, Err(SessionError::Panicked)));
-    assert_eq!(folder.waiting().unwrap(), Some(next.0));
+    assert_eq!(folder.waiting().unwrap().unwrap().session_id, next);
 }
 
 #[test]
@@ -468,14 +474,14 @@ fn the_oldest_waiting_session_yields_while_words_are_being_erased() {
     let (first, _) = hello(&home, &folder);
     let (next, _) = hello(&home, &folder);
     set(&folder, &first, "started=1");
-    assert_eq!(folder.waiting().unwrap().as_deref(), Some(first.as_str()));
+    assert_eq!(folder.waiting().unwrap().unwrap().session_id, first);
 
     folder
         .catalog
         .start_erasing_yours(&first, std::slice::from_ref(&(0..SECOND)), true)
         .unwrap();
 
-    assert_eq!(folder.waiting().unwrap(), Some(next.0));
+    assert_eq!(folder.waiting().unwrap().unwrap().session_id, next);
 }
 
 #[test]
@@ -563,21 +569,29 @@ fn trying_a_final_pass_again_gives_its_audio_time() {
 
 #[test]
 fn a_final_pass_uses_the_language_its_session_started_with() {
-    let home = Home::new();
-    let folder = home.folder();
-    let (_, path, saving) = home.written(SaveHistory::Off, "");
-    let french: Language = "fr".parse().unwrap();
-    let session = folder
-        .begin(&path, saving, AudioRetention::OneDay, &french)
-        .unwrap();
-    let session_id = session.claim.session_id.clone();
-
-    let language = folder.language_of(&session_id).unwrap();
-
-    let used = language
-        .or_detected(|language| Ok(language.clone()))
-        .unwrap();
-    assert_eq!(used, french);
+    for language in ["ja".parse().unwrap(), Language::Automatic] {
+        let home = Home::new();
+        let folder = home.folder();
+        for interrupted in [false, true] {
+            let (_, path, saving) = home.written(SaveHistory::Off, "[00:00:01] hello\n");
+            let mut session = folder
+                .begin(&path, saving, AudioRetention::UntilFinal, &language)
+                .unwrap();
+            let id = session.claim.session_id.clone();
+            let file = session.file.as_mut().unwrap();
+            file.save(&theirs(heard(2))).unwrap();
+            if interrupted {
+                session.end(SessionEnd::CutShort);
+                let finishing = folder.start_finishing(id.as_str()).unwrap();
+                assert_eq!(finishing.language(), &language);
+            } else {
+                session.end(SessionEnd::Whole(path.clone(), lines_of(&path)));
+                let waiting = folder.waiting().unwrap().unwrap();
+                assert_eq!(waiting.session_id, id);
+                assert_eq!(waiting.language(), &language);
+            }
+        }
+    }
 }
 
 #[test]
@@ -692,7 +706,7 @@ fn a_session_whose_only_words_were_dropped_is_decided_by_its_final_pass() {
         assert!(!path.exists() && home.entries().is_empty());
         assert!(states(&folder, &home.history).is_empty());
         sweep(&home, &folder);
-        assert_eq!(folder.waiting().unwrap(), Some(session_id.0.clone()));
+        assert_eq!(folder.waiting().unwrap().unwrap().session_id, session_id);
         folder
             .improve_by(&session_id, &home.history, save, |_, _| {
                 Ok(whole_says(if is_heard { "Thank you." } else { "" }))

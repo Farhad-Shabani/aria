@@ -350,14 +350,14 @@ impl SystemTranscriptionState {
         let Ok((folder, history)) = self.sessions.with_history() else {
             return Ok(false);
         };
-        let Some(session_id) = folder.waiting()? else {
+        let Some(waiting) = folder.waiting()? else {
             return Ok(false);
         };
-        let Ok(decoder) = self.decoder(&folder.language(&session_id)?) else {
+        let Ok(decoder) = self.decoder(waiting.language()) else {
             return Ok(false);
         };
         let save = self.sessions.save_history();
-        let improved = folder.improve(&session_id, &decoder, &history, save, proceed);
+        let improved = folder.improve(&waiting, &decoder, &history, save, proceed);
         self.sessions.observe(improved)
     }
 
@@ -1074,10 +1074,6 @@ impl SystemTranscriptionState {
         session_id: &str,
     ) -> Result<(), RpcFailure> {
         let (folder, history) = self.sessions.with_history()?;
-        let language = folder
-            .language(session_id)
-            .map_err(|error| RpcFailure::from(&error))?;
-        let decoder = self.decoder(&language)?;
         let save = self.sessions.save_history();
         // Held until the session is claimed, so a Start after it sees the claim.
         let active = self.lock();
@@ -1092,6 +1088,7 @@ impl SystemTranscriptionState {
             .map_err(|error| RpcFailure::from(&error))?;
         folder.stop_improving();
         drop(active);
+        let decoder = self.decoder(session.language())?;
         let run = move || session.run(&decoder, &history, save);
         let thread = spawn_finishing(Arc::clone(&self.passes), run)
             .map_err(|error| RpcFailure::new(RpcErrorCode::Internal, error_chain(&error)))?;

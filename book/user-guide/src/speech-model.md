@@ -13,7 +13,7 @@ default.
 | **Whisper Turbo** | 100 languages | As you speak | 875 MB |
 | **Nemotron** | English | As you speak | 2.5 GB |
 | **Moonshine** | English | As you speak | 67 MB |
-| **TinyASR** | Persian | As you speak | Your own model |
+| **TinyASR** | Persian | As you speak | 69 MB |
 | **Cohere Transcribe** | 14 languages | After recording stops | 3.2 GB |
 | **Whisper Tiny** | English | After recording stops | 154 MB |
 | **Parakeet (MLX)** | 25 European languages | After recording stops | On first use |
@@ -41,9 +41,9 @@ You can also choose **Language** in the [search bar](./search-bar.md#change-a-se
 If a language shows a download size, press **Return** to open **Recognition**.
 Nothing downloads until you click **Download**.
 
-If you have [TinyASR model files](../dev-guide/engines.html#speech-to-text)
-for Persian, put them in `~/.aria/models/tinyasr/fa`. Choosing **Persian**
-then switches to TinyASR unless you set a custom model with `stt.model`.
+For **Persian**, Aria prefers **TinyASR**. If Aria picks Whisper Turbo
+because it's already on your Mac, choose **TinyASR** under **Speech model**
+to download it instead.
 
 ## Choose a model
 

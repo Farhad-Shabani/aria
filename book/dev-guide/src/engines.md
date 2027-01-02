@@ -18,7 +18,7 @@ then wrap it in a [`Transcription`](https://docs.rs/aria-kit/latest/aria_kit/tra
 | Moonshine | `moonshine` | 67 MB | Yes |
 | Nemotron | `nemotron` | 2.5 GB | Yes |
 | Cohere Transcribe | `cohere` | 3.2 GB | No |
-| TinyASR | `tinyasr` | Your own export | Yes |
+| TinyASR | `tinyasr` | 68 MB | Yes |
 | Whisper on Candle | `whisper-candle` | 153 MB | No |
 | Parakeet on MLX | `parakeet-mlx` | On first use | No |
 
@@ -31,10 +31,10 @@ then wrap it in a [`Transcription`](https://docs.rs/aria-kit/latest/aria_kit/tra
   [Moonshine](https://docs.rs/aria-stt/latest/aria_stt/moonshine/constant.MODEL.html),
   [Nemotron](https://docs.rs/aria-stt/latest/aria_stt/nemotron/constant.MODEL.html),
   [Cohere](https://docs.rs/aria-stt/latest/aria_stt/cohere/constant.MODEL.html).
-- Export a [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)
-  Zapformer model to ONNX. Put `encoder.onnx`, `decoder.onnx`, `joiner.onnx`,
-  and `tokens.txt` in one folder. In that folder, create `language.txt` with
-  just the model's language code, such as `fa` for Persian.
+- TinyASR runs the [Persian model](https://huggingface.co/FarhadShabani/tinyasr-fa-onnx-int8)
+  on ONNX Runtime. Keep `encoder.onnx`, `decoder.onnx`, `joiner.onnx`,
+  `tokens.txt`, and `language.txt` in one folder. For other exports,
+  `language.txt` must contain just the model's language code.
 - Whisper on Candle runs in pure Rust, and also builds for WebAssembly. It reads
   the files [its `MODEL`](https://docs.rs/aria-stt/latest/aria_stt/whisper_candle/constant.MODEL.html) lists.
 - Parakeet on MLX runs only on a Mac, in a Python child process with MLX. That

@@ -109,10 +109,10 @@ impl ClosingMark {
         })
     }
 
-    pub(super) fn shared_by(spelling: &str, mut rest: impl Iterator<Item = char>) -> bool {
-        rest.next().is_some_and(|c| {
-            Self::from_char(c).is_some() && spelling.ends_with(c) && Self::ends_form(rest.next())
-        })
+    pub(super) fn shared_by(spelling: &str, mut rest: impl Iterator<Item = char>) -> Option<char> {
+        let mark = rest.next()?;
+        (Self::is_mark(mark) && spelling.ends_with(mark) && Self::ends_form(rest.next()))
+            .then_some(mark)
     }
 
     pub(super) fn is_mark(character: char) -> bool {

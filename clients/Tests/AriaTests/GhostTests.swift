@@ -252,6 +252,20 @@ final class GhostStateTests: XCTestCase {
         XCTAssertTrue(state.isRightToLeft)
     }
 
+    func testPersianDigitsPunctuationAndMarksWaitForALetterToSetDirection() {
+        for prefix in ["۱۲", "،", "\u{064E}"] {
+            var state = enabled(showing: snapshot(text: prefix))
+            XCTAssertFalse(state.isRightToLeft)
+            state.apply(snapshot(text: "\(prefix) hello"), now: 1)
+            XCTAssertFalse(state.isRightToLeft)
+            state.apply(snapshot(text: "سلام"), now: 2)
+            XCTAssertFalse(state.isRightToLeft)
+        }
+        var state = enabled(showing: snapshot(text: "۱۲،"))
+        state.apply(snapshot(text: "۱۲، سلام"), now: 1)
+        XCTAssertTrue(state.isRightToLeft)
+    }
+
     func testSwitchingAppsDuringAFadeKeepsTheOriginalPreviewStyle() {
         var state = enabled()
         var words = snapshot(text: "a")

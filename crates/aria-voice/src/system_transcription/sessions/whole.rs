@@ -25,7 +25,7 @@ use super::super::repeats::{Said, repeats};
 use super::super::session::{mark, silence};
 use super::super::side::Side;
 use super::super::tap::{Gap, GapKind, NOTICED_GAP};
-use super::super::{SessionLanguage, SpeakerModel, SystemTranscriptionError};
+use super::super::{SpeakerModel, SystemTranscriptionError};
 use super::SessionError;
 use super::audio::AudioFile;
 use super::document::Place;
@@ -55,11 +55,14 @@ const MOST_REST_WORDS: usize = 3;
 pub(super) fn transcribe(
     audio: &AudioFile,
     decoder: &Decoder,
-    language: &SessionLanguage,
+    language: &Language,
     cancel: &CancelToken,
     mut proceed: impl FnMut() -> bool,
 ) -> Result<Heard, SessionError> {
-    let mut words = Words::load(decoder, language, cancel)?;
+    let engine = EngineConfig::try_from(decoder.config.engine.config().clone())
+        .and_then(|engine| engine.load(cancel))
+        .map_err(decode_failed)?;
+    let mut words = Words::from_engine(engine, language, cancel)?;
     let mut transcribe = |side| {
         // An engine that panics on one side leaves the other.
         panic::catch_unwind(AssertUnwindSafe(|| {
@@ -473,7 +476,7 @@ impl Word {
 
 struct Words<'a> {
     engine: Box<dyn Recognizer>,
-    language: Language,
+    language: &'a Language,
     cancel: &'a CancelToken,
     vad: Option<SileroVad>,
     held: Vec<f32>,
@@ -482,23 +485,17 @@ struct Words<'a> {
 }
 
 impl<'a> Words<'a> {
-    fn load(
-        decoder: &Decoder,
-        language: &SessionLanguage,
+    fn from_engine(
+        engine: Box<dyn Recognizer>,
+        language: &'a Language,
         cancel: &'a CancelToken,
     ) -> Result<Self, SessionError> {
-        let engine = EngineConfig::try_from(decoder.config.engine.config().clone())
-            .and_then(|engine| engine.load(cancel))
+        engine
+            .validate_language(language, cancel)
             .map_err(decode_failed)?;
         Ok(Self {
-            language: language
-                .or_detected(|language| {
-                    engine
-                        .validate_language(language, cancel)
-                        .map(|()| language.clone())
-                })
-                .map_err(decode_failed)?,
             engine,
+            language,
             cancel,
             vad: speaker::speech_gate(),
             held: Vec::with_capacity(2 * MAX_WINDOW),
@@ -535,7 +532,7 @@ impl<'a> Words<'a> {
         if self.vad.as_mut().is_none_or(|vad| has_speech(vad, window)) {
             let heard = match self
                 .engine
-                .recognize_with(window, &self.language, self.cancel)
+                .recognize_with(window, self.language, self.cancel)
             {
                 Err(TranscriptionError::NoSpeech) => None,
                 heard => Some(heard?),
@@ -812,8 +809,45 @@ fn segment(side: Side, text: String, span: Range<u64>) -> Segment {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::stt::Hypothesis;
 
     const SECOND: u64 = canonical_samples(Duration::from_secs(1));
+
+    struct EnglishOnly;
+
+    impl Recognizer for EnglishOnly {
+        fn validate_language(
+            &self,
+            language: &Language,
+            _: &CancelToken,
+        ) -> Result<(), TranscriptionError> {
+            aria_kit::transcription::english_only("test", language)
+        }
+
+        fn recognize_with(
+            &self,
+            _: &[f32],
+            _: &Language,
+            _: &CancelToken,
+        ) -> Result<Hypothesis, TranscriptionError> {
+            unreachable!("the saved language is checked before either side is decoded")
+        }
+    }
+
+    #[test]
+    fn a_saved_language_the_loaded_model_lacks_never_falls_back_to_automatic() {
+        let cancel = CancelToken::never();
+        let japanese = "ja".parse().unwrap();
+        assert!(matches!(
+            Words::from_engine(Box::new(EnglishOnly), &japanese, &cancel),
+            Err(SessionError::Decode(SystemTranscriptionError::Transcription(
+                TranscriptionError::UnsupportedLanguage { language, .. }
+            ))) if language == "ja"
+        ));
+        let automatic =
+            Words::from_engine(Box::new(EnglishOnly), &Language::Automatic, &cancel).unwrap();
+        assert_eq!(automatic.language, &Language::Automatic);
+    }
 
     /// Half a second a word, from `at` seconds on.
     pub(in super::super) fn said(at: u64, text: &str) -> Vec<Word> {

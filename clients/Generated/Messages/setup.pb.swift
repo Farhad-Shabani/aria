@@ -86,9 +86,6 @@ public nonisolated enum Aria_Setup_V1_ModelSource: SwiftProtobuf.Enum, Swift.Cas
   /// The engine fetches it itself, so setup cannot tell its size.
   case fetchedOnFirstUse // = 2
   case builtIn // = 3
-
-  /// The user brings the model; setup has none to download.
-  case supplied // = 4
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -101,7 +98,6 @@ public nonisolated enum Aria_Setup_V1_ModelSource: SwiftProtobuf.Enum, Swift.Cas
     case 1: self = .downloads
     case 2: self = .fetchedOnFirstUse
     case 3: self = .builtIn
-    case 4: self = .supplied
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -112,7 +108,6 @@ public nonisolated enum Aria_Setup_V1_ModelSource: SwiftProtobuf.Enum, Swift.Cas
     case .downloads: return 1
     case .fetchedOnFirstUse: return 2
     case .builtIn: return 3
-    case .supplied: return 4
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -123,7 +118,6 @@ public nonisolated enum Aria_Setup_V1_ModelSource: SwiftProtobuf.Enum, Swift.Cas
     .downloads,
     .fetchedOnFirstUse,
     .builtIn,
-    .supplied,
   ]
 
 }
@@ -664,8 +658,8 @@ public nonisolated struct Aria_Setup_V1_Choice: Sendable {
 
   /// Set only on stt choices. True when a
   /// `SetSttEngineRequest` can set this engine without the rest of
-  /// setup: it runs on this Mac, and its model is one setup can download, one
-  /// setup found, or none.
+  /// setup: it runs on this Mac, and setup can download its model or it
+  /// needs none.
   public var settable: Bool = false
 
   /// Set only on stt choices. Absent when the settings load a model Aria
@@ -700,7 +694,7 @@ public nonisolated struct Aria_Setup_V1_SpeechLanguages: Sendable {
   public var detects: Bool = false
 
   /// The `codes` it hears better than every other model Aria offers, where Aria
-  /// measured it. Choosing one switches to it once the model is on this Mac.
+  /// measured it. Prefer this model when installed or when a download is needed.
   public var preferred: [String] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -1275,7 +1269,7 @@ nonisolated extension Aria_Setup_V1_RunsOn: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension Aria_Setup_V1_ModelSource: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MODEL_SOURCE_UNSPECIFIED\0\u{1}MODEL_SOURCE_DOWNLOADS\0\u{1}MODEL_SOURCE_FETCHED_ON_FIRST_USE\0\u{1}MODEL_SOURCE_BUILT_IN\0\u{1}MODEL_SOURCE_SUPPLIED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MODEL_SOURCE_UNSPECIFIED\0\u{1}MODEL_SOURCE_DOWNLOADS\0\u{1}MODEL_SOURCE_FETCHED_ON_FIRST_USE\0\u{1}MODEL_SOURCE_BUILT_IN\0")
 }
 
 nonisolated extension Aria_Setup_V1_Availability: SwiftProtobuf._ProtoNameProviding {

@@ -263,15 +263,15 @@ impl Catalog {
             .collect()
     }
 
-    pub(super) fn waiting(&self) -> rusqlite::Result<Option<SessionId>> {
+    pub(super) fn waiting(&self) -> rusqlite::Result<Option<(String, Option<String>)>> {
         self.lock()
             .query_row(
-                "SELECT name FROM sessions
+                "SELECT name,language FROM sessions
                  WHERE state=2 AND pass=1 AND audio<>0 AND removing=0
                    AND NOT EXISTS(SELECT 1 FROM your_erasures WHERE session=name)
                  ORDER BY started,name LIMIT 1",
                 [],
-                |row| row.get(0).map(SessionId),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
     }

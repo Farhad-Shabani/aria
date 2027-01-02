@@ -89,7 +89,7 @@ fn digit(character: char) -> Option<u8> {
     u8::try_from(u32::from(character) - u32::from(zero)).ok()
 }
 
-/// Writes every run of number words as digits, as «هزار و سیصد» becomes 1300.
+/// A single number can span several words, as in «هزار و سیصد» (1300).
 fn numbers<'a>(words: impl Iterator<Item = &'a str>) -> Vec<String> {
     let words: Vec<&str> = words.collect();
     let mut out = Vec::with_capacity(words.len());
@@ -141,26 +141,21 @@ fn number(words: &[&str]) -> (u64, usize) {
                 _ => break,
             },
         };
-        if used > 0 && !joined || magnitude(part) >= part_limit {
+        if used > 0 && !joined || part >= part_limit {
             break;
         }
         group += part;
-        part_limit = magnitude(part);
+        part_limit = match part {
+            100.. => 100,
+            20.. => 10,
+            _ => 0,
+        };
         used = next + 1;
     }
     if spelled {
         (total + group, used)
     } else {
         (0, 0)
-    }
-}
-
-/// What a smaller part must stay under: tens follow hundreds, units follow tens.
-fn magnitude(part: u64) -> u64 {
-    match part {
-        100.. => 100,
-        20.. => 10,
-        _ => 1,
     }
 }
 
@@ -237,6 +232,8 @@ mod tests {
             ("2,300,000", "دو میلیون و سیصد هزار"),
             ("۴۰۰۰", "۴ هزار"),
             ("۲۵٪", "بیست و پنج درصد"),
+            ("۱۱۱", "صد و یازده"),
+            ("۳۱", "سی و یک"),
         ] {
             assert_eq!(words_in("fa", written), words_in("fa", spoken), "{written}");
         }
@@ -246,6 +243,9 @@ mod tests {
     fn numbers_units_and_words_around_annotations_stay_separate() {
         let cases: &[(&str, &[&str])] = &[
             ("دو و سه", &["2", "و", "3"]),
+            ("بیست و یازده", &["20", "و", "11"]),
+            ("بیست و ۱۰", &["20", "و", "10"]),
+            ("دو و صفر", &["2", "و", "0"]),
             ("دو سه نفر", &["2", "3", "نفر"]),
             ("ساعت ۲ و ۳", &["ساعت", "2", "و", "3"]),
             ("نه نمیام", &["نه", "نمیام"]),

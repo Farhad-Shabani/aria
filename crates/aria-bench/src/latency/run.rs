@@ -1356,7 +1356,7 @@ exit 1
         assert_eq!(written["scoring"], json!(SCORING));
         let path = out.join(RUN_FILE);
         let mut record: RunFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        for scoring in [2, SCORING + 1] {
+        for scoring in [2, 3, SCORING + 1] {
             record.scoring = scoring;
             fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
 

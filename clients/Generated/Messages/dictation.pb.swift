@@ -972,8 +972,9 @@ public nonisolated struct Aria_Daemon_V1_Placement: Sendable {
 
   public var fontSize: Double = 0
 
-  /// Unspecified when the line is empty or the app doesn't tell. The words
-  /// then decide.
+  /// Unspecified when the app doesn't tell. The words then decide.
+  /// An empty line gives RIGHT only when the caret sits near the right edge.
+  /// Otherwise it leaves the side unspecified.
   public var lineStart: Aria_Daemon_V1_LineStart = .unspecified
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()

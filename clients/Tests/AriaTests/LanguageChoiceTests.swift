@@ -123,6 +123,18 @@ final class LanguageChoiceTests: XCTestCase {
         XCTAssertEqual(choice.waiting, "de")
     }
 
+    func testPersianOffersThePreferredDownloadEvenWhenTheMissingCurrentModelUnderstandsIt() throws {
+        var inspection = SpeechModelsTests.persianModels(whisper: .absent)
+        inspection.defaults.sttEngineID = "whisper-candle"
+        let models = SpeechModels(inspection)
+        let tinyasr = try XCTUnwrap(models.model("tinyasr"))
+        var choice = LanguageChoice()
+
+        XCTAssertEqual(choice.choose("fa", saved: "auto", in: models), .offer(tinyasr))
+        XCTAssertEqual(choice.offer(in: models), tinyasr)
+        XCTAssertEqual(choice.note(in: models), "Download TinyASR for Persian.")
+    }
+
     func testAChangeThatSavesNothingBringsTheOldLanguageBack() {
         for (models, failed) in [(english, true), (withoutParakeet, false)] {
             var choice = LanguageChoice()

@@ -415,7 +415,7 @@ impl PersonalRules {
             {
                 let shared = ClosingMark::shared_by(correct, chars[end..].iter().copied());
                 return Ok(Some(MatchedForm {
-                    span: position..end + usize::from(shared),
+                    span: position..end + usize::from(shared.is_some()),
                     spoken_end: end,
                     typed: correct,
                 }));

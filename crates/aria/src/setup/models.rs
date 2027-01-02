@@ -88,6 +88,7 @@ fn download_at(
     if model.files == ModelFiles::External {
         return Err(SetupError::ModelLoadedElsewhere { name: model.name });
     }
+    model.check_export(home)?;
     if !model.can_download() {
         return Ok((model.name, Outcome::Present));
     }
@@ -459,6 +460,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(result, [("parakeet", Outcome::Present)]);
+    }
+
+    #[test]
+    fn a_saved_calls_configured_model_stays_in_use_after_a_language_change() {
+        let (home, _) = home();
+        let folder = super::super::testing::with_tiny_asr(home.path(), "fa");
+        let settings = file("[transcription]\nbackend = \"tinyasr\"\nlanguage = \"en\"\n");
+        assert!(matches!(
+            removed(home.path(), &settings, "tinyasr"),
+            Err(SetupError::ModelInUse { sections, .. }) if sections == [Section::SystemTranscription]
+        ));
+        assert!(folder.join("encoder.onnx").is_file());
+    }
+
+    #[test]
+    fn a_download_neither_accepts_nor_fills_an_export_for_another_language() {
+        let (home, _) = home();
+        let folder = super::super::testing::with_tiny_asr(home.path(), "ar");
+        let download = || {
+            download_at(home.path(), "tinyasr", false, &mut |_| {
+                panic!("an incompatible model must not start a transfer")
+            })
+        };
+        assert!(matches!(download(), Err(SetupError::IncompatibleModel(_))));
+        fs::remove_file(folder.join("joiner.onnx")).unwrap();
+        assert!(matches!(download(), Err(SetupError::IncompatibleModel(_))));
     }
 
     #[test]

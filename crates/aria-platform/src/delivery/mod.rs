@@ -310,7 +310,8 @@ pub struct Placement {
     pub caret: Rect,
     pub field: Option<Rect>,
     pub font: Option<Font>,
-    /// `None` when the line is empty or the app doesn't tell.
+    /// `None` when the app doesn't tell. An empty line only gives a side
+    /// when its caret sits near the right edge.
     pub line_start: Option<LineStart>,
 }
 

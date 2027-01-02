@@ -51,15 +51,19 @@ pub(super) struct Graphs {
 }
 
 impl Graphs {
-    pub(super) fn load(directory: &Path) -> Result<Self, TranscriptionError> {
+    pub(super) fn load(directory: &Path, cancel: &CancelToken) -> Result<Self, TranscriptionError> {
+        check_cancelled(cancel)?;
         let encoder = open(directory, ENCODER_FILE, &[FEATURES], &[ENCODER_OUT])?;
+        check_cancelled(cancel)?;
         let decoder = open(directory, DECODER_FILE, &[TOKENS], &[DECODER_OUT])?;
+        check_cancelled(cancel)?;
         let joiner = open(
             directory,
             JOINER_FILE,
             &[ENCODER_OUT, DECODER_OUT],
             &[LOGITS, DURATIONS],
         )?;
+        check_cancelled(cancel)?;
         let context = width(decoder.inputs(), TOKENS)
             .filter(|context| *context > 0)
             .ok_or_else(|| {
