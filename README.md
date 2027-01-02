@@ -23,23 +23,37 @@ draft of an email and have Aria type the polished version into your message.
 
 You need an Apple silicon Mac with macOS 15 or later.
 
-1. Open the [Mac download](https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg) and drag **Aria** to **Applications**.
-2. Open **Aria** from Applications and follow the setup steps, allowing access when prompted.
-3. In **Try Dictation**, tap **right Option (⌥)**, speak, and tap again. Your words appear in the field.
-4. After setup, hold **right Option (⌥)** and tap **Command (⌘)** to search commands, prompts, and history.
+1. Open the
+   [Mac download](https://github.com/Farhad-Shabani/aria/releases/latest/download/Aria.dmg)
+   and drag **Aria** to **Applications**.
+2. Open **Aria** and allow access when setup asks.
+3. In **Try Dictation**, tap **right Option (⌥)**, speak, then tap again.
+4. Hold **right Option (⌥)** and tap **Command (⌘)** to open the search bar.
 
-On Linux, [install Aria](https://docs.ariavoice.dev/user-guide/quick-start.html#linux), then tap **right Alt** to start dictating. Tap again to stop and see your text.
+On Linux,
+[install Aria](https://docs.ariavoice.dev/user-guide/quick-start.html#linux),
+then tap **right Alt** to start dictating. Tap again to stop and see your text.
 
 ## What it does
 
-- **Dictate into Mac or Linux apps.** On a Mac, see your words appear as you speak.
-- **[Project vocabulary](https://docs.ariavoice.dev/user-guide/project-spellings.html#choose-a-folder):** Aria automatically uses your project’s spellings as you dictate.
+- **Dictate on Mac or Linux.** On Mac, see words appear as you speak.
+- **[Pick a language](https://docs.ariavoice.dev/user-guide/speech-model.html#choose-a-language)**
+  in the Mac search bar. Aria finds a local speech model.
+- **Dictate in Persian** with TinyASR on your computer.
+- **[Use your project's spellings](https://docs.ariavoice.dev/user-guide/project-spellings.html#choose-a-folder)**
+  automatically as you dictate.
 - **Dictate from your iPhone or Apple Watch** into an app on any paired Mac.
-- **Personalize dictation:** filter other voices, teach Aria your vocabulary, and set per-app rules.
-- **Ask Claude Code, Codex, Antigravity, or a local model** a question by voice, then ask a follow-up.
+- **Personalize dictation** with voice filtering, vocabulary, and per-app rules.
+- **Ask by voice** with Claude Code, Codex, Antigravity, or a local model.
 - **Rewrite** or translate your words with your own prompts.
 - **Open a saved dictation** and ask your assistant to summarize or rewrite it.
-- **Transcribe calls and videos** and see who said what.
+- **[Transcribe both sides of a call](https://docs.ariavoice.dev/user-guide/transcribe-calls.html)**
+  live on Mac.
+- **Ask your assistant** for call notes or a list of decisions.
+- **[Follow a video](https://docs.ariavoice.dev/user-guide/transcribe-system-audio.html)**
+  with a live transcript on Mac.
+- **Check your stats** for word counts, speaking speed, and estimated time
+  saved.
 - **Read** text aloud.
 
 Prompt shortcuts, app rules, phone pairing, and the voice filter need the Mac
@@ -47,20 +61,33 @@ app.
 
 ## Mac shortcuts
 
-- **Dictate:** Tap **right Option (⌥)**, speak, then tap again. Or hold the key, speak, and release.
-- **Finish or cancel:** **Return (↩)** finishes and sends Return. **Esc** cancels. Typed words stay.
+- **Dictate:** Tap **right Option (⌥)** to start and stop, or hold it to speak.
+- **Finish:** Press **Return (↩)** to finish dictation and send Return.
+- **Cancel:** Press **Esc** to stop. Words already typed stay.
 - **Ask your assistant:** Hold **right Option (⌥)** and tap **Shift (⇧)**.
-- **Search commands, prompts, and history:** Hold **right Option (⌥)** and tap **Command (⌘)**.
+- **Search:** Hold **right Option (⌥)** and tap **Command (⌘)**.
 
 ## Privacy
 
-- **Audio:** Speech stays local by default. A paired phone or watch sends audio to your Mac.
-- **Speech server:** If you choose a server, its operator can hear your audio.
-- **Assistants:** Your assistant receives chat and prompt text. It may send text and, for chats, project files to its provider.
-- **Memory:** If enabled, Memory sends chats matched to your voice, saved facts, and dictionary words to Claude Code.
-- **History:** Aria saves history locally by default and encrypts it on Mac. Turning off history doesn't stop [assistants from keeping their own records](https://docs.ariavoice.dev/user-guide/privacy.html#chats).
+- **Audio** stays local by default. Your phone or watch sends audio to your Mac.
+- **Speech server:** If you use one, its operator can hear your audio.
+- **[Calls on Mac](https://docs.ariavoice.dev/user-guide/privacy.html#calls):**
+  Get everyone's consent. Muting yourself doesn't mute Aria.
+- **Call notes:** By default, your assistant gets saved call transcripts.
+- In **Settings → Privacy → Calls**, set
+  **[After a call, run](https://docs.ariavoice.dev/user-guide/transcribe-calls.html#settings)**
+  to **Nothing** to skip notes.
+- **Assistants** may send chats, prompts, and project files to the cloud.
+- When **Memory** is on, Claude Code gets requests matched to your voice.
+- **Memory** also sends your saved facts and dictionary words to Claude Code.
+- **History** stays on your computer by default. Aria encrypts it on Mac.
+- **Transcripts:** Aria also saves calls and videos as unencrypted text.
+- **[Assistants may keep their own records](https://docs.ariavoice.dev/user-guide/privacy.html#chats)**
+  even with history off.
+- **[Usage stats](https://docs.ariavoice.dev/user-guide/privacy.html#usage-stats)**
+  stay local. Clearing history doesn't reset daily totals.
 
-Aria keeps usage stats on your computer. [Read the privacy guide](https://docs.ariavoice.dev/user-guide/privacy.html).
+[Read the privacy guide](https://docs.ariavoice.dev/user-guide/privacy.html).
 
 ## Other ways to install
 
@@ -82,8 +109,18 @@ brew install --cask farhad-shabani/tap/aria
 aria dictate          # speak; type into a Mac app or copy the text
 aria ask              # speak a question; your assistant answers
 aria say "Done for today."
-aria transcribe start # Mac only: your Mac's audio, by speaker
+aria stats            # show usage totals
 ```
+
+On a Mac, choose one of these commands to read along in your terminal:
+
+```sh
+aria transcribe start --follow       # audio your Mac plays
+aria transcribe start --interactive  # also record your mic during a call
+```
+
+Run `aria transcribe stop` to end the recording. **Ctrl-C** with `--follow`
+only stops the display.
 
 ## For developers
 
@@ -91,8 +128,8 @@ aria transcribe start # Mac only: your Mac's audio, by speaker
 
 You can use these Rust crates in your own projects, without the Aria daemon.
 
-- `aria-kit`: audio capture, streaming transcription, text cleanup, speaker
-  tracking, and shared engine interfaces
+- `aria-kit`: audio capture, live transcription, text cleanup, and speaker
+  tracking
 - `aria-stt`: speech-recognition engines
 - `aria-tts`: speech-synthesis engines
 - `aria-wake`: wake-word detection
@@ -103,7 +140,8 @@ You can use these Rust crates in your own projects, without the Aria daemon.
 
 **Example: Transcribe a WAV file with Whisper**
 
-[Download a model and make a recording](https://docs.ariavoice.dev/dev-guide/quick-start.html), then add the Whisper dependency:
+[Download a model and make a recording](https://docs.ariavoice.dev/dev-guide/quick-start.html),
+then add the Whisper dependency:
 
 ```sh
 cargo add aria-stt --features whisper
@@ -139,14 +177,17 @@ A source build runs as `target/release/aria` in the examples above.
 
 ### Contributing
 
-See [CONTRIBUTING.md](https://github.com/Farhad-Shabani/aria/blob/main/CONTRIBUTING.md). Contributors sign a
+See
+[CONTRIBUTING.md](https://github.com/Farhad-Shabani/aria/blob/main/CONTRIBUTING.md).
+Contributors sign a
 [CLA](https://cla-assistant.io/Farhad-Shabani/aria) on their first pull
 request.
 
 ### License
 
-- The daemon, CLI, macOS app, `aria-bench`, and `aria-bench-driver`:
+- Daemon, CLI, Mac app, `aria-bench`, `aria-bench-driver`:
   [GPL-3.0-only](https://github.com/Farhad-Shabani/aria/blob/main/LICENSE-GPL).
-- The library crates, `aria-testkit`, `aria-bench-speaker`, and the protocol in
-  `proto/`: [Apache-2.0](https://github.com/Farhad-Shabani/aria/blob/main/LICENSE-APACHE).
-- Copied third-party material: [THIRD-PARTY-NOTICES.md](https://github.com/Farhad-Shabani/aria/blob/main/THIRD-PARTY-NOTICES.md).
+- Libraries, `aria-testkit`, `aria-bench-speaker`, `proto/`:
+  [Apache-2.0](https://github.com/Farhad-Shabani/aria/blob/main/LICENSE-APACHE).
+- Copied third-party material:
+  [THIRD-PARTY-NOTICES.md](https://github.com/Farhad-Shabani/aria/blob/main/THIRD-PARTY-NOTICES.md).
